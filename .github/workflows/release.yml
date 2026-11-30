@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - "v*"
+  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -19,7 +20,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y cmake ninja-build g++ \
-            qt6-base-dev qt6-svg-dev qt6-pdf-dev qt6-wayland dpkg-dev
+            qt6-base-dev qt6-svg-dev qt6-pdf-dev qt6-wayland dpkg-dev \
+            desktop-file-utils appstream
 
       - name: Fetch Linux ONNX Runtime
         run: |
@@ -63,6 +65,8 @@ jobs:
           chmod +x linux/Build-Linux-Packages.sh
           FINILY_LINUX_ORT_DIR="$PWD/ort-linux" ./linux/Build-Linux-Packages.sh build-linux dist-linux
           cp build-linux/finily-version.txt dist-linux/finily-version.txt
+          desktop-file-validate linux/finily.desktop
+          appstreamcli validate --no-net --pedantic linux/io.github.yorditry2.Finily.metainfo.xml
 
       - name: Generate Linux checksums and manifest fragment
         env:
@@ -102,6 +106,56 @@ jobs:
         with:
           name: linux-release-assets
           path: dist-linux/
+
+  linux-flatpak:
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:kde-6.11
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build Flatpak bundle
+        uses: flatpak/flatpak-github-actions/flatpak-builder@v6
+        with:
+          bundle: Finily-x86_64.flatpak
+          manifest-path: flatpak/io.github.yorditry2.Finily.yml
+          cache-key: flatpak-kde-6.11
+
+      - name: Package Flatpak checksum and manifest fragment
+        env:
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          mkdir -p dist-flatpak
+          mv Finily-x86_64.flatpak dist-flatpak/Finily-x86_64.flatpak
+          python3 - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+
+          dist = Path("dist-flatpak")
+          filename = "Finily-x86_64.flatpak"
+          path = dist / filename
+          sha = hashlib.sha256(path.read_bytes()).hexdigest().lower()
+          tag = os.environ["TAG"]
+          repo = os.environ["REPO"]
+
+          (dist / "SHA256SUMS-flatpak.txt").write_text(f"{sha}  {filename}\n", encoding="utf-8")
+          (dist / "manifest-flatpak.json").write_text(
+              json.dumps({
+                  "app_id": "io.github.yorditry2.Finily",
+                  "asset": filename,
+                  "url": f"https://github.com/{repo}/releases/download/{tag}/{filename}",
+                  "sha256": sha,
+              }, indent=2) + "\n",
+              encoding="utf-8",
+          )
+          PY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-flatpak-assets
+          path: dist-flatpak/
 
   windows-installer:
     runs-on: windows-latest
@@ -187,13 +241,18 @@ jobs:
           path: dist-windows/
 
   publish-release:
-    needs: [linux-package, windows-installer]
+    needs: [linux-package, linux-flatpak, windows-installer]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4
         with:
           name: linux-release-assets
+          path: dist
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-flatpak-assets
           path: dist
 
       - uses: actions/download-artifact@v4
@@ -218,6 +277,7 @@ jobs:
 
           win = json.loads((dist / "manifest-windows.json").read_text(encoding="utf-8"))
           lin = json.loads((dist / "manifest-linux.json").read_text(encoding="utf-8"))
+          lin["flatpak"] = json.loads((dist / "manifest-flatpak.json").read_text(encoding="utf-8"))
 
           manifest = {
               "version": version,
@@ -234,6 +294,8 @@ jobs:
               + "\n"
               + (dist / "SHA256SUMS-linux.txt").read_text(encoding="utf-8").strip()
               + "\n"
+              + (dist / "SHA256SUMS-flatpak.txt").read_text(encoding="utf-8").strip()
+              + "\n"
           )
           (dist / "SHA256SUMS.txt").write_text(sums, encoding="utf-8")
           PY
@@ -246,6 +308,7 @@ jobs:
             dist/Finily-Setup-x64.exe
             dist/Finily-Linux-x64.tar.gz
             dist/Finily-Linux-x64.deb
+            dist/Finily-x86_64.flatpak
             dist/SHA256SUMS.txt
             dist/update-manifest.json
           )

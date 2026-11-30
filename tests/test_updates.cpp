@@ -6,9 +6,14 @@
 #include <QFile>
 #include <QFont>
 #include <QImage>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLinearGradient>
+#include <QNetworkAccessManager>
+#include <QNetworkProxy>
 #include <QPainter>
 #include <QPolygonF>
+#include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QUrl>
 #include <QtTest/QtTest>
@@ -82,6 +87,104 @@ private slots:
             "\"sha256\":\"not-a-valid-sha256\""
             "}}");
         QVERIFY(!parseUpdateManifest(badSha).has_value());
+    }
+
+    void updateManifestParsesFlatpakAndRejectsUntrustedUrls() {
+        const QByteArray validFlatpakJson = QByteArrayLiteral(
+            "{\"version\":\"0.3.2\","
+            "\"tag\":\"v0.3.2\","
+            "\"published_at\":\"2026-11-29T20:00:00Z\","
+            "\"release_url\":\"https://github.com/Yorditry2/Finily/releases/tag/v0.3.2\","
+            "\"windows\":{"
+            "\"asset\":\"Finily-Setup-x64.exe\","
+            "\"url\":\"https://github.com/Yorditry2/Finily/releases/download/v0.3.2/"
+            "Finily-Setup-x64.exe\","
+            "\"sha256\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\""
+            "},"
+            "\"linux\":{"
+            "\"flatpak\":{"
+            "\"app_id\":\"io.github.yorditry2.Finily\","
+            "\"asset\":\"Finily-x86_64.flatpak\","
+            "\"url\":\"https://github.com/Yorditry2/Finily/releases/download/v0.3.2/"
+            "Finily-x86_64.flatpak\","
+            "\"sha256\":\"fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210\""
+            "}}}");
+        const auto parsed = parseUpdateManifest(validFlatpakJson);
+        QVERIFY(parsed.has_value());
+        QVERIFY(parsed->valid);
+        QCOMPARE(parsed->flatpakAppId, QStringLiteral("io.github.yorditry2.Finily"));
+        QCOMPARE(parsed->flatpakAsset, QStringLiteral("Finily-x86_64.flatpak"));
+        QCOMPARE(parsed->flatpakSha256.size(), 64);
+
+        const QByteArray untrustedFlatpak = QByteArrayLiteral(
+            "{\"version\":\"0.3.2\","
+            "\"release_url\":\"https://github.com/Yorditry2/Finily/releases/tag/v0.3.2\","
+            "\"linux\":{"
+            "\"flatpak\":{"
+            "\"app_id\":\"io.github.yorditry2.Finily\","
+            "\"asset\":\"Finily-x86_64.flatpak\","
+            "\"url\":\"https://evil.example.com/Finily-x86_64.flatpak\","
+            "\"sha256\":\"fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210\""
+            "}}}");
+        QVERIFY(!parseUpdateManifest(untrustedFlatpak).has_value());
+
+        QJsonObject root = QJsonDocument::fromJson(validFlatpakJson).object();
+        const QJsonObject flatpak = root.value(QStringLiteral("linux")).toObject()
+                                       .value(QStringLiteral("flatpak")).toObject();
+        root.remove(QStringLiteral("linux"));
+        root.insert(QStringLiteral("flatpak"), flatpak);
+        const auto rootParsed = parseUpdateManifest(QJsonDocument(root).toJson());
+        QVERIFY(rootParsed.has_value());
+        QCOMPARE(rootParsed->flatpakUrl, parsed->flatpakUrl);
+
+        root.remove(QStringLiteral("flatpak"));
+        const auto withoutFlatpak = parseUpdateManifest(QJsonDocument(root).toJson());
+        QVERIFY(withoutFlatpak.has_value());
+        QVERIFY(withoutFlatpak->flatpakAsset.isEmpty());
+        root.insert(QStringLiteral("linux"), QJsonObject{
+            {QStringLiteral("tarball"), QJsonObject{}}});
+        QVERIFY(parseUpdateManifest(QJsonDocument(root).toJson()).has_value());
+        root.insert(QStringLiteral("linux"), QJsonValue(QJsonValue::Null));
+        QVERIFY(parseUpdateManifest(QJsonDocument(root).toJson()).has_value());
+
+        root.insert(QStringLiteral("linux"), QJsonObject{
+            {QStringLiteral("flatpak"), QJsonValue(QJsonValue::Null)}});
+        QVERIFY(!parseUpdateManifest(QJsonDocument(root).toJson()).has_value());
+        root.remove(QStringLiteral("linux"));
+        root.insert(QStringLiteral("flatpak"), false);
+        QVERIFY(!parseUpdateManifest(QJsonDocument(root).toJson()).has_value());
+    }
+
+    void updateDownloadIsBlockedOutsideWindows() {
+#ifndef Q_OS_WIN
+        QStandardPaths::setTestModeEnabled(true);
+        UpdateManager manager;
+        // A failing baseline must never contact GitHub during this test.
+        auto* network = manager.findChild<QNetworkAccessManager*>();
+        QVERIFY(network);
+        network->setProxy(QNetworkProxy(QNetworkProxy::HttpProxy,
+                                       QStringLiteral("127.0.0.1"), 9));
+        QSignalSpy failed(&manager, &UpdateManager::downloadFailed);
+        QSignalSpy progress(&manager, &UpdateManager::downloadProgress);
+        QSignalSpy finished(&manager, &UpdateManager::installerReady);
+        const QString cache = UpdateManager::updatesCacheDir();
+        const bool cacheExisted = QFileInfo::exists(cache);
+        const QStringList cacheEntries = QDir(cache).entryList(QDir::Files | QDir::Hidden);
+        UpdateInfo info;
+        info.valid = true;
+        info.installerAsset = QStringLiteral("Finily-Setup-x64.exe");
+        info.installerUrl = QStringLiteral(
+            "https://github.com/Yorditry2/Finily/releases/download/v0.4.3/Finily-Setup-x64.exe");
+        info.installerSha256 = QString(64, QLatin1Char('0'));
+        manager.downloadUpdate(info);
+        QCOMPARE(failed.count(), 1);
+        QVERIFY(!failed.first().first().toString().isEmpty());
+        QCOMPARE(progress.count(), 0);
+        QCOMPARE(finished.count(), 0);
+        QVERIFY(!manager.isDownloading());
+        QCOMPARE(QFileInfo::exists(cache), cacheExisted);
+        QCOMPARE(QDir(cache).entryList(QDir::Files | QDir::Hidden), cacheEntries);
+#endif
     }
 
     void updateVersionComparisonHandlesSemver() {

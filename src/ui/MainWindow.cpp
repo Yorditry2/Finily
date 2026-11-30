@@ -38,6 +38,7 @@
 #include <cerrno>
 #include <fcntl.h>
 #include <linux/joystick.h>
+#include <sys/ioctl.h>
 #include <unistd.h>
 #endif
 
@@ -47,6 +48,22 @@ namespace {
 bool documentPathExists(const QString& path) {
     return QFileInfo::exists(path);
 }
+
+bool isFlatpakSandbox() {
+#ifdef Q_OS_LINUX
+    return QFileInfo::exists(QStringLiteral("/.flatpak-info"))
+        || qEnvironmentVariableIsSet("FLATPAK_ID");
+#else
+    return false;
+#endif
+}
+
+#ifdef Q_OS_LINUX
+bool isWacomPadName(const QString& name) {
+    return name.contains(QLatin1String("Wacom"), Qt::CaseInsensitive)
+        && name.contains(QLatin1String("Pad"), Qt::CaseInsensitive);
+}
+#endif
 
 QString normalizedFilePath(const QString& path) {
     if (path.isEmpty())
@@ -431,8 +448,12 @@ void MainWindow::setupUpdateCallbacks() {
                 const bool onHome = (m_stack && m_stack->currentWidget() == m_homeScreen);
                 if (m_toolbar)
                     m_toolbar->setUpdateAvailable(info.version);
-                if (m_homeScreen)
-                    m_homeScreen->showUpdateBanner(info.version, canDirect);
+                if (m_homeScreen) {
+                    const QString summary = (!canDirect && isFlatpakSandbox())
+                        ? tr("En Flatpak, actualiza desde Releases o tu gestor Flatpak.")
+                        : QString();
+                    m_homeScreen->showUpdateBanner(info.version, canDirect, summary);
+                }
                 if (manual && onHome && m_homeScreen) {
                     m_homeScreen->showInfoToast(
                         tr("Nueva versión Finily v%1 disponible").arg(info.version),
@@ -1021,26 +1042,41 @@ void MainWindow::setupWacomPadListener() {
     }
 
     // Auto-detecta el dispositivo /dev/input/js* de "Wacom ... Pad" (plug-and-play sin root).
-    QDir sysInput("/sys/class/input");
-    const QStringList entries = sysInput.entryList({"js*"}, QDir::Dirs | QDir::NoDotAndDotDot);
+    QDir sysInput(QStringLiteral("/sys/class/input"));
+    const QStringList entries = sysInput.entryList({QStringLiteral("js*")}, QDir::Dirs | QDir::NoDotAndDotDot);
     QString padDevicePath;
     for (const QString& entry : entries) {
-        QFile nameFile(QString("/sys/class/input/%1/device/name").arg(entry));
+        QFile nameFile(QStringLiteral("/sys/class/input/%1/device/name").arg(entry));
         if (nameFile.open(QIODevice::ReadOnly)) {
             const QString name = QString::fromUtf8(nameFile.readAll()).trimmed();
-            if (name.contains("Wacom", Qt::CaseInsensitive) && name.contains("Pad", Qt::CaseInsensitive)) {
-                padDevicePath = QString("/dev/input/%1").arg(entry);
+            if (isWacomPadName(name)) {
+                padDevicePath = QStringLiteral("/dev/input/%1").arg(entry);
                 break;
             }
         }
     }
-    if (padDevicePath.isEmpty()) {
-        if (!m_padReconnectTimer->isActive())
-            m_padReconnectTimer->start();
-        return;
+    if (!padDevicePath.isEmpty()) {
+        m_padFd = ::open(padDevicePath.toLocal8Bit().constData(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    } else {
+        // Respaldo dentro de sandbox (p. ej. Flatpak con --device=input) si /sys/class/input no está poblado.
+        QDir devInput(QStringLiteral("/dev/input"));
+        const QStringList jsNodes = devInput.entryList({QStringLiteral("js*")}, QDir::System | QDir::Readable);
+        for (const QString& node : jsNodes) {
+            const QString candidate = devInput.filePath(node);
+            const int fd = ::open(candidate.toLocal8Bit().constData(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+            if (fd < 0)
+                continue;
+            char nameBuf[256] = {};
+            if (::ioctl(fd, JSIOCGNAME(sizeof(nameBuf)), nameBuf) >= 0) {
+                const QString name = QString::fromUtf8(nameBuf).trimmed();
+                if (isWacomPadName(name)) {
+                    m_padFd = fd;
+                    break;
+                }
+            }
+            ::close(fd);
+        }
     }
-
-    m_padFd = ::open(padDevicePath.toLocal8Bit().constData(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     if (m_padFd < 0) {
         if (!m_padReconnectTimer->isActive())
             m_padReconnectTimer->start();
