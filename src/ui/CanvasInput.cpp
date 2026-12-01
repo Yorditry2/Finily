@@ -25,11 +25,7 @@
 namespace finily {
 namespace {
 
-#ifdef Q_OS_ANDROID
-constexpr std::array<double, 3> kSteadinessSigmaWorld = {0.42, 1.05, 2.0};
-#else
 constexpr std::array<double, 3> kSteadinessSigmaWorld = {0.6, 1.6, 3.0};
-#endif
 
 StrokePoint inputPoint(QPointF p, double pressure, double tiltX, double tiltY, qint64 timestampMs) {
     return {
@@ -1188,11 +1184,7 @@ void CanvasWidget::beginFreehandStroke(const QPointF& world,
     m_lastLiveDirtyRect = {};
     const double zoom = m_doc.viewport().zoom;
     const double sigmaWorld = kSteadinessSigmaWorld[size_t(stabilizerPresetIndex(m_stabilizer))];
-#ifdef Q_OS_ANDROID
-    const double minStepPx = 0.45;
-#else
     const double minStepPx = InkSmoother::kMinStepPx;
-#endif
     m_inkSmoother.reset(sigmaWorld / zoom, 3 + qRound(5.0 * m_stabilizer),
                         minStepPx / zoom);
     m_activeStroke = {};
@@ -1330,13 +1322,11 @@ void CanvasWidget::beginInput(const QPointF& screenPos,
     if (m_tool == ToolType::Lasso && tryBeginLassoTool(world)) {
         return;
     }
-#ifndef Q_OS_ANDROID
     if ((m_tool == ToolType::Text || m_tool == ToolType::Select
          || (m_tool == ToolType::Lasso && m_lassoFilter.media))
         && tryBeginTextInput(screenPos, world, false)) {
         return;
     }
-#endif
     if (m_tool == ToolType::Select || m_tool == ToolType::Lasso || m_tool == ToolType::Text) {
         return;
     }
@@ -1899,22 +1889,7 @@ void CanvasWidget::moveInput(const QPointF& screenPos,
     switch (m_mode) {
     case InteractionMode::LaserTrail:
         m_laserDotFading = false;
-#ifdef Q_OS_ANDROID
-        {
-            const qint64 now = nowMs();
-            const double minDistWorld = 2.5 / std::max(0.1, m_doc.viewport().zoom);
-            if (m_laserTrail.isEmpty() || m_laserTrail.back().breakBefore
-                || pointDistance(world, m_laserTrail.back().pos) >= minDistWorld) {
-                m_laserTrail.append({world, now, false});
-            }
-            while (m_laserTrail.size() > 48
-                   || (m_laserTrail.size() > 2 && now - m_laserTrail.front().timestampMs > m_laserDurationMs)) {
-                m_laserTrail.removeFirst();
-            }
-        }
-#else
         m_laserTrail.append({world, nowMs(), false});
-#endif
         if (!m_laserTimer->isActive()) {
             m_laserTimer->start();
         }

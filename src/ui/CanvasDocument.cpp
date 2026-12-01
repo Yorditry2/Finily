@@ -82,12 +82,8 @@ NotebookDocument::DocumentToolSettings CanvasWidget::toolSettingsForDocument() c
 
 void CanvasWidget::applyDocumentToolSettings(const NotebookDocument::DocumentToolSettings& settings) {
     m_shapeKind = settings.shapeKind;
-#ifdef Q_OS_ANDROID
-    m_holdToShapeEnabled = false;
-#else
     m_holdToShapeEnabled =
         readAppSetting(QStringLiteral("autoShape/holdToShape"), settings.holdToShapeEnabled).toBool();
-#endif
     m_smartGuidesEnabled = settings.smartGuidesEnabled;
     m_smartGuideOptions.enabled = m_smartGuidesEnabled;
     m_swapPenButtons = settings.swapPenButtons;

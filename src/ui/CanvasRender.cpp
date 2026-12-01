@@ -511,13 +511,9 @@ QColor CanvasWidget::canvasClearColor() const {
     return finiteSheet ? deskColor : theme.background;
 }
 
-// Zoom y gestos de dos dedos transforman la caché; solo se reconstruye al terminar.
+// Zoom animado transforma la caché; solo se reconstruye al terminar.
 bool CanvasWidget::fastViewportActive() const {
-    const bool fastViewport = (m_zoomAnimation && m_zoomAnimation->state() == QAbstractAnimation::Running)
-#ifdef Q_OS_ANDROID
-        || m_touchNavigating || m_touchInertiaActive
-#endif
-        ;
+    const bool fastViewport = (m_zoomAnimation && m_zoomAnimation->state() == QAbstractAnimation::Running);
     return fastViewport && !m_staticCacheDirty && !m_staticCache.isNull()
         && m_cacheViewport.zoom > 0.0 && !hasSelection() && !m_hasActiveStroke && !m_hasActiveShape;
 }
@@ -696,7 +692,6 @@ void CanvasWidget::composeFrame(QPainter& p, const QRect& dirty) {
         }
     }
 
-#ifndef Q_OS_ANDROID
     if (m_shapePulseAlpha > 0.0) {
         ShapeItem halo = m_shapePulseShape;
         halo.linePattern = LinePattern::Solid;
@@ -708,7 +703,6 @@ void CanvasWidget::composeFrame(QPainter& p, const QRect& dirty) {
             drawShape(p, halo);
         }
     }
-#endif
 
     if (m_hasActiveShape)
         drawShape(p, m_activeShape);
@@ -773,57 +767,6 @@ void CanvasWidget::composeFrame(QPainter& p, const QRect& dirty) {
     p.setRenderHint(QPainter::Antialiasing);
     const auto laserNow = nowMs();
     // Láser continuo de seda o punto brillante
-#ifdef Q_OS_ANDROID
-    if (m_laserMode == LaserMode::Trail) {
-        const bool holding = (m_mode == InteractionMode::LaserTrail);
-        const double holdFade = holding
-            ? 1.0
-            : std::clamp(1.0 - double(laserNow - m_laserDotReleaseMs) / std::max(1.0, double(m_laserDurationMs)),
-                         0.0, 1.0);
-        if (holdFade > 0.04) {
-            qsizetype segStart = 0;
-            while (segStart < m_laserTrail.size()) {
-                qsizetype segEnd = segStart + 1;
-                while (segEnd < m_laserTrail.size() && !m_laserTrail[segEnd].breakBefore)
-                    ++segEnd;
-                QPolygonF poly;
-                poly.reserve(int(segEnd - segStart));
-                for (qsizetype i = segStart; i < segEnd; ++i)
-                    poly.append(m_laserTrail[i].pos);
-                if (poly.size() >= 2) {
-                    p.setBrush(Qt::NoBrush);
-                    p.setPen(QPen(m_laserColor, 4.5 / vp.zoom, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-                    p.drawPolyline(poly);
-                    const QColor coreCol = QColor::fromRgbF(
-                        std::clamp(0.85 + 0.15 * m_laserColor.redF(), 0.0, 1.0),
-                        std::clamp(0.85 + 0.15 * m_laserColor.greenF(), 0.0, 1.0),
-                        std::clamp(0.85 + 0.15 * m_laserColor.blueF(), 0.0, 1.0));
-                    p.setPen(QPen(coreCol, 1.8 / vp.zoom, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-                    p.drawPolyline(poly);
-                }
-                segStart = segEnd;
-            }
-        }
-    }
-    if (!m_laserTrail.isEmpty()) {
-        const bool showTip = (m_mode == InteractionMode::LaserTrail)
-            || (m_laserDotFading && (laserNow - m_laserDotReleaseMs) < 180);
-        if (showTip) {
-            const auto& tip = m_laserTrail.back();
-            p.setPen(Qt::NoPen);
-            p.setBrush(m_laserColor);
-            const double rOuter = 6.5 / vp.zoom;
-            p.drawEllipse(tip.pos, rOuter, rOuter);
-            const QColor coreCol = QColor::fromRgbF(
-                std::clamp(0.85 + 0.15 * m_laserColor.redF(), 0.0, 1.0),
-                std::clamp(0.85 + 0.15 * m_laserColor.greenF(), 0.0, 1.0),
-                std::clamp(0.85 + 0.15 * m_laserColor.blueF(), 0.0, 1.0));
-            p.setBrush(coreCol);
-            const double rInner = 2.8 / vp.zoom;
-            p.drawEllipse(tip.pos, rInner, rInner);
-        }
-    }
-#else
     if (m_laserMode == LaserMode::Trail) {
         const bool holding = (m_mode == InteractionMode::LaserTrail);
         const double holdFade = holding
@@ -895,7 +838,6 @@ void CanvasWidget::composeFrame(QPainter& p, const QRect& dirty) {
             }
         }
     }
-#endif
 
     drawSmartGuides(p, m_activeGuides, theme, vp.zoom);
 

@@ -244,16 +244,9 @@ void paintLiquidGlassPanel(QPainter& painter, const QRectF& rect, qreal radius,
 }
 
 void paintToastGlass(QPainter& painter, const QRectF& rect, qreal radius, const QImage& backdrop) {
-#ifdef Q_OS_ANDROID
-    Q_UNUSED(backdrop);
-    paintGlassBody(painter, rect, radius, QImage(), QColor(0x18, 0x18, 0x1B),
-                   QColor(0x18, 0x18, 0x1B), QColor(0x2D, 0x2F, 0x3A),
-                   QColor(0x2D, 0x2F, 0x3A), 4.0, true);
-#else
     paintGlassBody(painter, rect, radius, backdrop, QColor(24, 24, 27, 219),
                    QColor(0x18, 0x18, 0x1B), QColor(255, 255, 255, 20),
                    QColor(255, 255, 255, 23), 4.0, true);
-#endif
 }
 
 void paintEditorialFolder(QPainter& painter, const QRectF& bounds, const QColor& baseColor,
@@ -338,14 +331,6 @@ void paintMiniTemplate(QPainter& painter, const QRectF& area, const ThemeConfig&
 }
 
 void paintSoftShadow(QPainter& painter, const QRectF& rect, qreal radius, qreal lift, bool dark) {
-#ifdef Q_OS_ANDROID
-    Q_UNUSED(painter);
-    Q_UNUSED(rect);
-    Q_UNUSED(radius);
-    Q_UNUSED(lift);
-    Q_UNUSED(dark);
-    return;
-#endif
     painter.save();
     painter.setPen(Qt::NoPen);
     const int base = dark ? 68 : 20;

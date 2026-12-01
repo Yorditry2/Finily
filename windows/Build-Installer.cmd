@@ -11,8 +11,14 @@ set "BUILD=%SOURCE%\build-windows"
 set "STAGE=%BUILD%\installer-files"
 set "SETUP=%BUILD%\Finily-Setup-x64.exe"
 
-cmake -S "%SOURCE%" -B "%BUILD%" -G Ninja -DCMAKE_BUILD_TYPE=Release -DFINILY_BUILD_TESTS=OFF "-DCMAKE_PREFIX_PATH=%UCRT%" "-DCMAKE_CXX_COMPILER=%UCRT%/bin/g++.exe" "-DCMAKE_MAKE_PROGRAM=%UCRT%/bin/ninja.exe" || exit /b 1
+cmake -S "%SOURCE%" -B "%BUILD%" -G Ninja -DCMAKE_BUILD_TYPE=Release -DFINILY_DEV_SNAPSHOTS=OFF -DFINILY_BUILD_TESTS=ON "-DCMAKE_PREFIX_PATH=%UCRT%" "-DCMAKE_CXX_COMPILER=%UCRT%/bin/g++.exe" "-DCMAKE_MAKE_PROGRAM=%UCRT%/bin/ninja.exe" || exit /b 1
 cmake --build "%BUILD%" || exit /b 1
+setlocal
+set "QT_PLUGIN_PATH=%UCRT%\share\qt6\plugins"
+set "QT_QPA_PLATFORM=offscreen"
+set "QT_ASSUME_STDERR_HAS_CONSOLE=1"
+ctest --test-dir "%BUILD%" --output-on-failure || exit /b 1
+endlocal
 set /p "VERSION="<"%BUILD%\finily-version.txt" || exit /b 1
 if exist "%STAGE%" rmdir /s /q "%STAGE%"
 if exist "%STAGE%" exit /b 1

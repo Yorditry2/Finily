@@ -255,11 +255,7 @@ EditorSettingsModal::EditorSettingsModal(QWidget* parent)
     m_card = new EditorGlassCard(this);
     m_card->setRole(EditorGlassCard::Role::ModalCard);
     m_card->setCornerRadius(18.0);
-#ifdef Q_OS_ANDROID
-    m_card->setFixedSize(460, 396);
-#else
     m_card->setFixedSize(480, 278);
-#endif
 
     auto* root = new QVBoxLayout(m_card);
     root->setContentsMargins(22, 18, 20, 20);
@@ -339,28 +335,6 @@ EditorSettingsModal::EditorSettingsModal(QWidget* parent)
                 QStringLiteral("Convierte un trazo en recta, círculo o polígono al pausar."),
                 m_holdSwitch);
 
-#ifdef Q_OS_ANDROID
-    m_stylusOnlySwitch = new EditorSwitch(m_card);
-    connect(m_stylusOnlySwitch, &EditorSwitch::toggled, this, [this](bool on) {
-        writeAppSetting(QStringLiteral("tablet/stylusOnly"), on);
-        if (m_canvas)
-            m_canvas->setStylusOnlyNavigation(on);
-    });
-    addCleanRow(QStringLiteral("Solo lápiz dibuja"),
-                QStringLiteral("1 dedo mueve la hoja; desactívalo en tablets sin lápiz."),
-                m_stylusOnlySwitch);
-
-    m_palmSwitch = new EditorSwitch(m_card);
-    connect(m_palmSwitch, &EditorSwitch::toggled, this, [this](bool on) {
-        writeAppSetting(QStringLiteral("tablet/palmRejection"), on);
-        if (m_canvas)
-            m_canvas->setPalmRejectionEnabled(on);
-    });
-    addCleanRow(QStringLiteral("Ignorar la palma"),
-                QStringLiteral("Evita toques de la mano cuando el lápiz está cerca."),
-                m_palmSwitch);
-#endif
-
     root->addStretch(1);
     applyEditorTheme(false);
 }
@@ -386,23 +360,11 @@ void EditorSettingsModal::applyEditorTheme(bool dark) {
         m_pressSeg->applyEditorTheme(dark);
     if (m_holdSwitch)
         m_holdSwitch->applyEditorTheme(dark);
-#ifdef Q_OS_ANDROID
-    if (m_stylusOnlySwitch)
-        m_stylusOnlySwitch->applyEditorTheme(dark);
-    if (m_palmSwitch)
-        m_palmSwitch->applyEditorTheme(dark);
-#endif
     update();
 }
 
 void EditorSettingsModal::centerCard() {
     if (m_card) {
-#ifdef Q_OS_ANDROID
-        const int targetW = std::min(460, std::max(280, width() - 24));
-        const int targetH = std::min(396, std::max(260, height() - 24));
-        if (m_card->width() != targetW || m_card->height() != targetH)
-            m_card->setFixedSize(targetW, targetH);
-#endif
         m_card->move(std::max(0, (width() - m_card->width()) / 2),
                      std::max(0, (height() - m_card->height()) / 2));
     }
@@ -450,28 +412,9 @@ void EditorSettingsModal::syncControls() {
         const QSignalBlocker blocker(m_holdSwitch);
         m_holdSwitch->setChecked(hold);
     }
-#ifdef Q_OS_ANDROID
-    const bool stylusOnly = m_canvas
-        ? m_canvas->stylusOnlyNavigation()
-        : readAppSetting(QStringLiteral("tablet/stylusOnly"), true).toBool();
-    const bool palm = m_canvas
-        ? m_canvas->palmRejectionEnabled()
-        : readAppSetting(QStringLiteral("tablet/palmRejection"), true).toBool();
-    if (m_stylusOnlySwitch) {
-        const QSignalBlocker blocker(m_stylusOnlySwitch);
-        m_stylusOnlySwitch->setChecked(stylusOnly);
-    }
-    if (m_palmSwitch) {
-        const QSignalBlocker blocker(m_palmSwitch);
-        m_palmSwitch->setChecked(palm);
-    }
-#endif
 }
 
 void EditorSettingsModal::paintEvent(QPaintEvent*) {
-#ifdef Q_OS_ANDROID
-    return;
-#endif
     QPainter p(this);
     p.fillRect(rect(), m_pal.veil);
     if (m_card && m_card->isVisible())

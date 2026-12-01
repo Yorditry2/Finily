@@ -2100,24 +2100,11 @@ void EditorShapesPanel::mouseReleaseEvent(QMouseEvent* e) {
 EditorPaperPanel::EditorPaperPanel(CanvasWidget* canvas, QWidget* parent)
     : EditorGlassCard(parent),
       m_canvas(canvas) {
-#ifdef Q_OS_ANDROID
-    setRole(Role::SidePanel);
-    setCornerRadius(16.0);
-    setFixedWidth(252);
-#else
     setRole(Role::PopoverSolid);
     setCornerRadius(16.0);
     setFixedWidth(340);
-#endif
     setMouseTracking(true);
     hide();
-
-#ifdef Q_OS_ANDROID
-    m_closeBtn = new EditorIconButton(QStringLiteral("x"), QStringLiteral("ui"), this);
-    m_closeBtn->setFixedSize(28, 28);
-    m_closeBtn->setIconSizePx(14.0);
-    connect(m_closeBtn, &EditorIconButton::clicked, this, &EditorPaperPanel::closeRequested);
-#endif
 
     m_formatSeg = new EditorSegControl(this);
     m_formatSeg->setOptions({QStringLiteral("A4 ↕"), QStringLiteral("A4 ↔"), QStringLiteral("Carta"), QStringLiteral("16:9")});
@@ -2134,11 +2121,7 @@ EditorPaperPanel::EditorPaperPanel(CanvasWidget* canvas, QWidget* parent)
     connect(m_scaleSeg, &EditorSegControl::currentIndexChanged, this, [this](int idx) {
         if (!m_canvas)
             return;
-#ifdef Q_OS_ANDROID
-        const double scales[4] = {0.50, 0.625, 0.875, 1.25};
-#else
         const double scales[4] = {0.8, 1.0, 1.4, 2.0};
-#endif
         m_canvas->setTemplateScale(scales[std::clamp(idx, 0, 3)]);
     });
 
@@ -2188,11 +2171,7 @@ constexpr int kPaperGap = 10;
 }
 
 void EditorPaperPanel::relayout() {
-#ifdef Q_OS_ANDROID
-    const int W = 252;
-#else
     const int W = 340;
-#endif
     if (m_closeBtn)
         m_closeBtn->move(W - 36, 12);
     int y = 16 + 24 + 12; // título + aire
@@ -2252,15 +2231,9 @@ void EditorPaperPanel::syncFromCanvas() {
 
     const double sc = m_canvas->templateScale();
     int sIdx = 1;
-#ifdef Q_OS_ANDROID
-    if (sc < 0.56) sIdx = 0;
-    else if (sc > 1.06) sIdx = 3;
-    else if (sc > 0.75) sIdx = 2;
-#else
     if (sc < 0.9) sIdx = 0;
     else if (sc > 1.7) sIdx = 3;
     else if (sc > 1.2) sIdx = 2;
-#endif
     m_scaleSeg->setCurrentIndex(sIdx);
 
     relayout();

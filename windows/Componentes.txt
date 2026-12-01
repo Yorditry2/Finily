@@ -2,10 +2,20 @@ Finily para Windows incluye bibliotecas compartidas de Qt, distribuidas por MSYS
 Los textos de las licencias están en esta carpeta. Las DLL se pueden reemplazar
 por versiones compatibles.
 
-Qt Base: https://packages.msys2.org/package/mingw-w64-ucrt-x86_64-qt6-base
+Qt Base (Core, Gui, Network, OpenGL, OpenGLWidgets, Widgets): https://packages.msys2.org/package/mingw-w64-ucrt-x86_64-qt6-base
 Qt SVG: https://packages.msys2.org/package/mingw-w64-ucrt-x86_64-qt6-svg
 Qt PDF: https://packages.msys2.org/package/mingw-w64-ucrt-x86_64-qt6-pdf
 Fuentes y recetas de compilación de MSYS2: https://github.com/msys2/MINGW-packages
 Avisos de terceros de Qt: https://doc.qt.io/qt-6.12/licenses-used-in-qt.html
 
-Fuente integrada Inter (SIL Open Font License 1.1, Licencias/Inter-OFL.txt): https://rsms.me/inter/
+Fuentes integradas (SIL Open Font License 1.1, carpeta Licencias/):
+- Inter: Licencias/Inter-OFL.txt (https://rsms.me/inter/)
+- Caveat: Licencias/Caveat-OFL.txt
+- JetBrains Mono: Licencias/JetBrainsMono-OFL.txt
+- Montserrat: Licencias/Montserrat-OFL.txt
+- Bebas Neue: Licencias/BebasNeue-OFL.txt
+- League Spartan: Licencias/LeagueSpartan-OFL.txt
+- Playfair Display: Licencias/PlayfairDisplay-OFL.txt
+- Plus Jakarta Sans: Licencias/PlusJakartaSans-OFL.txt
+- Kalam: Licencias/Kalam-OFL.txt
+- STIX Two Text: Licencias/STIXTwoText-OFL.txt

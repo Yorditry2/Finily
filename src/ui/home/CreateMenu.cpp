@@ -88,14 +88,6 @@ void CreateMenu::openAnchoredTo(const QRect& anchorInParent, const QString& curr
     updateCardGeometry(anchorInParent, true);
     m_hoveredRow = -1;
     m_pressedInside = false;
-#ifdef Q_OS_ANDROID
-    m_progress = 1.0;
-    show();
-    raise();
-    setFocus(Qt::PopupFocusReason);
-    update();
-    return;
-#endif
     m_progress = 0.0;
     show();
     raise();
@@ -121,15 +113,6 @@ void CreateMenu::reposition(const QRect& anchorInParent) {
 void CreateMenu::closeMenu() {
     if (!isVisible() || m_closing)
         return;
-#ifdef Q_OS_ANDROID
-    m_anim->stop();
-    m_closing = false;
-    m_hoveredRow = -1;
-    m_pressedInside = false;
-    hide();
-    emit closed();
-    return;
-#endif
     const bool reduced = tokens::reducedMotion();
     const qreal startP = reduced
         ? m_progress
@@ -270,9 +253,7 @@ void CreateMenu::paintEvent(QPaintEvent*) {
         painter.scale(sc, sc);
         painter.translate(-origin);
     }
-#ifndef Q_OS_ANDROID
     painter.setOpacity(pContainer);
-#endif
 
     const tokens::Palette tk = tokens::paletteFor(m_dark);
     paintLiquidGlassPanel(painter, QRectF(m_cardRect), tokens::radius::Menu, m_blurredBg, m_pal, m_dark);

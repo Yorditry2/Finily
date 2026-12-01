@@ -45,9 +45,6 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QScrollBar>
-#ifdef Q_OS_ANDROID
-#include <QScroller>
-#endif
 #include <QSequentialAnimationGroup>
 #include <QShortcut>
 #include <QStyleHints>
@@ -337,9 +334,6 @@ void HomeScreen::buildLayout() {
     m_scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     m_scroll->viewport()->setAutoFillBackground(false);
     m_scroll->viewport()->setAttribute(Qt::WA_StyledBackground, false);
-#ifdef Q_OS_ANDROID
-    QScroller::grabGesture(m_scroll->viewport(), QScroller::TouchGesture);
-#endif
 
     m_gridContent = new QWidget;
     m_gridContent->setObjectName(QStringLiteral("finilyHomeGrid"));
@@ -757,10 +751,6 @@ void HomeScreen::paintEvent(QPaintEvent*) {
 
 void HomeScreen::resizeEvent(QResizeEvent* event) {
     QWidget::resizeEvent(event);
-#ifdef Q_OS_ANDROID
-    if (width() < 600 && !m_sidebarCollapsed)
-        setSidebarCollapsed(true, false);
-#endif
     if (m_createMenu && m_createMenu->isVisible())
         m_createMenu->reposition(createMenuAnchor());
     for (auto* sheet : {static_cast<GlassSheet*>(m_folderSheet),
@@ -1113,12 +1103,6 @@ void HomeScreen::revealNotebookPath(const QString& filePath) {
 
 void HomeScreen::runAnimatedFolderTransition(const QPointF& pivotInViewport, bool entering,
                                              const std::function<void()>& applyState) {
-#ifdef Q_OS_ANDROID
-    Q_UNUSED(pivotInViewport);
-    Q_UNUSED(entering);
-    applyState();
-    return;
-#endif
     if (!m_scroll || !m_scroll->viewport()->isVisible() || m_settingsOpen) {
         applyState();
         return;
@@ -1394,13 +1378,8 @@ void HomeScreen::configureEmptyState(int totalVisible) {
             QStringLiteral("Usa <b>+&nbsp;Nuevo</b> › <b>Carpeta</b> para organizar tus pizarras y cuadernos."));
     } else if (firstRun) {
         m_emptyState->setContent(QStringLiteral("library"), QStringLiteral("Tu biblioteca está lista"),
-#ifdef Q_OS_ANDROID
-                                 QStringLiteral("Crea tu primera pizarra o cuaderno con <b>+&nbsp;Nuevo</b>, "
-                                                "abre una nota rápida o importa un PDF."));
-#else
                                  QStringLiteral("Crea tu primera pizarra o cuaderno con <b>+&nbsp;Nuevo</b>, abre una nota "
                                                 "rápida con <kbd>Ctrl&nbsp;N</kbd> o suelta aquí un PDF."));
-#endif
     } else {
         m_emptyState->setContent(QStringLiteral("library"), QStringLiteral("No hay documentos aquí"),
                                  QStringLiteral("Lo que abras o crees con <b>+&nbsp;Nuevo</b> aparecerá en esta vista."));
@@ -1838,7 +1817,6 @@ bool HomeScreen::eventFilter(QObject* watched, QEvent* event) {
                 if (me->button() == Qt::LeftButton) {
                     if (!(me->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier)))
                         clearSelection();
-#ifndef Q_OS_ANDROID
                     if (m_viewMode != ViewMode::Trash) {
                         m_marqueeActive = true;
                         m_marqueeOrigin = pos;
@@ -1849,7 +1827,6 @@ bool HomeScreen::eventFilter(QObject* watched, QEvent* event) {
                             m_marquee->raise();
                         }
                     }
-#endif
                 } else if (me->button() == Qt::RightButton && m_viewMode != ViewMode::Trash) {
                     showEmptySpaceMenu(me->globalPosition().toPoint());
                     return true;
@@ -1908,13 +1885,8 @@ QVector<QPair<QString, QWidget*>> HomeScreen::currentCardWidgets() const {
 
 void HomeScreen::refreshLibraryWithFlip(const QHash<QString, QPoint>& beforePos, int staggerMs) {
     refreshLibrary();
-#ifndef Q_OS_ANDROID
     if (!m_skipNextFlip)
         animateGridFlip(beforePos, currentCardWidgets(), staggerMs);
-#else
-    Q_UNUSED(beforePos);
-    Q_UNUSED(staggerMs);
-#endif
 }
 
 void HomeScreen::openCreateMenu() {

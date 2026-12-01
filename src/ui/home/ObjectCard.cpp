@@ -78,21 +78,6 @@ ObjectCard::ObjectCard(QWidget* parent)
     m_hoverAnim->setEasingCurve(tokens::motion::out());
 
     m_pressAnim = new QPropertyAnimation(this, "pressScale", this);
-
-#ifdef Q_OS_ANDROID
-    m_showMoreButton = false;
-    m_longPressTimer = new QTimer(this);
-    m_longPressTimer->setSingleShot(true);
-    m_longPressTimer->setInterval(450);
-    connect(m_longPressTimer, &QTimer::timeout, this, [this] {
-        if (!m_pressed || m_renameEdit || m_draggingOut)
-            return;
-        m_longPressed = true;
-        m_pressed = false;
-        m_canStartDrag = false;
-        emit menuRequested(mapToGlobal(m_pressPos));
-    });
-#endif
 }
 
 void ObjectCard::setHoverProgress(qreal v) {
@@ -123,13 +108,6 @@ void ObjectCard::playPopIn() {
         m_appearFadeAnim->deleteLater();
         m_appearFadeAnim = nullptr;
     }
-
-#ifdef Q_OS_ANDROID
-    m_appearScale = 1.0;
-    m_appearOpacity = 1.0;
-    update();
-    return;
-#endif
 
     if (tokens::reducedMotion()) {
         m_appearScale = 1.0;
@@ -216,10 +194,6 @@ void ObjectCard::setShowDetail(bool show) {
 }
 
 void ObjectCard::setShowMoreButton(bool show) {
-#ifdef Q_OS_ANDROID
-    Q_UNUSED(show);
-    show = false;
-#endif
     if (m_showMoreButton == show)
         return;
     m_showMoreButton = show;
@@ -408,9 +382,6 @@ bool ObjectCard::event(QEvent* event) {
 }
 
 void ObjectCard::enterEvent(QEnterEvent*) {
-#ifdef Q_OS_ANDROID
-    return;
-#endif
     m_hoverAnim->stop();
     m_hoverAnim->setDuration(tokens::motion::duration(tokens::motion::Fast));
     m_hoverAnim->setEasingCurve(tokens::motion::curve(tokens::motion::out()));
@@ -422,11 +393,6 @@ void ObjectCard::enterEvent(QEnterEvent*) {
 void ObjectCard::leaveEvent(QEvent*) {
     if (m_longPressTimer)
         m_longPressTimer->stop();
-#ifdef Q_OS_ANDROID
-    m_pressed = false;
-    m_hover = 0.0;
-    return;
-#endif
     m_hoverAnim->stop();
     m_hoverAnim->setDuration(tokens::motion::duration(tokens::motion::Fast));
     m_hoverAnim->setEasingCurve(tokens::motion::curve(tokens::motion::in()));
@@ -452,15 +418,9 @@ void ObjectCard::mousePressEvent(QMouseEvent* event) {
             m_longPressTimer->stop();
         if (!m_renameEdit && !isActionButtonAt(event->position())) {
             m_pressed = true;
-#ifdef Q_OS_ANDROID
-            m_canStartDrag = false;
-            if (m_longPressTimer)
-                m_longPressTimer->start();
-#else
             m_canStartDrag = true;
             if (!tokens::reducedMotion())
                 startPressAnim(0.96, 90, tokens::motion::in());
-#endif
         } else {
             m_pressed = false;
             m_canStartDrag = false;

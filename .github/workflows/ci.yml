@@ -66,6 +66,7 @@ jobs:
           $env:PATH = "$ucrt\bin;$env:PATH"
           $env:QT_PLUGIN_PATH = "$ucrt\share\qt6\plugins"
           $env:QT_QPA_PLATFORM = 'offscreen'
+          $env:QT_ASSUME_STDERR_HAS_CONSOLE = '1'
           ctest --test-dir build-windows --output-on-failure
 
       - name: Verify Windows runtime staging
@@ -75,16 +76,28 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $ucrt = "${{ steps.msys2.outputs.msys2-location }}\ucrt64"
           $env:PATH = "$ucrt\bin;$env:PATH"
+          if (Test-Path 'build-windows/stage') {
+            Remove-Item -Recurse -Force 'build-windows/stage'
+          }
           cmake --install build-windows --prefix build-windows/stage
           windeployqt --release --no-translations --no-compiler-runtime --no-system-d3d-compiler --no-system-dxc-compiler build-windows/stage/finily.exe
           cmake "-DSTAGE=build-windows/stage" "-DUCRT=$ucrt" "-DOBJDUMP=$ucrt/bin/objdump.exe" -P windows/Stage-Runtime.cmake
-          foreach ($required in @(
+          $required = @(
             'build-windows/stage/finily.exe',
+            'build-windows/stage/Qt6Network.dll',
+            'build-windows/stage/Qt6OpenGL.dll',
+            'build-windows/stage/Qt6OpenGLWidgets.dll',
+            'build-windows/stage/Qt6Pdf.dll',
             'build-windows/stage/Qt6Svg.dll',
             'build-windows/stage/platforms/qwindows.dll',
-            'build-windows/stage/Licencias/Inter-OFL.txt'
-          )) {
-            if (-not (Test-Path -PathType Leaf $required)) {
-              throw "Missing staged runtime file: $required"
+            'build-windows/stage/iconengines/qsvgicon.dll',
+            'build-windows/stage/imageformats/qsvg.dll',
+            'build-windows/stage/tls/qschannelbackend.dll',
+            'build-windows/stage/Licencias/LICENSE',
+            'build-windows/stage/Licencias/Componentes.txt'
+          ) + (Get-ChildItem 'resources/fonts/*-OFL.txt' | ForEach-Object { "build-windows/stage/Licencias/$($_.Name)" })
+          foreach ($file in $required) {
+            if (-not (Test-Path -PathType Leaf $file)) {
+              throw "Missing staged runtime file: $file"
             }
           }

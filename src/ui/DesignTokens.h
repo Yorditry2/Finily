@@ -122,25 +122,6 @@ inline QColor accentColorFor(int index, bool dark) {
 
 inline Palette paletteFor(bool dark) {
     Palette p = dark ? darkPalette() : lightPalette();
-#ifdef Q_OS_ANDROID
-    p.glass = p.surface;
-    p.glassHi = p.borderPop;
-    if (dark) {
-        p.border = QColor("#2B2C37");
-        p.borderPop = QColor("#363846");
-        p.soft = QColor("#2E2F3A");
-        p.hover = QColor("#2A2B36");
-        p.guide = QColor("#3A3C49");
-        p.dangerSoft = QColor("#362326");
-    } else {
-        p.border = QColor("#ECECEE");
-        p.borderPop = QColor("#E2E3E7");
-        p.soft = QColor("#EAEAE8");
-        p.hover = QColor("#F3F3F4");
-        p.guide = QColor("#DCDCDF");
-        p.dangerSoft = QColor("#F9EAE8");
-    }
-#endif
     const int preset = accentPreset();
     if (preset > 0) {
         p.accent = accentColorFor(preset, dark);

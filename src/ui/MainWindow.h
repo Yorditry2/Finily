@@ -9,10 +9,8 @@
 #include <functional>
 
 class QShortcut;
-#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+#ifdef Q_OS_LINUX
 class QSocketNotifier;
-class QTimer;
-#elif defined(Q_OS_ANDROID)
 class QTimer;
 #endif
 class QStackedWidget;
@@ -51,9 +49,6 @@ private:
     void setupToolbarConnections();
     void setupImageCallbacks();
     void setupUpdateCallbacks();
-#ifdef Q_OS_ANDROID
-    void handleAndroidPendingIntent();
-#endif
     void saveAllDirtyTabsBeforeExit();
     bool openInReusableOrNewTab(const std::function<bool()>& loader);
     void launchNewDocument(const NewDocumentSpec& spec);
@@ -67,7 +62,7 @@ private:
     void togglePresentationMode();
     void reloadPadActions();
     void executeTabletAction(TabletAction action, const QPointF& screenPos = {});
-#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+#ifdef Q_OS_LINUX
     void setupWacomPadListener();
     void onWacomPadReadable();
 #endif
@@ -105,7 +100,7 @@ private:
     QShortcut* m_pageNextAltShortcut = nullptr;
     std::array<TabletAction, 4> m_padActions{
         TabletAction::Undo, TabletAction::Redo, TabletAction::Lasso, TabletAction::RadialMenu};
-#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+#ifdef Q_OS_LINUX
     int m_padFd = -1;
     QSocketNotifier* m_padNotifier = nullptr;
     QTimer* m_padReconnectTimer = nullptr;

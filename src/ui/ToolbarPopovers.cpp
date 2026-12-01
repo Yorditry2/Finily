@@ -27,15 +27,11 @@ void FloatingToolbar::showToast(const QString& message, bool withUndo) {
 
 void FloatingToolbar::showExportMenu(const QRect& anchorRect) {
     QVector<EditorDropdownItem> items = {
-#ifdef Q_OS_ANDROID
-        {1, QStringLiteral("Exportar a PDF…"), {}, QStringLiteral("pdf"), QStringLiteral("ui")},
-#else
         {1, QStringLiteral("Exportar a PDF…"), QStringLiteral("Ctrl+E"), QStringLiteral("pdf"), QStringLiteral("ui")},
         {2, QStringLiteral("Página como imagen…"), {}, QStringLiteral("img"), QStringLiteral("ui")},
         {3, QStringLiteral("Guardar copia…"), QStringLiteral("Ctrl+Shift+S"), QStringLiteral("save"), QStringLiteral("editor"), true},
         {4, QStringLiteral("Abrir otro archivo…"), QStringLiteral("Ctrl+Shift+O"), QStringLiteral("open"), QStringLiteral("ui")},
         {5, QStringLiteral("Importar PDF…"), QStringLiteral("Ctrl+O"), QStringLiteral("pdf"), QStringLiteral("ui"), true},
-#endif
     };
     closeTransientPopovers();
     const QPoint pos(std::max(12, anchorRect.right() - 248), anchorRect.bottom() + 8);
@@ -131,9 +127,7 @@ void FloatingToolbar::showTabMenu(int index, const QPoint& globalPos) {
     QVector<EditorDropdownItem> items = {
         {1, QStringLiteral("Renombrar"), QStringLiteral("F2"), QStringLiteral("pencil"), QStringLiteral("ui")},
         {2, QStringLiteral("Duplicar"), {}, QStringLiteral("copy"), QStringLiteral("ui")},
-#ifndef Q_OS_ANDROID
         {3, QStringLiteral("Guardar copia…"), QStringLiteral("Ctrl+Shift+S"), QStringLiteral("save"), QStringLiteral("editor")},
-#endif
         {4, QStringLiteral("Mostrar en la biblioteca"), {}, QStringLiteral("folder"), QStringLiteral("ui")},
         {5, QStringLiteral("Exportar a PDF…"), QStringLiteral("Ctrl+E"), QStringLiteral("pdf"), QStringLiteral("ui"), true},
         {6, QStringLiteral("Cerrar pestaña"), QStringLiteral("Ctrl+W"), QStringLiteral("x"), QStringLiteral("ui"), true, true},

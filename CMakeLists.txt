@@ -8,11 +8,7 @@ set(CMAKE_AUTOMOC ON)
 option(FINILY_BUILD_TESTS "Build automated unit tests" ON)
 option(FINILY_DEV_SNAPSHOTS "Enable developer FINILY_SNAPSHOT* capture hooks" OFF)
 
-if(ANDROID)
-    find_package(Qt6 REQUIRED COMPONENTS Core Gui Network Widgets Svg)
-else()
-    find_package(Qt6 REQUIRED COMPONENTS Core Gui Network Widgets Pdf Svg)
-endif()
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Network Widgets Pdf Svg)
 
 add_library(finily_engine STATIC
     src/core/Types.h
@@ -46,6 +42,7 @@ add_library(finily_engine STATIC
     src/engine/PdfEngine.h
     src/engine/PdfEngine.cpp
     src/engine/PdfImport.h
+    src/engine/PdfImport.cpp
     src/engine/PdfPageCache.h
     src/engine/PdfPageCache.cpp
     src/engine/StickerLibrary.h
@@ -67,17 +64,8 @@ add_library(finily_engine STATIC
     src/engine/SlideBlocks.cpp
 )
 
-if(ANDROID)
-    target_sources(finily_engine PRIVATE src/engine/PdfImportAndroid.cpp)
-else()
-    target_sources(finily_engine PRIVATE src/engine/PdfImport.cpp)
-endif()
-
 target_include_directories(finily_engine PUBLIC src)
-target_link_libraries(finily_engine PUBLIC Qt6::Core Qt6::Gui Qt6::Network Qt6::Svg)
-if(NOT ANDROID)
-    target_link_libraries(finily_engine PUBLIC Qt6::Pdf)
-endif()
+target_link_libraries(finily_engine PUBLIC Qt6::Core Qt6::Gui Qt6::Network Qt6::Pdf Qt6::Svg)
 
 set(FINILY_APP_SOURCES
     src/main.cpp
@@ -164,34 +152,13 @@ set(FINILY_APP_SOURCES
     src/ui/MainWindow.cpp
 )
 
-if(ANDROID)
-    qt_add_executable(finily_android ${FINILY_APP_SOURCES})
-    math(EXPR FINILY_ANDROID_VERSION_CODE
-        "${PROJECT_VERSION_MAJOR} * 1000000 + ${PROJECT_VERSION_MINOR} * 1000 + ${PROJECT_VERSION_PATCH}")
-    target_link_libraries(finily_android PRIVATE finily_engine Qt6::Widgets)
-    target_compile_definitions(finily_android PRIVATE FINILY_VERSION="${PROJECT_VERSION}")
-    set(FINILY_ANDROID_ABIS "arm64-v8a;x86_64" CACHE STRING "ABIs incluidos en el APK de Finily")
-    set_target_properties(finily_android PROPERTIES
-        QT_ANDROID_PACKAGE_NAME "app.finily"
-        QT_ANDROID_APP_NAME "Finily"
-        QT_ANDROID_APP_ICON "@mipmap/ic_launcher"
-        QT_ANDROID_PACKAGE_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/android"
-        QT_ANDROID_ABIS "${FINILY_ANDROID_ABIS}"
-        QT_ANDROID_MIN_SDK_VERSION 28
-        QT_ANDROID_TARGET_SDK_VERSION 36
-        QT_ANDROID_COMPILE_SDK_VERSION 36
-        QT_ANDROID_VERSION_NAME "${PROJECT_VERSION}"
-        QT_ANDROID_VERSION_CODE ${FINILY_ANDROID_VERSION_CODE}
-    )
-else()
-    add_executable(finily ${FINILY_APP_SOURCES})
-    target_link_libraries(finily PRIVATE finily_engine Qt6::Widgets)
-    # Lienzo GPU opcional (FINILY_GPU_CANVAS=1): solo escritorio; en Android queda desactivado.
-    find_package(Qt6 REQUIRED COMPONENTS OpenGL OpenGLWidgets)
-    target_link_libraries(finily PRIVATE Qt6::OpenGL Qt6::OpenGLWidgets)
-    target_compile_definitions(finily PRIVATE FINILY_HAS_GPU_CANVAS=1)
-    target_compile_definitions(finily PRIVATE FINILY_VERSION="${PROJECT_VERSION}")
-endif()
+add_executable(finily ${FINILY_APP_SOURCES})
+target_link_libraries(finily PRIVATE finily_engine Qt6::Widgets)
+# Lienzo GPU opcional (FINILY_GPU_CANVAS=1).
+find_package(Qt6 REQUIRED COMPONENTS OpenGL OpenGLWidgets)
+target_link_libraries(finily PRIVATE Qt6::OpenGL Qt6::OpenGLWidgets)
+target_compile_definitions(finily PRIVATE FINILY_HAS_GPU_CANVAS=1)
+target_compile_definitions(finily PRIVATE FINILY_VERSION="${PROJECT_VERSION}")
 
 # Las fuentes viven en finily_engine para que tanto la app como las suites de
 # ctest (QT_QPA_PLATFORM=offscreen) encuentren :/resources/fonts/*.ttf.
@@ -211,18 +178,13 @@ qt_add_resources(finily_engine "finily_fonts"
 )
 file(GLOB FINILY_ICON_FILES RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/*/*.svg")
-if(ANDROID)
-    set(FINILY_APP_TARGET finily_android)
-else()
-    set(FINILY_APP_TARGET finily)
-endif()
-qt_add_resources(${FINILY_APP_TARGET} "finily_icons"
+qt_add_resources(finily "finily_icons"
     PREFIX "/"
     FILES ${FINILY_ICON_FILES}
 )
 
 if(FINILY_DEV_SNAPSHOTS)
-    target_compile_definitions(${FINILY_APP_TARGET} PRIVATE FINILY_DEV_SNAPSHOTS=1)
+    target_compile_definitions(finily PRIVATE FINILY_DEV_SNAPSHOTS=1)
 endif()
 
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/finily-version.txt" "${PROJECT_VERSION}\n")
@@ -231,7 +193,7 @@ if(WIN32)
     target_sources(finily PRIVATE windows/finily.rc)
     set_target_properties(finily PROPERTIES WIN32_EXECUTABLE TRUE)
     install(TARGETS finily RUNTIME DESTINATION .)
-elseif(UNIX AND NOT APPLE AND NOT ANDROID)
+elseif(UNIX AND NOT APPLE)
     include(GNUInstallDirs)
     install(TARGETS finily RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
     install(FILES linux/finily.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
@@ -244,13 +206,13 @@ endif()
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(finily_engine PRIVATE -Wall -Wextra)
-    target_compile_options(${FINILY_APP_TARGET} PRIVATE -Wall -Wextra)
+    target_compile_options(finily PRIVATE -Wall -Wextra)
 elseif(MSVC)
     target_compile_options(finily_engine PRIVATE /utf-8)
-    target_compile_options(${FINILY_APP_TARGET} PRIVATE /utf-8)
+    target_compile_options(finily PRIVATE /utf-8)
 endif()
 
-if(FINILY_BUILD_TESTS AND NOT ANDROID)
+if(FINILY_BUILD_TESTS)
     enable_testing()
     find_package(Qt6 REQUIRED COMPONENTS Test)
     macro(finily_add_test name source)

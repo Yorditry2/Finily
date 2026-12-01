@@ -6,8 +6,6 @@
 // misma tinta): el lienzo compone el área sucia en una QImage persistente del tamaño en
 // píxeles físicos y la GPU solo recibe ese rectángulo (glTexSubImage2D) y dibuja un quad.
 // Durante zoom/pan animado la GPU transforma la textura de la caché estática sin tocar la CPU.
-//
-// No existe en Android (FINILY_HAS_GPU_CANVAS no se define allí).
 
 #include <QColor>
 #include <QImage>

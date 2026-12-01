@@ -288,12 +288,7 @@ bool serializeDocumentToFile(const QString& path, const QVector<PageData>& pages
     static QMutex writeMutex;
     QMutexLocker writeLocker(&writeMutex);
 
-#ifdef Q_OS_ANDROID
-    const QString parentDir = path.startsWith(QStringLiteral("content://"))
-                                  ? QString() : QFileInfo(path).absolutePath();
-#else
     const QString parentDir = QFileInfo(path).absolutePath();
-#endif
     if (!parentDir.isEmpty() && !QDir().mkpath(parentDir))
         return false;
 
@@ -315,12 +310,7 @@ bool serializeDocumentToFile(const QString& path, const QVector<PageData>& pages
     root.insert("pages", serialized);
     root.insert("currentPageIndex", clampedPage);
     const auto data = QJsonDocument(root).toJson(QJsonDocument::Compact);
-#ifdef Q_OS_ANDROID
-    const bool atomicNewFile = newFile && !path.startsWith(QStringLiteral("content://"));
-#else
-    const bool atomicNewFile = newFile;
-#endif
-    if (atomicNewFile) {
+    if (newFile) {
         // Escribir en el temporal y publicarlo en la misma carpeta sin reemplazar otro cuaderno.
         QTemporaryFile pending(parentDir + QStringLiteral("/.finily-XXXXXX"));
         if (!pending.open() || pending.write(data) != data.size() || !pending.flush()
@@ -331,9 +321,6 @@ bool serializeDocumentToFile(const QString& path, const QVector<PageData>& pages
         return true;
     }
     QSaveFile file(path);
-#ifdef Q_OS_ANDROID
-    file.setDirectWriteFallback(true);
-#endif
     if (!file.open(QIODevice::WriteOnly))
         return false;
     if (file.write(data) != data.size()) {

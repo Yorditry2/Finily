@@ -32,9 +32,7 @@
 #include <QMetaObject>
 #include <QMouseEvent>
 #include <QPainter>
-#ifndef Q_OS_ANDROID
 #include <QPdfDocument>
-#endif
 #include <QPointer>
 #include <QPropertyAnimation>
 #include <QPushButton>
@@ -1041,9 +1039,6 @@ void HomeScreen::startPdfImport(const QString& pdfPath, const QString& folderRel
     const QString fileLabel = QFileInfo(pdfPath).fileName();
 
     std::thread([selfGuard, phGuard, cancelToken, pdfPath, targetDir, safeBase, fileLabel] {
-#ifdef Q_OS_ANDROID
-        QVector<ImageItem> pages = importPdfPages(pdfPath);
-#else
         QPdfDocument doc;
         const auto err = doc.load(pdfPath);
         if (err != QPdfDocument::Error::None || doc.pageCount() <= 0) {
@@ -1117,7 +1112,6 @@ void HomeScreen::startPdfImport(const QString& pdfPath, const QString& folderRel
                 }
             }, Qt::QueuedConnection);
         }
-#endif
 
         if (cancelToken->load() || pages.isEmpty()) {
             QMetaObject::invokeMethod(qApp, [selfGuard, phGuard, cancelToken] {

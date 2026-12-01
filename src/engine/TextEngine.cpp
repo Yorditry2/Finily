@@ -30,6 +30,9 @@ QFont richFont(const TextItem& item) {
     QFont font = makeCatalogFont(item.fontFamilyIndex, safeSize(item.fontSize),
                                  item.bold, item.italic);
     font.setLetterSpacing(QFont::PercentageSpacing, 100.0 + safeLetterSpacing(item.letterSpacing));
+    // QPainterPath::addText usa contornos vectoriales sin hinting: medir sin hinting
+    // alinea QTextLayout/QFontMetricsF con el render final en Linux y Windows.
+    font.setHintingPreference(QFont::PreferNoHinting);
     return font;
 }
 
@@ -95,7 +98,18 @@ TextLayoutResult layoutTextItem(const TextItem& item) {
             const bool startsParagraph = start == 0
                 || (start > 0 && start < item.text.size()
                     && item.text.at(start - 1) == QLatin1Char('\n'));
-            segments.append({item.text.mid(start, length), startsParagraph});
+            // QTextLine::textLength() conserva espacios finales al cortar por palabra;
+            // recortarlos en cortes suaves evita ensanchar lineRect y desviar Center/Right.
+            QString segment = item.text.mid(start, length);
+            const int end = start + length;
+            if (end < item.text.size() && item.text.at(end) != QLatin1Char('\n')) {
+                while (!segment.isEmpty()
+                       && (segment.back() == QLatin1Char(' ')
+                           || segment.back() == QLatin1Char('\t'))) {
+                    segment.chop(1);
+                }
+            }
+            segments.append({segment, startsParagraph});
         }
         layout.endLayout();
     }

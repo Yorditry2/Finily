@@ -26,9 +26,6 @@
 #include <QPointF>
 #include <QScrollArea>
 #include <QScrollBar>
-#ifdef Q_OS_ANDROID
-#include <QScroller>
-#endif
 #include <QTabletEvent>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -740,11 +737,7 @@ SettingsView::SettingsView(QWidget* parent)
 
     // Índice lateral.
     m_nav = new QWidget(this);
-#ifdef Q_OS_ANDROID
-    m_nav->setFixedWidth(156);
-#else
     m_nav->setFixedWidth(196);
-#endif
     auto* navCol = new QVBoxLayout(m_nav);
     navCol->setContentsMargins(10, 16, 10, 16);
     navCol->setSpacing(1);
@@ -755,9 +748,6 @@ SettingsView::SettingsView(QWidget* parent)
     m_scroll->setWidgetResizable(true);
     m_scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     m_scroll->viewport()->setAutoFillBackground(false);
-#ifdef Q_OS_ANDROID
-    QScroller::grabGesture(m_scroll->viewport(), QScroller::TouchGesture);
-#endif
     m_scroll->installEventFilter(this);
     m_scroll->viewport()->installEventFilter(this);
     m_scroll->verticalScrollBar()->installEventFilter(this);
@@ -765,11 +755,7 @@ SettingsView::SettingsView(QWidget* parent)
     auto* content = new QWidget;
     content->setAutoFillBackground(false);
     auto* outer = new QHBoxLayout(content);
-#ifdef Q_OS_ANDROID
-    outer->setContentsMargins(18, 16, 18, 32);
-#else
     outer->setContentsMargins(34, 20, 34, 40);
-#endif
     auto* paneBox = new QWidget(content);
     paneBox->setMaximumWidth(600);
     auto* pane = new QVBoxLayout(paneBox);
@@ -806,7 +792,6 @@ SettingsView::SettingsView(QWidget* parent)
            QStringLiteral("Botón + Nuevo, selección y controles activos."),
            m_accentPicker);
 
-#ifndef Q_OS_ANDROID
     m_reducedMotion = new ToggleSwitch(g);
     m_reducedMotion->toggled = [this](bool on) {
         tokens::setReducedMotion(on);
@@ -816,7 +801,6 @@ SettingsView::SettingsView(QWidget* parent)
     addRow(g, QStringLiteral("Reducir animaciones"),
            QStringLiteral("Quita rebotes y transiciones largas."),
            m_reducedMotion);
-#endif
 
     // --- 1. Inicio
     g = addGroup(pane, QStringLiteral("Inicio"));
@@ -842,7 +826,6 @@ SettingsView::SettingsView(QWidget* parent)
     };
     addRow(g, QStringLiteral("Carpetas antes que documentos"), QString(), m_foldersFirst);
 
-#ifndef Q_OS_ANDROID
     m_openInNewTab = new ToggleSwitch(g);
     m_openInNewTab->toggled = [this](bool on) {
         writeAppSetting(QStringLiteral("home/openInNewTab"), on);
@@ -851,7 +834,6 @@ SettingsView::SettingsView(QWidget* parent)
     addRow(g, QStringLiteral("Abrir documentos en pestaña nueva"),
            QStringLiteral("Si no, reemplaza la pestaña actual."),
            m_openInNewTab);
-#endif
 
     // --- 2. Lápiz y tableta
     g = addGroup(pane, QStringLiteral("Lápiz y tableta"));
@@ -930,22 +912,10 @@ SettingsView::SettingsView(QWidget* parent)
            QStringLiteral("Con lápiz cerca, el toque con la mano no dibuja."),
            m_palmRejection);
 
-#ifdef Q_OS_ANDROID
-    m_stylusOnly = new ToggleSwitch(g);
-    m_stylusOnly->toggled = [this](bool on) {
-        writeAppSetting(QStringLiteral("tablet/stylusOnly"), on);
-        emit stylusOnlyChanged(on);
-    };
-    addRow(g, QStringLiteral("Solo lápiz dibuja"),
-           QStringLiteral("1 dedo mueve la hoja; desactívalo en tablets sin lápiz."),
-           m_stylusOnly);
-#endif
-
     // --- 3. Almacenamiento
     g = addGroup(pane, QStringLiteral("Almacenamiento"));
     m_pathLabel = new QLabel(g);
     m_pathLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
-#ifndef Q_OS_ANDROID
     {
         auto* btns = new QWidget(g);
         auto* bh = new QHBoxLayout(btns);
@@ -968,10 +938,6 @@ SettingsView::SettingsView(QWidget* parent)
         bh->addWidget(changeDir);
         addRow(g, QStringLiteral("Carpeta de la biblioteca"), QString(), btns);
     }
-#else
-    addRow(g, QStringLiteral("Carpeta de la biblioteca"),
-           QStringLiteral("Almacenamiento privado de Finily en este dispositivo."), nullptr);
-#endif
 
     m_storageMeter = trackThemed(new StorageMeterWidget(g));
     static_cast<SettingsGroup*>(g)->layout->addWidget(m_storageMeter);
@@ -983,7 +949,6 @@ SettingsView::SettingsView(QWidget* parent)
     };
     addRow(g, QStringLiteral("Vaciar la papelera automáticamente"), QString(), m_retentionSeg);
 
-#ifndef Q_OS_ANDROID
     // --- 4. Actualizaciones
     g = addGroup(pane, QStringLiteral("Actualizaciones"));
     auto* checkNow = new TextButton(QStringLiteral("Buscar ahora"), QStringLiteral("refresh"),
@@ -993,7 +958,6 @@ SettingsView::SettingsView(QWidget* parent)
     m_autoCheck = new ToggleSwitch(g);
     m_autoCheck->toggled = [](bool on) { writeAppSetting(QStringLiteral("updates/autoCheck"), on); };
     addRow(g, QStringLiteral("Buscar actualizaciones al abrir"), QString(), m_autoCheck);
-#endif
 
     // --- 5. Acerca de
     g = addGroup(pane, QStringLiteral("Acerca de"));
@@ -1018,14 +982,10 @@ SettingsView::SettingsView(QWidget* parent)
     }
     pane->addStretch(1);
 
-    // Índice: Apariencia, Inicio, Lápiz, Almacenamiento, [Actualizaciones], Acerca de.
+    // Índice: Apariencia, Inicio, Lápiz, Almacenamiento, Actualizaciones, Acerca de.
     QStringList icons = {
         QStringLiteral("palette"), QStringLiteral("grid"), QStringLiteral("pen"),
-        QStringLiteral("hdd"),
-#ifndef Q_OS_ANDROID
-        QStringLiteral("refresh"),
-#endif
-        QStringLiteral("info"),
+        QStringLiteral("hdd"), QStringLiteral("refresh"), QStringLiteral("info"),
     };
     for (int i = 0; i < m_sectionHeads.size(); ++i) {
         auto* item = trackThemed(
@@ -1264,10 +1224,6 @@ bool SettingsView::eventFilter(QObject* watched, QEvent* event) {
 
 void SettingsView::resizeEvent(QResizeEvent* event) {
     QWidget::resizeEvent(event);
-#ifdef Q_OS_ANDROID
-    if (m_nav)
-        m_nav->setVisible(width() >= 580);
-#endif
     if (m_calibration && m_calibration->isVisible())
         m_calibration->setGeometry(rect());
 }

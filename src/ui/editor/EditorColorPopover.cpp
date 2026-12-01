@@ -482,15 +482,9 @@ void EditorFineWidthPopover::configure(ToolType tool, double mm) {
         m_maxMm = 40.0;
         m_stepMm = 1.0;
     } else {
-#ifdef Q_OS_ANDROID
-        m_minMm = 0.2;
-        m_maxMm = 6.0;
-        m_stepMm = 0.1;
-#else
         m_minMm = 0.5;
         m_maxMm = 8.0;
         m_stepMm = 0.2;
-#endif
     }
     m_widthMm = std::clamp(mm, m_minMm, m_maxMm);
     m_slider->setRange(m_minMm, m_maxMm, m_stepMm);

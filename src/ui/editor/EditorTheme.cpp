@@ -64,24 +64,7 @@ EditorPalette editorPaletteFor(bool dark) {
     pal.accentFg = tk.accentFg;
     pal.unsavedAmber = QColor("#F59E0B");
     pal.selectionBlue = QColor("#2563EB");
-#ifdef Q_OS_ANDROID
-    pal.surfaceGlass = pal.surfaceSolid;
-    if (dark) {
-        pal.border = QColor("#363848");
-        pal.borderSoft = QColor("#292B37");
-        pal.hover = QColor("#2B2D3A");
-        pal.checkOff = QColor("#56596B");
-    } else {
-        pal.border = QColor("#DCDCE0");
-        pal.borderSoft = QColor("#EBEBED");
-        pal.hover = QColor("#F2F2F4");
-        pal.checkOff = QColor("#B4B4BC");
-    }
-    pal.glassHi = pal.border;
-    pal.veil = QColor(0, 0, 0, 0);
-#else
     pal.veil = QColor(15, 23, 42, 72);
-#endif
     return pal;
 }
 
@@ -106,18 +89,6 @@ QColor resolveAdaptableInkColor(const QColor& stored, bool sheetDark) {
         return QColor("#F4F4F5");
     if (!sheetDark && (hex == QLatin1String("#f4f4f5") || hex == QLatin1String("#f8fafc")))
         return QColor("#18181B");
-#ifdef Q_OS_ANDROID
-    if (sheetDark && stored.lightness() < 90) {
-        float hue = 0.0F;
-        float saturation = 0.0F;
-        float lightness = 0.0F;
-        float alpha = stored.alphaF();
-        stored.getHslF(&hue, &saturation, &lightness, &alpha);
-        QColor visible = stored;
-        visible.setHslF(hue, saturation, std::max(lightness, 0.72F), alpha);
-        return visible;
-    }
-#endif
     return stored;
 }
 
@@ -450,10 +421,8 @@ void EditorGlassCard::refreshBackdrop(QWidget* canvasSource) {
 void EditorGlassCard::paintEvent(QPaintEvent*) {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
-#ifndef Q_OS_ANDROID
     if (m_reveal < 0.999)
         p.setOpacity(m_reveal);
-#endif
 
     const QRectF frame = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
     if (frame.isEmpty())
@@ -466,10 +435,6 @@ void EditorGlassCard::paintEvent(QPaintEvent*) {
 
     p.save();
     p.setClipPath(clip);
-#ifdef Q_OS_ANDROID
-    Q_UNUSED(useGlass);
-    p.fillRect(frame, m_pal.surfaceSolid);
-#else
     if (useGlass && !m_blurredBackdrop.isNull() && !tokens::reducedMotion()) {
         p.drawImage(frame, m_blurredBackdrop);
         p.fillRect(frame, m_pal.surfaceGlass);
@@ -485,7 +450,6 @@ void EditorGlassCard::paintEvent(QPaintEvent*) {
         p.drawLine(QPointF(frame.left() + inset, frame.top() + 1.0),
                    QPointF(frame.right() - inset, frame.top() + 1.0));
     }
-#endif
     p.restore();
 
     p.setPen(QPen(m_pal.border, 1.0));
@@ -691,9 +655,6 @@ void EditorIconButton::mousePressEvent(QMouseEvent* e) {
 void EditorIconButton::mouseReleaseEvent(QMouseEvent* e) {
     const bool wasPressed = m_pressed;
     m_pressed = false;
-#ifdef Q_OS_ANDROID
-    m_hovered = false;
-#endif
     update();
     if (m_enabled && wasPressed && e->button() == Qt::LeftButton && rect().contains(e->pos()))
         emit clicked();

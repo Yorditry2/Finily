@@ -21,10 +21,6 @@
 #include <future>
 #include <memory>
 
-#ifdef Q_OS_ANDROID
-class QTouchEvent;
-#endif
-
 namespace finily {
 
 class GpuCanvasSurface;
@@ -407,9 +403,6 @@ protected:
     void paintEvent(QPaintEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
     void tabletEvent(QTabletEvent* event) override;
-#ifdef Q_OS_ANDROID
-    bool event(QEvent* event) override;
-#endif
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseDoubleClickEvent(QMouseEvent* event) override;
@@ -423,10 +416,6 @@ protected:
     void dropEvent(QDropEvent* event) override;
 
 private:
-#ifdef Q_OS_ANDROID
-    bool handleTouchEvent(QTouchEvent* event);
-#endif
-
     enum class InteractionMode {
         None,
         Draw,
@@ -592,11 +581,7 @@ private:
     QString m_congruenceMarkSpec;
     ShadePattern m_shadePattern = ShadePattern::Solid;
     bool m_fillSegmentMode = false;
-#ifdef Q_OS_ANDROID
-    bool m_holdToShapeEnabled = false;
-#else
     bool m_holdToShapeEnabled = true;
-#endif
     int m_holdToShapeDelayMs = 380;
     AutoShapeOptions m_autoShapeOptions;
     GeometryGestureOptions m_gestureOptions;
@@ -796,31 +781,6 @@ private:
     bool m_rightClickOnSelection = false;
     bool m_touchSelectionActive = false;
 
-#ifdef Q_OS_ANDROID
-    QHash<int, QPointF> m_touchPoints;
-    QHash<int, QPointF> m_touchDownPositions;
-    QSet<int> m_ignoredTouchIds;
-    bool m_touchNavigating = false;
-    bool m_touchOneFingerActive = false;
-    bool m_touchDrawingActive = false;
-    bool m_touchMovedTooMuch = false;
-    int m_touchMaxFingers = 0;
-    qint64 m_touchGestureStartMs = 0;
-    qint64 m_lastStylusTipMs = 0;
-    qint64 m_lastStylusHoverMs = 0;
-    Viewport m_touchStartViewport;
-    QPointF m_touchStartCenter;
-    double m_touchStartDistance = 0.0;
-    QPointF m_touchLastSampleCenter;
-    qint64 m_touchLastSampleMs = 0;
-    QPointF m_touchVelocityPxMs;
-    QTimer* m_touchInertiaTimer = nullptr;
-    qint64 m_touchInertiaLastMs = 0;
-    bool m_touchInertiaActive = false;
-    void stopTouchInertia();
-    void startTouchInertia();
-#endif
-
     // Composición de un cuadro (área `dirty`, lógica) sobre `p`: la comparten el camino raster
     // (paintEvent) y el GPU (GpuCanvasSurface compone en su espejo CPU y sube el rect sucio).
     struct PaintTraceScope;
@@ -829,7 +789,7 @@ private:
     QColor canvasClearColor() const;
     void setupGpuCanvas();
     void fallbackToRaster(const QString& reason);
-    GpuCanvasSurface* m_gpuSurface = nullptr; // null = raster (siempre en Android)
+    GpuCanvasSurface* m_gpuSurface = nullptr; // null = raster
     quint64 m_staticCacheGeneration = 0;      // cambia con el contenido de m_staticCache
 
     // Dual-layer backing cache for <0.5ms live drawing latency

@@ -1,7 +1,6 @@
 #include "CanvasWidget.h"
 #include "GpuCanvasSurface.h"
 #include "CanvasWidgetInternal.h"
-#include "core/TouchGestures.h"
 #include "core/Utils.h"
 #include "engine/PdfPageCache.h"
 #include "engine/GeometryEngine.h"
@@ -19,11 +18,6 @@
 #include <QPointingDevice>
 #include <QResizeEvent>
 #include <QTabletEvent>
-#ifdef Q_OS_ANDROID
-#include <QJniEnvironment>
-#include <QJniObject>
-#include <QTouchEvent>
-#endif
 #include <QUrl>
 #include <QWheelEvent>
 
@@ -35,85 +29,6 @@ namespace finily {
 namespace {
 
 using BankKey = CanvasWidget::BankKey;
-
-#ifdef Q_OS_ANDROID
-struct AndroidStylusHistorySample {
-    QPointF screenPos;
-    double pressure = 0.5;
-};
-
-struct AndroidStylusExtra {
-    double tiltX = 0.0;
-    double tiltY = 0.0;
-    QVector<AndroidStylusHistorySample> history;
-};
-
-bool androidStylusBarrelDownJni() {
-    const jboolean res = QJniObject::callStaticMethod<jboolean>(
-        "app/finily/FinilyActivity", "isStylusBarrelDown", "()Z");
-    return res == JNI_TRUE;
-}
-
-AndroidStylusExtra consumeAndroidStylusExtra(quint64 eventTime, const QPointF& finalScreenPos, double dpr) {
-    AndroidStylusExtra extra;
-    extra.tiltX = double(QJniObject::callStaticMethod<jfloat>(
-        "app/finily/FinilyActivity", "lastTiltXDeg", "()F"));
-    extra.tiltY = double(QJniObject::callStaticMethod<jfloat>(
-        "app/finily/FinilyActivity", "lastTiltYDeg", "()F"));
-
-    const QJniObject pkt = QJniObject::callStaticObjectMethod(
-        "app/finily/FinilyActivity", "takeStylusPacket", "(J)[F", jlong(eventTime));
-    if (!pkt.isValid())
-        return extra;
-
-    QJniEnvironment qjni;
-    if (!qjni.isValid())
-        return extra;
-    auto arr = pkt.object<jfloatArray>();
-    if (!arr)
-        return extra;
-    const jsize len = qjni->GetArrayLength(arr);
-    if (len >= 8) {
-        QVector<float> buf(len);
-        qjni->GetFloatArrayRegion(arr, 0, len, buf.data());
-        const double finalX = buf[0];
-        const double finalY = buf[1];
-        extra.tiltX = double(buf[2]);
-        extra.tiltY = double(buf[3]);
-        const double safeDpr = std::max(0.5, dpr);
-        const qsizetype histCount = (len - 4) / 4;
-        extra.history.reserve(histCount);
-        for (qsizetype i = 0; i < histCount; ++i) {
-            const qsizetype base = 4 + i * 4;
-            const double hx = buf[base];
-            const double hy = buf[base + 1];
-            const double hp = std::clamp(double(buf[base + 2]), 0.0, 1.0);
-            const QPointF pos = finalScreenPos + QPointF((hx - finalX) / safeDpr, (hy - finalY) / safeDpr);
-            extra.history.append({pos, hp});
-        }
-    }
-    return extra;
-}
-
-QPointF touchCenter(const QHash<int, QPointF>& points) {
-    if (points.isEmpty())
-        return {};
-    QPointF sum;
-    for (const QPointF& point : points)
-        sum += point;
-    return sum / double(points.size());
-}
-
-double touchSpan(const QHash<int, QPointF>& points) {
-    if (points.size() < 2)
-        return 0.0;
-    const QPointF c = touchCenter(points);
-    double sum = 0.0;
-    for (const QPointF& p : points)
-        sum += pointDistance(p, c);
-    return (sum / double(points.size())) * 2.0;
-}
-#endif
 
 QString bankSettingsPrefix(BankKey key) {
     switch (key) {
@@ -133,11 +48,7 @@ ToolStrokeBank defaultToolBank(BankKey key) {
     ToolStrokeBank bank;
     switch (key) {
     case BankKey::Pen:
-#ifdef Q_OS_ANDROID
-        bank.widths = {0.55, 0.95, 1.8};
-#else
         bank.widths = {1.2, 2.4, 4.5};
-#endif
         bank.activeSlot = 1;
         bank.palette = {
             QColor(QStringLiteral("#18181B")),
@@ -153,11 +64,7 @@ ToolStrokeBank defaultToolBank(BankKey key) {
         };
         break;
     case BankKey::Highlighter:
-#ifdef Q_OS_ANDROID
-        bank.widths = {5.0, 9.0, 14.0};
-#else
         bank.widths = {6.0, 10.0, 16.0};
-#endif
         bank.activeSlot = 1;
         bank.palette = {
             QColor(QStringLiteral("#FACC15")),
@@ -173,19 +80,11 @@ ToolStrokeBank defaultToolBank(BankKey key) {
         };
         break;
     case BankKey::Eraser:
-#ifdef Q_OS_ANDROID
-        bank.widths = {6.0, 12.0, 24.0};
-#else
         bank.widths = {8.0, 16.0, 28.0};
-#endif
         bank.activeSlot = 1;
         break;
     case BankKey::Laser:
-#ifdef Q_OS_ANDROID
-        bank.widths = {2.5, 4.0, 6.0};
-#else
         bank.widths = {3.0, 4.0, 6.0};
-#endif
         bank.activeSlot = 1;
         bank.palette = {
             QColor(QStringLiteral("#EF4444")),
@@ -276,9 +175,6 @@ CanvasWidget::CanvasWidget(QWidget* parent)
     setAttribute(Qt::WA_OpaquePaintEvent);
     setAttribute(Qt::WA_StaticContents);
     setAttribute(Qt::WA_TabletTracking);
-#ifdef Q_OS_ANDROID
-    setAttribute(Qt::WA_AcceptTouchEvents);
-#endif
     setMouseTracking(true);
     setAcceptDrops(true);
     connect(&PdfPageCache::instance(), &PdfPageCache::pageRendered, this,
@@ -304,17 +200,9 @@ CanvasWidget::CanvasWidget(QWidget* parent)
     connect(m_holdTimer, &QTimer::timeout, this, &CanvasWidget::triggerHoldToShape);
 
     m_laserTimer = new QTimer(this);
-#ifdef Q_OS_ANDROID
-    m_laserTimer->setInterval(33);
-#else
     m_laserTimer->setInterval(25);
-#endif
     connect(m_laserTimer, &QTimer::timeout, this, [this] {
         const auto now = nowMs();
-#ifdef Q_OS_ANDROID
-        while (m_laserTrail.size() > 2 && now - m_laserTrail.front().timestampMs > m_laserDurationMs)
-            m_laserTrail.removeFirst();
-#endif
         if (m_mode == InteractionMode::LaserTrail) {
             updateLaserDirtyRect();
             return;
@@ -329,11 +217,7 @@ CanvasWidget::CanvasWidget(QWidget* parent)
     });
 
     m_zoomAnimation = new QVariantAnimation(this);
-#ifdef Q_OS_ANDROID
-    m_zoomAnimation->setDuration(0);
-#else
     m_zoomAnimation->setDuration(140);
-#endif
     m_zoomAnimation->setEasingCurve(QEasingCurve::OutCubic);
     m_zoomAnimation->setStartValue(0.0);
     m_zoomAnimation->setEndValue(1.0);
@@ -350,11 +234,7 @@ CanvasWidget::CanvasWidget(QWidget* parent)
     connect(m_zoomAnimation, &QVariantAnimation::finished, this, &CanvasWidget::invalidateStaticCache);
 
     m_shapePulseAnimation = new QVariantAnimation(this);
-#ifdef Q_OS_ANDROID
-    m_shapePulseAnimation->setDuration(0);
-#else
     m_shapePulseAnimation->setDuration(220);
-#endif
     m_shapePulseAnimation->setStartValue(1.0);
     m_shapePulseAnimation->setEndValue(0.0);
     connect(m_shapePulseAnimation, &QVariantAnimation::valueChanged, this,
@@ -380,33 +260,6 @@ CanvasWidget::CanvasWidget(QWidget* parent)
     m_beautifyTimer->setSingleShot(true);
     m_beautifyTimer->setInterval(650);
     connect(m_beautifyTimer, &QTimer::timeout, this, &CanvasWidget::flushPendingBeautify);
-
-#ifdef Q_OS_ANDROID
-    m_touchInertiaTimer = new QTimer(this);
-    m_touchInertiaTimer->setInterval(12);
-    connect(m_touchInertiaTimer, &QTimer::timeout, this, [this] {
-        if (!m_touchInertiaActive) {
-            m_touchInertiaTimer->stop();
-            return;
-        }
-        const qint64 now = nowMs();
-        const double dt = std::clamp(double(now - m_touchInertiaLastMs), 1.0, 36.0);
-        m_touchInertiaLastMs = now;
-        m_doc.viewport().x += m_touchVelocityPxMs.x() * dt;
-        m_doc.viewport().y += m_touchVelocityPxMs.y() * dt;
-        clampFiniteViewport();
-        const double decay = std::pow(0.91, dt / 16.0);
-        m_touchVelocityPxMs *= decay;
-        emit viewportChanged(m_doc.viewport().zoom);
-        if (std::hypot(m_touchVelocityPxMs.x(), m_touchVelocityPxMs.y()) < 0.035) {
-            stopTouchInertia();
-            invalidateStaticCache();
-            saveAutosave();
-            return;
-        }
-        update();
-    });
-#endif
 
     {
         auto settings = appSettings();
@@ -928,39 +781,12 @@ void CanvasWidget::loadToolBanksAndSettings() {
     m_showAutoMeasurements = settings->value(QStringLiteral("ink/showAutoMeasurements"), false).toBool();
     m_cursorStyle = std::clamp(settings->value(QStringLiteral("ink/cursorStyle"), 0).toInt(), 0, 2);
     m_penTip = std::clamp(settings->value(QStringLiteral("ink/penTip"), 1).toInt(), 0, int(PenTip::Count) - 1);
-#ifdef Q_OS_ANDROID
-    const std::array<double, 5> defaultTipWidths{0.85, 0.95, 0.95, 2.0, 1.4};
-    if (!settings->value(QStringLiteral("tablet/widthsMigrated_v2"), false).toBool()) {
-        const std::array<double, 3> oldPenDefaults{1.2, 2.4, 4.5};
-        const bool isOldPen = std::abs(m_penBank.widths[0] - oldPenDefaults[0]) < 0.05
-            && std::abs(m_penBank.widths[1] - oldPenDefaults[1]) < 0.05
-            && std::abs(m_penBank.widths[2] - oldPenDefaults[2]) < 0.05;
-        if (isOldPen) {
-            m_penBank.widths = {0.55, 0.95, 1.8};
-            writeBankToSettings(*settings, BankKey::Pen, m_penBank);
-        }
-        const std::array<double, 5> oldTips{1.4, 2.4, 2.2, 4.6, 3.2};
-        for (int i = 0; i < int(PenTip::Count); ++i) {
-            const QString key = QStringLiteral("ink/penTipWidth%1").arg(i);
-            const double cur = settings->value(key, oldTips[size_t(i)]).toDouble();
-            if (std::abs(cur - oldTips[size_t(i)]) < 0.05)
-                settings->setValue(key, defaultTipWidths[size_t(i)]);
-        }
-        settings->setValue(QStringLiteral("tablet/widthsMigrated_v2"), true);
-    }
-    for (int i = 0; i < int(PenTip::Count); ++i) {
-        m_penTipWidths[size_t(i)] = std::clamp(
-            settings->value(QStringLiteral("ink/penTipWidth%1").arg(i), defaultTipWidths[size_t(i)]).toDouble(),
-            0.15, 20.0);
-    }
-#else
     const std::array<double, 5> defaultTipWidths{1.4, 2.4, 2.2, 4.6, 3.2};
     for (int i = 0; i < int(PenTip::Count); ++i) {
         m_penTipWidths[size_t(i)] = std::clamp(
             settings->value(QStringLiteral("ink/penTipWidth%1").arg(i), defaultTipWidths[size_t(i)]).toDouble(),
             0.3, 20.0);
     }
-#endif
     m_penBank.widths[size_t(std::clamp(m_penBank.activeSlot, 0, 2))] = m_penTipWidths[size_t(m_penTip)];
     m_shadeOpacity = std::clamp(settings->value(QStringLiteral("fill/opacity"), 0.70).toDouble(), 0.10, 1.0);
     m_lastTextFontSize = std::clamp(settings->value(QStringLiteral("text/fontSize"), 22.0).toDouble(), 10.0, 96.0);
@@ -1017,11 +843,7 @@ void CanvasWidget::loadToolBanksAndSettings() {
     m_autoShapeOptions.polygon = settings->value(QStringLiteral("autoShape/polygon"), true).toBool();
     m_autoShapeOptions.radical = settings->value(QStringLiteral("autoShape/radical"), true).toBool();
     m_autoShapeOptions.rightAngleL = settings->value(QStringLiteral("autoShape/rightAngleL"), true).toBool();
-#ifdef Q_OS_ANDROID
-    m_holdToShapeEnabled = false;
-#else
     m_holdToShapeEnabled = settings->value(QStringLiteral("autoShape/holdToShape"), true).toBool();
-#endif
     m_holdToShapeDelayMs = std::clamp(settings->value(QStringLiteral("autoShape/holdDelayMs"), 380).toInt(), 150, 1000);
 
     m_gestureOptions.angleArc = settings->value(QStringLiteral("gesture/angleArc"), true).toBool();
@@ -1044,23 +866,12 @@ void CanvasWidget::loadToolBanksAndSettings() {
             return static_cast<TabletAction>(raw);
         return def;
     };
-#ifdef Q_OS_ANDROID
-    Q_UNUSED(readTabletAction);
-    m_stylusLowerAction = TabletAction::HoldEraser;
-    m_stylusUpperAction = TabletAction::HoldEraser;
-#else
     m_stylusLowerAction = readTabletAction(QStringLiteral("tablet/lowerAction"), TabletAction::LastWriteTool);
     m_stylusUpperAction = readTabletAction(QStringLiteral("tablet/upperAction"), TabletAction::Eraser);
-#endif
     m_stylusEraserTipEnabled = settings->value(QStringLiteral("tablet/eraserTipEnabled"), true).toBool();
     m_swapPenButtons = settings->value(QStringLiteral("tablet/swapPenButtons"), false).toBool();
-#ifdef Q_OS_ANDROID
-    m_radialMenuEnabled = false;
-    m_stylusOnlyNavigation = settings->value(QStringLiteral("tablet/stylusOnly"), true).toBool();
-#else
     m_radialMenuEnabled = settings->value(QStringLiteral("tablet/radialMenuEnabled"), true).toBool();
     m_stylusOnlyNavigation = false;
-#endif
     const bool palmDef = settings->contains(QStringLiteral("tablet/palmRejection"))
         ? settings->value(QStringLiteral("tablet/palmRejection"), true).toBool()
         : settings->value(QStringLiteral("ink/palmRejection"), true).toBool();
@@ -1278,9 +1089,6 @@ void CanvasWidget::setSmartGuideOptions(const SmartGuideOptions& opts) {
 }
 
 void CanvasWidget::setTipPredictionEnabled(bool enabled) {
-#ifdef Q_OS_ANDROID
-    enabled = false;
-#endif
     if (m_tipPredictionEnabled == enabled)
         return;
     m_tipPredictionEnabled = enabled;
@@ -1478,17 +1286,10 @@ void CanvasWidget::clampFiniteViewport() {
         return;
 
     Viewport& vp = m_doc.viewport();
-#ifdef Q_OS_ANDROID
-    constexpr double marginX = 16.0;
-    constexpr double marginTop = 64.0;
-    constexpr double marginBottom = 16.0;
-    constexpr double centerShiftY = 25.0;
-#else
     constexpr double marginX = 72.0;
     constexpr double marginTop = 108.0;    // Deja el borde superior libre bajo la barra (84 px)
     constexpr double marginBottom = 72.0;
     constexpr double centerShiftY = kEditorCenterShiftY;
-#endif
     const double availW = std::max(240.0, width() - marginX * 2.0 - 12.0);
     const double availH = std::max(200.0, height() - (marginTop + marginBottom));
     Q_UNUSED(availW);
@@ -1558,17 +1359,9 @@ void CanvasWidget::zoomByFactor(double factor, const QPointF& anchor) {
 void CanvasWidget::animateViewport(const Viewport& target) {
     clearPenCursor();
     m_zoomAnimation->stop();
-#ifdef Q_OS_ANDROID
-    m_doc.viewport() = target;
-    clampFiniteViewport();
-    invalidateStaticCache();
-    emit viewportChanged(m_doc.viewport().zoom);
-    update();
-#else
     m_zoomStart = m_doc.viewport();
     m_zoomTarget = target;
     m_zoomAnimation->start();
-#endif
 }
 
 void CanvasWidget::animateZoom(double factor) {
@@ -1623,11 +1416,7 @@ void CanvasWidget::resizeEvent(QResizeEvent* event) {
     const auto pdf = std::find_if(imgs.cbegin(), imgs.cend(), [](const auto& image) {
         return image.isPdfPage && !image.rect.isEmpty();
     });
-#ifdef Q_OS_ANDROID
-    const bool narrowAutoRefit = false;
-#else
     const bool narrowAutoRefit = event->oldSize().width() <= 960;
-#endif
     if (pdf != imgs.cend() && !size().isEmpty()) {
         const auto previous = fittedPdfViewport(pdf->rect, event->oldSize());
         const Viewport& vp = m_doc.viewport();
@@ -1658,10 +1447,6 @@ void CanvasWidget::resizeEvent(QResizeEvent* event) {
 }
 
 void CanvasWidget::openRadialMenu(const QPointF& centerScreen) {
-#ifdef Q_OS_ANDROID
-    Q_UNUSED(centerScreen);
-    return;
-#endif
     clearPenCursor();
     clearEraserCursor();
     m_radialOpen = true;
@@ -1717,9 +1502,6 @@ bool CanvasWidget::eventFilter(QObject* watched, QEvent* event) {
     if (watched == qApp && event) {
         if (event->type() == QEvent::TabletEnterProximity) {
             m_inTabletProximity = true;
-#ifdef Q_OS_ANDROID
-            m_lastStylusHoverMs = nowMs();
-#endif
         } else if (event->type() == QEvent::TabletLeaveProximity) {
             m_inTabletProximity = false;
             if (m_tabletTipDown && m_mode != InteractionMode::None) {
@@ -1743,9 +1525,6 @@ void CanvasWidget::tabletEvent(QTabletEvent* event) {
     event->accept();
     m_inputEventTs = event->timestamp();
     m_inTabletProximity = true;
-#ifdef Q_OS_ANDROID
-    m_lastStylusHoverMs = nowMs();
-#endif
     m_lastHoverScreenPos = event->position();
     m_hasHoverScreenPos = true;
 
@@ -1827,45 +1606,10 @@ void CanvasWidget::tabletEvent(QTabletEvent* event) {
 
     m_holdEraseUpper = (m_stylusUpperAction == TabletAction::HoldEraser) && isUpperDown;
     m_holdEraseLower = (m_stylusLowerAction == TabletAction::HoldEraser) && isLowerDown;
-#ifdef Q_OS_ANDROID
-    const bool androidBarrel = androidStylusBarrelDownJni();
-    if (androidBarrel) {
-        if (m_stylusUpperAction == TabletAction::HoldEraser)
-            m_holdEraseUpper = true;
-        if (m_stylusLowerAction == TabletAction::HoldEraser)
-            m_holdEraseLower = true;
-    }
-#else
-    const bool androidBarrel = false;
-#endif
-    const bool useEraser = eraserTip || m_holdEraseUpper || m_holdEraseLower || androidBarrel;
+    const bool useEraser = eraserTip || m_holdEraseUpper || m_holdEraseLower;
 
     if (!prevTip && curTip) {
-#ifdef Q_OS_ANDROID
-        stopTouchInertia();
-        const qint64 tipNow = nowMs();
-        m_lastStylusTipMs = tipNow;
-        if (!m_touchPoints.isEmpty() || m_touchNavigating || m_touchDrawingActive) {
-            const bool recentPalmNav = m_touchNavigating && (tipNow - m_touchGestureStartMs < 250);
-            if (recentPalmNav) {
-                m_doc.viewport() = m_touchStartViewport;
-                emit viewportChanged(m_doc.viewport().zoom);
-                invalidateStaticCache();
-            }
-            m_touchPoints.clear();
-            m_touchDownPositions.clear();
-            m_touchNavigating = false;
-            m_touchOneFingerActive = false;
-            m_touchDrawingActive = false;
-            m_touchSelectionActive = false;
-            m_touchMaxFingers = 0;
-            m_touchMovedTooMuch = false;
-            if (m_mode != InteractionMode::None)
-                cancelInteraction();
-        }
-#endif
         const QPointF world = screenToWorld(event->position());
-#ifndef Q_OS_ANDROID
         const qint64 now = nowMs();
         const bool doubleTap = !useEraser && m_lastTabletTapMs > 0
             && (now - m_lastTabletTapMs <= 340)
@@ -1884,21 +1628,10 @@ void CanvasWidget::tabletEvent(QTabletEvent* event) {
             beginTextEditAt(event->position(), world);
             return;
         }
-#else
-        Q_UNUSED(world);
-#endif
         m_tabletTipDown = true;
         m_tabletActive = true;
-#ifdef Q_OS_ANDROID
-        const AndroidStylusExtra extra = consumeAndroidStylusExtra(event->timestamp(), event->position(), devicePixelRatioF());
-        const double tx = (std::abs(event->xTilt()) > 0.01) ? event->xTilt() : extra.tiltX;
-        const double ty = (std::abs(event->yTilt()) > 0.01) ? event->yTilt() : extra.tiltY;
-        beginInput(event->position(), event->pressure(), tx, ty,
-                   true, useEraser, Qt::LeftButton, event->modifiers());
-#else
         beginInput(event->position(), event->pressure(), event->xTilt(), event->yTilt(),
                    true, useEraser, Qt::LeftButton, event->modifiers());
-#endif
         updateCursorShape();
         return;
     }
@@ -1910,41 +1643,14 @@ void CanvasWidget::tabletEvent(QTabletEvent* event) {
             updateCursorShape();
             return;
         }
-#ifdef Q_OS_ANDROID
-        if (useEraser && m_mode == InteractionMode::Draw && m_hasActiveStroke
-            && m_activeStroke.points.size() <= 3) {
-            cancelInteraction();
-            beginInput(event->position(), event->pressure(), 0.0, 0.0,
-                       true, true, Qt::LeftButton, event->modifiers());
-            updateCursorShape();
-            return;
-        }
-        const AndroidStylusExtra extra = consumeAndroidStylusExtra(event->timestamp(), event->position(), devicePixelRatioF());
-        const double tx = (std::abs(event->xTilt()) > 0.01) ? event->xTilt() : extra.tiltX;
-        const double ty = (std::abs(event->yTilt()) > 0.01) ? event->yTilt() : extra.tiltY;
-        for (const auto& hs : extra.history) {
-            moveInput(hs.screenPos, hs.pressure, tx, ty, true, useEraser, event->modifiers());
-        }
-        moveInput(event->position(), event->pressure(), tx, ty,
-                  true, useEraser, event->modifiers());
-#else
         moveInput(event->position(), event->pressure(), event->xTilt(), event->yTilt(),
                   true, useEraser, event->modifiers());
-#endif
         return;
     }
 
     if (prevTip && !curTip) {
-#ifdef Q_OS_ANDROID
-        const AndroidStylusExtra extra = consumeAndroidStylusExtra(event->timestamp(), event->position(), devicePixelRatioF());
-        const double tx = (std::abs(event->xTilt()) > 0.01) ? event->xTilt() : extra.tiltX;
-        const double ty = (std::abs(event->yTilt()) > 0.01) ? event->yTilt() : extra.tiltY;
-        moveInput(event->position(), event->pressure(), tx, ty,
-                  true, useEraser, event->modifiers());
-#else
         moveInput(event->position(), event->pressure(), event->xTilt(), event->yTilt(),
                   true, useEraser, event->modifiers());
-#endif
         if (m_mode == InteractionMode::Draw && m_hasActiveStroke && !m_activeStroke.points.isEmpty())
             m_activeStroke.points.back().pressure = std::clamp(event->pressure(), 0.0, 1.0);
         endInput(event->position(), event->modifiers());
@@ -1958,329 +1664,15 @@ void CanvasWidget::tabletEvent(QTabletEvent* event) {
     // Hover puro (!prevTip && !curTip): nunca borra ni inicia trazo al pulsar el botón del lápiz en el aire.
     m_tabletActive = false;
     if (m_mode == InteractionMode::None) {
-#ifdef Q_OS_ANDROID
-        if (m_polylineActive || hasSelection()) {
-            updateHoverCursors(screenToWorld(event->position()), useEraser);
-            updateCursorShape();
-        }
-#else
         updateHoverCursors(screenToWorld(event->position()), useEraser);
         updateCursorShape();
-#endif
     }
 }
-
-#ifdef Q_OS_ANDROID
-void CanvasWidget::stopTouchInertia() {
-    if (m_touchInertiaTimer && m_touchInertiaTimer->isActive())
-        m_touchInertiaTimer->stop();
-    m_touchInertiaActive = false;
-    m_touchVelocityPxMs = QPointF();
-}
-
-void CanvasWidget::startTouchInertia() {
-    if (!m_touchInertiaTimer)
-        return;
-    const double speed = std::hypot(m_touchVelocityPxMs.x(), m_touchVelocityPxMs.y());
-    if (speed < 0.12) {
-        m_touchNavigating = false;
-        invalidateStaticCache();
-        saveAutosave();
-        return;
-    }
-    const double maxV = 3.2;
-    if (speed > maxV)
-        m_touchVelocityPxMs *= (maxV / speed);
-    m_touchNavigating = false;
-    m_touchInertiaActive = true;
-    m_touchInertiaLastMs = nowMs();
-    m_touchInertiaTimer->start();
-}
-
-bool CanvasWidget::event(QEvent* event) {
-    switch (event->type()) {
-    case QEvent::TouchBegin:
-    case QEvent::TouchUpdate:
-    case QEvent::TouchEnd:
-    case QEvent::TouchCancel:
-        return handleTouchEvent(static_cast<QTouchEvent*>(event));
-    default:
-        return QWidget::event(event);
-    }
-}
-
-bool CanvasWidget::handleTouchEvent(QTouchEvent* event) {
-    event->accept();
-    m_inputEventTs = event->timestamp();
-    const qint64 now = nowMs();
-    const bool stylusNear = m_tabletActive
-        || (m_lastStylusTipMs > 0 && now - m_lastStylusTipMs < 350)
-        || (m_palmRejectionEnabled && m_inTabletProximity
-            && m_lastStylusHoverMs > 0 && now - m_lastStylusHoverMs < 450);
-    if (stylusNear) {
-        if (event->type() == QEvent::TouchEnd || event->type() == QEvent::TouchCancel) {
-            m_touchPoints.clear();
-            m_touchDownPositions.clear();
-            m_ignoredTouchIds.clear();
-            m_touchNavigating = false;
-            m_touchOneFingerActive = false;
-            m_touchDrawingActive = false;
-            m_touchSelectionActive = false;
-            m_touchMaxFingers = 0;
-            m_touchMovedTooMuch = false;
-        } else {
-            for (const QTouchEvent::TouchPoint& point : event->points()) {
-                if (point.state() == QEventPoint::State::Released) {
-                    m_touchPoints.remove(point.id());
-                    m_touchDownPositions.remove(point.id());
-                    m_ignoredTouchIds.remove(point.id());
-                }
-            }
-        }
-        return true;
-    }
-
-    const int prevCount = m_touchPoints.size();
-    const QPointF previousPosition = m_touchPoints.isEmpty() ? QPointF() : m_touchPoints.cbegin().value();
-    QPointF firstPosition;
-    double firstPressure = 0.5;
-    bool haveFirst = false;
-
-    if (event->type() == QEvent::TouchBegin && prevCount == 0)
-        m_ignoredTouchIds.clear();
-
-    QHash<int, QPointF> nextPoints;
-    if (event->type() != QEvent::TouchEnd && event->type() != QEvent::TouchCancel) {
-        for (const QTouchEvent::TouchPoint& point : event->points()) {
-            const int pid = point.id();
-            if (point.state() == QEventPoint::State::Released) {
-                m_ignoredTouchIds.remove(pid);
-                m_touchDownPositions.remove(pid);
-                continue;
-            }
-            if (m_palmRejectionEnabled) {
-                const QSizeF diam = point.ellipseDiameters();
-                const double maxDiam = (point.state() == QEventPoint::State::Pressed) ? 26.0 : 34.0;
-                if (diam.width() > maxDiam || diam.height() > maxDiam)
-                    m_ignoredTouchIds.insert(pid);
-            }
-            if (m_ignoredTouchIds.contains(pid))
-                continue;
-
-            nextPoints.insert(pid, point.position());
-            if (!m_touchDownPositions.contains(pid))
-                m_touchDownPositions.insert(pid, point.position());
-            if (!haveFirst) {
-                firstPosition = point.position();
-                firstPressure = point.pressure();
-                haveFirst = true;
-            }
-            if (pointDistance(point.position(), m_touchDownPositions.value(pid)) > 14.0)
-                m_touchMovedTooMuch = true;
-        }
-    } else {
-        m_ignoredTouchIds.clear();
-        m_touchDownPositions.clear();
-    }
-    m_touchPoints = std::move(nextPoints);
-
-    if (event->type() == QEvent::TouchBegin) {
-        stopTouchInertia();
-        if (prevCount == 0) {
-            m_touchMaxFingers = 0;
-            m_touchMovedTooMuch = false;
-            m_touchGestureStartMs = now;
-            m_touchLastSampleMs = now;
-            m_touchVelocityPxMs = QPointF();
-            m_touchStartViewport = m_doc.viewport();
-        }
-    }
-    m_touchMaxFingers = std::max(m_touchMaxFingers, int(m_touchPoints.size()));
-
-    auto reanchorNav = [this, now] {
-        m_touchStartViewport = m_doc.viewport();
-        m_touchStartCenter = touchCenter(m_touchPoints);
-        m_touchStartDistance = std::max(1.0, touchSpan(m_touchPoints));
-        m_touchLastSampleCenter = m_touchStartCenter;
-        m_touchLastSampleMs = now;
-    };
-
-    auto beginMultiNavigation = [this, &reanchorNav] {
-        if (m_touchDrawingActive || m_mode != InteractionMode::None) {
-            cancelInteraction();
-            m_touchDrawingActive = false;
-        }
-        m_touchSelectionActive = false;
-        m_touchOneFingerActive = false;
-        m_zoomAnimation->stop();
-        if (!m_touchNavigating) {
-            m_touchNavigating = true;
-            reanchorNav();
-        }
-    };
-
-    if (event->type() == QEvent::TouchCancel) {
-        stopTouchInertia();
-        m_touchPoints.clear();
-        m_touchDownPositions.clear();
-        m_touchNavigating = false;
-        m_touchOneFingerActive = false;
-        m_touchDrawingActive = false;
-        m_touchSelectionActive = false;
-        m_touchMaxFingers = 0;
-        m_touchMovedTooMuch = false;
-        if (m_mode != InteractionMode::None || m_polylineActive)
-            cancelInteraction();
-        invalidateStaticCache();
-        update();
-        return true;
-    }
-
-    if (m_touchPoints.isEmpty()) {
-        const bool isQuickTap = !m_touchMovedTooMuch && (now - m_touchGestureStartMs <= 320);
-        if (isQuickTap && m_touchMaxFingers == 2) {
-            if (m_touchDrawingActive || m_mode != InteractionMode::None) {
-                cancelInteraction();
-                m_touchDrawingActive = false;
-            }
-            if (m_touchNavigating) {
-                m_doc.viewport() = m_touchStartViewport;
-                m_touchNavigating = false;
-                invalidateStaticCache();
-            }
-            undo();
-        } else if (isQuickTap && m_touchMaxFingers == 3) {
-            if (m_touchDrawingActive || m_mode != InteractionMode::None) {
-                cancelInteraction();
-                m_touchDrawingActive = false;
-            }
-            if (m_touchNavigating) {
-                m_doc.viewport() = m_touchStartViewport;
-                m_touchNavigating = false;
-                invalidateStaticCache();
-            }
-            redo();
-        } else if (m_touchNavigating) {
-            if (m_touchOneFingerActive && (now - m_touchLastSampleMs) <= 90) {
-                startTouchInertia();
-            } else {
-                m_touchNavigating = false;
-                invalidateStaticCache();
-                saveAutosave();
-            }
-        } else if (m_touchDrawingActive) {
-            endInput(previousPosition, Qt::NoModifier);
-        } else if (m_stylusOnlyNavigation && isQuickTap && m_touchMaxFingers == 1 && !previousPosition.isNull()) {
-            if (!trySelectAtScreenPos(previousPosition) && hasSelection()) {
-                clearSelection();
-            }
-        }
-        m_touchOneFingerActive = false;
-        m_touchDrawingActive = false;
-        m_touchSelectionActive = false;
-        m_touchDownPositions.clear();
-        m_touchMaxFingers = 0;
-        m_touchMovedTooMuch = false;
-        return true;
-    }
-
-    // Reanclar si cambió la cantidad de dedos (evita saltos al levantar 1 dedo tras hacer pinch).
-    if (m_touchNavigating && prevCount != m_touchPoints.size() && !m_touchPoints.isEmpty())
-        reanchorNav();
-
-    if (m_touchPoints.size() >= 2) {
-        beginMultiNavigation();
-        if (event->type() == QEvent::TouchUpdate) {
-            const QPointF center = touchCenter(m_touchPoints);
-            const double span = std::max(1.0, touchSpan(m_touchPoints));
-            if (std::abs(span / m_touchStartDistance - 1.0) > 0.04
-                || pointDistance(center, m_touchStartCenter) > 8.0) {
-                m_touchMovedTooMuch = true;
-            }
-            m_doc.viewport() = touchPinchViewport(
-                m_touchStartViewport, m_touchStartCenter, m_touchStartDistance, center, span);
-            clampFiniteViewport();
-            emit viewportChanged(m_doc.viewport().zoom);
-            update();
-        }
-        return true;
-    }
-
-    // 1 dedo en pantalla
-    if (haveFirst) {
-        if (m_touchSelectionActive && m_touchDrawingActive) {
-            if (event->type() == QEvent::TouchUpdate)
-                moveInput(firstPosition, firstPressure, 0.0, 0.0, false, false, Qt::NoModifier);
-            return true;
-        }
-        if (m_touchNavigating) {
-            if (event->type() == QEvent::TouchUpdate) {
-                const QPointF delta = firstPosition - m_touchStartCenter;
-                m_doc.viewport().x = m_touchStartViewport.x + delta.x();
-                m_doc.viewport().y = m_touchStartViewport.y + delta.y();
-                clampFiniteViewport();
-                const qint64 dt = now - m_touchLastSampleMs;
-                if (dt > 0 && dt < 120) {
-                    const QPointF instV = (firstPosition - m_touchLastSampleCenter) / double(dt);
-                    m_touchVelocityPxMs = m_touchVelocityPxMs * 0.45 + instV * 0.55;
-                }
-                m_touchLastSampleCenter = firstPosition;
-                m_touchLastSampleMs = now;
-                emit viewportChanged(m_doc.viewport().zoom);
-                update();
-            }
-            return true;
-        }
-        if (m_stylusOnlyNavigation) {
-            if (event->type() == QEvent::TouchBegin) {
-                if (hasSelection() && isPointInsideSelectionHandlesOrBounds(firstPosition)) {
-                    m_touchSelectionActive = true;
-                    m_touchDrawingActive = true;
-                    beginInput(firstPosition, firstPressure, 0.0, 0.0, false, false, Qt::LeftButton, Qt::NoModifier);
-                    return true;
-                }
-                m_touchStartCenter = firstPosition;
-                m_touchStartViewport = m_doc.viewport();
-                m_touchLastSampleCenter = firstPosition;
-                m_touchLastSampleMs = now;
-            } else if (event->type() == QEvent::TouchUpdate) {
-                if (pointDistance(firstPosition, m_touchStartCenter) > 6.0) {
-                    m_zoomAnimation->stop();
-                    m_touchNavigating = true;
-                    m_touchOneFingerActive = true;
-                    m_touchMovedTooMuch = true;
-                    const QPointF delta = firstPosition - m_touchStartCenter;
-                    m_doc.viewport().x = m_touchStartViewport.x + delta.x();
-                    m_doc.viewport().y = m_touchStartViewport.y + delta.y();
-                    clampFiniteViewport();
-                    m_touchLastSampleCenter = firstPosition;
-                    m_touchLastSampleMs = now;
-                    emit viewportChanged(m_doc.viewport().zoom);
-                    update();
-                }
-            }
-            return true;
-        }
-        // Modo sin stylus: 1 dedo usa la herramienta activa.
-        if (event->type() == QEvent::TouchBegin) {
-            m_touchDrawingActive = true;
-            beginInput(firstPosition, firstPressure, 0.0, 0.0, false, false, Qt::LeftButton, Qt::NoModifier);
-        } else if (event->type() == QEvent::TouchUpdate && m_touchDrawingActive) {
-            moveInput(firstPosition, firstPressure, 0.0, 0.0, false, false, Qt::NoModifier);
-        }
-    }
-    return true;
-}
-#endif
 
 void CanvasWidget::mousePressEvent(QMouseEvent* event) {
     event->accept();
     m_inputEventTs = event->timestamp();
     if (m_tabletActive
-#ifdef Q_OS_ANDROID
-        || event->source() != Qt::MouseEventNotSynthesized
-        || m_inTabletProximity || androidStylusBarrelDownJni()
-#endif
         || (m_palmRejectionEnabled && event->source() != Qt::MouseEventNotSynthesized))
         return;
     beginInput(event->position(), 0.5, 0.0, 0.0, false, false, event->button(), event->modifiers());
@@ -2290,10 +1682,6 @@ void CanvasWidget::mouseMoveEvent(QMouseEvent* event) {
     event->accept();
     m_inputEventTs = event->timestamp();
     if (m_tabletActive
-#ifdef Q_OS_ANDROID
-        || event->source() != Qt::MouseEventNotSynthesized
-        || m_inTabletProximity || androidStylusBarrelDownJni()
-#endif
         || (m_palmRejectionEnabled && event->source() != Qt::MouseEventNotSynthesized))
         return;
     m_lastHoverScreenPos = event->position();
@@ -2316,13 +1704,8 @@ void CanvasWidget::mouseMoveEvent(QMouseEvent* event) {
 void CanvasWidget::mouseDoubleClickEvent(QMouseEvent* event) {
     event->accept();
     if (m_tabletActive
-#ifdef Q_OS_ANDROID
-        || event->source() != Qt::MouseEventNotSynthesized
-        || m_inTabletProximity || androidStylusBarrelDownJni()
-#endif
         || (m_palmRejectionEnabled && event->source() != Qt::MouseEventNotSynthesized))
         return;
-#ifndef Q_OS_ANDROID
     if ((m_tool == ToolType::Text || m_tool == ToolType::Lasso || m_tool == ToolType::Select)
         && event->button() == Qt::LeftButton) {
         const auto world = screenToWorld(event->position());
@@ -2358,7 +1741,6 @@ void CanvasWidget::mouseDoubleClickEvent(QMouseEvent* event) {
             return;
         }
     }
-#endif
     if (m_tool == ToolType::Polyline && m_polylineActive && event->button() == Qt::LeftButton) {
         const auto world = screenToWorld(event->position());
         if (m_polylineVertices.size() >= 3
@@ -2377,10 +1759,6 @@ void CanvasWidget::mouseReleaseEvent(QMouseEvent* event) {
     event->accept();
     m_inputEventTs = event->timestamp();
     if (m_tabletActive
-#ifdef Q_OS_ANDROID
-        || event->source() != Qt::MouseEventNotSynthesized
-        || m_inTabletProximity || androidStylusBarrelDownJni()
-#endif
         || (m_palmRejectionEnabled && event->source() != Qt::MouseEventNotSynthesized))
         return;
     if (m_mode == InteractionMode::Pan
@@ -2532,17 +1910,6 @@ void CanvasWidget::keyReleaseEvent(QKeyEvent* event) {
 
 void CanvasWidget::focusOutEvent(QFocusEvent* event) {
     m_spaceHeld = false;
-#ifdef Q_OS_ANDROID
-    stopTouchInertia();
-    m_touchPoints.clear();
-    m_touchDownPositions.clear();
-    m_touchNavigating = false;
-    m_touchOneFingerActive = false;
-    m_touchDrawingActive = false;
-    m_touchSelectionActive = false;
-    m_touchMaxFingers = 0;
-    m_touchMovedTooMuch = false;
-#endif
     m_tabletActive = false;
     m_tabletTipDown = false;
     m_holdEraseUpper = false;

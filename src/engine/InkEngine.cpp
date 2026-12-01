@@ -722,11 +722,7 @@ QPainterPath calligraphyRibbon(const Stroke& stroke, double pixelScale) {
 }
 
 double screenMinRadius(double zoom) {
-#ifdef Q_OS_ANDROID
-    return zoom > 1e-6 ? 0.12 / zoom : 0.0005;
-#else
     return zoom > 1e-6 ? 0.25 / zoom : 0.0005;
-#endif
 }
 
 quint64 computeRelativeStrokeHash(const Stroke& s) {

@@ -1,6 +1,6 @@
 # Finily
 
-**Pizarra digital nativa y anotador de PDF para Linux, Windows y Android** (C++20 + Qt 6), diseñada para clases, apuntes y resolución de ejercicios con **tableta gráfica** (Wacom, Huion, XP-Pen, etc.), **lápiz digital**, **pantalla táctil** o **mouse**. En Linux es compatible con **Wayland** y **X11**.
+**Pizarra digital nativa y anotador de PDF para Linux y Windows** (C++20 + Qt 6), diseñada para clases, apuntes y resolución de ejercicios con **tableta gráfica** (Wacom, Huion, XP-Pen, etc.), **lápiz digital**, **pantalla táctil** o **mouse**. En Linux es compatible con **Wayland** y **X11**.
 
 ## Capturas de pantalla
 
@@ -31,15 +31,7 @@ Desde [Releases](../../releases) puedes descargar los binarios listos para usar:
 - **Ubuntu / Debian x64 (`Finily-Linux-x64.deb`):** paquete instalable con `sudo apt install ./Finily-Linux-x64.deb`.
 - **Linux x64 portable (`Finily-Linux-x64.tar.gz`):** paquete autocontenido con Qt 6 incluido; descomprímelo y ejecuta `./Finily/finily`, o instala los accesos de escritorio locales con `./Finily/install.sh`.
 
-## Compilar el APK de Android
-
-Android se compila como un destino independiente, sin cambiar los binarios de Windows o Linux:
-
-```bash
-./android/build-apk.sh
-```
-
-Consulta [`android/README.md`](android/README.md) para instalar Qt para Android, el NDK y el JDK, firmar el APK e instalarlo en una tablet. El resultado queda en `dist-android/Finily-Android.apk`.
+Free code signing provided by SignPath.io, certificate by SignPath Foundation. Consulta [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) y [PRIVACY.md](PRIVACY.md).
 
 ## Compilar desde el código fuente (Linux)
 

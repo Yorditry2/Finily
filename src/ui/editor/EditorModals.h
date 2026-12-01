@@ -90,10 +90,6 @@ private:
     EditorSegControl* m_stabSeg = nullptr;
     EditorSegControl* m_pressSeg = nullptr;
     EditorSwitch* m_holdSwitch = nullptr;
-#ifdef Q_OS_ANDROID
-    EditorSwitch* m_stylusOnlySwitch = nullptr;
-    EditorSwitch* m_palmSwitch = nullptr;
-#endif
 };
 
 // Modal de Biblioteca (690x560): Escritura, Figuras, Elementos, Paletas, Atajos 1-5.

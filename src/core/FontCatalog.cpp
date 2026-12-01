@@ -1,8 +1,10 @@
 #include "core/FontCatalog.h"
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFontDatabase>
+#include <QGuiApplication>
 #include <QStringList>
 
 #include <algorithm>
@@ -43,24 +45,32 @@ const QVector<BundledFontInfo>& fontTable() {
 QStringList fallbackFamilies(int index) {
     switch (index) {
     case 0: return {QStringLiteral("Inter Variable"), QStringLiteral("Inter"),
-                    QStringLiteral("DejaVu Sans"), QStringLiteral("Sans Serif")};
+                    QStringLiteral("Segoe UI"), QStringLiteral("DejaVu Sans"),
+                    QStringLiteral("Arial"), QStringLiteral("Sans Serif")};
     case 1: return {QStringLiteral("Caveat"), QStringLiteral("Segoe Print"),
                     QStringLiteral("Comic Sans MS"), QStringLiteral("cursive")};
     case 2: return {QStringLiteral("JetBrains Mono"), QStringLiteral("Fira Code"),
-                    QStringLiteral("Consolas"), QStringLiteral("monospace")};
-    case 3: return {QStringLiteral("Montserrat"), QStringLiteral("DejaVu Sans"),
+                    QStringLiteral("Consolas"), QStringLiteral("Courier New"),
+                    QStringLiteral("monospace")};
+    case 3: return {QStringLiteral("Montserrat"), QStringLiteral("Segoe UI"),
+                    QStringLiteral("DejaVu Sans"), QStringLiteral("Arial"),
                     QStringLiteral("Sans Serif")};
     case 4: return {QStringLiteral("Bebas Neue"), QStringLiteral("Liberation Sans Narrow"),
-                    QStringLiteral("Impact"), QStringLiteral("Sans Serif")};
+                    QStringLiteral("Impact"), QStringLiteral("Segoe UI"),
+                    QStringLiteral("Sans Serif")};
     case 5: return {QStringLiteral("League Spartan"), QStringLiteral("Montserrat"),
-                    QStringLiteral("DejaVu Sans"), QStringLiteral("Sans Serif")};
-    case 6: return {QStringLiteral("Playfair Display"), QStringLiteral("DejaVu Serif"),
+                    QStringLiteral("Segoe UI"), QStringLiteral("DejaVu Sans"),
+                    QStringLiteral("Sans Serif")};
+    case 6: return {QStringLiteral("Playfair Display"), QStringLiteral("Georgia"),
+                    QStringLiteral("Times New Roman"), QStringLiteral("DejaVu Serif"),
                     QStringLiteral("Serif")};
     case 7: return {QStringLiteral("Plus Jakarta Sans"), QStringLiteral("Inter"),
-                    QStringLiteral("DejaVu Sans"), QStringLiteral("Sans Serif")};
+                    QStringLiteral("Segoe UI"), QStringLiteral("DejaVu Sans"),
+                    QStringLiteral("Sans Serif")};
     case 8: return {QStringLiteral("Kalam"), QStringLiteral("Segoe Print"),
                     QStringLiteral("Comic Sans MS"), QStringLiteral("cursive")};
     case 9: return {QStringLiteral("STIX Two Text"), QStringLiteral("STIX Two Math"),
+                    QStringLiteral("Cambria Math"), QStringLiteral("Georgia"),
                     QStringLiteral("DejaVu Serif"), QStringLiteral("Serif")};
     }
     return {QStringLiteral("Sans Serif")};
@@ -89,6 +99,8 @@ const BundledFontInfo& bundledFontAt(int index) {
 }
 
 void registerBundledFonts() {
+    if (!qobject_cast<QGuiApplication*>(QCoreApplication::instance()))
+        return;
     auto& state = fontState();
     std::call_once(state.once, [&state] {
         state.resolved.resize(fontTable().size());
@@ -119,9 +131,10 @@ QFont makeCatalogFont(int familyIndex, double pixelSize, bool bold, bool italic)
     families.append(fallbackFamilies(index));
     families.removeDuplicates();
 
+    const double safePx = std::isfinite(pixelSize) ? std::clamp(pixelSize, 1.0, 1000.0) : 22.0;
     QFont font;
     font.setFamilies(families);
-    font.setPixelSize(std::max(1, qRound(std::isfinite(pixelSize) ? pixelSize : 22.0)));
+    font.setPixelSize(std::max(1, qRound(safePx)));
     font.setBold(bold);
     font.setItalic(italic);
     return font;

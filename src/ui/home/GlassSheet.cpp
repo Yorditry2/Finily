@@ -229,12 +229,6 @@ void GlassSheet::openSheet(const HomePalette& pal, bool dark) {
     if (isVisible())
         hide();
     updateCardGeometry(true);
-#ifdef Q_OS_ANDROID
-    setProgress(1.0);
-    show();
-    raise();
-    return;
-#endif
     setProgress(0.0);
     show();
     raise();
@@ -250,19 +244,6 @@ void GlassSheet::closeSheet(bool accepted) {
     if (!isVisible() || m_closing)
         return;
     onClosing();
-#ifdef Q_OS_ANDROID
-    m_anim->stop();
-    m_closing = false;
-    m_pendingAccept = false;
-    m_blurredBg = QImage();
-    if (m_cardOpacity)
-        m_cardOpacity->setEnabled(false);
-    hide();
-    emit closed();
-    if (!accepted)
-        emit cancelled();
-    return;
-#endif
     m_closing = true;
     m_pendingAccept = accepted;
     setAttribute(Qt::WA_TransparentForMouseEvents, true);
@@ -512,11 +493,9 @@ void GlassSheet::paintEvent(QPaintEvent*) {
     painter.setRenderHint(QPainter::Antialiasing, true);
 
     if (!m_side) {
-#ifndef Q_OS_ANDROID
         const QColor scrim = m_dark ? QColor(8, 10, 16, int(125 * m_progress))
                                     : QColor(18, 22, 34, int(58 * m_progress));
         painter.fillRect(rect(), scrim);
-#endif
     }
 
     const bool reduced = tokens::reducedMotion();
@@ -524,9 +503,7 @@ void GlassSheet::paintEvent(QPaintEvent*) {
     const qreal slideY = m_closing ? 10.0 : 14.0;
     const qreal dx = (!reduced && m_side) ? (1.0 - m_progress) * slideX : 0.0;
     const qreal dy = (!reduced && !m_side) ? (1.0 - m_progress) * slideY : 0.0;
-#ifndef Q_OS_ANDROID
     painter.setOpacity(m_progress);
-#endif
     paintLiquidGlassPanel(painter, QRectF(m_cardRect).translated(dx, dy), tokens::radius::Card,
                           m_blurredBg, m_pal, m_dark);
 }

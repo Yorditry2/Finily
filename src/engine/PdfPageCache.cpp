@@ -9,7 +9,6 @@
 
 #include <cmath>
 
-#ifndef Q_OS_ANDROID
 #include <QPdfDocument>
 #include <QPdfDocumentRenderOptions>
 #include <algorithm>
@@ -20,7 +19,6 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
-#endif
 
 namespace finily {
 
@@ -71,20 +69,6 @@ void drawPdfPage(QPainter& p, const ImageItem& page, const Viewport& vp, double 
                     tile.image);
     }
 }
-
-#ifdef Q_OS_ANDROID
-
-struct PdfPageCache::Impl {};
-PdfPageCache::PdfPageCache() : d(new Impl) {}
-PdfPageCache::~PdfPageCache() { delete d; }
-PdfPageCache& PdfPageCache::instance() {
-    static PdfPageCache cache;
-    return cache;
-}
-PdfPageCache::Tile PdfPageCache::requestTile(const QString&, int, QSize, QRect) { return {}; }
-QImage PdfPageCache::renderSync(const QString&, int, QSize) { return {}; }
-
-#else
 
 namespace {
 
@@ -268,7 +252,5 @@ QImage PdfPageCache::renderSync(const QString& path, int page, QSize size) {
         return {};
     return renderOnWhite(doc, page, size);
 }
-
-#endif
 
 } // namespace finily

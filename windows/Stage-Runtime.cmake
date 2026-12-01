@@ -41,4 +41,35 @@ endforeach()
 file(COPY "${UCRT}/share/licenses/" DESTINATION "${STAGE}/Licencias")
 file(COPY "${CMAKE_CURRENT_LIST_DIR}/Componentes.txt" DESTINATION "${STAGE}/Licencias")
 file(COPY "${CMAKE_CURRENT_LIST_DIR}/../LICENSE" DESTINATION "${STAGE}/Licencias")
-file(COPY "${CMAKE_CURRENT_LIST_DIR}/../resources/fonts/Inter-OFL.txt" DESTINATION "${STAGE}/Licencias")
+file(GLOB font_licenses "${CMAKE_CURRENT_LIST_DIR}/../resources/fonts/*-OFL.txt")
+if(NOT font_licenses)
+    message(FATAL_ERROR "Missing font license files (*-OFL.txt) in resources/fonts")
+endif()
+file(COPY ${font_licenses} DESTINATION "${STAGE}/Licencias")
+
+set(required_stage_files
+    "${STAGE}/finily.exe"
+    "${STAGE}/Qt6Core.dll"
+    "${STAGE}/Qt6Gui.dll"
+    "${STAGE}/Qt6Network.dll"
+    "${STAGE}/Qt6OpenGL.dll"
+    "${STAGE}/Qt6OpenGLWidgets.dll"
+    "${STAGE}/Qt6Pdf.dll"
+    "${STAGE}/Qt6Svg.dll"
+    "${STAGE}/Qt6Widgets.dll"
+    "${STAGE}/platforms/qwindows.dll"
+    "${STAGE}/iconengines/qsvgicon.dll"
+    "${STAGE}/imageformats/qsvg.dll"
+    "${STAGE}/tls/qschannelbackend.dll"
+    "${STAGE}/Licencias/LICENSE"
+    "${STAGE}/Licencias/Componentes.txt"
+)
+foreach(font_license IN LISTS font_licenses)
+    get_filename_component(font_license_name "${font_license}" NAME)
+    list(APPEND required_stage_files "${STAGE}/Licencias/${font_license_name}")
+endforeach()
+foreach(required_file IN LISTS required_stage_files)
+    if(NOT EXISTS "${required_file}")
+        message(FATAL_ERROR "Missing staged Windows runtime file: ${required_file}")
+    endif()
+endforeach()

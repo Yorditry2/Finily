@@ -36,11 +36,7 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
     setAutoFillBackground(false);
     setMouseTracking(true);
 
-#ifdef Q_OS_ANDROID
-    m_dockMode = ToolbarDockMode::Top;
-#else
     m_dockMode = ToolbarDockMode(std::clamp(readAppSetting(QStringLiteral("toolbar/dockMode"), 0).toInt(), 0, 2));
-#endif
     m_pageNavDir = PageNavDirection(std::clamp(readAppSetting(QStringLiteral("pages/navDir"), 0).toInt(), 0, 1));
     m_elementsRight = readAppSetting(QStringLiteral("panels/elementsRight"), false).toBool();
 
@@ -126,9 +122,7 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
             });
             updateOverlayMask();
         });
-#ifndef Q_OS_ANDROID
         connect(m_canvas, &CanvasWidget::edgeMarkMenuRequested, this, &FloatingToolbar::showEdgeMarkCapsule);
-#endif
         connect(m_canvas, &CanvasWidget::inlineTextEditorChanged, this, [this](bool, const QRect&) {
             if (m_contextCapsule) {
                 m_contextCapsule->syncFromCanvas();
@@ -188,10 +182,6 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
                 m_pagesPanel->layoutPopoverCard()->hide();
             m_pagesPanel->hide();
         } else {
-#ifdef Q_OS_ANDROID
-            if (m_paperPanel && m_paperPanel->isVisible())
-                m_paperPanel->hide();
-#endif
             m_pagesPanel->syncFromCanvas();
             m_pagesPanel->show();
             m_pagesPanel->raise();
@@ -246,10 +236,6 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
                 m_pagesPanel->layoutPopoverCard()->hide();
             m_pagesPanel->hide();
         } else {
-#ifdef Q_OS_ANDROID
-            if (m_paperPanel && m_paperPanel->isVisible())
-                m_paperPanel->hide();
-#endif
             m_pagesPanel->syncFromCanvas();
             m_pagesPanel->show();
             m_pagesPanel->raise();
@@ -258,12 +244,7 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
     });
 
     m_restoreBtn = new EditorIconButton(QStringLiteral("fit"), QStringLiteral("ui"), this);
-#ifdef Q_OS_ANDROID
-    m_restoreBtn->setFixedSize(40, 40);
-    m_restoreBtn->setIconSizePx(20.0);
-#else
     m_restoreBtn->setFixedSize(34, 34);
-#endif
     m_restoreBtn->setToolTip(QStringLiteral("Mostrar barra (Tab)"));
     m_restoreBtn->hide();
     connect(m_restoreBtn, &EditorIconButton::clicked, this, &FloatingToolbar::toggleCleanUi);
@@ -659,10 +640,6 @@ void FloatingToolbar::toggleCleanUi() {
 }
 
 void FloatingToolbar::toggleFullscreenRequested() {
-#ifdef Q_OS_ANDROID
-    toggleCleanUi();
-    return;
-#endif
     if (m_canvas)
         m_canvas->resetViewport();
     emit fullscreenToggled();
@@ -677,9 +654,6 @@ void FloatingToolbar::selectTool(ToolType tool) {
 }
 
 void FloatingToolbar::openStickersPopover() {
-#ifdef Q_OS_ANDROID
-    return;
-#endif
     if (!m_elementsPanel)
         return;
     closeTransientPopovers();
@@ -701,10 +675,6 @@ void FloatingToolbar::startInlineRenameActiveTab() {
 }
 
 void FloatingToolbar::openSettingsModal(const QString& section) {
-#ifdef Q_OS_ANDROID
-    Q_UNUSED(section);
-    return;
-#endif
     if (!m_settingsModal)
         return;
     closeTransientPopovers();
@@ -907,10 +877,6 @@ void FloatingToolbar::refreshFromCanvas() {
 
     if (m_pagesPanel->isVisible())
         m_pagesPanel->syncFromCanvas();
-#ifdef Q_OS_ANDROID
-    if (m_paperPanel->isVisible())
-        m_paperPanel->syncFromCanvas();
-#endif
     if (m_cleanUi || m_canvas->isActivelyDragging()) {
         m_contextCapsule->hide();
     } else {
@@ -953,26 +919,6 @@ void FloatingToolbar::openToolPanel(ToolType tool, const QRect& anchorRect) {
 }
 
 void FloatingToolbar::openPaperPanel(const QRect& anchorRect) {
-#ifdef Q_OS_ANDROID
-    Q_UNUSED(anchorRect);
-    if (!m_paperPanel)
-        return;
-    closeTransientPopovers();
-    if (m_paperPanel->isVisible()) {
-        m_paperPanel->hide();
-    } else {
-        if (m_pagesPanel && m_pagesPanel->isVisible()) {
-            if (m_pagesPanel->layoutPopoverCard())
-                m_pagesPanel->layoutPopoverCard()->hide();
-            m_pagesPanel->hide();
-        }
-        m_paperPanel->syncFromCanvas();
-        m_paperPanel->show();
-        m_paperPanel->raise();
-    }
-    positionAll();
-    return;
-#endif
     if (m_openPopover == m_paperPanel && m_paperPanel->isVisible()) {
         closeTransientPopovers();
         return;
@@ -1043,15 +989,6 @@ void FloatingToolbar::openColorPopover(ToolType tool, const QRect& anchorRect, b
         else
             y = std::clamp(aboveY, minY, std::max(minY, height() - ph - margin));
         m_colorPopover->move(x, y);
-#ifdef Q_OS_ANDROID
-    } else if (isSheetBg && m_paperPanel && m_paperPanel->isVisible()) {
-        const int margin = 12;
-        const int minY = (m_topBar && m_topBar->isVisible()) ? m_topBar->height() + 8 : margin;
-        const int x = std::max(margin, m_paperPanel->x() - m_colorPopover->width() - 10);
-        const int y = std::clamp(anchorRect.top() - 8,
-                                 minY, std::max(minY, height() - m_colorPopover->height() - margin));
-        m_colorPopover->move(x, y);
-#endif
     } else {
         positionFloatingCard(m_colorPopover, anchorRect, isSheetBg);
     }
@@ -1117,9 +1054,7 @@ void FloatingToolbar::closeTransientPopovers() {
     const QList<QWidget*> pops = {
         m_penPanel, m_hlPanel, m_eraserPanel, m_fillPanel,
         m_lassoPanel, m_shapesPanel, m_shapesPanel ? m_shapesPanel->bubbleWidget() : nullptr,
-#ifndef Q_OS_ANDROID
         m_paperPanel,
-#endif
         m_contextCapsule ? m_contextCapsule->moreMenuCard() : nullptr,
         m_contextCapsule ? m_contextCapsule->fontPopoverCard() : nullptr,
         m_pagesPanel ? m_pagesPanel->layoutPopoverCard() : nullptr,
@@ -1182,10 +1117,6 @@ void FloatingToolbar::positionContextCapsule() {
         ? m_elementsPanel->geometry().right() + 12
         : ((m_dockMode == ToolbarDockMode::Left && m_detachedDock->isVisible()) ? m_detachedDock->geometry().right() + 12 : 12);
     int maxRight = m_pagesPanel->isVisible() ? m_pagesPanel->geometry().left() - 12 : width() - 12;
-#ifdef Q_OS_ANDROID
-    if (m_paperPanel && m_paperPanel->isVisible())
-        maxRight = std::min(maxRight, m_paperPanel->geometry().left() - 12);
-#endif
     const int availCenter = (minX + maxRight) / 2;
     const int x = std::clamp(availCenter - m_contextCapsule->width() / 2,
                              minX, std::max(minX, maxRight - m_contextCapsule->width()));
@@ -1207,22 +1138,12 @@ void FloatingToolbar::positionAll() {
         m_pageCapsule->hide();
         m_elementsPanel->hide();
         m_pagesPanel->hide();
-#ifdef Q_OS_ANDROID
-        if (m_paperPanel)
-            m_paperPanel->hide();
-        m_restoreBtn->move(W - m_restoreBtn->width() - 10, 8);
-#else
         m_restoreBtn->move(W - 46, 12);
-#endif
         m_restoreBtn->show();
         m_restoreBtn->raise();
     } else {
         m_restoreBtn->hide();
-#ifdef Q_OS_ANDROID
-        m_topBar->setGeometry(0, 0, W, m_dockMode == ToolbarDockMode::Top ? 56 : 42);
-#else
         m_topBar->setGeometry(0, 0, W, m_dockMode == ToolbarDockMode::Top ? 98 : 42);
-#endif
         m_topBar->show();
 
         if (m_dockMode == ToolbarDockMode::Left) {
@@ -1249,17 +1170,8 @@ void FloatingToolbar::positionAll() {
         if (m_pagesPanel->isVisible()) {
             m_pagesPanel->setGeometry(W - m_pagesPanel->width() - 12, sideTop, m_pagesPanel->width(), sideH);
         }
-#ifdef Q_OS_ANDROID
-        if (m_paperPanel && m_paperPanel->isVisible()) {
-            m_paperPanel->setGeometry(W - m_paperPanel->width() - 12, sideTop, m_paperPanel->width(), sideH);
-        }
-        const bool showPgCap = m_canvas && m_canvas->pageFormat() != PageFormat::Infinite
-            && !m_pagesPanel->isVisible()
-            && !(m_paperPanel && m_paperPanel->isVisible());
-#else
         const bool showPgCap = m_canvas && m_canvas->pageFormat() != PageFormat::Infinite
             && !m_pagesPanel->isVisible();
-#endif
         if (showPgCap) {
             const int px = W - m_pageCapsule->width() - 16;
             const int py = H - m_pageCapsule->height() - 16;
@@ -1328,21 +1240,13 @@ void FloatingToolbar::updateOverlayMask() {
                            m_contextCapsule ? static_cast<QWidget*>(m_contextCapsule->fontPopoverCard()) : nullptr}) {
             if (w && w->isVisibleTo(this)) {
                 const QPoint tl = (w->parentWidget() == this) ? w->pos() : w->mapTo(this, QPoint(0, 0));
-#ifdef Q_OS_ANDROID
-                region += QRect(tl, w->size());
-#else
                 region += QRect(tl, w->size()).adjusted(-18, -14, 18, 24);
-#endif
             }
         }
         for (EditorGlassCard* card : findChildren<EditorGlassCard*>()) {
             if (card && card->isVisibleTo(this)) {
                 const QPoint tl = card->mapTo(this, QPoint(0, 0));
-#ifdef Q_OS_ANDROID
-                region += QRect(tl, card->size());
-#else
                 region += QRect(tl, card->size()).adjusted(-18, -14, 18, 24);
-#endif
             }
         }
     }
@@ -1373,9 +1277,6 @@ QRect FloatingToolbar::activeToolAnchorRect(ToolType tool) const {
 
 void FloatingToolbar::paintEvent(QPaintEvent* event) {
     QWidget::paintEvent(event);
-#ifdef Q_OS_ANDROID
-    return;
-#endif
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
 
@@ -1502,11 +1403,7 @@ bool FloatingToolbar::eventFilter(QObject* watched, QEvent* event) {
         if (event->type() == QEvent::Resize) {
             setGeometry(m_canvas->rect());
             positionAll();
-        } else if (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::TabletPress
-#ifdef Q_OS_ANDROID
-                   || event->type() == QEvent::TouchBegin
-#endif
-        ) {
+        } else if (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::TabletPress) {
             const bool anyPop = (m_openPopover && m_openPopover->isVisible())
                 || (m_edgeMarkCapsule && m_edgeMarkCapsule->isVisible())
                 || (m_dropdownMenu && m_dropdownMenu->isVisible())
@@ -1519,15 +1416,11 @@ bool FloatingToolbar::eventFilter(QObject* watched, QEvent* event) {
                 m_swallowTimer.restart();
                 if (event->type() == QEvent::TabletPress)
                     static_cast<QTabletEvent*>(event)->accept();
-                else if (event->type() == QEvent::TouchBegin)
-                    event->accept();
                 return true;
             }
             if (m_swallowNextCanvasRelease && m_swallowTimer.isValid() && m_swallowTimer.elapsed() < 1200) {
                 if (event->type() == QEvent::TabletPress)
                     static_cast<QTabletEvent*>(event)->accept();
-                else if (event->type() == QEvent::TouchBegin)
-                    event->accept();
                 return true;
             }
             m_swallowNextCanvasRelease = false;
@@ -1535,25 +1428,13 @@ bool FloatingToolbar::eventFilter(QObject* watched, QEvent* event) {
             if (!m_swallowTimer.isValid() || m_swallowTimer.elapsed() >= 1200) {
                 m_swallowNextCanvasRelease = false;
             } else if (event->type() == QEvent::MouseMove || event->type() == QEvent::TabletMove
-                       || event->type() == QEvent::MouseButtonDblClick
-#ifdef Q_OS_ANDROID
-                       || event->type() == QEvent::TouchUpdate
-#endif
-            ) {
+                       || event->type() == QEvent::MouseButtonDblClick) {
                 if (event->type() == QEvent::TabletMove)
                     static_cast<QTabletEvent*>(event)->accept();
-                else if (event->type() == QEvent::TouchUpdate)
-                    event->accept();
                 return true;
-            } else if (event->type() == QEvent::MouseButtonRelease || event->type() == QEvent::TabletRelease
-#ifdef Q_OS_ANDROID
-                       || event->type() == QEvent::TouchEnd || event->type() == QEvent::TouchCancel
-#endif
-            ) {
+            } else if (event->type() == QEvent::MouseButtonRelease || event->type() == QEvent::TabletRelease) {
                 if (event->type() == QEvent::TabletRelease)
                     static_cast<QTabletEvent*>(event)->accept();
-                else if (event->type() == QEvent::TouchEnd || event->type() == QEvent::TouchCancel)
-                    event->accept();
                 QTimer::singleShot(80, this, [this] { m_swallowNextCanvasRelease = false; });
                 return true;
             }

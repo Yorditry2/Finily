@@ -147,31 +147,6 @@ inline Viewport fittedSheetViewport(PageFormat format, const QSize& size) {
     const auto sheet = sheetRectForPageFormat(format);
     if (sheet.isEmpty() || size.width() <= 0 || size.height() <= 0)
         return {};
-#ifdef Q_OS_ANDROID
-    constexpr double topClearance = 64.0; // barra única de 56 px + 8 px aire
-    constexpr double bottomClearance = 14.0;
-    constexpr double shiftY = (topClearance - bottomClearance) * 0.5;
-    const double availW = std::max(240.0, size.width() - 24.0);
-    const double availH = std::max(200.0, size.height() - (topClearance + bottomClearance));
-    if (sheet.width() > sheet.height()) {
-        const double zoom = std::clamp(std::min(availW / sheet.width(), availH / sheet.height()), 0.25, 2.5);
-        return {size.width() / 2.0 - sheet.center().x() * zoom,
-                size.height() / 2.0 + shiftY - sheet.center().y() * zoom,
-                zoom};
-    }
-    const double fitFull = std::min(availW / sheet.width(), availH / sheet.height());
-    const bool landscapeView = size.width() > size.height();
-    const double targetZoom = landscapeView
-        ? std::max(fitFull, (availW / sheet.width()) * 0.88)
-        : fitFull;
-    const double zoom = std::clamp(targetZoom, 0.25, 2.5);
-    const double x = size.width() / 2.0 - sheet.center().x() * zoom;
-    const double sheetScreenH = sheet.height() * zoom;
-    const double y = (sheetScreenH <= availH)
-        ? (size.height() / 2.0 + shiftY - sheet.center().y() * zoom)
-        : (topClearance - sheet.top() * zoom);
-    return {x, y, zoom};
-#else
     constexpr double topClearance = 104.0;
     if (sheet.width() > sheet.height()) {
         // Formatos apaisados: centrados y dejando >= 94 px arriba para librar la barra (84 px)
@@ -194,25 +169,15 @@ inline Viewport fittedSheetViewport(PageFormat format, const QSize& size) {
         ? (size.height() / 2.0 + kEditorCenterShiftY - sheet.center().y() * zoom)
         : (topClearance - sheet.top() * zoom);
     return {x, y, zoom};
-#endif
 }
 
 inline Viewport fittedPdfViewport(const QRectF& bounds, const QSize& size) {
-#ifdef Q_OS_ANDROID
-    const double w = std::max(1.0, size.width() - 24.0);
-    const double h = std::max(1.0, size.height() - 78.0);
-    const double zoom = std::clamp(std::min(w / bounds.width(), h / bounds.height()), 0.2, 5.0);
-    return {size.width() / 2.0 - bounds.center().x() * zoom,
-            size.height() / 2.0 + 25.0 - bounds.center().y() * zoom,
-            zoom};
-#else
     const double w = std::max(1.0, size.width() - 140.0);
     const double h = std::max(1.0, size.height() - 196.0);
     const double zoom = std::clamp(std::min(w / bounds.width(), h / bounds.height()), 0.2, 5.0);
     return {size.width() / 2.0 - bounds.center().x() * zoom,
             size.height() / 2.0 + kEditorCenterShiftY - bounds.center().y() * zoom,
             zoom};
-#endif
 }
 
 inline QVector<int> validPageIndices(QVector<int> indices, int count) {

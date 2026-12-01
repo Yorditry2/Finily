@@ -185,9 +185,6 @@ bool exportPagesToPdf(const QString& path, const QVector<PageData>& notebook,
         return false;
 
     QSaveFile output(path);
-#ifdef Q_OS_ANDROID
-    output.setDirectWriteFallback(true);
-#endif
     if (!output.open(QIODevice::WriteOnly))
         return false;
     bool success = true;

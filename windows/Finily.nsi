@@ -121,7 +121,12 @@ Section "Finily"
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Finily" "DisplayIcon" "$INSTDIR\app\finily.exe"
     WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Finily" "NoModify" 1
     WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Finily" "NoRepair" 1
+    WriteRegStr HKCU "Software\Classes\.finily" "" "Finily.Document"
+    WriteRegStr HKCU "Software\Classes\Finily.Document" "" "Cuaderno de Finily"
+    WriteRegStr HKCU "Software\Classes\Finily.Document\DefaultIcon" "" "$INSTDIR\app\finily.exe,0"
+    WriteRegStr HKCU "Software\Classes\Finily.Document\shell\open\command" "" '"$INSTDIR\app\finily.exe" "%1"'
     IfErrors registrationFailed
+    System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
     RMDir /r "${APP_BACKUP}"
     Goto done
 
@@ -155,6 +160,14 @@ Section "Uninstall"
     Delete "$INSTDIR\Desinstalar.exe"
     RMDir "$INSTDIR"
     DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Finily"
+    ClearErrors
+    ReadRegStr $0 HKCU "Software\Classes\.finily" ""
+    ${If} $0 == "Finily.Document"
+        DeleteRegKey HKCU "Software\Classes\.finily"
+    ${EndIf}
+    ClearErrors
+    DeleteRegKey HKCU "Software\Classes\Finily.Document"
+    System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
     Goto done
 
     failed:
