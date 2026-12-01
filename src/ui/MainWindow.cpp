@@ -8,14 +8,17 @@
 #include "ui/FloatingToolbar.h"
 #include "ui/HomeScreen.h"
 
+#include <QAbstractScrollArea>
 #include <QApplication>
 #include <QCloseEvent>
+#include <QCoreApplication>
 #include <QDesktopServices>
 #include <QDir>
 #include <QEvent>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QKeySequence>
 #include <QLineEdit>
 #include <QMouseEvent>
@@ -27,10 +30,15 @@
 #include <QUrl>
 #include <QWidget>
 #include <QWindow>
+#ifdef Q_OS_ANDROID
+#include <QJniEnvironment>
+#include <QJniObject>
+#include <QTouchEvent>
+#endif
 
 #include <algorithm>
 
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
 #include <QSocketNotifier>
 
 #include <cerrno>
@@ -41,6 +49,14 @@
 
 namespace finily {
 namespace {
+
+bool documentPathExists(const QString& path) {
+#ifdef Q_OS_ANDROID
+    if (path.startsWith(QStringLiteral("content://")))
+        return true;
+#endif
+    return QFileInfo::exists(path);
+}
 
 QString normalizedFilePath(const QString& path) {
     if (path.isEmpty())
@@ -58,25 +74,51 @@ MainWindow::MainWindow() {
     setWindowFlags(windowFlags() | Qt::FramelessWindowHint);
     qApp->installEventFilter(this);
 #endif
+#ifdef Q_OS_ANDROID
+    setMinimumSize(360, 480);
+    qApp->installEventFilter(this);
+    connect(qApp, &QGuiApplication::applicationStateChanged, this,
+            [this](Qt::ApplicationState state) {
+                if (state == Qt::ApplicationActive)
+                    handleAndroidPendingIntent();
+                else
+                    saveAllDirtyTabsBeforeExit();
+            });
+#else
     resize(1360, 840);
     setMinimumSize(960, 640);
+#endif
 
     setupEditorPage();
     setupHomeConnections();
     setupToolbarConnections();
     installShortcuts();
     reloadPadActions();
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
     setupWacomPadListener();
 #endif
-    setupVisionCallbacks();
+    setupImageCallbacks();
     setupUpdateCallbacks();
 
     // La sesión anterior ya la restauró el constructor de CanvasWidget.
     m_toolbar->refreshFromCanvas();
     syncActiveTabFromCanvas();
     applyStartupPreference();
+#ifdef Q_OS_ANDROID
+    QTimer::singleShot(0, this, &MainWindow::handleAndroidPendingIntent);
+#endif
 }
+
+#ifdef Q_OS_ANDROID
+void MainWindow::handleAndroidPendingIntent() {
+    const QJniObject context = QNativeInterface::QAndroidApplication::context();
+    const QJniObject uri = QJniObject::callStaticMethod<QJniObject>(
+        "app/finily/FinilyActivity", "consume",
+        "(Landroid/content/Context;)Ljava/lang/String;", context.object<jobject>());
+    if (uri.isValid() && !uri.toString().isEmpty())
+        openInitialFile(uri.toString());
+}
+#endif
 
 void MainWindow::setupEditorPage() {
     // Dos páginas: 0 = biblioteca (HomeScreen), 1 = editor. El editor vive en
@@ -199,6 +241,13 @@ void MainWindow::setupHomeConnections() {
             writeAppSetting(QStringLiteral("tablet/palmRejection"), enabled);
     });
 
+    connect(m_homeScreen, &HomeScreen::stylusOnlyChanged, this, [this](bool enabled) {
+        if (m_canvas)
+            m_canvas->setStylusOnlyNavigation(enabled);
+        else
+            writeAppSetting(QStringLiteral("tablet/stylusOnly"), enabled);
+    });
+
     connect(m_homeScreen, &HomeScreen::continueDraftRequested, this, [this] {
         if (!m_canvas)
             return;
@@ -306,6 +355,30 @@ void MainWindow::setupToolbarConnections() {
     connect(m_toolbar, &FloatingToolbar::homeRequested, this, [this] {
         if (!m_canvas)
             return;
+#ifdef Q_OS_ANDROID
+        const bool wasEmptyEphemeral = isActiveTabEmptyEphemeral();
+        const bool needsSave = !wasEmptyEphemeral
+            && (m_canvas->hasUnsavedChanges() || m_canvas->currentFilePath().isEmpty());
+        materializeEphemeralTabIfNeeded();
+        if (wasEmptyEphemeral) {
+            discardActiveEphemeralTab();
+        } else if (needsSave) {
+            if (m_homeScreen) {
+                connect(m_canvas, &CanvasWidget::autosaveCompleted, this, [this] {
+                    if (m_homeScreen && m_stack && m_stack->currentWidget() == m_homeScreen)
+                        m_homeScreen->refreshLibrary();
+                }, Qt::SingleShotConnection);
+            }
+            m_canvas->flushAutosaveAsync();
+        }
+        showHomePage();
+        if (wasEmptyEphemeral && m_homeScreen) {
+            QTimer::singleShot(0, this, [this] {
+                if (m_homeScreen && m_stack && m_stack->currentWidget() == m_homeScreen)
+                    m_homeScreen->refreshLibrary();
+            });
+        }
+#else
         materializeEphemeralTabIfNeeded();
         if (isActiveTabEmptyEphemeral()) {
             discardActiveEphemeralTab();
@@ -319,6 +392,7 @@ void MainWindow::setupToolbarConnections() {
         if (m_homeScreen)
             m_homeScreen->refreshLibrary();
         showHomePage();
+#endif
     });
 
     connect(m_toolbar, &FloatingToolbar::renameRequested, this, [this](const QString& rawName) {
@@ -384,67 +458,18 @@ void MainWindow::setupToolbarConnections() {
     });
 }
 
-void MainWindow::setupVisionCallbacks() {
-    m_visionExtractor = new VisionExtractor(this);
-
+void MainWindow::setupImageCallbacks() {
     if (m_toolbar) {
         connect(m_toolbar, &FloatingToolbar::vectorizeSelectedImageRequested, this,
                 &MainWindow::vectorizeSelectedImage);
-        connect(m_toolbar, &FloatingToolbar::configureAiApiRequested, this, [this] {
-            if (m_toolbar)
-                m_toolbar->openSettingsModal(QStringLiteral("ia"));
-        });
-        connect(m_toolbar, &FloatingToolbar::extractSelectedImageRequested, this,
-                &MainWindow::startImageExtraction);
     }
-
-    connect(m_visionExtractor, &VisionExtractor::extractionFinished, this,
-            [this](const ExtractedContent& content) {
-                const QString targetTabId = m_visionTargetTabId;
-                const int targetPageIndex = m_visionTargetPageIndex;
-                m_visionTargetTabId.clear();
-                m_visionTargetPageIndex = -1;
-                if (!m_canvas)
-                    return;
-
-                int targetTab = -1;
-                if (!targetTabId.isEmpty()) {
-                    for (int i = 0; i < m_tabs.size(); ++i) {
-                        if (m_tabs.at(i).id == targetTabId) {
-                            targetTab = i;
-                            break;
-                        }
-                    }
-                }
-                if (targetTab < 0) {
-                    if (m_toolbar)
-                        m_toolbar->showToast(tr("La pestaña de origen fue cerrada"));
-                    return;
-                }
-                if (targetTab != m_activeTab)
-                    switchToTab(targetTab);
-                if (targetPageIndex >= 0 && targetPageIndex < m_canvas->pageCount()
-                    && m_canvas->currentPageIndex() != targetPageIndex) {
-                    m_canvas->goToPage(targetPageIndex);
-                }
-                m_canvas->insertExtractedContent(content.shapes, content.texts);
-                if (m_toolbar) {
-                    m_toolbar->refreshFromCanvas();
-                    m_toolbar->showToast(tr("Extraído: %1 figuras, %2 textos ✓")
-                                             .arg(content.shapes.size())
-                                             .arg(content.texts.size()));
-                }
-            });
-
-    connect(m_visionExtractor, &VisionExtractor::extractionFailed, this, [this](const QString& error) {
-        m_visionTargetTabId.clear();
-        m_visionTargetPageIndex = -1;
-        if (m_toolbar)
-            m_toolbar->showToast(tr("IA: %1").arg(error));
-    });
 }
 
 void MainWindow::setupUpdateCallbacks() {
+#ifdef Q_OS_ANDROID
+    // Google Play gestiona las actualizaciones; el instalador .exe no existe en Android.
+    return;
+#endif
     m_updater = new UpdateManager(this);
 #ifdef Q_OS_WIN
     constexpr bool kCanInstallInApp = true;
@@ -512,6 +537,15 @@ void MainWindow::setupUpdateCallbacks() {
         connect(m_homeScreen, &HomeScreen::pressureSensitivityChanged, this, [this](double v) {
             if (m_canvas)
                 m_canvas->setPressureSensitivity(v);
+        });
+        connect(m_homeScreen, &HomeScreen::pressureCurveCalibrated, this,
+                [this](float minP, float maxP, float gamma) {
+            if (m_canvas)
+                m_canvas->setPressureCurve(PressureCurve{minP, maxP, gamma});
+        });
+        connect(m_homeScreen, &HomeScreen::stabilizerChanged, this, [this](double v) {
+            if (m_canvas)
+                m_canvas->setStabilizer(v);
         });
         connect(m_homeScreen, &HomeScreen::updateInstallRequested, this,
                 &MainWindow::startUpdateInstall);
@@ -597,6 +631,10 @@ void MainWindow::setupUpdateCallbacks() {
 }
 
 void MainWindow::saveAllDirtyTabsBeforeExit() {
+#ifdef Q_OS_ANDROID
+    if (m_canvas)
+        m_canvas->commitActiveInput();
+#endif
     materializeEphemeralTabIfNeeded();
     const bool skipFlush = isActiveTabEmptyEphemeral();
     syncActiveTabFromCanvas();
@@ -682,9 +720,13 @@ void MainWindow::launchNewDocument(const NewDocumentSpec& spec) {
 
     if (spec.ephemeralIfEmpty) {
         auto loader = [this, &spec] {
-            m_canvas->startEphemeralDocument(spec.theme, spec.tpl, spec.format,
-                                             spec.templateScale, spec.cover,
-                                             spec.customBackground);
+            if (spec.kind == DocumentKind::Presentation || !spec.initialSlideLayouts.isEmpty()) {
+                m_canvas->startEphemeralDocumentFromSpec(spec);
+            } else {
+                m_canvas->startEphemeralDocument(spec.theme, spec.tpl, spec.format,
+                                                 spec.templateScale, spec.cover,
+                                                 spec.customBackground);
+            }
             return true;
         };
         if (openInReusableOrNewTab(loader)) {
@@ -721,6 +763,8 @@ void MainWindow::launchNewDocument(const NewDocumentSpec& spec) {
             continue;
         const QString path = LibraryStore::uniqueNotebookPath(directory, safeName);
         auto loader = [this, &path, &spec] {
+            if (spec.kind == DocumentKind::Presentation || !spec.initialSlideLayouts.isEmpty())
+                return m_canvas->createDocumentFromSpec(path, spec);
             return m_canvas->createNotebook(path, spec.theme, spec.tpl, spec.format,
                                             spec.templateScale, spec.cover,
                                             spec.customBackground);
@@ -902,7 +946,7 @@ void MainWindow::startUpdateInstall() {
 }
 
 MainWindow::~MainWindow() {
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
     if (m_padReconnectTimer) {
         m_padReconnectTimer->stop();
         delete m_padReconnectTimer;
@@ -971,7 +1015,7 @@ void MainWindow::applyStartupPreference() {
     }
 #endif
     const QStringList args = QApplication::arguments();
-    if (args.size() > 1 && QFileInfo::exists(args.value(1)))
+    if (args.size() > 1 && documentPathExists(args.value(1)))
         return;
 
     const int behavior = std::clamp(readAppSetting(QStringLiteral("home/startupBehavior"), 0).toInt(), 0, 2);
@@ -992,8 +1036,12 @@ void MainWindow::applyStartupPreference() {
 void MainWindow::openInitialFile(const QString& path) {
     if (!m_canvas)
         return;
+#ifdef Q_OS_ANDROID
+    if (path.startsWith(QStringLiteral("file://")))
+        return openInitialFile(QUrl(path).toLocalFile());
+#endif
     const QFileInfo info(path);
-    if (!info.exists() || !info.isFile())
+    if (!documentPathExists(path))
         return; // sin archivo válido: arranca limpio en la pantalla de inicio
     const QString suffix = info.suffix().toLower();
     if (suffix == QLatin1String("pdf")) {
@@ -1033,7 +1081,7 @@ void MainWindow::showHomePage() {
     setWindowTitle(tr("Finily — Biblioteca"));
 }
 
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
 void MainWindow::setupWacomPadListener() {
     if (!m_padReconnectTimer) {
         m_padReconnectTimer = new QTimer(this);
@@ -1258,6 +1306,53 @@ void MainWindow::closeEvent(QCloseEvent* event) {
 }
 
 bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
+#ifdef Q_OS_ANDROID
+    if (watched == this && event->type() == QEvent::WindowActivate)
+        handleAndroidPendingIntent();
+    if (event->type() == QEvent::TouchBegin || event->type() == QEvent::TouchUpdate
+        || event->type() == QEvent::TouchEnd || event->type() == QEvent::TouchCancel) {
+        auto* widget = qobject_cast<QWidget*>(watched);
+        if (!widget || widget == m_canvas || widget->window() != this
+            || qobject_cast<QLineEdit*>(widget)
+            || widget->inherits("QTextEdit") || widget->inherits("QPlainTextEdit")
+            || widget->inherits("QAbstractSlider")) {
+            return false;
+        }
+        for (QWidget* p = widget; p && p != this; p = p->parentWidget()) {
+            if (qobject_cast<QAbstractScrollArea*>(p))
+                return false;
+        }
+        const auto* touch = static_cast<QTouchEvent*>(event);
+        if (touch->points().isEmpty())
+            return true;
+        const auto& point = touch->points().constFirst();
+        QEvent::Type mouseType = QEvent::None;
+        Qt::MouseButton button = Qt::NoButton;
+        Qt::MouseButtons buttons = Qt::NoButton;
+        QPointF pos = point.position();
+        QPointF globalPos = point.globalPosition();
+        if (event->type() == QEvent::TouchBegin) {
+            mouseType = QEvent::MouseButtonPress;
+            button = Qt::LeftButton;
+            buttons = Qt::LeftButton;
+        } else if (event->type() == QEvent::TouchUpdate) {
+            mouseType = QEvent::MouseMove;
+            buttons = Qt::LeftButton;
+        } else if (event->type() == QEvent::TouchCancel) {
+            mouseType = QEvent::MouseButtonRelease;
+            button = Qt::LeftButton;
+            pos = QPointF(-10000.0, -10000.0);
+            globalPos = QPointF(-10000.0, -10000.0);
+        } else {
+            mouseType = QEvent::MouseButtonRelease;
+            button = Qt::LeftButton;
+        }
+        QMouseEvent mouse(mouseType, pos, pos, globalPos,
+                          button, buttons, Qt::NoModifier, Qt::MouseEventSynthesizedByApplication);
+        QCoreApplication::sendEvent(widget, &mouse);
+        return true;
+    }
+#endif
     if (watched == m_container && (event->type() == QEvent::Resize || event->type() == QEvent::Show))
         layoutChildren();
 #ifdef Q_OS_WIN
@@ -1293,6 +1388,18 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
     }
 #endif
     return QMainWindow::eventFilter(watched, event);
+}
+
+void MainWindow::togglePresentationMode() {
+    if (isFullScreen())
+        showNormal();
+    else
+        showFullScreen();
+    // Tras el cambio de geometría se reencaja la diapositiva 16:9.
+    QTimer::singleShot(80, this, [this] {
+        if (m_canvas)
+            m_canvas->resetViewport();
+    });
 }
 
 void MainWindow::installShortcuts() {
@@ -1332,6 +1439,8 @@ void MainWindow::installShortcuts() {
         m_toolbar->refreshFromCanvas();
     });
     addShortcut(QKeySequence("Tab"), [this] { m_toolbar->toggleCleanUi(); });
+    // Modo Clase en Vivo: F5 entra/sale de pantalla completa y encaja la diapo.
+    addShortcut(QKeySequence("F5"), [this] { togglePresentationMode(); });
     auto* fullscreenSc = new QShortcut(QKeySequence("F11"), m_container);
     fullscreenSc->setContext(Qt::WidgetWithChildrenShortcut);
     connect(fullscreenSc, &QShortcut::activated, this, [this] {
@@ -1370,14 +1479,19 @@ void MainWindow::installShortcuts() {
             m_toolbar->refreshFromCanvas();
     });
     addShortcut(QKeySequence("H"), [this] { m_toolbar->selectTool(ToolType::Highlighter); });
-    addShortcut(QKeySequence("T"), [this] { m_toolbar->selectTool(ToolType::Text); });
+#ifndef Q_OS_ANDROID
+#endif
     addShortcut(QKeySequence("K"), [this] { m_toolbar->selectTool(ToolType::Laser); });
     addShortcut(QKeySequence("E"), [this] { m_toolbar->selectTool(ToolType::Eraser); });
+#ifndef Q_OS_ANDROID
     addShortcut(QKeySequence("F"), [this] { m_toolbar->selectTool(ToolType::Fill); });
+#endif
     addShortcut(QKeySequence("V"), [this] { m_toolbar->selectTool(ToolType::Select); });
 
     // Figuras y renombrar pestaña
+#ifndef Q_OS_ANDROID
     addShortcut(QKeySequence("S"), [this] { m_toolbar->selectTool(ToolType::Shape); });
+#endif
     addShortcut(QKeySequence("L"), [this] { m_toolbar->selectTool(ToolType::Lasso); });
     addShortcut(QKeySequence("F2"), [this] {
         if (m_toolbar)
@@ -1396,8 +1510,36 @@ void MainWindow::installShortcuts() {
     connect(escSc, &QShortcut::activated, this, [this] {
         if (m_toolbar && m_toolbar->handleEscape())
             return;
+        if (isFullScreen())
+            togglePresentationMode();
         m_canvas->cancelInteraction();
     });
+#ifdef Q_OS_ANDROID
+    auto* backSc = new QShortcut(QKeySequence(Qt::Key_Back), this);
+    backSc->setContext(Qt::WindowShortcut);
+    connect(backSc, &QShortcut::activated, this, [this] {
+        if (m_toolbar && m_toolbar->handleEscape())
+            return;
+        if (isFullScreen()) {
+            togglePresentationMode();
+            return;
+        }
+        if (m_stack && m_stack->currentWidget() == m_container) {
+            if (m_canvas->isActivelyDragging()) {
+                m_canvas->cancelInteraction();
+                return;
+            }
+            if (m_canvas->hasSelection()) {
+                m_canvas->clearSelection();
+                return;
+            }
+            showHomePage();
+            return;
+        }
+        saveAllDirtyTabsBeforeExit();
+        QCoreApplication::quit();
+    });
+#endif
     // Portapapeles, línea auxiliar y PDF
     addShortcut(QKeySequence("M"), [this] {
         m_canvas->setMathBeautifyEnabled(!m_canvas->mathBeautifyEnabled());
@@ -1526,35 +1668,6 @@ void MainWindow::vectorizeSelectedImage() {
                                  .arg(res.shapes.size())
                                  .arg(res.elapsedMs));
     }
-}
-
-void MainWindow::startImageExtraction() {
-    if (!m_canvas || !m_visionExtractor)
-        return;
-    const auto img = m_canvas->selectedImage();
-    if (!img) {
-        if (m_toolbar)
-            m_toolbar->showToast(tr("Selecciona primero una imagen en el lienzo"));
-        return;
-    }
-    if (VisionExtractor::apiKey().isEmpty()) {
-        if (m_toolbar) {
-            m_toolbar->openSettingsModal(QStringLiteral("ia"));
-            m_toolbar->showToast(tr("Configura tu clave API en Ajustes › IA"));
-        }
-        return;
-    }
-    if (m_tabs.isEmpty())
-        syncActiveTabFromCanvas();
-    m_activeTab = std::clamp(m_activeTab, 0, int(m_tabs.size()) - 1);
-    m_visionTargetTabId = m_tabs.at(m_activeTab).id;
-    m_visionTargetPageIndex = m_canvas->currentPageIndex();
-
-    const QRectF targetRect = img->rect.translated(img->rect.width() + 28.0, 0.0);
-    if (m_toolbar)
-        m_toolbar->showToast(tr("Analizando imagen con %1…").arg(VisionExtractor::model()));
-    m_visionExtractor->extractFromImage(img->image, targetRect, m_canvas->inkColor(),
-                                        m_canvas->strokeSize());
 }
 
 void MainWindow::syncActiveTabFromCanvas() {

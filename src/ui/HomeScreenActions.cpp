@@ -32,7 +32,9 @@
 #include <QMetaObject>
 #include <QMouseEvent>
 #include <QPainter>
+#ifndef Q_OS_ANDROID
 #include <QPdfDocument>
+#endif
 #include <QPointer>
 #include <QPropertyAnimation>
 #include <QPushButton>
@@ -84,7 +86,7 @@ public:
 
         const QRect c = cardRect();
         m_edit->setGeometry(c.left() + 20, c.top() + 56, c.width() - 40, 36);
-        if (parentWidget() && parentWidget()->isVisible())
+        if (parentWidget() && parentWidget()->isVisible() && !tokens::reducedMotion())
             m_backdrop = blurBackdropImage(parentWidget()->grab(c).toImage(), 11);
         else
             m_backdrop = QImage();
@@ -285,7 +287,8 @@ void HomeScreen::showNotebookMenu(NotebookCard* card, const QPoint& globalPos) {
     items << tagsItem;
 
     items << HomeMenuItem::sep();
-    if (meta.pageFormat != PageFormat::Infinite && !meta.hasPdf) {
+    if (meta.pageFormat != PageFormat::Infinite && meta.pageFormat != PageFormat::Slide16x9
+        && !meta.hasPdf) {
         items << HomeMenuItem::act(QStringLiteral("cover"), QStringLiteral("Cambiar portada"), [this, meta] {
             m_notebookSheet->openEditCover(meta, homePaletteFor(m_dark), m_dark);
         });
@@ -1038,6 +1041,9 @@ void HomeScreen::startPdfImport(const QString& pdfPath, const QString& folderRel
     const QString fileLabel = QFileInfo(pdfPath).fileName();
 
     std::thread([selfGuard, phGuard, cancelToken, pdfPath, targetDir, safeBase, fileLabel] {
+#ifdef Q_OS_ANDROID
+        QVector<ImageItem> pages = importPdfPages(pdfPath);
+#else
         QPdfDocument doc;
         const auto err = doc.load(pdfPath);
         if (err != QPdfDocument::Error::None || doc.pageCount() <= 0) {
@@ -1070,8 +1076,8 @@ void HomeScreen::startPdfImport(const QString& pdfPath, const QString& folderRel
                 const QSizeF world = points * worldScale;
                 const double pixelBudget = 256.0 * 1024.0 * 1024.0 / (4.0 * std::max(1, total));
                 const double rasterScale = std::min({
-                    2.0 * worldScale,
-                    2200.0 / std::max(points.width(), points.height()),
+                    1.2 * worldScale,
+                    1300.0 / std::max(points.width(), points.height()),
                     std::sqrt(pixelBudget / (points.width() * points.height())),
                 });
                 if (isFinite(rasterScale) && rasterScale > 0.0) {
@@ -1111,9 +1117,10 @@ void HomeScreen::startPdfImport(const QString& pdfPath, const QString& folderRel
                 }
             }, Qt::QueuedConnection);
         }
+#endif
 
         if (cancelToken->load() || pages.isEmpty()) {
-            QMetaObject::invokeMethod(qApp, [selfGuard, phGuard] {
+            QMetaObject::invokeMethod(qApp, [selfGuard, phGuard, cancelToken] {
                 if (!selfGuard)
                     return;
                 if (phGuard) {
@@ -1121,8 +1128,10 @@ void HomeScreen::startPdfImport(const QString& pdfPath, const QString& folderRel
                     phGuard->deleteLater();
                 }
                 if (selfGuard->m_toast)
-                    selfGuard->m_toast->showMessage(QStringLiteral("Importación cancelada"),
-                                                    {}, {}, 2500, QStringLiteral("pdf"));
+                    selfGuard->m_toast->showMessage(
+                        cancelToken->load() ? QStringLiteral("Importación cancelada")
+                                            : QStringLiteral("No se pudo importar el PDF (archivo protegido o dañado)"),
+                        {}, {}, 2500, QStringLiteral("pdf"));
                 selfGuard->updateHeaderAndEmptyState();
                 selfGuard->relayoutGrid();
             }, Qt::QueuedConnection);

@@ -38,6 +38,7 @@ class MoveToSheet;
 class NewBoardSheet;
 class NewFolderSheet;
 class NewNotebookSheet;
+class NewPresentationSheet;
 class NotebookCard;
 class ObjectCard;
 class TagPromptOverlay;
@@ -85,7 +86,10 @@ signals:
     void updateDismissed();
     void updateRestartRequested();
     void pressureSensitivityChanged(double value);
+    void pressureCurveCalibrated(float minP, float maxP, float gamma);
+    void stabilizerChanged(double value);
     void palmRejectionChanged(bool enabled);
+    void stylusOnlyChanged(bool enabled);
     void checkUpdatesRequested();
 
 protected:
@@ -211,6 +215,7 @@ private:
     NewFolderSheet* m_folderSheet = nullptr;
     NewBoardSheet* m_boardSheet = nullptr;
     NewNotebookSheet* m_notebookSheet = nullptr;
+    NewPresentationSheet* m_presentationSheet = nullptr;
     MoveToSheet* m_moveSheet = nullptr;
     UpdateBanner* m_updateBanner = nullptr;
     HomeMenu* m_menu = nullptr;

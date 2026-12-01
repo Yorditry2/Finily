@@ -378,7 +378,8 @@ bool NotebookDocument::createNotebook(const QString& path, ThemeId theme, Backgr
                                       PageFormat format, const Viewport& initialViewport,
                                       const DocumentToolSettings& toolSettings,
                                       double templateScale, CoverStyle cover,
-                                      const QColor& customBackground) {
+                                      const QColor& customBackground,
+                                      DocumentKind kind) {
     if (path.isEmpty())
         return false;
     PageData page;
@@ -387,7 +388,8 @@ bool NotebookDocument::createNotebook(const QString& path, ThemeId theme, Backgr
         toolSettings.shapeKind, toolSettings.holdToShapeEnabled, toolSettings.smartGuidesEnabled,
         toolSettings.swapPenButtons, toolSettings.pressureProfile, theme, tpl, page.viewport,
         format, clampTemplateScale(templateScale), cover.colorIndex, cover.iconIndex,
-        customBackground);
+        customBackground, kind, toolSettings.pressureCurve);
+    m_documentKind = kind;
     if (!serializeDocumentToFile(path, {page}, 0, settings, true))
         return false;
     return loadFromFile(path, nullptr, false);
@@ -402,7 +404,7 @@ bool NotebookDocument::saveToFile(const QString& path, const DocumentToolSetting
         toolSettings.shapeKind, toolSettings.holdToShapeEnabled, toolSettings.smartGuidesEnabled,
         toolSettings.swapPenButtons, toolSettings.pressureProfile, m_themeId, m_defaultTemplate,
         viewport(), m_pageFormat, m_templateScale, m_cover.colorIndex, m_cover.iconIndex,
-        m_customBackground);
+        m_customBackground, m_documentKind, toolSettings.pressureCurve);
     if (!serializeDocumentToFile(path, m_pages, m_currentPageIndex, settings, newFile))
         return false;
     m_filePath = path;
@@ -448,11 +450,22 @@ bool NotebookDocument::loadFromFile(const QString& path, DocumentToolSettings* o
         outToolSettings->smartGuidesEnabled = root.value("smartGuidesEnabled").toBool(true);
         outToolSettings->swapPenButtons = root.value("swapPenButtons").toBool(false);
         const int profile = root.value("pressureProfile").toInt(int(PressureProfile::Light));
-        if (profile >= int(PressureProfile::Light) && profile <= int(PressureProfile::Firm))
+        if (profile >= int(PressureProfile::Light) && profile <= int(PressureProfile::Custom)) {
             outToolSettings->pressureProfile = PressureProfile(profile);
+            if (outToolSettings->pressureProfile == PressureProfile::Custom) {
+                if (const auto curve = pressureCurveFromJson(root.value("pressureCurve")))
+                    outToolSettings->pressureCurve = *curve;
+                else
+                    outToolSettings->pressureProfile = PressureProfile::Light;
+            }
+        }
     }
 
     m_pageFormat = pageFormatFromInt(root.value("pageFormat").toInt(int(PageFormat::Infinite)));
+    const int docKind = root.value("docKind").toInt(int(DocumentKind::Notebook));
+    m_documentKind = (docKind >= int(DocumentKind::Notebook)
+                      && docKind <= int(DocumentKind::Presentation))
+                   ? static_cast<DocumentKind>(docKind) : DocumentKind::Notebook;
     const int theme = root.value("theme").toInt(0);
     if (theme >= 0 && theme <= int(ThemeId::PaperCream))
         m_themeId = ThemeId(theme);
@@ -519,7 +532,8 @@ NotebookDocument::AutosaveJob NotebookDocument::prepareAutosave(
                                     toolSettings.pressureProfile, m_themeId, m_defaultTemplate,
                                     job.pages.at(job.currentPage).viewport, m_pageFormat,
                                     m_templateScale, m_cover.colorIndex, m_cover.iconIndex,
-                                    m_customBackground);
+                                    m_customBackground, m_documentKind,
+                                    toolSettings.pressureCurve);
     job.themeId = m_themeId;
     job.defaultTemplate = m_defaultTemplate;
     job.pageFormat = m_pageFormat;

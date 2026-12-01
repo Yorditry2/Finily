@@ -7,6 +7,7 @@
 #include "engine/StickerLibrary.h"
 
 #include <QElapsedTimer>
+#include <QHash>
 #include <QImage>
 #include <QPointer>
 #include <QPolygonF>
@@ -20,8 +21,13 @@
 #include <future>
 #include <memory>
 
+#ifdef Q_OS_ANDROID
+class QTouchEvent;
+#endif
+
 namespace finily {
 
+class GpuCanvasSurface;
 class InlineTextEditor;
 class VelocityGaussianStabilizer;
 
@@ -39,6 +45,13 @@ struct InlineTextState {
     bool bold = false;
     bool italic = false;
     QRect screenRect;
+
+    // Propiedades estilo Canva compartidas con la cápsula C3 (contrato Worker 4).
+    TextAlign align = TextAlign::Left;
+    TextListKind listKind = TextListKind::None;
+    TextEffect effect = TextEffect::None;
+    QColor effectColor;
+    bool baseLayer = false;
 };
 
 struct SelectionStyle {
@@ -60,6 +73,16 @@ public:
 
     explicit CanvasWidget(QWidget* parent = nullptr);
     ~CanvasWidget() override;
+
+    // Ocultan (no virtual) QWidget::update: con el lienzo GPU activo el área sucia se
+    // redirige a la superficie OpenGL; en raster equivalen exactamente a QWidget::update.
+    void update();
+    void update(const QRect& rect);
+    void update(const QRegion& region);
+    void update(int x, int y, int w, int h) { update(QRect(x, y, w, h)); }
+    // "gpu" o "raster" (para trazas y pruebas).
+    bool gpuCanvasActive() const { return m_gpuSurface != nullptr; }
+    QString renderBackendName() const;
 
     // State getters
     ToolType tool() const { return m_tool; }
@@ -120,6 +143,7 @@ public:
 
     bool isRadialMenuOpen() const { return m_radialOpen; }
     bool isInlineTextEditing() const;
+    void commitActiveInput();
     QPointF lastHoverScreenPos() const {
         return m_hasHoverScreenPos ? m_lastHoverScreenPos : QPointF(rect().center());
     }
@@ -136,7 +160,7 @@ public:
     void setLassoTargetFilter(const LassoTargetFilter& filter);
 
     int penTip() const { return m_penTip; }
-    double penTipWidth(int tip) const { return m_penTipWidths[size_t(std::clamp(tip, 0, 3))]; }
+    double penTipWidth(int tip) const { return m_penTipWidths[size_t(std::clamp(tip, 0, int(PenTip::Count) - 1))]; }
     int highlighterTip() const { return m_highlighterTip; }
     EraserMode eraserMode() const { return m_eraserMode; }
     double eraserSize() const { return m_eraserSize; }
@@ -188,6 +212,8 @@ public:
     void setShowAutoMeasurements(bool show);
     bool palmRejectionEnabled() const { return m_palmRejectionEnabled; }
     void setPalmRejectionEnabled(bool enabled);
+    bool stylusOnlyNavigation() const { return m_stylusOnlyNavigation; }
+    void setStylusOnlyNavigation(bool enabled);
 
     TabletAction stylusLowerAction() const { return m_stylusLowerAction; }
     void setStylusLowerAction(TabletAction action);
@@ -214,6 +240,14 @@ public:
     bool cropSelectedImageInteractiveOrRatio(double aspectRatio);
     InlineTextState inlineTextState() const;
     bool setInlineTextStyle(int familyIdx, double fontSize, bool bold, bool italic);
+    // Estilo extendido (alineación / lista / efecto / color de efecto) compartido con C3.
+    bool setInlineTextExtendedStyle(TextAlign align, TextListKind listKind, TextEffect effect,
+                                    const QColor& effectColor = QColor());
+    bool isSelectionBaseLayer() const;
+    void toggleSelectionBaseLayer();
+    bool isPresentationDocument() const;
+    void addSlideWithLayout(int slideLayoutKind);
+    void insertSlideBlock(int slideBlockKind);
     bool isCurrentSheetDark() const;
     bool hasSelectedAxes() const;
     QString selectedAxesFunction() const;
@@ -229,6 +263,7 @@ public:
     double highlighterOpacity() const { return m_highlighterOpacity; }
     double pressureSensitivity() const { return m_pressureSensitivity; }
     PressureProfile pressureProfile() const { return m_pressureProfile; }
+    PressureCurve pressureCurve() const { return m_pressureCurve; }
     ThemeId themeId() const { return m_doc.themeId(); }
     QColor customBackground() const { return m_doc.customBackground(); }
     BackgroundTemplate backgroundTemplate() const { return m_doc.currentTemplate(); }
@@ -272,6 +307,8 @@ public:
     void setHighlighterOpacity(double opacity);     // [0.10, 0.70]
     void setPressureSensitivity(double sensitivity);// [0.0, 1.0]
     void setPressureProfile(PressureProfile profile);
+    // Aplica la curva de la calibración guiada y fija el perfil a Custom.
+    void setPressureCurve(const PressureCurve& curve);
     void setThemeId(ThemeId themeId);
     void setCustomBackground(const QColor& color);
     void setBackgroundTemplate(BackgroundTemplate tpl);
@@ -342,17 +379,22 @@ public:
                                 PageFormat format, double templateScale = 1.0,
                                 CoverStyle cover = {},
                                 const QColor& customBackground = {});
+    // Creación de presentaciones a partir de NewDocumentSpec (6 layouts + backdrop).
+    bool createDocumentFromSpec(const QString& path, const NewDocumentSpec& spec);
+    void startEphemeralDocumentFromSpec(const NewDocumentSpec& spec);
     bool saveToFile(const QString& filePath, bool newFile = false, bool silent = false);
     bool loadFromFile(const QString& filePath);
     NotebookSession exportSession() const;
     void importSession(const NotebookSession& session);
     void saveAutosave();   // programa un autoguardado diferido (1.5 s)
     void flushAutosave();  // escribe ya el autoguardado pendiente
+    void flushAutosaveAsync(); // guarda cuaderno/autoguardado en segundo plano sin bloquear UI
     void cancelPendingAutosave();
     void loadAutosave();
 
 signals:
     void stateChanged();
+    void autosaveCompleted();
     void pageStructureChanged();
     void selectionMenuRequested(const QPoint& globalPosition);
     void edgeMarkMenuRequested(const QPointF& screenPos, const QPointF& worldPos);
@@ -365,6 +407,9 @@ protected:
     void paintEvent(QPaintEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
     void tabletEvent(QTabletEvent* event) override;
+#ifdef Q_OS_ANDROID
+    bool event(QEvent* event) override;
+#endif
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseDoubleClickEvent(QMouseEvent* event) override;
@@ -378,6 +423,10 @@ protected:
     void dropEvent(QDropEvent* event) override;
 
 private:
+#ifdef Q_OS_ANDROID
+    bool handleTouchEvent(QTouchEvent* event);
+#endif
+
     enum class InteractionMode {
         None,
         Draw,
@@ -439,8 +488,14 @@ private:
     void beginFillAt(const QPointF& world);
     bool tryBeginSelectTool(const QPointF& world);
     bool tryBeginLassoTool(const QPointF& world);
+    bool trySelectAtScreenPos(const QPointF& screenPos);
+    bool isPointInsideSelectionHandlesOrBounds(const QPointF& screenPos) const;
     bool tryBeginTextInput(const QPointF& screen, const QPointF& world, bool forceEdit);
     void beginTextEditAt(const QPointF& screen, const QPointF& world);
+    // Tiradores del texto seleccionado: 0..3 esquinas, 4/5 laterales (wrap),
+    // 6 rotación. Devuelve -1 si el punto no toca ningún tirador.
+    int hitTestTextHandle(const TextItem& item, const QPointF& world) const;
+    bool hitTestTextBody(const TextItem& item, const QPointF& world, double tolerance) const;
     void beginPolylineTap(const QPointF& screen, const QPointF& world);
     void beginShapeInput(const QPointF& world);
     void beginFreehandStroke(const QPointF& world, double pressure, double tiltX, double tiltY,
@@ -456,6 +511,7 @@ private:
     void moveFreehandStroke(const QPointF& world, double pressure, double tiltX, double tiltY,
                             Qt::KeyboardModifiers mods);
     void updateHoverCursors(const QPointF& world, bool eraser);
+    StrokePoint makeInputPoint(const QPointF& p, double pressure, double tiltX = 0.0, double tiltY = 0.0);
     bool tryCommitFreehandGeometry(Qt::KeyboardModifiers mods);
     void finishAutoGeometry(const ShapeItem& pulseShape);
     void applyEraseAt(const QPointF& worldPos, bool trimToIntersections = false);
@@ -469,6 +525,10 @@ private:
     void animateViewport(const Viewport& target);
     void animateZoom(double factor);
     void clampFiniteViewport();
+    bool matchesLastFit(const Viewport& vp) const;
+    void rememberFit();
+    Viewport m_lastFitVp;
+    bool m_hasLastFit = false;
     QRectF activeFiniteSheetRect() const;
     void clearPenCursor();
     void updatePenCursor(const QPointF& world, bool visible);
@@ -532,7 +592,11 @@ private:
     QString m_congruenceMarkSpec;
     ShadePattern m_shadePattern = ShadePattern::Solid;
     bool m_fillSegmentMode = false;
+#ifdef Q_OS_ANDROID
+    bool m_holdToShapeEnabled = false;
+#else
     bool m_holdToShapeEnabled = true;
+#endif
     int m_holdToShapeDelayMs = 380;
     AutoShapeOptions m_autoShapeOptions;
     GeometryGestureOptions m_gestureOptions;
@@ -544,13 +608,17 @@ private:
     QColor m_operatorColor = QColor("#ef4444");
     bool m_showAutoMeasurements = false;
     int m_cursorStyle = 0;      // 0 = Lapicito, 1 = Aro, 2 = Cruz
-    int m_penTip = 1;           // 0 = Bolígrafo, 1 = Pluma, 2 = Grafito, 3 = Tiza
-    std::array<double, 4> m_penTipWidths{1.2, 2.4, 2.0, 4.6};
+    int m_penTip = 1;           // 0 = Bolígrafo, 1 = Pluma, 2 = Lápiz, 3 = Tiza, 4 = Plumilla
+    std::array<double, 5> m_penTipWidths{1.4, 2.4, 2.2, 4.6, 3.2};
     double m_shadeOpacity = 0.70;
     double m_lastTextFontSize = 22.0;
     int m_textHandleIndex = -1;
     double m_textOriginalFontSize = 22.0;
     QRectF m_textOriginalBounds;
+    QPolygonF m_textOriginalQuad;
+    double m_textOriginalRotation = 0.0;
+    double m_textOriginalWrapWidth = 0.0;
+    double m_textStartAngle = 0.0;
     bool m_tipPredictionEnabled = true;
     bool m_fountainFlickEnabled = true;
     int m_highlighterTip = 0;   // 0 = Biselado, 1 = Redondo, 2 = Recto
@@ -572,16 +640,18 @@ private:
     bool m_stylusEraserTipEnabled = true;
     bool m_radialMenuEnabled = true;
     bool m_palmRejectionEnabled = true;
+    bool m_stylusOnlyNavigation = false;
     bool m_holdEraseUpper = false;
     bool m_holdEraseLower = false;
     QColor m_color = QColor("#18181B");
     double m_size = 2.4;
     LinePattern m_linePattern = LinePattern::Solid;
     LineEnding m_lineEnding = LineEnding::None;
-    double m_stabilizer = 0.15;
+    double m_stabilizer = kStabilizerPresetValues[1];
     double m_highlighterOpacity = 0.25;
-    double m_pressureSensitivity = 0.5;
+    double m_pressureSensitivity = kPressurePresetValues[1];
     PressureProfile m_pressureProfile = PressureProfile::Light;
+    PressureCurve m_pressureCurve;
 
     // Live interaction state
     InteractionMode m_mode = InteractionMode::None;
@@ -597,7 +667,48 @@ private:
     Stroke m_activeStroke;
     QRectF m_liveStrokeBounds;
     QRect m_lastLiveDirtyRect;
+    // Timestamp del evento de hardware en curso (0 = desconocido) y su offset a la base nowMs().
+    quint64 m_inputEventTs = 0;
+    quint64 m_prevEventTs = 0;
+    qint64 m_eventClockOffset = 0;
+    qint64 m_lastPointTimeMs = 0;
+    bool m_eventClockValid = false;
     bool m_liveInkPending = false;
+
+    // Traza de latencia de tinta (FINILY_INK_TRACE=1). Coste cero si está desactivada:
+    // todos los puntos de entrada comprueban m_inkTrace antes de tocar nada.
+    struct InkTrace {
+        QVector<double> eventGapMs;    // intervalo entre puntos del lápiz
+        QVector<double> paintGapMs;    // intervalo entre inicios de paintEvent
+        QVector<double> paintCostMs;   // duración de paintEvent
+        QVector<double> latencyMs;     // evento más reciente -> fin de paint
+        qint64 lastEventMs = 0;
+        qint64 lastPaintStartMs = 0;
+        qint64 newestUnpaintedEventMs = 0;
+        int events = 0;
+        int paints = 0;
+        int coalesced = 0;             // puntos descartados por duplicados
+        QElapsedTimer paintTimer;
+        // Solo backend GPU: subida de textura y evento -> cuadro presentado (frameSwapped).
+        QVector<double> uploadMs;
+        QVector<double> swapLatencyMs;
+        qint64 pendingSwapEventMs = 0;
+    };
+    std::unique_ptr<InkTrace> m_inkTrace;  // null = desactivada
+    bool m_inkTraceEnabled = false;
+    void inkTraceBegin();
+    void inkTraceEvent(qint64 eventMs);
+    void inkTracePaintBegin();
+    void inkTracePaintEnd();
+    void inkTraceEnd();
+
+    // Ritmo de cuadros durante el trazo (FINILY_INK_PACING=frame limita a 1 paint por cuadro).
+    bool m_inkFramePacing = false;
+    qint64 m_inkLastPaintStartUs = 0;
+    QRect m_inkPendingDirty;
+    QTimer* m_inkPacingTimer = nullptr;
+    void requestInkUpdate(const QRect& dirty);
+
     StrokePoint m_rawStartPoint;
     std::unique_ptr<VelocityGaussianStabilizer> m_stabilizerFilter;
 
@@ -683,6 +794,43 @@ private:
     QPointF m_panStartScreen;
     QPointF m_panStartViewport;
     bool m_rightClickOnSelection = false;
+    bool m_touchSelectionActive = false;
+
+#ifdef Q_OS_ANDROID
+    QHash<int, QPointF> m_touchPoints;
+    QHash<int, QPointF> m_touchDownPositions;
+    QSet<int> m_ignoredTouchIds;
+    bool m_touchNavigating = false;
+    bool m_touchOneFingerActive = false;
+    bool m_touchDrawingActive = false;
+    bool m_touchMovedTooMuch = false;
+    int m_touchMaxFingers = 0;
+    qint64 m_touchGestureStartMs = 0;
+    qint64 m_lastStylusTipMs = 0;
+    qint64 m_lastStylusHoverMs = 0;
+    Viewport m_touchStartViewport;
+    QPointF m_touchStartCenter;
+    double m_touchStartDistance = 0.0;
+    QPointF m_touchLastSampleCenter;
+    qint64 m_touchLastSampleMs = 0;
+    QPointF m_touchVelocityPxMs;
+    QTimer* m_touchInertiaTimer = nullptr;
+    qint64 m_touchInertiaLastMs = 0;
+    bool m_touchInertiaActive = false;
+    void stopTouchInertia();
+    void startTouchInertia();
+#endif
+
+    // Composición de un cuadro (área `dirty`, lógica) sobre `p`: la comparten el camino raster
+    // (paintEvent) y el GPU (GpuCanvasSurface compone en su espejo CPU y sube el rect sucio).
+    struct PaintTraceScope;
+    void composeFrame(QPainter& p, const QRect& dirty);
+    bool fastViewportActive() const;
+    QColor canvasClearColor() const;
+    void setupGpuCanvas();
+    void fallbackToRaster(const QString& reason);
+    GpuCanvasSurface* m_gpuSurface = nullptr; // null = raster (siempre en Android)
+    quint64 m_staticCacheGeneration = 0;      // cambia con el contenido de m_staticCache
 
     // Dual-layer backing cache for <0.5ms live drawing latency
     QImage m_staticCache;

@@ -41,6 +41,7 @@ protected:
 private:
     void rebuildCategories();
     void rebuildGrid();
+    void rebuildSlideBlocks();
     void layoutChildren();
     bool matchesCategory(const StickerTemplate& tpl) const;
 
@@ -57,6 +58,7 @@ private:
     EditorChipButton* m_imgBtn = nullptr;
     EditorChipButton* m_pdfBtn = nullptr;
     EditorChipButton* m_tableBtn = nullptr;
+    QWidget* m_blocksSection = nullptr;
 
     QWidget* m_tableRow = nullptr;
     EditorIconButton* m_rowsMinus = nullptr;
@@ -73,7 +75,32 @@ private:
     EditorChipButton* m_exploreBtn = nullptr;
 };
 
-// Panel lateral derecho de Páginas (164 px) con miniaturas en vivo.
+// Selector propio de plantillas 16:9, hijo directo de FloatingToolbar.
+class EditorSlideLayoutPopover : public EditorGlassCard {
+    Q_OBJECT
+
+public:
+    explicit EditorSlideLayoutPopover(QWidget* parent = nullptr);
+
+    void openAbove(const QRect& anchorInParent, const QSize& bounds);
+    void applyEditorTheme(bool dark) override;
+
+signals:
+    void layoutPicked(int kind);
+    void visibilityChanged();
+
+protected:
+    void paintEvent(QPaintEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
+    void leaveEvent(QEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
+
+private:
+    QRectF rowRect(int index) const;
+    int m_hoverIndex = -1;
+};
+
+// Panel lateral derecho de Páginas con miniaturas en vivo (196 px en presentaciones).
 class EditorPagesPanel : public EditorGlassCard {
     Q_OBJECT
 
@@ -83,6 +110,8 @@ public:
     void setDropdownOpener(DropdownRequestFn fn);
     void syncFromCanvas();
     void applyEditorTheme(bool dark) override;
+    EditorGlassCard* layoutPopoverCard() const { return m_layoutPopover; }
+    QRect layoutButtonRect() const;
 
 signals:
     void closeRequested();
@@ -94,6 +123,9 @@ protected:
 
 private:
     void rebuildThumbnails();
+    void layoutChildren();
+    void addSlide();
+    void openLayoutPicker();
 
     QPointer<CanvasWidget> m_canvas;
     DropdownRequestFn m_dropdownOpener;
@@ -101,6 +133,10 @@ private:
     QScrollArea* m_scroll = nullptr;
     QWidget* m_listHost = nullptr;
     EditorChipButton* m_addPageBtn = nullptr;
+    EditorChipButton* m_layoutBtn = nullptr;
+    EditorSlideLayoutPopover* m_layoutPopover = nullptr;
+    int m_lastSlideLayout = 1; // SlideLayoutKind::ProblemHalfBoard
+    bool m_presentation = false;
 };
 
 } // namespace finily

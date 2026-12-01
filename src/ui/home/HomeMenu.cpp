@@ -131,6 +131,14 @@ void HomeMenu::popup(const QPoint& posInParent, const QVector<HomeMenuItem>& ite
     if (main.rect.left() < posInParent.x() && posInParent.x() - kMenuW - 2 >= 10)
         main.rect.moveLeft(posInParent.x() - kMenuW - 2); // abre hacia la izquierda si no cabe
     m_panels.append(main);
+#ifdef Q_OS_ANDROID
+    m_progress = 1.0;
+    show();
+    raise();
+    setFocus(Qt::PopupFocusReason);
+    update();
+    return;
+#endif
     m_progress = 0.0;
     show();
     raise();
@@ -145,6 +153,14 @@ void HomeMenu::popup(const QPoint& posInParent, const QVector<HomeMenuItem>& ite
 void HomeMenu::closeMenu() {
     if (!isVisible() || m_closing)
         return;
+#ifdef Q_OS_ANDROID
+    m_anim->stop();
+    m_closing = false;
+    m_panels.clear();
+    m_submenuOf = -1;
+    hide();
+    return;
+#endif
     m_closing = true;
     setAttribute(Qt::WA_TransparentForMouseEvents, true);
     m_anim->stop();
@@ -515,6 +531,13 @@ void HomeToast::startOpenAnimation() {
     m_anim->stop();
     m_closing = false;
     setAttribute(Qt::WA_TransparentForMouseEvents, false);
+#ifdef Q_OS_ANDROID
+    m_progress = 1.0;
+    show();
+    raise();
+    update();
+    return;
+#endif
     m_progress = 0.0;
     show();
     raise();
@@ -608,6 +631,13 @@ void HomeToast::dismiss() {
     m_timer->stop();
     if (!isVisible() || m_closing)
         return;
+#ifdef Q_OS_ANDROID
+    m_anim->stop();
+    m_closing = false;
+    m_backdrop = QImage();
+    hide();
+    return;
+#endif
     m_closing = true;
     m_hover = 0;
     setAttribute(Qt::WA_TransparentForMouseEvents, true);
@@ -811,6 +841,14 @@ void ConfirmDialog::ask(const QString& icon, const QString& title, const QString
         setGeometry(parentWidget()->rect());
     captureBackdrops();
 
+#ifdef Q_OS_ANDROID
+    m_progress = 1.0;
+    show();
+    raise();
+    setFocus(Qt::PopupFocusReason);
+    update();
+    return;
+#endif
     m_progress = 0.0;
     show();
     raise();
@@ -857,8 +895,10 @@ void ConfirmDialog::paintEvent(QPaintEvent*) {
         p.drawImage(rect(), m_scrimBackdrop);
         p.restore();
     }
+#ifndef Q_OS_ANDROID
     p.fillRect(rect(), m_dark ? QColor(0, 0, 0, qRound(90 * m_progress))
                               : QColor(24, 24, 27, qRound(36 * m_progress)));
+#endif
 
     const QRect c = cardRect();
     p.save();
@@ -930,6 +970,19 @@ void ConfirmDialog::keyPressEvent(QKeyEvent* e) {
 void ConfirmDialog::finish(bool accepted) {
     if (!isVisible() || m_closing)
         return;
+#ifdef Q_OS_ANDROID
+    m_anim->stop();
+    m_closing = false;
+    m_pendingAccept = false;
+    auto fn = std::move(m_onConfirm);
+    m_onConfirm = {};
+    m_scrimBackdrop = QImage();
+    m_cardBackdrop = QImage();
+    hide();
+    if (accepted && fn)
+        fn();
+    return;
+#endif
     m_closing = true;
     m_pendingAccept = accepted;
     m_hover = 0;

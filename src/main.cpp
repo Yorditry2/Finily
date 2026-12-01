@@ -1,5 +1,7 @@
 #include "ui/MainWindow.h"
 
+#include "core/FontCatalog.h"
+
 #include <QApplication>
 #include <QFontDatabase>
 #ifdef FINILY_DEV_SNAPSHOTS
@@ -20,8 +22,17 @@ int main(int argc, char* argv[]) {
     // Wacom en Wayland/Hyprland: sin esto, los eventos de tableta que CanvasWidget
     // acepta (al propagar desde la barra) suprimen los clics sintéticos del lápiz.
     QCoreApplication::setAttribute(Qt::AA_SynthesizeMouseForUnhandledTabletEvents, true);
+    // Latencia de tinta: procesar TODOS los puntos del lápiz (200+ Hz), sin compresión de Qt.
+    QCoreApplication::setAttribute(Qt::AA_CompressTabletEvents, false);
+    QCoreApplication::setAttribute(Qt::AA_CompressHighFrequencyEvents, false);
+#ifdef Q_OS_ANDROID
+    QCoreApplication::setAttribute(Qt::AA_SynthesizeMouseForUnhandledTouchEvents, true);
+#endif
 
     QApplication app(argc, argv);
+    // Registra una sola vez las 10 fuentes OFL embebidas (incluida Inter) antes
+    // de construir cualquier widget o de resolver fuentes para el texto rico.
+    finily::registerBundledFonts();
     QApplication::setApplicationName("Finily");
     QApplication::setApplicationDisplayName("Finily");
     QApplication::setOrganizationName("Finily");
@@ -54,7 +65,13 @@ int main(int argc, char* argv[]) {
     const QStringList arguments = QApplication::arguments();
     if (arguments.size() > 1) {
         const QString path = arguments.value(1);
-        if (!path.isEmpty() && QFileInfo::exists(path))
+        const bool exists = QFileInfo::exists(path);
+#ifdef Q_OS_ANDROID
+        const bool openable = exists || path.startsWith(QStringLiteral("content://"));
+#else
+        const bool openable = exists;
+#endif
+        if (!path.isEmpty() && openable)
             window.openInitialFile(path);
     }
 

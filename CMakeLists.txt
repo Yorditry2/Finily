@@ -8,12 +8,18 @@ set(CMAKE_AUTOMOC ON)
 option(FINILY_BUILD_TESTS "Build automated unit tests" ON)
 option(FINILY_DEV_SNAPSHOTS "Enable developer FINILY_SNAPSHOT* capture hooks" OFF)
 
-find_package(Qt6 REQUIRED COMPONENTS Core Gui Network Widgets Pdf Svg)
+if(ANDROID)
+    find_package(Qt6 REQUIRED COMPONENTS Core Gui Network Widgets Svg)
+else()
+    find_package(Qt6 REQUIRED COMPONENTS Core Gui Network Widgets Pdf Svg)
+endif()
 
 add_library(finily_engine STATIC
     src/core/Types.h
     src/core/Utils.h
     src/core/ShapeProtocols.h
+    src/core/FontCatalog.h
+    src/core/FontCatalog.cpp
     src/engine/DocumentSerializer.h
     src/engine/DocumentSerializer.cpp
     src/engine/LibraryStore.h
@@ -39,6 +45,9 @@ add_library(finily_engine STATIC
     src/engine/LassoEngine.cpp
     src/engine/PdfEngine.h
     src/engine/PdfEngine.cpp
+    src/engine/PdfImport.h
+    src/engine/PdfPageCache.h
+    src/engine/PdfPageCache.cpp
     src/engine/StickerLibrary.h
     src/engine/StickerCatalogInternal.h
     src/engine/StickerCatalogGeometry.cpp
@@ -48,14 +57,29 @@ add_library(finily_engine STATIC
     src/engine/UpdateManager.cpp
     src/engine/ImageVectorizer.h
     src/engine/ImageVectorizer.cpp
-    src/engine/VisionExtractor.h
-    src/engine/VisionExtractor.cpp
+    src/engine/LatexToMathMl.h
+    src/engine/LatexToMathMl.cpp
+    src/engine/TextEngine.h
+    src/engine/TextEngine.cpp
+    src/engine/SlideTemplates.h
+    src/engine/SlideTemplates.cpp
+    src/engine/SlideBlocks.h
+    src/engine/SlideBlocks.cpp
 )
 
-target_include_directories(finily_engine PUBLIC src)
-target_link_libraries(finily_engine PUBLIC Qt6::Core Qt6::Gui Qt6::Network Qt6::Pdf Qt6::Svg)
+if(ANDROID)
+    target_sources(finily_engine PRIVATE src/engine/PdfImportAndroid.cpp)
+else()
+    target_sources(finily_engine PRIVATE src/engine/PdfImport.cpp)
+endif()
 
-add_executable(finily
+target_include_directories(finily_engine PUBLIC src)
+target_link_libraries(finily_engine PUBLIC Qt6::Core Qt6::Gui Qt6::Network Qt6::Svg)
+if(NOT ANDROID)
+    target_link_libraries(finily_engine PUBLIC Qt6::Pdf)
+endif()
+
+set(FINILY_APP_SOURCES
     src/main.cpp
     src/ui/CanvasWidget.h
     src/ui/CanvasWidgetInternal.h
@@ -64,6 +88,8 @@ add_executable(finily
     src/ui/CanvasInput.cpp
     src/ui/CanvasRender.cpp
     src/ui/CanvasSelection.cpp
+    src/ui/GpuCanvasSurface.h
+    src/ui/GpuCanvasSurface.cpp
     src/ui/FloatingToolbar.h
     src/ui/FloatingToolbar.cpp
     src/ui/ToolbarPopovers.cpp
@@ -101,6 +127,8 @@ add_executable(finily
     src/ui/home/LibraryViews.cpp
     src/ui/home/SettingsView.h
     src/ui/home/SettingsView.cpp
+    src/ui/home/PressureCalibration.h
+    src/ui/home/PressureCalibration.cpp
     src/ui/home/FolderCards.h
     src/ui/home/FolderCards.cpp
     src/ui/home/NotebookCards.h
@@ -123,6 +151,8 @@ add_executable(finily
     src/ui/home/NewBoardSheet.cpp
     src/ui/home/NewNotebookSheet.h
     src/ui/home/NewNotebookSheet.cpp
+    src/ui/home/NewPresentationSheet.h
+    src/ui/home/NewPresentationSheet.cpp
     src/ui/home/MoveToSheet.h
     src/ui/home/MoveToSheet.cpp
     src/ui/home/UpdateBanner.h
@@ -134,22 +164,66 @@ add_executable(finily
     src/ui/MainWindow.cpp
 )
 
-qt_add_resources(finily "finily_fonts"
+if(ANDROID)
+    qt_add_executable(finily_android ${FINILY_APP_SOURCES})
+    math(EXPR FINILY_ANDROID_VERSION_CODE
+        "${PROJECT_VERSION_MAJOR} * 1000000 + ${PROJECT_VERSION_MINOR} * 1000 + ${PROJECT_VERSION_PATCH}")
+    target_link_libraries(finily_android PRIVATE finily_engine Qt6::Widgets)
+    target_compile_definitions(finily_android PRIVATE FINILY_VERSION="${PROJECT_VERSION}")
+    set(FINILY_ANDROID_ABIS "arm64-v8a;x86_64" CACHE STRING "ABIs incluidos en el APK de Finily")
+    set_target_properties(finily_android PROPERTIES
+        QT_ANDROID_PACKAGE_NAME "app.finily"
+        QT_ANDROID_APP_NAME "Finily"
+        QT_ANDROID_APP_ICON "@mipmap/ic_launcher"
+        QT_ANDROID_PACKAGE_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/android"
+        QT_ANDROID_ABIS "${FINILY_ANDROID_ABIS}"
+        QT_ANDROID_MIN_SDK_VERSION 28
+        QT_ANDROID_TARGET_SDK_VERSION 36
+        QT_ANDROID_COMPILE_SDK_VERSION 36
+        QT_ANDROID_VERSION_NAME "${PROJECT_VERSION}"
+        QT_ANDROID_VERSION_CODE ${FINILY_ANDROID_VERSION_CODE}
+    )
+else()
+    add_executable(finily ${FINILY_APP_SOURCES})
+    target_link_libraries(finily PRIVATE finily_engine Qt6::Widgets)
+    # Lienzo GPU opcional (FINILY_GPU_CANVAS=1): solo escritorio; en Android queda desactivado.
+    find_package(Qt6 REQUIRED COMPONENTS OpenGL OpenGLWidgets)
+    target_link_libraries(finily PRIVATE Qt6::OpenGL Qt6::OpenGLWidgets)
+    target_compile_definitions(finily PRIVATE FINILY_HAS_GPU_CANVAS=1)
+    target_compile_definitions(finily PRIVATE FINILY_VERSION="${PROJECT_VERSION}")
+endif()
+
+# Las fuentes viven en finily_engine para que tanto la app como las suites de
+# ctest (QT_QPA_PLATFORM=offscreen) encuentren :/resources/fonts/*.ttf.
+qt_add_resources(finily_engine "finily_fonts"
     PREFIX "/"
-    FILES resources/fonts/InterVariable.ttf
+    FILES
+        resources/fonts/InterVariable.ttf
+        resources/fonts/Caveat.ttf
+        resources/fonts/JetBrainsMono.ttf
+        resources/fonts/Montserrat.ttf
+        resources/fonts/BebasNeue.ttf
+        resources/fonts/LeagueSpartan.ttf
+        resources/fonts/PlayfairDisplay.ttf
+        resources/fonts/PlusJakartaSans.ttf
+        resources/fonts/Kalam.ttf
+        resources/fonts/STIXTwoText.ttf
 )
 file(GLOB FINILY_ICON_FILES RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/*/*.svg")
-qt_add_resources(finily "finily_icons"
+if(ANDROID)
+    set(FINILY_APP_TARGET finily_android)
+else()
+    set(FINILY_APP_TARGET finily)
+endif()
+qt_add_resources(${FINILY_APP_TARGET} "finily_icons"
     PREFIX "/"
     FILES ${FINILY_ICON_FILES}
 )
 
-target_compile_definitions(finily PRIVATE FINILY_VERSION="${PROJECT_VERSION}")
 if(FINILY_DEV_SNAPSHOTS)
-    target_compile_definitions(finily PRIVATE FINILY_DEV_SNAPSHOTS=1)
+    target_compile_definitions(${FINILY_APP_TARGET} PRIVATE FINILY_DEV_SNAPSHOTS=1)
 endif()
-target_link_libraries(finily PRIVATE finily_engine Qt6::Widgets)
 
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/finily-version.txt" "${PROJECT_VERSION}\n")
 
@@ -157,24 +231,26 @@ if(WIN32)
     target_sources(finily PRIVATE windows/finily.rc)
     set_target_properties(finily PROPERTIES WIN32_EXECUTABLE TRUE)
     install(TARGETS finily RUNTIME DESTINATION .)
-elseif(UNIX AND NOT APPLE)
+elseif(UNIX AND NOT APPLE AND NOT ANDROID)
     include(GNUInstallDirs)
     install(TARGETS finily RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
     install(FILES linux/finily.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
     install(FILES linux/finily-mime.xml DESTINATION ${CMAKE_INSTALL_DATADIR}/mime/packages RENAME finily.xml)
     install(FILES resources/icons/app/finily-app.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps RENAME finily.svg)
-    install(FILES LICENSE resources/fonts/Inter-OFL.txt DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/finily)
+    file(GLOB FINILY_FONT_LICENSES RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}"
+         "${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts/*-OFL.txt")
+    install(FILES LICENSE ${FINILY_FONT_LICENSES} DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/finily)
 endif()
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(finily_engine PRIVATE -Wall -Wextra)
-    target_compile_options(finily PRIVATE -Wall -Wextra)
+    target_compile_options(${FINILY_APP_TARGET} PRIVATE -Wall -Wextra)
 elseif(MSVC)
     target_compile_options(finily_engine PRIVATE /utf-8)
-    target_compile_options(finily PRIVATE /utf-8)
+    target_compile_options(${FINILY_APP_TARGET} PRIVATE /utf-8)
 endif()
 
-if(FINILY_BUILD_TESTS)
+if(FINILY_BUILD_TESTS AND NOT ANDROID)
     enable_testing()
     find_package(Qt6 REQUIRED COMPONENTS Test)
     macro(finily_add_test name source)
@@ -189,10 +265,18 @@ if(FINILY_BUILD_TESTS)
         set_tests_properties(${name} PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     endmacro()
     finily_add_test(test_ink_and_live tests/test_ink_and_live.cpp)
+    finily_add_test(test_ink_replay tests/test_ink_replay.cpp)
     finily_add_test(test_geometry_and_regions tests/test_geometry_and_regions.cpp)
     finily_add_test(test_lasso tests/test_lasso.cpp)
     finily_add_test(test_handwriting tests/test_handwriting.cpp)
     finily_add_test(test_document_and_pdf tests/test_document_and_pdf.cpp)
+    finily_add_test(test_text_and_slides tests/test_text_and_slides.cpp)
     finily_add_test(test_library_store tests/test_library_store.cpp)
-    finily_add_test(test_vision_and_updates tests/test_vision_and_updates.cpp)
+    finily_add_test(test_updates tests/test_updates.cpp)
+    finily_add_test(test_latex_mathml tests/test_latex_mathml.cpp)
+    finily_add_test(test_gpu_canvas tests/test_gpu_canvas.cpp)
+    target_sources(test_gpu_canvas PRIVATE src/ui/GpuCanvasSurface.cpp)
+    target_link_libraries(test_gpu_canvas PRIVATE Qt6::Widgets Qt6::OpenGL Qt6::OpenGLWidgets)
+    target_compile_definitions(test_gpu_canvas PRIVATE FINILY_HAS_GPU_CANVAS=1)
+    set_target_properties(test_gpu_canvas PROPERTIES AUTOMOC ON)
 endif()

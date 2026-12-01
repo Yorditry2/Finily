@@ -15,7 +15,7 @@
      - `PdfEngine.{h,cpp}` — Importación de PDF y exportación vectorial con `Qt6::Pdf`.
      - `DocumentSerializer.{h,cpp}` — Persistencia `.finily` v1–v5, lectura rápida de metadatos y caché de portadas con bloqueo seguro entre hilos.
      - `StickerLibrary.{h,cpp}`, `StickerCatalogInternal.h`, `StickerCatalogGeometry.cpp`, `StickerCatalogScience.cpp` — Catálogo modular de stickers geométricos/científicos y biblioteca de usuario.
-     - `ImageVectorizer.{h,cpp}` y `VisionExtractor.{h,cpp}` — Vectorización local instantánea y extracción asistida por IA con autenticación por cabecera HTTP.
+     - `ImageVectorizer.{h,cpp}` — Vectorización local offline de diagramas y fotos.
      - `UpdateManager.{h,cpp}` — Verificación HTTPS restringida a orígenes confiables, comparación SemVer y descarga verificada por SHA-256.
    - `src/ui/` (Qt Widgets):
      - `MainWindow.{h,cpp}` y `HomeScreen.{h,cpp}` — Ventana principal con `QStackedWidget` (biblioteca y editor con pestañas), sincronización de renombrado/borrado y guardado seguro al salir.

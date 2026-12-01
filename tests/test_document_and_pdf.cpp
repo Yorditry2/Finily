@@ -7,6 +7,9 @@
 #include "engine/InkEngine.h"
 #include "engine/NotebookDocument.h"
 #include "engine/PdfEngine.h"
+#include "engine/PdfImport.h"
+#include "engine/PdfPageCache.h"
+#include "engine/SlideTemplates.h"
 #include "engine/StickerLibrary.h"
 
 #include <QByteArray>
@@ -19,6 +22,8 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPainter>
+#include <QPdfDocument>
+#include <QPdfWriter>
 #include <QPixmap>
 #include <QPolygonF>
 #include <QStandardPaths>
@@ -392,6 +397,66 @@ private slots:
         QCOMPARE(restoredUnsaved.texts()[0].text, QStringLiteral("Draft"));
     }
 
+    void customPressureProfileRoundTripAndLegacyStroke() {
+        // Trazo Custom: la curva viaja con el trazo (serializePage -> deserializePage).
+        PageData page;
+        Stroke custom = test::makeLineStroke(QPointF(0, 0), QPointF(50, 0), 6);
+        custom.pressureProfile = PressureProfile::Custom;
+        custom.pressureCurve = PressureCurve{0.12f, 0.80f, 1.4f};
+        Stroke plain = test::makeLineStroke(QPointF(0, 10), QPointF(50, 10), 6);
+        plain.pressureProfile = PressureProfile::Firm;
+        page.strokes = {custom, plain};
+        bool valid = true;
+        const QJsonObject json = serializePage(page, valid);
+        QVERIFY(valid);
+        QHash<QString, QVector<ImageItem>> sources;
+        const PageData loaded = deserializePage(json, sources);
+        QCOMPARE(loaded.strokes.size(), 2);
+        QCOMPARE(loaded.strokes[0].pressureProfile, PressureProfile::Custom);
+        QVERIFY(loaded.strokes[0].pressureCurve == custom.pressureCurve);
+        QCOMPARE(loaded.strokes[1].pressureProfile, PressureProfile::Firm);
+        QVERIFY(!json.value("strokes").toArray()[1].toObject().contains("pressureCurve"));
+
+        // Trazo viejo sin campos: sigue cargando con su perfil y curva por defecto.
+        QJsonObject legacy = json.value("strokes").toArray()[1].toObject();
+        legacy.remove("pressureProfile");
+        legacy.remove("pressureCurve");
+        QJsonObject legacyPage{{"strokes", QJsonArray{legacy}}};
+        const PageData old = deserializePage(legacyPage, sources);
+        QCOMPARE(old.strokes.size(), 1);
+        QCOMPARE(old.strokes[0].pressureProfile, PressureProfile::Light);
+        QVERIFY(old.strokes[0].pressureCurve == PressureCurve{});
+
+        // Custom sin curva válida degrada a Light en vez de descartar el trazo.
+        QJsonObject broken = json.value("strokes").toArray()[0].toObject();
+        broken.remove("pressureCurve");
+        const PageData degraded = deserializePage(QJsonObject{{"strokes", QJsonArray{broken}}}, sources);
+        QCOMPARE(degraded.strokes.size(), 1);
+        QCOMPARE(degraded.strokes[0].pressureProfile, PressureProfile::Light);
+
+        // Ajustes del documento: perfil Custom + curva sobreviven a guardar/cargar.
+        ScopedTestPaths paths;
+        QVERIFY(paths.isValid());
+        NotebookDocument::DocumentToolSettings ts;
+        ts.pressureProfile = PressureProfile::Custom;
+        ts.pressureCurve = PressureCurve{0.10f, 0.75f, 0.9f};
+        const QString nbPath = paths.path(QStringLiteral("notebooks/custom_pressure.finily"));
+        NotebookDocument doc;
+        QVERIFY(doc.createNotebook(nbPath, ThemeId::DarkBoard, BackgroundTemplate::Grid,
+                                   PageFormat::A4, Viewport{0.0, 0.0, 1.0}, ts));
+        NotebookDocument reopened;
+        NotebookDocument::DocumentToolSettings back;
+        QVERIFY(reopened.loadFromFile(nbPath, &back, false));
+        QCOMPARE(back.pressureProfile, PressureProfile::Custom);
+        QVERIFY(back.pressureCurve == ts.pressureCurve);
+
+        // Curva: extremos del rango efectivo mapean a 0 y 1; gamma mueve el medio.
+        const PressureCurve c{0.2f, 0.8f, 1.0f};
+        QCOMPARE(applyPressureCurve(0.1, c), 0.0);
+        QCOMPARE(applyPressureCurve(0.95, c), 1.0);
+        QVERIFY(std::abs(applyPressureCurve(0.5, c) - 0.5) < 1e-6);
+    }
+
     void documentSerializerReadNotebookMetadataHandlesLargePagesFirst() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
@@ -734,6 +799,159 @@ private slots:
         QCOMPARE(restored.texts[0].italic, true);
         QCOMPARE(restored.images.size(), 1);
         QVERIFY(std::abs(restored.images[0].opacity - 0.45) < 1e-4);
+    }
+    void presentationBackdropAndTextEffectsRoundTrip() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("diapositivas.finily"));
+        const ThemeConfig theme = getThemeConfig(ThemeId::PaperCream);
+
+        PageBackdrop backdrop;
+        backdrop.solidColor = QColor(QStringLiteral("#f8f4e8"));
+        backdrop.gradientEndColor = QColor(QStringLiteral("#fde68a"));
+        backdrop.gradientAngleDeg = 135.0;
+        PageData slide = buildSlidePage(SlideLayoutKind::ProblemHalfBoard, theme, 3,
+                                        QStringLiteral("RM"), QStringLiteral("Semejanza"), backdrop);
+        QVERIFY(slide.backdrop.has_value());
+
+        TextItem fx = slide.texts.first();
+        fx.id = QStringLiteral("fx-pill");
+        fx.text = QStringLiteral("PROBLEMA 03 · Semana 04");
+        fx.effect = TextEffect::Pill;
+        fx.effectColor = QColor(QStringLiteral("#34d399"));
+        fx.listKind = TextListKind::Numbered;
+        fx.wrapWidth = 420.0;
+        fx.rotationDeg = 15.0;
+        fx.baseLayer = true;
+        fx.bounds = computeTextWorldBounds(fx);
+        slide.texts.prepend(fx);
+
+        const auto settings = documentSettings(
+            ShapeKind::Line, true, true, false, PressureProfile::Light, ThemeId::PaperCream,
+            BackgroundTemplate::Blank, Viewport{}, PageFormat::Slide16x9, 1.0, -1, 0, QColor(),
+            DocumentKind::Presentation);
+        QVERIFY(serializeDocumentToFile(path, {slide}, 0, settings));
+
+        const QJsonObject loaded = loadDocumentFromFile(path);
+        QVERIFY(!loaded.isEmpty());
+        QCOMPARE(loaded.value(QStringLiteral("docKind")).toInt(-1), int(DocumentKind::Presentation));
+        QCOMPARE(loaded.value(QStringLiteral("pageFormat")).toInt(-1), int(PageFormat::Slide16x9));
+
+        QHash<QString, QVector<ImageItem>> pdfSources;
+        const PageData restored = deserializePage(
+            loaded.value(QStringLiteral("pages")).toArray().at(0).toObject(), pdfSources);
+        QVERIFY(restored.backdrop.has_value());
+        QCOMPARE(restored.backdrop->gradientEndColor, backdrop.gradientEndColor);
+        QVERIFY(std::abs(restored.backdrop->gradientAngleDeg - 135.0) < 1e-6);
+        QVERIFY(std::any_of(restored.texts.cbegin(), restored.texts.cend(), [](const TextItem& t) {
+            return t.id == QStringLiteral("fx-pill") && t.baseLayer
+                && t.effect == TextEffect::Pill && t.listKind == TextListKind::Numbered
+                && t.effectColor == QColor(QStringLiteral("#34d399"))
+                && std::abs(t.wrapWidth - 420.0) < 1e-6
+                && std::abs(t.rotationDeg - 15.0) < 1e-6;
+        }));
+
+        const QString pdfPath = dir.filePath(QStringLiteral("diapositivas.pdf"));
+        QVERIFY(exportPagesToPdf(pdfPath, {slide}, theme, BackgroundTemplate::Blank,
+                                 PageFormat::Slide16x9));
+        QFile pdf(pdfPath);
+        QVERIFY(pdf.open(QIODevice::ReadOnly));
+        const QByteArray bytes = pdf.readAll();
+        QVERIFY(bytes.startsWith(QByteArrayLiteral("%PDF-")));
+        QVERIFY(bytes.size() > 1000);
+    }
+    // El PDF importado debe verse en pantalla igual que un render directo de PDFium a la
+    // misma escala (nítido, sin remuestreo), no como la vista previa estirada.
+    void pdfPageRendersPixelExactAtAnyZoom() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString pdfPath = dir.filePath(QStringLiteral("texto.pdf"));
+        {
+            QPdfWriter writer(pdfPath);
+            writer.setPageSize(QPageSize(QPageSize::A4));
+            writer.setResolution(72);
+            QPainter painter(&writer);
+            QFont font(QStringLiteral("Serif"));
+            font.setPixelSize(11);
+            painter.setFont(font);
+            for (int line = 0; line < 60; ++line)
+                painter.drawText(QPointF(40, 40 + line * 12),
+                                 QStringLiteral("1.%1 Asignatura : Análisis III — fórmula (ln u)' = u'/u").arg(line));
+        }
+        const auto pages = importPdfPages(pdfPath, 0.0);
+        QCOMPARE(pages.size(), 1);
+        const ImageItem page = pages.first();
+        QVERIFY(page.image.width() <= 1400); // la importación guarda solo una vista previa liviana
+
+        QPdfDocument reference;
+        QCOMPARE(reference.load(pdfPath), QPdfDocument::Error::None);
+
+        struct Case { double zoom, dpr; };
+        for (const Case c : {Case{0.8, 1.0}, Case{1.37, 1.0}, Case{3.1, 1.0}, Case{2.2, 1.5}}) {
+            const QSize logical(900, 600);
+            const QSize pixels(qCeil(logical.width() * c.dpr), qCeil(logical.height() * c.dpr));
+            // Viewport que deja el borde de la página en un píxel de dispositivo entero.
+            Viewport vp;
+            vp.zoom = c.zoom;
+            const double originX = 37.0, originY = -211.0; // px de dispositivo
+            vp.x = originX / c.dpr - page.rect.left() * vp.zoom;
+            vp.y = originY / c.dpr - page.rect.top() * vp.zoom;
+            const QRectF visible(QPointF(-vp.x / vp.zoom, -vp.y / vp.zoom),
+                                 QSizeF(logical.width() / vp.zoom, logical.height() / vp.zoom));
+
+            auto paint = [&] {
+                QImage canvas(pixels, QImage::Format_ARGB32_Premultiplied);
+                canvas.setDevicePixelRatio(c.dpr);
+                canvas.fill(Qt::white);
+                QPainter p(&canvas);
+                p.translate(vp.x, vp.y);
+                p.scale(vp.zoom, vp.zoom);
+                p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+                drawPdfPage(p, page, vp, c.dpr, visible);
+                p.end();
+                return canvas;
+            };
+            QSignalSpy rendered(&PdfPageCache::instance(), &PdfPageCache::pageRendered);
+            const QImage preview = paint();
+            QVERIFY(rendered.wait(5000));
+            const QImage sharp = paint();
+
+            const QSize scaled(int(std::lround(page.rect.width() * vp.zoom * c.dpr)),
+                               int(std::lround(page.rect.height() * vp.zoom * c.dpr)));
+            const QImage full = reference.render(0, scaled);
+            QVERIFY(!full.isNull());
+            auto meanDiff = [&](const QImage& img) {
+                qint64 sum = 0, n = 0;
+                for (int y = 0; y < pixels.height(); ++y) {
+                    const int py = y - int(originY);
+                    if (py < 0 || py >= full.height())
+                        continue;
+                    for (int x = 0; x < pixels.width(); ++x) {
+                        const int px = x - int(originX);
+                        if (px < 0 || px >= full.width())
+                            continue;
+                        const QRgb a = img.pixel(x, y);
+                        const QRgb src = full.pixel(px, py);
+                        const int alpha = qAlpha(src); // render de referencia sobre blanco
+                        const int ref = (qGray(src) * alpha + 255 * (255 - alpha)) / 255;
+                        sum += std::abs(qGray(a) - ref);
+                        ++n;
+                    }
+                }
+                return n ? double(sum) / double(n) : 999.0;
+            };
+            if (qEnvironmentVariableIsSet("FINILY_PDF_DUMP")) {
+                const QString d = qEnvironmentVariable("FINILY_PDF_DUMP");
+                sharp.save(d + QStringLiteral("/sharp_%1.png").arg(c.zoom));
+                preview.save(d + QStringLiteral("/preview_%1.png").arg(c.zoom));
+                full.save(d + QStringLiteral("/full_%1.png").arg(c.zoom));
+            }
+            const double sharpDiff = meanDiff(sharp);
+            const double previewDiff = meanDiff(preview);
+            qInfo() << "zoom" << c.zoom << "dpr" << c.dpr << "diff nítido" << sharpDiff
+                    << "diff vista previa" << previewDiff;
+            QVERIFY2(sharpDiff < 0.5, qPrintable(QString::number(sharpDiff)));
+        }
     }
 };
 

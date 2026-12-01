@@ -615,6 +615,16 @@ private slots:
         QVERIFY(!trySnapAngleArcAtVertex(arc, {tri}, 1.0, false, false).has_value());
     }
 
+    void vertexSnapBeatsNearbyEdge() {
+        // Cerca de una esquina el borde está más cerca que el vértice; aun así gana el vértice.
+        const ShapeItem tri = test::makeShape(ShapeKind::Triangle,
+                                              {QPointF(0, 0), QPointF(200, 0), QPointF(100, 150)});
+        const SmartGuideOptions kp{true, true, false, false};
+        const SnapResult s = snapPointWithGuides(QPointF(209, 1), std::nullopt, {tri}, {}, 1.0, kp);
+        QVERIFY(s.contact);
+        QCOMPARE(s.point, QPointF(200, 0));
+    }
+
     void smartGuideOptionsToggleEachStage() {
         const ShapeItem diag = test::makeShape(ShapeKind::Line, {QPointF(0, 0), QPointF(100, 100)});
         const ShapeItem vert = test::makeShape(ShapeKind::Line, {QPointF(200, 0), QPointF(200, 120)});

@@ -603,9 +603,7 @@ HomeSidebar::HomeSidebar(QWidget* parent)
     connect(m_themeBtn, &SidebarIconButton::clicked, this, [this] { emit darkModeToggled(!m_dark); });
     icons->addWidget(m_themeBtn);
 
-    m_settingsBtn = new SidebarIconButton(QStringLiteral("gear"), QStringLiteral("Ajustes"), this);
-    connect(m_settingsBtn, &SidebarIconButton::clicked, this, &HomeSidebar::settingsRequested);
-    icons->addWidget(m_settingsBtn);
+    // Ajustes oculto por ahora (simplificación 2026-11-30); m_settingsBtn queda nulo.
     icons->addStretch(1);
     col->addLayout(icons);
 
@@ -651,7 +649,8 @@ void HomeSidebar::refreshActive() {
     m_favsRow->setActive(!m_settingsSelected && m_selectedFilter == NavFavs);
     m_foldersRow->setActive(!m_settingsSelected && m_selectedFilter == NavFolders);
     m_trashRow->setActive(!m_settingsSelected && m_selectedFilter == NavTrash);
-    m_settingsBtn->setActive(m_settingsSelected);
+    if (m_settingsBtn)
+        m_settingsBtn->setActive(m_settingsSelected);
 
     const bool folderSelectable = !m_settingsSelected && m_selectedFilter < 0 && m_selectedTag.isEmpty();
     for (SidebarNavRow* row : m_folderRows)
@@ -837,12 +836,15 @@ void HomeSidebar::applyTheme(const HomePalette& pal, bool dark) {
         row->setTheme(pal, dark);
     for (SidebarNavRow* row : m_tagRows)
         row->setTheme(pal, dark);
-    for (SidebarIconButton* btn : {m_collapseBtn, m_themeBtn, m_settingsBtn})
-        btn->setTheme(pal, dark);
+    for (SidebarIconButton* btn : {m_collapseBtn, m_themeBtn, m_settingsBtn}) {
+        if (btn)
+            btn->setTheme(pal, dark);
+    }
 
     m_themeBtn->setIcon(dark ? QStringLiteral("sun") : QStringLiteral("moon"));
     m_themeBtn->setToolTip(dark ? QStringLiteral("Modo claro") : QStringLiteral("Modo oscuro"));
-    m_settingsBtn->setDot(m_updateDotVisible);
+    if (m_settingsBtn)
+        m_settingsBtn->setDot(m_updateDotVisible);
 
     m_treeBox->guide = tk.guide;
     m_treeBox->update();

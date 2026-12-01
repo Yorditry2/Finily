@@ -8,6 +8,7 @@
 #include <QLinearGradient>
 #include <QPainter>
 #include <QPainterPath>
+#include <QTransform>
 
 #include <algorithm>
 
@@ -19,6 +20,7 @@ constexpr qreal kFolderScale = kFolderW / 122.0; // viewBox 122×96 del mockup
 constexpr qreal kBoardW = 184.0, kBoardH = 134.0;
 constexpr qreal kBookW = 128.0, kBookH = 168.0;
 constexpr qreal kBookWideW = 184.0, kBookWideH = 130.0;
+constexpr qreal kPresentationW = 122.0, kPresentationH = kPresentationW * 9.0 / 16.0;
 constexpr qreal kPdfW = 124.0, kPdfH = 162.0;
 
 QRectF anchored(const QPointF& bc, qreal w, qreal h) {
@@ -242,6 +244,69 @@ void paintBook(QPainter& p, const QPointF& bc, const NotebookMeta& meta, bool da
     p.restore();
 }
 
+// ---------------------------------------------------------------- presentación
+QRectF presentationRect(const QPointF& bc) {
+    const QRectF front = anchored(bc, kPresentationW, kPresentationH);
+    const QRectF back = front.translated(9.0, -7.0);
+    QTransform rotation;
+    rotation.translate(back.center().x(), back.center().y());
+    rotation.rotate(2.0);
+    rotation.translate(-back.center().x(), -back.center().y());
+    return front.united(rotation.mapRect(back));
+}
+
+void paintPresentation(QPainter& p, const QPointF& bc, const NotebookMeta& meta, bool dark, qreal lift) {
+    const QRectF front = anchored(bc, kPresentationW, kPresentationH);
+    const QRectF back = front.translated(9.0, -7.0);
+    const ThemeConfig tc = effectiveThemeConfig(meta.theme, meta.customBackground);
+    p.save();
+    p.setRenderHint(QPainter::Antialiasing, true);
+    paintObjectShadow(p, front, 7, lift, dark);
+
+    p.save();
+    p.translate(back.center());
+    p.rotate(2.0);
+    p.translate(-back.center());
+    QColor backColor = tc.background;
+    backColor = tc.isDark ? backColor.lighter(112) : backColor.darker(105);
+    QLinearGradient backFill(back.topLeft(), back.bottomRight());
+    backFill.setColorAt(0.0, backColor.lighter(tc.isDark ? 106 : 104));
+    backFill.setColorAt(1.0, backColor);
+    p.setPen(Qt::NoPen);
+    p.setBrush(backFill);
+    p.drawRoundedRect(back, 7, 7);
+    p.restore();
+
+    QPainterPath clip;
+    clip.addRoundedRect(front, 7, 7);
+    p.save();
+    p.setClipPath(clip);
+    p.fillRect(front, tc.background);
+    if (!meta.preview.isNull())
+        drawImageCover(p, front, meta.preview);
+    p.restore();
+
+    QColor edge = tc.defaultInk;
+    edge.setAlpha(tc.isDark ? 34 : 24);
+    p.setPen(QPen(edge, 0.8));
+    p.setBrush(Qt::NoBrush);
+    p.drawRoundedRect(front.adjusted(0.4, 0.4, -0.4, -0.4), 7, 7);
+
+    const QRectF badge(front.right() - 40.0, front.bottom() - 22.0, 32.0, 15.0);
+    QColor badgeBg = tc.defaultInk;
+    badgeBg.setAlpha(tc.isDark ? 52 : 38);
+    p.setPen(Qt::NoPen);
+    p.setBrush(badgeBg);
+    p.drawRoundedRect(badge, 7.5, 7.5);
+    QFont f = QApplication::font();
+    f.setPixelSize(9);
+    f.setWeight(QFont::DemiBold);
+    p.setFont(f);
+    p.setPen(tc.defaultInk);
+    p.drawText(badge, Qt::AlignCenter, QStringLiteral("16:9"));
+    p.restore();
+}
+
 // ---------------------------------------------------------------- PDF
 QRectF pdfRect(const QPointF& bc) {
     return anchored(bc, kPdfW, kPdfH);
@@ -288,6 +353,8 @@ void paintPdf(QPainter& p, const QPointF& bc, const NotebookMeta& meta, bool dar
 QRectF documentRect(const QPointF& bc, const NotebookMeta& meta) {
     if (meta.hasPdf)
         return pdfRect(bc);
+    if (meta.pageFormat == PageFormat::Slide16x9)
+        return presentationRect(bc);
     if (meta.pageFormat == PageFormat::Infinite)
         return boardRect(bc);
     return bookRect(bc, meta.pageFormat);
@@ -296,6 +363,8 @@ QRectF documentRect(const QPointF& bc, const NotebookMeta& meta) {
 void paintDocument(QPainter& p, const QPointF& bc, const NotebookMeta& meta, bool dark, qreal lift) {
     if (meta.hasPdf)
         paintPdf(p, bc, meta, dark, lift);
+    else if (meta.pageFormat == PageFormat::Slide16x9)
+        paintPresentation(p, bc, meta, dark, lift);
     else if (meta.pageFormat == PageFormat::Infinite)
         paintBoard(p, bc, meta, dark, lift);
     else

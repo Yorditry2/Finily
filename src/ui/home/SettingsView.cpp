@@ -1,8 +1,10 @@
 #include "ui/home/SettingsView.h"
 
+#include "core/Types.h"
 #include "core/Utils.h"
 #include "engine/LibraryStore.h"
 #include "ui/DesignTokens.h"
+#include "ui/home/PressureCalibration.h"
 #include "ui/UiIcons.h"
 
 #include <QCoreApplication>
@@ -24,6 +26,9 @@
 #include <QPointF>
 #include <QScrollArea>
 #include <QScrollBar>
+#ifdef Q_OS_ANDROID
+#include <QScroller>
+#endif
 #include <QTabletEvent>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -36,7 +41,12 @@ namespace finily {
 
 namespace {
 
-constexpr double kPressureValues[] = {0.3, 0.5, 0.8};
+constexpr double kPressureValues[] = {
+    kPressurePresetValues[0], kPressurePresetValues[1], kPressurePresetValues[2]
+};
+constexpr double kStabilizerValues[] = {
+    kStabilizerPresetValues[0], kStabilizerPresetValues[1], kStabilizerPresetValues[2]
+};
 constexpr int kRetentionDays[] = {7, 30, 90, 0};
 
 QFont pxFont(const QFont& base, qreal px, int weight) {
@@ -730,7 +740,11 @@ SettingsView::SettingsView(QWidget* parent)
 
     // Índice lateral.
     m_nav = new QWidget(this);
+#ifdef Q_OS_ANDROID
+    m_nav->setFixedWidth(156);
+#else
     m_nav->setFixedWidth(196);
+#endif
     auto* navCol = new QVBoxLayout(m_nav);
     navCol->setContentsMargins(10, 16, 10, 16);
     navCol->setSpacing(1);
@@ -741,6 +755,9 @@ SettingsView::SettingsView(QWidget* parent)
     m_scroll->setWidgetResizable(true);
     m_scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     m_scroll->viewport()->setAutoFillBackground(false);
+#ifdef Q_OS_ANDROID
+    QScroller::grabGesture(m_scroll->viewport(), QScroller::TouchGesture);
+#endif
     m_scroll->installEventFilter(this);
     m_scroll->viewport()->installEventFilter(this);
     m_scroll->verticalScrollBar()->installEventFilter(this);
@@ -748,7 +765,11 @@ SettingsView::SettingsView(QWidget* parent)
     auto* content = new QWidget;
     content->setAutoFillBackground(false);
     auto* outer = new QHBoxLayout(content);
+#ifdef Q_OS_ANDROID
+    outer->setContentsMargins(18, 16, 18, 32);
+#else
     outer->setContentsMargins(34, 20, 34, 40);
+#endif
     auto* paneBox = new QWidget(content);
     paneBox->setMaximumWidth(600);
     auto* pane = new QVBoxLayout(paneBox);
@@ -785,6 +806,7 @@ SettingsView::SettingsView(QWidget* parent)
            QStringLiteral("Botón + Nuevo, selección y controles activos."),
            m_accentPicker);
 
+#ifndef Q_OS_ANDROID
     m_reducedMotion = new ToggleSwitch(g);
     m_reducedMotion->toggled = [this](bool on) {
         tokens::setReducedMotion(on);
@@ -794,6 +816,7 @@ SettingsView::SettingsView(QWidget* parent)
     addRow(g, QStringLiteral("Reducir animaciones"),
            QStringLiteral("Quita rebotes y transiciones largas."),
            m_reducedMotion);
+#endif
 
     // --- 1. Inicio
     g = addGroup(pane, QStringLiteral("Inicio"));
@@ -819,6 +842,7 @@ SettingsView::SettingsView(QWidget* parent)
     };
     addRow(g, QStringLiteral("Carpetas antes que documentos"), QString(), m_foldersFirst);
 
+#ifndef Q_OS_ANDROID
     m_openInNewTab = new ToggleSwitch(g);
     m_openInNewTab->toggled = [this](bool on) {
         writeAppSetting(QStringLiteral("home/openInNewTab"), on);
@@ -827,9 +851,21 @@ SettingsView::SettingsView(QWidget* parent)
     addRow(g, QStringLiteral("Abrir documentos en pestaña nueva"),
            QStringLiteral("Si no, reemplaza la pestaña actual."),
            m_openInNewTab);
+#endif
 
     // --- 2. Lápiz y tableta
     g = addGroup(pane, QStringLiteral("Lápiz y tableta"));
+    m_stabilizerSeg = new SegmentedControl(
+        {QStringLiteral("Natural"), QStringLiteral("Equilibrada"), QStringLiteral("Firme")}, g);
+    m_stabilizerSeg->changed = [this](int i) {
+        const double val = kStabilizerValues[std::clamp(i, 0, 2)];
+        writeAppSetting(QStringLiteral("ink/stabilizer"), val);
+        emit stabilizerChanged(val);
+    };
+    addRow(g, QStringLiteral("Ayuda de pulso"),
+           QStringLiteral("Corrige el temblor sin retrasar la punta."),
+           m_stabilizerSeg);
+
     {
         auto* pressureRow = new QWidget(g);
         auto* ph = new QHBoxLayout(pressureRow);
@@ -873,6 +909,18 @@ SettingsView::SettingsView(QWidget* parent)
         };
     }
 
+    m_calibration = new PressureCalibrationOverlay(this);
+    connect(m_calibration, &PressureCalibrationOverlay::saved, this, [this](const PressureCurve& c) {
+        writeCustomPressureCurve(c);
+        emit pressureCurveCalibrated(c.minP, c.maxP, c.gamma);
+    });
+    addRow(g, QStringLiteral("Calibrar presión…"),
+           QStringLiteral("Traza líneas suaves y firmes para adaptar la curva a tu mano."),
+           trackThemed(new TextButton(QStringLiteral("Calibrar…"), QString(), [this] {
+               m_calibration->setDark(m_dark);
+               m_calibration->start();
+           }, g)));
+
     m_palmRejection = new ToggleSwitch(g);
     m_palmRejection->toggled = [this](bool on) {
         writeAppSetting(QStringLiteral("tablet/palmRejection"), on);
@@ -882,10 +930,22 @@ SettingsView::SettingsView(QWidget* parent)
            QStringLiteral("Con lápiz cerca, el toque con la mano no dibuja."),
            m_palmRejection);
 
+#ifdef Q_OS_ANDROID
+    m_stylusOnly = new ToggleSwitch(g);
+    m_stylusOnly->toggled = [this](bool on) {
+        writeAppSetting(QStringLiteral("tablet/stylusOnly"), on);
+        emit stylusOnlyChanged(on);
+    };
+    addRow(g, QStringLiteral("Solo lápiz dibuja"),
+           QStringLiteral("1 dedo mueve la hoja; desactívalo en tablets sin lápiz."),
+           m_stylusOnly);
+#endif
+
     // --- 3. Almacenamiento
     g = addGroup(pane, QStringLiteral("Almacenamiento"));
     m_pathLabel = new QLabel(g);
     m_pathLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+#ifndef Q_OS_ANDROID
     {
         auto* btns = new QWidget(g);
         auto* bh = new QHBoxLayout(btns);
@@ -908,6 +968,10 @@ SettingsView::SettingsView(QWidget* parent)
         bh->addWidget(changeDir);
         addRow(g, QStringLiteral("Carpeta de la biblioteca"), QString(), btns);
     }
+#else
+    addRow(g, QStringLiteral("Carpeta de la biblioteca"),
+           QStringLiteral("Almacenamiento privado de Finily en este dispositivo."), nullptr);
+#endif
 
     m_storageMeter = trackThemed(new StorageMeterWidget(g));
     static_cast<SettingsGroup*>(g)->layout->addWidget(m_storageMeter);
@@ -919,6 +983,7 @@ SettingsView::SettingsView(QWidget* parent)
     };
     addRow(g, QStringLiteral("Vaciar la papelera automáticamente"), QString(), m_retentionSeg);
 
+#ifndef Q_OS_ANDROID
     // --- 4. Actualizaciones
     g = addGroup(pane, QStringLiteral("Actualizaciones"));
     auto* checkNow = new TextButton(QStringLiteral("Buscar ahora"), QStringLiteral("refresh"),
@@ -928,6 +993,7 @@ SettingsView::SettingsView(QWidget* parent)
     m_autoCheck = new ToggleSwitch(g);
     m_autoCheck->toggled = [](bool on) { writeAppSetting(QStringLiteral("updates/autoCheck"), on); };
     addRow(g, QStringLiteral("Buscar actualizaciones al abrir"), QString(), m_autoCheck);
+#endif
 
     // --- 5. Acerca de
     g = addGroup(pane, QStringLiteral("Acerca de"));
@@ -952,10 +1018,14 @@ SettingsView::SettingsView(QWidget* parent)
     }
     pane->addStretch(1);
 
-    // Índice: 6 secciones.
-    const QStringList icons = {
-        QStringLiteral("palette"), QStringLiteral("grid"),    QStringLiteral("pen"),
-        QStringLiteral("hdd"),     QStringLiteral("refresh"), QStringLiteral("info"),
+    // Índice: Apariencia, Inicio, Lápiz, Almacenamiento, [Actualizaciones], Acerca de.
+    QStringList icons = {
+        QStringLiteral("palette"), QStringLiteral("grid"), QStringLiteral("pen"),
+        QStringLiteral("hdd"),
+#ifndef Q_OS_ANDROID
+        QStringLiteral("refresh"),
+#endif
+        QStringLiteral("info"),
     };
     for (int i = 0; i < m_sectionHeads.size(); ++i) {
         auto* item = trackThemed(
@@ -1061,6 +1131,8 @@ void SettingsView::applyTheme(const HomePalette& pal, bool dark) {
     m_dark = dark;
     const tokens::Palette tk = tokens::paletteFor(dark);
     refreshLocalTheme();
+    if (m_calibration)
+        m_calibration->setDark(dark);
     setStyleSheet(QStringLiteral(
         "QLabel { background: transparent; }"
         "QLabel#sectionHead { color: %1; font-size: 17px; font-weight: 700; }"
@@ -1100,8 +1172,10 @@ void SettingsView::reload() {
     m_themePicker->update();
     m_accentPicker->current = tokens::accentPreset();
     m_accentPicker->update();
-    m_reducedMotion->checked = tokens::reducedMotion();
-    m_reducedMotion->update();
+    if (m_reducedMotion) {
+        m_reducedMotion->checked = tokens::reducedMotion();
+        m_reducedMotion->update();
+    }
 
     m_startupSeg->current = std::clamp(readAppSetting(QStringLiteral("home/startupBehavior"), 0).toInt(), 0, 2);
     m_startupSeg->update();
@@ -1109,15 +1183,17 @@ void SettingsView::reload() {
     m_showDates->update();
     m_foldersFirst->checked = readAppSetting(QStringLiteral("home/foldersFirst"), true).toBool();
     m_foldersFirst->update();
-    m_openInNewTab->checked = readAppSetting(QStringLiteral("home/openInNewTab"), true).toBool();
-    m_openInNewTab->update();
-
-    const double ps = readAppSetting(QStringLiteral("ink/pressureSensitivity"), 0.5).toDouble();
-    int best = 0;
-    for (int i = 1; i < 3; ++i) {
-        if (std::abs(kPressureValues[i] - ps) < std::abs(kPressureValues[best] - ps))
-            best = i;
+    if (m_openInNewTab) {
+        m_openInNewTab->checked = readAppSetting(QStringLiteral("home/openInNewTab"), true).toBool();
+        m_openInNewTab->update();
     }
+
+    const double stab = readAppSetting(QStringLiteral("ink/stabilizer"), kStabilizerValues[1]).toDouble();
+    m_stabilizerSeg->current = stabilizerPresetIndex(stab);
+    m_stabilizerSeg->update();
+
+    const double ps = readAppSetting(QStringLiteral("ink/pressureSensitivity"), kPressureValues[1]).toDouble();
+    const int best = pressurePresetIndex(ps);
     m_pressureSeg->current = best;
     m_pressureSeg->update();
     m_curvePreview->sensitivity = kPressureValues[best];
@@ -1128,6 +1204,10 @@ void SettingsView::reload() {
         QStringLiteral("tablet/palmRejection"),
         readAppSetting(QStringLiteral("ink/palmRejection"), true)).toBool();
     m_palmRejection->update();
+    if (m_stylusOnly) {
+        m_stylusOnly->checked = readAppSetting(QStringLiteral("tablet/stylusOnly"), true).toBool();
+        m_stylusOnly->update();
+    }
 
     refreshStorageInfo();
 
@@ -1142,8 +1222,10 @@ void SettingsView::reload() {
     m_retentionSeg->current = retIdx;
     m_retentionSeg->update();
 
-    m_autoCheck->checked = readAppSetting(QStringLiteral("updates/autoCheck"), true).toBool();
-    m_autoCheck->update();
+    if (m_autoCheck) {
+        m_autoCheck->checked = readAppSetting(QStringLiteral("updates/autoCheck"), true).toBool();
+        m_autoCheck->update();
+    }
 
     if (m_updatesLabel) {
         const qint64 last = readAppSetting(QStringLiteral("updates/lastCheckUtc"), 0).toLongLong();
@@ -1178,6 +1260,16 @@ bool SettingsView::eventFilter(QObject* watched, QEvent* event) {
         }
     }
     return QWidget::eventFilter(watched, event);
+}
+
+void SettingsView::resizeEvent(QResizeEvent* event) {
+    QWidget::resizeEvent(event);
+#ifdef Q_OS_ANDROID
+    if (m_nav)
+        m_nav->setVisible(width() >= 580);
+#endif
+    if (m_calibration && m_calibration->isVisible())
+        m_calibration->setGeometry(rect());
 }
 
 void SettingsView::paintEvent(QPaintEvent*) {

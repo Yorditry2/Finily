@@ -31,6 +31,7 @@ public:
 signals:
     void quickNoteChosen();
     void boardChosen();
+    void presentationChosen();
     void notebookChosen();
     void folderChosen();
     void importPdfChosen();

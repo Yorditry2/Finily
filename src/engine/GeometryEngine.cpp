@@ -800,8 +800,19 @@ QVector<QPointF> snapTargets(const ShapeItem& shape) {
         if (isDividerMark(shape) && v.size() >= 2)
             return {(v[0] + v[1]) * 0.5};
         return {v[0], v[1], (v[0] + v[1]) * .5};
-    case ShapeKind::Circle: return v;
-    case ShapeKind::Ellipse: return {ovalBounds(shape).center()};
+    case ShapeKind::Circle: {
+        QVector<QPointF> t = v;
+        const QRectF b = ovalBounds(shape);
+        t += {QPointF(b.center().x(), b.top()), QPointF(b.center().x(), b.bottom()),
+              QPointF(b.left(), b.center().y()), QPointF(b.right(), b.center().y())};
+        return t;
+    }
+    case ShapeKind::Ellipse: {
+        // Centro + los 4 extremos de los ejes (arriba, abajo, izquierda, derecha).
+        const QRectF b = ovalBounds(shape);
+        return {b.center(), QPointF(b.center().x(), b.top()), QPointF(b.center().x(), b.bottom()),
+                QPointF(b.left(), b.center().y()), QPointF(b.right(), b.center().y())};
+    }
     case ShapeKind::Rectangle: {
         auto corners = getShapeHandles(shape);
         corners.append(QRectF(v[0], v[1]).center());
@@ -1330,7 +1341,7 @@ void drawShape(QPainter& painter,const ShapeItem& shape) {
         centerCol.setAlphaF(centerCol.alphaF() * 0.85);
         painter.setPen(Qt::NoPen);
         painter.setBrush(centerCol);
-        const double cr = std::clamp(shape.size * 0.95, 2.2, 5.5);
+        const double cr = std::clamp(shape.size * 0.42, 1.1, 2.0);
         painter.drawEllipse(shape.vertices[0], cr, cr);
     }
     if(shape.kind==ShapeKind::Rectangle&&shape.vertices.size()>=2) {
@@ -1902,9 +1913,10 @@ SnapResult snapPointWithGuides(const QPointF& raw,const std::optional<QPointF>& 
             snap.guides.append({point, point, QString(), false});
             return snap;
         };
-        // Radios precisos y táctiles (8px vértices, 7px contornos) para que el imán
-        // solo se active al acercarse de verdad y nunca "secuestre" el trazo desde lejos.
-        double nearest=8.0/zoom;std::optional<QPointF> vertex;
+        // Vértices: radio 12px y prioridad absoluta. El contorno pasa por el vértice,
+        // así que cerca de una esquina el borde siempre está "más cerca" y antes se
+        // ganaba al vértice, dejando el punto pegado al lado y no en la esquina.
+        double nearest=12.0/zoom;std::optional<QPointF> vertex;
         for(auto target:targets){const double d=length(raw-target);if(d<nearest){nearest=d;vertex=target;}}
         double bestBoundaryDist = 7.0 / zoom;
         double anchoredDistance = 9.0 / zoom;
@@ -1934,10 +1946,8 @@ SnapResult snapPointWithGuides(const QPointF& raw,const std::optional<QPointF>& 
                 anchoredBoundary = boundary;
             }
         }
+        if (vertex) return joined(*vertex);
         if (anchoredBoundary) return joined(*anchoredBoundary);
-        if (boundarySnap && bestBoundaryDist < contourJoinTolerance && nearest > contourJoinTolerance)
-            return joined(*boundarySnap);
-        if (vertex && nearest <= bestBoundaryDist + 3.0 / zoom) return joined(*vertex);
         if (boundarySnap) return joined(*boundarySnap);
     }
     if (!align) return result;

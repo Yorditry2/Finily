@@ -95,7 +95,7 @@ private slots:
         const double centerX = sheet.center().x() * vp.zoom + vp.x;
         const double centerY = sheet.center().y() * vp.zoom + vp.y;
         QVERIFY(std::abs(centerX - viewSize.width() / 2.0) < 1e-6);
-        QVERIFY(std::abs(centerY - viewSize.height() / 2.0) < 1e-6);
+        QVERIFY(std::abs(centerY - (viewSize.height() / 2.0 + kEditorCenterShiftY)) < 1e-6);
 
         ScopedTestPaths paths;
         QVERIFY(paths.isValid());

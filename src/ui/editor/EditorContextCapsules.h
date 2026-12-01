@@ -8,6 +8,8 @@
 #include <QRect>
 #include <QVector>
 
+#include <functional>
+
 class QHBoxLayout;
 class QVBoxLayout;
 class QVariantAnimation;
@@ -36,17 +38,22 @@ protected:
     void mouseMoveEvent(QMouseEvent* e) override;
     void leaveEvent(QEvent*) override;
     void mouseReleaseEvent(QMouseEvent* e) override;
+    void wheelEvent(QWheelEvent* e) override;
 
 private:
     QRectF rowRect(int idx) const;
+    int maxScrollOffset() const;
 
     int m_activeIdx = 0;
     int m_hoverIdx = -1;
     qreal m_openT = 1.0;
+    int m_scrollOffset = 0;
+    int m_scrollTarget = 0;
     QVariantAnimation* m_openAnim = nullptr;
+    QVariantAnimation* m_scrollAnim = nullptr;
 };
 
-// Menú «⋯ Más» P1 (DESIGN §7.6): tarjeta propia anclada encima del botón ⋯, hija de FloatingToolbar.
+// Menú «⋯ Más» P1 (DESIGN §7.6): accesos propios, hijo directo de FloatingToolbar.
 class EditorSelectionMoreMenu : public EditorGlassCard {
     Q_OBJECT
 
@@ -68,10 +75,12 @@ protected:
     void mouseReleaseEvent(QMouseEvent* e) override;
 
 private:
-    enum class HitId { None, Cut, Copy, FlipH, FlipV, Front, Back, Group, Lock };
+    enum class HitId { None, Cut, Copy, FlipH, FlipV, Front, Back, Group, Lock, Base };
     struct Zone { HitId id; QRectF rect; QString tip; };
 
     QVector<Zone> zones() const;
+    int menuHeight() const;
+    bool actionEnabled(HitId id) const;
     HitId hitAt(const QPointF& pos, QString* outTip = nullptr) const;
 
     QPointer<CanvasWidget> m_canvas;
@@ -101,7 +110,6 @@ public:
 
 signals:
     void vectorizeRequested();
-    void extractAiRequested();
     void fillColorRequested(const QRect& anchorRect);
     void selectionColorRequested(const QRect& anchorRect);
     void elementSaved();
@@ -112,7 +120,6 @@ signals:
 
 private:
     void clearLayout(QHBoxLayout* lay);
-    void addMoreButton(QHBoxLayout* targetLayout, QWidget* parentCard);
     void playRevealAnimation(bool hasTop);
 
     QPointer<CanvasWidget> m_canvas;
@@ -122,6 +129,7 @@ private:
     EditorSelectionMoreMenu* m_moreMenu = nullptr;
     EditorFontPopover* m_fontPopover = nullptr;
     QPointer<EditorIconButton> m_moreBtn;
+    std::function<void(const QColor&)> m_updateSwatchColor;
     QHBoxLayout* m_topLayout = nullptr;
     QHBoxLayout* m_bottomLayout = nullptr;
     QVariantAnimation* m_revealAnim = nullptr;
@@ -129,6 +137,7 @@ private:
     bool m_dark = false;
     EditorPalette m_pal;
     bool m_draggingSlider = false;
+    bool m_variantsOpen = false;
     QString m_lastSignature;
 };
 

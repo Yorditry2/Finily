@@ -32,6 +32,7 @@ struct NotebookMeta {
     ThemeId theme = ThemeId::DarkBoard;
     BackgroundTemplate tpl = BackgroundTemplate::Dots;
     PageFormat pageFormat = PageFormat::Infinite;
+    DocumentKind kind = DocumentKind::Notebook; // Presentation = diapositivas 16:9
     double templateScale = 1.0;
     QColor customBackground;
     int coverColorIndex = 0; // resuelto [0..kCoverColorCount - 1]

@@ -50,7 +50,9 @@ QString NotebookCard::detailText() const {
     const QString when = relativeDateLabel(m_meta.modified);
     if (m_meta.pages > 1) {
         const QString unit = m_meta.pageFormat == PageFormat::Infinite && !m_meta.hasPdf
-            ? QStringLiteral("lienzos") : QStringLiteral("pág");
+            ? QStringLiteral("lienzos")
+            : (m_meta.pageFormat == PageFormat::Slide16x9 && !m_meta.hasPdf
+                   ? QStringLiteral("diapos") : QStringLiteral("pág"));
         return QStringLiteral("%1 · %2 %3").arg(when).arg(m_meta.pages).arg(unit);
     }
     return when;

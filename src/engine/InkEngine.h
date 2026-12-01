@@ -10,6 +10,7 @@ namespace finily {
 
 class VelocityGaussianStabilizer {
 public:
+    static constexpr double kNoiseOnlyStrength = 0.08;
     void reset();
     void setStrength(double strength);
     StrokePoint filter(const StrokePoint& point);
@@ -17,7 +18,6 @@ public:
 private:
     double m_strength = 0.15;
     QVector<StrokePoint> m_recent;
-    std::optional<double> m_smoothedPressure;
 };
 
 // Tinta en vivo: la parte ya "congelada" del trazo se pinta una sola vez en una
@@ -31,11 +31,22 @@ public:
     qsizetype frozenPointIndex() const { return m_frozenPoint; }
     void advance(const Stroke& stroke, QImage& layer, const Viewport& vp,
                  const QSize& pixels, double dpr);
-    void drawTail(QPainter& painter, const Stroke& stroke) const;
+    // Cola sin congelar (+ puntos provisionales `extra` de la predicción, sin copiar el trazo).
+    void drawTail(QPainter& painter, const Stroke& stroke,
+                  const QVector<StrokePoint>& extra = {}) const;
+    // Presenta capa congelada + cola en el área sucia `dirty` (píxeles lógicos). El lápiz
+    // (textura translúcida) compone cobertura+cola, textura y opacidad en una sola pasada.
+    void drawLive(QPainter& painter, const Stroke& stroke, const QVector<StrokePoint>& extra,
+                  const QImage& layer, const QRect& dirty) const;
 
 private:
+    QPainterPath tailPath(const Stroke& stroke, const QVector<StrokePoint>& extra, double zoom,
+                          QPainterPath* dustOut = nullptr) const;
     qsizetype m_frozenPoint = -1;
     QVector<double> m_pointDist;
+    QVector<quint32> m_pressHist; // presión calibrada de los puntos congelados (lápiz)
+    QVector<quint32> m_tiltHist;  // |tilt| (grados) de los puntos congelados (lápiz)
+    qsizetype m_pressCount = 0;
     QRect m_dirtyRect;
     bool m_layerDirty = false;
     Viewport m_vp;
@@ -44,6 +55,10 @@ private:
 };
 
 QRectF computeBounds(const QVector<StrokePoint>& points, double padding = 0.0);
+// Margen de bounds de un trazo: el lápiz inclinado puede ensancharse hasta ~1.5x size.
+inline double strokeBoundsPadding(const Stroke& s) {
+    return (s.tool != ToolType::Highlighter && s.tipStyle == int(PenTip::Pencil)) ? s.size * 1.6 : s.size * 0.7;
+}
 bool hitTestStroke(const Stroke& stroke, const QPointF& worldPos, double radius);
 std::optional<QVector<Stroke>> eraseStrokePartially(const Stroke& stroke,
                                                     const QPointF& worldPos,

@@ -30,6 +30,11 @@ QRectF bookRect(const QPointF& bottomCenter, PageFormat fmt);
 void paintBook(QPainter& p, const QPointF& bottomCenter, const NotebookMeta& meta, bool dark,
                qreal lift = 0.0);
 
+// Presentación 16:9: dos láminas panorámicas escalonadas, sin caja dura.
+QRectF presentationRect(const QPointF& bottomCenter);
+void paintPresentation(QPainter& p, const QPointF& bottomCenter, const NotebookMeta& meta, bool dark,
+                       qreal lift = 0.0);
+
 // Documento PDF: hoja blanca con primera página y etiqueta «PDF».
 QRectF pdfRect(const QPointF& bottomCenter);
 void paintPdf(QPainter& p, const QPointF& bottomCenter, const NotebookMeta& meta, bool dark,

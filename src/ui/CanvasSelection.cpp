@@ -8,7 +8,10 @@
 #include "engine/InkEngine.h"
 #include "engine/LassoEngine.h"
 #include "engine/PdfEngine.h"
+#include "engine/SlideBlocks.h"
+#include "engine/SlideTemplates.h"
 #include "engine/StickerLibrary.h"
+#include "engine/TextEngine.h"
 
 #include <QClipboard>
 #include <QFontMetricsF>
@@ -248,6 +251,10 @@ void CanvasWidget::expandLassoSelection(const QString& seed) {
         QSet<QString> groups;
         auto collect = [&](const auto& items) {
             for (const auto& item : items) {
+                if constexpr (requires { item.baseLayer; }) {
+                    if (item.baseLayer)
+                        continue;
+                }
                 if (ids.contains(item.id) && !item.groupId.isEmpty())
                     groups.insert(item.groupId);
             }
@@ -258,6 +265,10 @@ void CanvasWidget::expandLassoSelection(const QString& seed) {
         collect(m_doc.images());
         auto add = [&](const auto& items, QSet<QString>& selected) {
             for (const auto& item : items) {
+                if constexpr (requires { item.baseLayer; }) {
+                    if (item.baseLayer)
+                        continue;
+                }
                 if (ids.contains(item.id) || groups.contains(item.groupId)) {
                     selected.insert(item.id);
                     ids.insert(item.id);
@@ -545,7 +556,7 @@ void CanvasWidget::setSelectionStyle(const SelectionStyle& style) {
             stroke.cachedPath = QPainterPath{};
             stroke.cachedOrigin = QPointF{};
             stroke.cachedShapeHash = 0;
-            stroke.bounds = computeBounds(stroke.points, stroke.size * 0.7);
+            stroke.bounds = computeBounds(stroke.points, strokeBoundsPadding(stroke));
         }
     }
     for (auto& item : updated.texts) {
@@ -698,7 +709,7 @@ void CanvasWidget::cloneObjects(const DocumentSnapshot& base,
         stroke.cachedPath = QPainterPath{};
         stroke.cachedOrigin = QPointF{};
         stroke.cachedShapeHash = 0;
-        stroke.bounds = computeBounds(stroke.points, stroke.size * 0.7);
+        stroke.bounds = computeBounds(stroke.points, strokeBoundsPadding(stroke));
         newStrokes.insert(stroke.id);
         m_doc.strokes().append(stroke);
     }
@@ -1848,14 +1859,41 @@ bool CanvasWidget::cropSelectedImageInteractiveOrRatio(double aspectRatio) {
     return false;
 }
 
+namespace {
+
+int clampedEnumValue(int value, int maxValue) {
+    return (value >= 0 && value <= maxValue) ? value : 0;
+}
+
+} // namespace
+
 InlineTextState CanvasWidget::inlineTextState() const {
     InlineTextState st;
+    // Últimos valores usados (fuente / tamaño / estilo / effects) como punto de
+    // partida para el texto nuevo y para la cápsula C3 cuando no hay selección.
+    auto settings = appSettings();
+    st.fontFamilyIndex = std::clamp(settings->value(QStringLiteral("text/fontFamily"), 0).toInt(), 0, 9);
+    st.fontSize = std::clamp(settings->value(QStringLiteral("text/fontSize"), 22.0).toDouble(), 10.0, 180.0);
+    st.bold = settings->value(QStringLiteral("text/bold"), false).toBool();
+    st.italic = settings->value(QStringLiteral("text/italic"), false).toBool();
+    st.align = TextAlign(clampedEnumValue(settings->value(QStringLiteral("text/align"), 0).toInt(), 2));
+    st.listKind = TextListKind(clampedEnumValue(settings->value(QStringLiteral("text/list"), 0).toInt(), 2));
+    st.effect = TextEffect(clampedEnumValue(settings->value(QStringLiteral("text/fx"), 0).toInt(), 5));
+    const QColor savedEffect(settings->value(QStringLiteral("text/fxColor")).toString());
+    if (savedEffect.isValid())
+        st.effectColor = savedEffect;
+
     if (m_textEditor) {
         st.active = true;
         st.fontFamilyIndex = m_textEditor->draft.fontFamilyIndex;
         st.fontSize = m_textEditor->draft.fontSize;
         st.bold = m_textEditor->draft.bold;
         st.italic = m_textEditor->draft.italic;
+        st.align = m_textEditor->draft.align;
+        st.listKind = m_textEditor->draft.listKind;
+        st.effect = m_textEditor->draft.effect;
+        st.effectColor = m_textEditor->draft.effectColor;
+        st.baseLayer = m_textEditor->draft.baseLayer;
         st.screenRect = m_textEditor->geometry();
         return st;
     }
@@ -1870,6 +1908,11 @@ InlineTextState CanvasWidget::inlineTextState() const {
                 st.fontSize = item.fontSize;
                 st.bold = item.bold;
                 st.italic = item.italic;
+                st.align = item.align;
+                st.listKind = item.listKind;
+                st.effect = item.effect;
+                st.effectColor = item.effectColor;
+                st.baseLayer = item.baseLayer;
                 return st;
             }
         }
@@ -1878,10 +1921,13 @@ InlineTextState CanvasWidget::inlineTextState() const {
 }
 
 bool CanvasWidget::setInlineTextStyle(int familyIdx, double fontSize, bool bold, bool italic) {
-    const int fam = std::clamp(familyIdx, 0, 2);
-    const double sz = std::clamp(fontSize, 9.0, 96.0);
+    const int fam = std::clamp(familyIdx, 0, 9);
+    const double sz = std::clamp(fontSize, 10.0, 180.0);
     m_lastTextFontSize = sz;
+    writeAppSetting(QStringLiteral("text/fontFamily"), fam);
     writeAppSetting(QStringLiteral("text/fontSize"), sz);
+    writeAppSetting(QStringLiteral("text/bold"), bold);
+    writeAppSetting(QStringLiteral("text/italic"), italic);
     if (m_textEditor) {
         m_textEditor->draft.fontFamilyIndex = fam;
         m_textEditor->draft.fontSize = sz;
@@ -1890,6 +1936,7 @@ bool CanvasWidget::setInlineTextStyle(int familyIdx, double fontSize, bool bold,
         const ThemeConfig theme = effectiveThemeConfig(m_doc.themeId(), m_doc.customBackground());
         m_textEditor->applyTextStyle(m_doc.viewport().zoom, m_textEditor->draft.color, theme.accent);
         emit inlineTextEditorChanged(true, m_textEditor->geometry());
+        emit stateChanged();
         return true;
     }
     QSet<QString> ids = m_selectedTextIds;
@@ -1906,7 +1953,7 @@ bool CanvasWidget::setInlineTextStyle(int familyIdx, double fontSize, bool bold,
         item.fontSize = sz;
         item.bold = bold;
         item.italic = italic;
-        item.bounds = textBounds(item);
+        item.bounds = computeTextWorldBounds(item);
         touched = true;
     }
     if (!touched)
@@ -1917,6 +1964,128 @@ bool CanvasWidget::setInlineTextStyle(int familyIdx, double fontSize, bool bold,
     saveAutosave();
     emit stateChanged();
     return true;
+}
+
+bool CanvasWidget::setInlineTextExtendedStyle(TextAlign align, TextListKind listKind,
+                                              TextEffect effect, const QColor& effectColor) {
+    const TextAlign safeAlign = TextAlign(clampedEnumValue(int(align), 2));
+    const TextListKind safeList = TextListKind(clampedEnumValue(int(listKind), 2));
+    const TextEffect safeEffect = TextEffect(clampedEnumValue(int(effect), 5));
+    writeAppSetting(QStringLiteral("text/align"), int(safeAlign));
+    writeAppSetting(QStringLiteral("text/list"), int(safeList));
+    writeAppSetting(QStringLiteral("text/fx"), int(safeEffect));
+    if (effectColor.isValid())
+        writeAppSetting(QStringLiteral("text/fxColor"), effectColor.name(QColor::HexArgb));
+    else
+        removeAppSetting(QStringLiteral("text/fxColor"));
+
+    if (m_textEditor) {
+        m_textEditor->draft.align = safeAlign;
+        m_textEditor->draft.listKind = safeList;
+        m_textEditor->draft.effect = safeEffect;
+        m_textEditor->draft.effectColor = effectColor;
+        const ThemeConfig theme = effectiveThemeConfig(m_doc.themeId(), m_doc.customBackground());
+        m_textEditor->applyTextStyle(m_doc.viewport().zoom, m_textEditor->draft.color, theme.accent);
+        emit inlineTextEditorChanged(true, m_textEditor->geometry());
+        emit stateChanged();
+        return true;
+    }
+    QSet<QString> ids = m_selectedTextIds;
+    if (!m_selectedTextId.isEmpty())
+        ids.insert(m_selectedTextId);
+    if (ids.isEmpty())
+        return false;
+    DocumentSnapshot before = currentSnapshot();
+    bool touched = false;
+    for (TextItem& item : m_doc.texts()) {
+        if (!ids.contains(item.id) || item.locked)
+            continue;
+        item.align = safeAlign;
+        item.listKind = safeList;
+        item.effect = safeEffect;
+        item.effectColor = effectColor;
+        item.bounds = computeTextWorldBounds(item);
+        touched = true;
+    }
+    if (!touched)
+        return false;
+    pushUndoSnapshot(before);
+    m_lassoBounds = lassoSelectionBounds();
+    invalidateStaticCache();
+    saveAutosave();
+    emit stateChanged();
+    return true;
+}
+
+bool CanvasWidget::isSelectionBaseLayer() const {
+    const QSet<QString> ids = selectedItemIds();
+    if (ids.isEmpty())
+        return false;
+    bool found = false;
+    auto inspect = [&](const auto& items) {
+        for (const auto& item : items) {
+            if (!ids.contains(item.id))
+                continue;
+            found = true;
+            if (!item.baseLayer)
+                return false;
+        }
+        return true;
+    };
+    return inspect(m_doc.shapes()) && inspect(m_doc.texts()) && inspect(m_doc.images()) && found;
+}
+
+void CanvasWidget::toggleSelectionBaseLayer() {
+    const QSet<QString> ids = selectedItemIds();
+    if (ids.isEmpty())
+        return;
+    const bool makeBase = !isSelectionBaseLayer();
+    DocumentSnapshot before = currentSnapshot();
+    auto apply = [&](auto& items) {
+        for (auto& item : items) {
+            if (ids.contains(item.id))
+                item.baseLayer = makeBase;
+        }
+    };
+    apply(m_doc.shapes());
+    apply(m_doc.texts());
+    apply(m_doc.images());
+    pushUndoSnapshot(before);
+    invalidateStaticCache();
+    saveAutosave();
+    emit stateChanged();
+}
+
+bool CanvasWidget::isPresentationDocument() const {
+    return m_doc.documentKind() == DocumentKind::Presentation
+        || m_doc.pageFormat() == PageFormat::Slide16x9;
+}
+
+void CanvasWidget::addSlideWithLayout(int slideLayoutKind) {
+    if (m_mode != InteractionMode::None)
+        return;
+    finishTextEditor(true);
+    const auto kind = static_cast<SlideLayoutKind>(std::clamp(slideLayoutKind, 0, 5));
+    const ThemeConfig theme = effectiveThemeConfig(m_doc.themeId(), m_doc.customBackground());
+    const std::optional<PageBackdrop> backdrop = m_doc.currentPage().backdrop;
+    PageData page = buildSlidePage(kind, theme, m_doc.pageCount() + 1,
+                                   QStringLiteral("CLASE"), QString(), backdrop);
+    page.viewport = fittedSheetViewport(m_doc.pageFormat(), size());
+    insertPages(m_doc.currentPageIndex() + 1, {page});
+    resetViewport();
+    emit toastRequested(tr("Diapositiva añadida ✓"));
+}
+
+void CanvasWidget::insertSlideBlock(int slideBlockKind) {
+    if (m_mode != InteractionMode::None)
+        return;
+    finishTextEditor(true);
+    const auto kind = static_cast<SlideBlockKind>(std::clamp(slideBlockKind, 0, 2));
+    const QPointF center = screenToWorld(rect().center());
+    const ThemeConfig theme = effectiveThemeConfig(m_doc.themeId(), m_doc.customBackground());
+    const int ordinal = nextProblemOrdinal(m_doc.pages());
+    const GeneratedSlideBlock block = buildSlideBlock(kind, center, theme, ordinal);
+    insertExtractedContent(block.shapes, block.texts, false);
 }
 
 } // namespace finily

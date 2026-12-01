@@ -6,7 +6,12 @@
 #include <QFocusEvent>
 #include <QFontMetricsF>
 #include <QKeyEvent>
+#include <QMouseEvent>
+#include <QPainter>
 #include <QPlainTextEdit>
+#include <QRegularExpression>
+#include <QTextBlock>
+#include <QTextOption>
 
 #include <algorithm>
 #include <cmath>
@@ -31,6 +36,7 @@ public:
         setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         setLineWrapMode(QPlainTextEdit::NoWrap);
         setTabChangesFocus(false);
+        setMouseTracking(true);
     }
 
     TextItem draft;
@@ -41,9 +47,34 @@ public:
     QString origText;
     std::function<void(const QString&)> commit;
     std::function<void()> onClosed;
+    std::function<void()> onStyleChanged;
 
     QString text() const { return toPlainText(); }
     void setText(const QString& s) { setPlainText(s); }
+
+    double zoomFactor = 1.0;
+
+    int wrapWidthPx() const {
+        return std::clamp(int(std::ceil(std::max(20.0, draft.wrapWidth) * zoomFactor)) + 16,
+                          100, 4096);
+    }
+
+    QRect wrapHandleRect() const {
+        return QRect(width() - 8, height() / 2 - 18, 16, 36);
+    }
+
+    // Ancho fijo con word-wrap real mientras se escribe (DESIGN.md §7.7).
+    void applyWrapMode() {
+        if (draft.wrapWidth > 0.0) {
+            setLineWrapMode(QPlainTextEdit::WidgetWidth);
+            setWordWrapMode(QTextOption::WordWrap);
+            setFixedWidth(wrapWidthPx());
+        } else {
+            setLineWrapMode(QPlainTextEdit::NoWrap);
+            setMaximumWidth(16777215);
+            setMinimumWidth(0);
+        }
+    }
 
     void adjustSizeToText(int minW = 180) {
         const QFontMetricsF fm(font());
@@ -52,14 +83,21 @@ public:
         for (const QString& ln : lines)
             maxW = std::max(maxW, fm.horizontalAdvance(ln));
         const int lineCount = std::max(1, int(lines.size()));
-        const int targetW = std::max(minW, int(std::ceil(maxW)) + 30);
         const int targetH = std::max(32, int(std::ceil(fm.lineSpacing() * lineCount)) + 16);
+        if (draft.wrapWidth > 0.0) {
+            setFixedWidth(wrapWidthPx());
+            resize(width(), targetH);
+            return;
+        }
+        const int targetW = std::max(minW, int(std::ceil(maxW)) + 30);
         resize(targetW, targetH);
     }
 
     void applyTextStyle(double zoom, const QColor& textColor, const QColor& borderColor) {
-        const double pxSize = std::max(10.0, draft.fontSize * zoom);
+        zoomFactor = std::max(0.1, zoom);
+        const double pxSize = std::max(10.0, draft.fontSize * zoomFactor);
         setFont(textFont(pxSize, draft.fontFamilyIndex, draft.bold, draft.italic));
+        applyWrapMode();
         adjustSizeToText(180);
         const auto bg = textColor.lightness() > 140
             ? QStringLiteral("rgba(12,18,32,0.88)")
@@ -84,6 +122,62 @@ public:
     }
 
 protected:
+    void paintEvent(QPaintEvent* event) override {
+        QPlainTextEdit::paintEvent(event);
+        if (draft.wrapWidth > 0.0) {
+            const QRect handle = wrapHandleRect();
+            QPainter p(this);
+            p.setRenderHint(QPainter::Antialiasing, true);
+            QColor pill(148, 163, 184, 205);
+            if (wrapHandleActive || wrapHandleHovered)
+                pill = QColor(96, 165, 250, 235);
+            p.setPen(Qt::NoPen);
+            p.setBrush(pill);
+            p.drawRoundedRect(QRectF(handle.adjusted(3, 6, -3, -6)), 4.0, 4.0);
+        }
+    }
+
+    void mousePressEvent(QMouseEvent* event) override {
+        if (draft.wrapWidth > 0.0 && wrapHandleRect().contains(event->position().toPoint())) {
+            wrapHandleActive = true;
+            wrapHandleStartX = event->position().x();
+            wrapStartWidth = draft.wrapWidth;
+            event->accept();
+            return;
+        }
+        QPlainTextEdit::mousePressEvent(event);
+    }
+
+    void mouseMoveEvent(QMouseEvent* event) override {
+        if (wrapHandleActive) {
+            const double delta = (event->position().x() - wrapHandleStartX)
+                / std::max(0.1, zoomFactor);
+            draft.wrapWidth = std::clamp(wrapStartWidth + delta, 40.0, 20000.0);
+            setFixedWidth(wrapWidthPx());
+            resize(width(), height());
+            if (onStyleChanged)
+                onStyleChanged();
+            event->accept();
+            return;
+        }
+        wrapHandleHovered = draft.wrapWidth > 0.0
+            && wrapHandleRect().contains(event->position().toPoint());
+        if (wrapHandleHovered)
+            setCursor(Qt::SizeHorCursor);
+        else
+            unsetCursor();
+        QPlainTextEdit::mouseMoveEvent(event);
+    }
+
+    void mouseReleaseEvent(QMouseEvent* event) override {
+        if (wrapHandleActive) {
+            wrapHandleActive = false;
+            event->accept();
+            return;
+        }
+        QPlainTextEdit::mouseReleaseEvent(event);
+    }
+
     bool event(QEvent* event) override {
         if (event->type() == QEvent::ShortcutOverride) {
             const auto* ke = static_cast<QKeyEvent*>(event);
@@ -117,6 +211,7 @@ protected:
             return;
         }
         QPlainTextEdit::keyPressEvent(event);
+        detectListPrefix();
     }
 
     void focusOutEvent(QFocusEvent* event) override {
@@ -125,7 +220,32 @@ protected:
     }
 
 private:
+    // Escribir "- ", "* " o "1. " al iniciar línea activa la lista sin estorbar
+    // la edición normal: se retira el prefijo tecleado y lo aplica el motor.
+    void detectListPrefix() {
+        QTextCursor cursor = textCursor();
+        const QString line = cursor.block().text();
+        TextListKind detected = TextListKind::None;
+        if (line == QLatin1String("- ") || line == QLatin1String("* "))
+            detected = TextListKind::Bullet;
+        else if (QRegularExpression(QStringLiteral("^\\d+\\.\\s$")).match(line).hasMatch())
+            detected = TextListKind::Numbered;
+        if (detected == TextListKind::None || detected == draft.listKind)
+            return;
+        draft.listKind = detected;
+        cursor.movePosition(QTextCursor::StartOfBlock);
+        cursor.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+        cursor.insertText(QString());
+        setTextCursor(cursor);
+        if (onStyleChanged)
+            onStyleChanged();
+    }
+
     bool done = false;
+    bool wrapHandleActive = false;
+    bool wrapHandleHovered = false;
+    double wrapHandleStartX = 0.0;
+    double wrapStartWidth = 0.0;
 };
 
 } // namespace finily

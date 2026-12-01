@@ -166,7 +166,7 @@ Para evitar retrocesos en nuevas sesiones, queda **expresamente descartado**:
 
 ## 6. Archivos Visuales de Referencia y Cómo Retomar
 
-Los mockups HTML aprobados/canónicos están guardados en [`mockups/redesign/`](mockups/redesign/) *(nota: `mockups/` está ignorado en `.gitignore`)*:
+**Nota:** los mockups HTML originales (`mockups/`) ya se eliminaron del repo; los nombres de archivo y variantes (R1, B3, M1…) se conservan abajo solo como referencia histórica de las decisiones aprobadas.
 
 | Archivo en `mockups/redesign/` | Qué documenta | Estado |
 |---|---|---|
@@ -205,7 +205,7 @@ Los mockups `00` y `07`+ comparten `_shell.css` / `_shell.js` (tokens, sidebar, 
 
 ## 7. Editor — Instrucciones de implementación (actualizado 2026-11-27)
 
-> **Verdad Oficial Funcional del Editor:** Antes de modificar o diseñar cualquier herramienta del editor, leer [`EDITOR_SPEC.md`](EDITOR_SPEC.md). Contiene las decisiones funcionales aprobadas herramienta por herramienta (reemplaza las decisiones previas de botones/bolitas de grosor y colores duplicados en paneles de §7.3).
+> **Verdad Oficial Funcional del Editor:** Antes de modificar o diseñar cualquier herramienta del editor, leer [`EDITOR_SPEC.md`](specs/EDITOR_SPEC.md). Contiene las decisiones funcionales aprobadas herramienta por herramienta (reemplaza las decisiones previas de botones/bolitas de grosor y colores duplicados en paneles de §7.3).
 
 El usuario aprobó **mantener la estructura actual** del editor (fila de pestañas + fila de herramientas centrada, fondo verde pizarra) y **solo pulirla**. Se descartó: cápsula flotante inferior, fondo grafito por defecto, iconos dibujados a mano, Lucide y Solar.
 
@@ -213,7 +213,7 @@ Bocetos de referencia en `mockups/editor/`:
 - `01-barra-pulida.html` — tamaños (botón «Antes/Después»). Ignorar sus iconos Lucide.
 - `02-iconos-phosphor.html` — selector de iconos; la combinación elegida está abajo.
 - `03-menu-pluma.html` — **OBSOLETO**, no usar. El panel de Pinceles aprobado es §7.3 (`04c-panel-pinceles-punta.html`, variante D1).
-- Plan de implementación de todo el rediseño aprobado: [`IMPLEMENTAR_EDITOR.md`](IMPLEMENTAR_EDITOR.md).
+- Plan de implementación de todo el rediseño aprobado: [`IMPLEMENTAR_EDITOR.md`](specs/IMPLEMENTAR_EDITOR.md).
 
 ### 7.1 Iconos de herramientas (Phosphor duotone, ya descargados)
 SVG listos en `mockups/editor/icons-phosphor-duotone/` (`fill="currentColor"` + capa `opacity=".2"`, compatibles con `paintUiIcon`, que sustituye `currentColor`).
@@ -412,3 +412,21 @@ Referencia visual interactiva: `mockups/editor/12-capsula-texto.html`, variante 
 - Respetar `AGENTS.md` §3 (paneles hijos de `FloatingToolbar`, `EditorGlassCard`, registrar en `updateOverlayMask()`).
 - Ajustar `updateOverlayMask()` y posiciones de popovers al nuevo alto de barra (98 px).
 - Compilar, pasar tests e instalar en `~/.local/bin/finily` (comando en `AGENTS.md` §1).
+
+## Simplificación temporal (2026-11-30)
+
+Ocultado de la interfaz para centrarnos en lo básico. El código interno y la lectura de archivos viejos siguen intactos; volverá más adelante rediseñado:
+- Ajustes en Inicio (botón engranaje de `HomeSidebar`).
+- Animaciones, blur y transparencias: `tokens::reducedMotion()` devuelve siempre `true` (`src/ui/DesignTokens.h`); sin animación al cambiar claro/oscuro.
+- "Presentación" en el menú Nuevo y su filtro en la biblioteca.
+- Herramienta Texto (botón y atajo `T`) y panel "Elementos e inserción" en la barra.
+- Botón de pantalla completa de la barra (F11 sigue).
+- Botón «⋯» en la cápsula de figuras (el clic derecho abre el mismo menú).
+- Cápsula del círculo: solo iconos Círculo · Elipse | Sector circular (activar/desactivar); sin deslizador de grados.
+
+Pendiente de rediseño: grosor con puntos fijos en todas las herramientas, variantes de cuadriláteros/triángulos agrupadas en un icono desplegable, paletas de color editables (sin rueda arcoíris).
+- Grosor (todas las herramientas y cápsulas): 3 puntos configurables en `EditorWedgeSlider`. Toque = elegir; toque sobre el punto activo = slider en el mismo sitio para ajustarlo; se guarda en `widthPresets/<herramienta>/<0..2>` (pen por punta, highlighter, eraser, shape, selection).
+- Variantes de figura (cuadriláteros/triángulos/polígonos): un botón con la variante actual que se despliega en iconos; «Ángulos» solo icono. Grosor de figuras: slider continuo (barra superior y cápsula). Colores: 5 editables (toque en el activo abre el selector) y paletas Claros/Oscuros/Pasteles/Mía en el selector (`palettes/custom`).
+- Selector de color (modo herramienta): arriba los 5 colores de la barra (el que se edita, con aro), hex a la derecha; pestañas Tonos (rejilla 8×5) · Paletas (Para fondo claro/oscuro, Pastel, Sobrio, Mi paleta + guardar) · Personalizado (cuadro SV + matiz). Un toque en un tono reemplaza el color marcado.
+- Cuadriláteros (cápsula + panel): rectángulo, cuadrado, rombo, paralelogramo, trapecio isósceles, trapecio rectángulo (nuevo, variante 5 ya existía en el motor), trapezoide. Pendiente fase A: un solo "cuadrilátero" con restricciones (paralelos / lados iguales / ángulos rectos) y nombre automático.
+- Panel Fondo/Hoja: secciones Color (6 fijos con nombre: Blanco, Crema, Gris, Pizarra, Azul, Negro = fondos de los temas + "Otro" con +) y Patrón (3 columnas, nombres completos). Sin arcoíris; los colores oscuros llevan borde visible.

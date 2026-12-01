@@ -21,7 +21,7 @@ constexpr int kPad = 5;
 constexpr int kRowHeight = 46;
 constexpr int kSepGap = 9;
 constexpr int kRowStaggerMs = 18;
-constexpr int kOpenTotalMs = tokens::motion::Base + 5 * kRowStaggerMs; // 5 filas + 1 separador = 290 ms
+constexpr int kOpenTotalMs = tokens::motion::Base + 6 * kRowStaggerMs; // 6 filas + 1 separador = 308 ms
 
 QFont menuFont(qreal px, QFont::Weight weight) {
     QFont f = QApplication::font();
@@ -88,6 +88,14 @@ void CreateMenu::openAnchoredTo(const QRect& anchorInParent, const QString& curr
     updateCardGeometry(anchorInParent, true);
     m_hoveredRow = -1;
     m_pressedInside = false;
+#ifdef Q_OS_ANDROID
+    m_progress = 1.0;
+    show();
+    raise();
+    setFocus(Qt::PopupFocusReason);
+    update();
+    return;
+#endif
     m_progress = 0.0;
     show();
     raise();
@@ -95,7 +103,7 @@ void CreateMenu::openAnchoredTo(const QRect& anchorInParent, const QString& curr
 
     const bool reduced = tokens::reducedMotion();
     m_anim->setDuration(reduced ? tokens::motion::Reduced : kOpenTotalMs);
-    // La progresión lineal de 0..290 ms permite evaluar la curva out() independiente por fila.
+    // La progresión lineal permite evaluar la curva out() independientemente por fila.
     m_anim->setEasingCurve(QEasingCurve(QEasingCurve::Linear));
     m_anim->setStartValue(0.0);
     m_anim->setEndValue(1.0);
@@ -113,6 +121,15 @@ void CreateMenu::reposition(const QRect& anchorInParent) {
 void CreateMenu::closeMenu() {
     if (!isVisible() || m_closing)
         return;
+#ifdef Q_OS_ANDROID
+    m_anim->stop();
+    m_closing = false;
+    m_hoveredRow = -1;
+    m_pressedInside = false;
+    hide();
+    emit closed();
+    return;
+#endif
     const bool reduced = tokens::reducedMotion();
     const qreal startP = reduced
         ? m_progress
@@ -153,11 +170,13 @@ void CreateMenu::updateCardGeometry(const QRect& anchorInParent, bool grabBackdr
     y = std::clamp(y, 14, std::max(14, height() - totalH - 14));
     m_cardRect = QRect(x, y, kMenuWidth, totalH);
 
-    if (grabBackdrop && parentWidget()->isVisible() && !m_cardRect.isEmpty()) {
+    if (grabBackdrop && parentWidget()->isVisible() && !m_cardRect.isEmpty() && !tokens::reducedMotion()) {
         m_grabbingBackdrop = true;
         const QPixmap snap = parentWidget()->grab(m_cardRect);
         m_grabbingBackdrop = false;
         m_blurredBg = blurBackdropImage(snap.toImage(), 11);
+    } else if (tokens::reducedMotion()) {
+        m_blurredBg = QImage();
     }
 }
 
@@ -251,7 +270,9 @@ void CreateMenu::paintEvent(QPaintEvent*) {
         painter.scale(sc, sc);
         painter.translate(-origin);
     }
+#ifndef Q_OS_ANDROID
     painter.setOpacity(pContainer);
+#endif
 
     const tokens::Palette tk = tokens::paletteFor(m_dark);
     paintLiquidGlassPanel(painter, QRectF(m_cardRect), tokens::radius::Menu, m_blurredBg, m_pal, m_dark);
@@ -320,6 +341,7 @@ void CreateMenu::mouseReleaseEvent(QMouseEvent* event) {
     switch (idx) {
         case 0: emit quickNoteChosen(); break;
         case 1: emit boardChosen(); break;
+        // Presentación oculta por ahora (simplificación 2026-11-30).
         case 2: emit notebookChosen(); break;
         case 3: emit folderChosen(); break;
         case 4: emit importPdfChosen(); break;

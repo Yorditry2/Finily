@@ -11,6 +11,7 @@
 
 class QLineEdit;
 class QPropertyAnimation;
+class QTimer;
 class QVariantAnimation;
 
 namespace finily {
@@ -91,6 +92,7 @@ protected:
     bool isDraggingOut() const { return m_draggingOut; }
 
     void paintEvent(QPaintEvent* event) override;
+    bool event(QEvent* event) override;
     void enterEvent(QEnterEvent* event) override;
     void leaveEvent(QEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
@@ -129,7 +131,9 @@ private:
     bool m_pressed = false;
     bool m_canStartDrag = false;
     bool m_draggingOut = false;
+    bool m_longPressed = false;
     QPoint m_pressPos;
+    QTimer* m_longPressTimer = nullptr;
 
     QLineEdit* m_renameEdit = nullptr;
     QString m_renameError;

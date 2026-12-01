@@ -41,7 +41,26 @@ void paintPenWaveSample(QPainter& p, const QRectF& box, int tipId, qreal mm, con
         return path;
     };
 
-    if (tipId == 3) {
+    if (tipId == 4) {
+        // Plumilla caligráfica: contraste grueso vertical / hilo fino diagonal
+        constexpr int N = 34;
+        constexpr qreal kNib = -40.0 * 3.14159265358979323846 / 180.0;
+        const qreal halfBroad = std::max<qreal>(1.6, base * 0.65);
+        const QPointF nibVec(std::cos(kNib) * halfBroad, std::sin(kNib) * halfBroad);
+        auto wavePt = [&](int i) {
+            const qreal t = qreal(i) / N;
+            return QPointF(x0 + (x1 - x0) * t, cy + std::sin(t * 6.28318530718) * amp);
+        };
+        p.setPen(Qt::NoPen);
+        p.setBrush(col);
+        for (int i = 0; i < N; ++i) {
+            const QPointF a = wavePt(i);
+            const QPointF b = wavePt(i + 1);
+            QPolygonF poly;
+            poly << (a - nibVec) << (b - nibVec) << (b + nibVec) << (a + nibVec);
+            p.drawPolygon(poly);
+        }
+    } else if (tipId == 3) {
         // Tiza: 3 capas con textura punteada
         const QPainterPath wave = makeWave();
         for (int i = 0; i < 3; ++i) {
@@ -143,6 +162,40 @@ void paintPenTipIllustration(QPainter& p, const QRectF& box, int tipId, const QC
 
         p.setBrush(col);
         p.drawEllipse(QPointF(2, 15), 2.0, 2.0);
+    } else if (tipId == 4) {
+        // Plumilla caligráfica: punta biselada ancha metálica + ranura + collar oscuro
+        QLinearGradient steel(0, 6.5, 0, 23.5);
+        steel.setColorAt(0.0, QColor("#eef2f6"));
+        steel.setColorAt(0.5, QColor("#bcc3ce"));
+        steel.setColorAt(1.0, QColor("#747b88"));
+        QPainterPath nib;
+        nib.moveTo(1.5, 11.2);
+        nib.lineTo(1.5, 18.8);
+        nib.lineTo(27.0, 23.0);
+        nib.lineTo(27.0, 7.0);
+        nib.closeSubpath();
+        p.setPen(Qt::NoPen);
+        p.setBrush(steel);
+        p.drawPath(nib);
+
+        p.setPen(QPen(QColor("#383e49"), 1.0));
+        p.drawLine(QPointF(2.5, 15.0), QPointF(20.0, 15.0));
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor("#383e49"));
+        p.drawEllipse(QPointF(20.0, 15.0), 1.6, 1.6);
+
+        p.setPen(QPen(col, 2.2, Qt::SolidLine, Qt::FlatCap));
+        p.drawLine(QPointF(1.8, 11.4), QPointF(1.8, 18.6));
+
+        QPainterPath collar;
+        collar.moveTo(27.0, 7.5); collar.lineTo(46.0, 6.0);
+        collar.lineTo(46.0, 24.0); collar.lineTo(27.0, 22.5);
+        collar.closeSubpath();
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor("#1c1f26"));
+        p.drawPath(collar);
+        p.setBrush(cylGrad(6.0, 24.0));
+        p.drawPath(collar);
     } else if (tipId == 0) {
         // Bolígrafo: punta acero + bolita de tinta + cono translúcido + grip con estrías
         QLinearGradient steel(0, 12.5, 0, 17.5);
@@ -454,7 +507,7 @@ void EditorColorRow::syncFromCanvas(CanvasWidget* canvas) {
 }
 
 QRectF EditorColorRow::swatchRect(int idx) const {
-    const int count = int(m_colors.size()) + 1;
+    const int count = int(m_colors.size());
     constexpr qreal sz = 26.0;
     const qreal margin = 3.0;
     const qreal avail = std::max<qreal>(sz, width() - 2.0 * margin - sz);
@@ -470,26 +523,26 @@ void EditorColorRow::paintEvent(QPaintEvent*) {
         const QColor c = adaptInk ? resolveAdaptableInkColor(m_colors.at(i), m_darkSheet) : m_colors.at(i);
         paintEditorSwatch(p, swatchRect(i), c, i == m_activeIdx, m_pal);
     }
-    paintEditorRainbowSwatch(p, swatchRect(m_colors.size()),
-                             m_activeIdx < 0 || m_activeIdx >= m_colors.size(), m_pal);
 }
 
 void EditorColorRow::mouseReleaseEvent(QMouseEvent* e) {
     if (e->button() != Qt::LeftButton || !m_canvas)
         return;
     for (int i = 0; i < m_colors.size(); ++i) {
-        if (swatchRect(i).adjusted(-3, -3, 3, 3).contains(e->position())) {
+        const QRectF r = swatchRect(i);
+        if (!r.adjusted(-3, -3, 3, 3).contains(e->position()))
+            continue;
+        if (i == m_activeIdx) {
+            // Toque sobre el color activo: editarlo ahí mismo.
+            const QWidget* topHost = parentWidget() ? parentWidget()->parentWidget() : nullptr;
+            const QPoint p = topHost ? mapTo(const_cast<QWidget*>(topHost), r.topLeft().toPoint()) : r.topLeft().toPoint();
+            emit customColorRequested(m_tool, QRect(p, r.size().toSize()));
+        } else {
             m_canvas->setToolColorIndex(m_tool, i);
             syncFromCanvas(m_canvas);
             emit colorChanged();
-            return;
         }
-    }
-    const QRectF wr = swatchRect(m_colors.size());
-    if (wr.adjusted(-3, -3, 3, 3).contains(e->position())) {
-        const QWidget* topHost = parentWidget() ? parentWidget()->parentWidget() : nullptr;
-        const QPoint p = topHost ? mapTo(const_cast<QWidget*>(topHost), wr.topLeft().toPoint()) : wr.topLeft().toPoint();
-        emit customColorRequested(m_tool, QRect(p, wr.size().toSize()));
+        return;
     }
 }
 
@@ -504,7 +557,7 @@ EditorPenPanel::EditorPenPanel(CanvasWidget* canvas, QWidget* parent)
       m_canvas(canvas) {
     setRole(Role::PopoverSolid);
     setCornerRadius(18.0);
-    setFixedSize(360, 254); // 8 + 4*58 + 3*2 + 8
+    setFixedSize(360, 314); // 8 + 5*58 + 4*2 + 8
     setMouseTracking(true);
     hide();
 
@@ -517,11 +570,11 @@ EditorPenPanel::EditorPenPanel(CanvasWidget* canvas, QWidget* parent)
     });
 
     m_openAnim = new QVariantAnimation(this);
-    m_openAnim->setDuration(254); // 200 ms + 3*18 ms stagger
+    m_openAnim->setDuration(272); // 200 ms + 4*18 ms stagger
     m_openAnim->setEasingCurve(QEasingCurve::Linear);
     connect(m_openAnim, &QVariantAnimation::valueChanged, this, [this](const QVariant& v) {
         m_openProgress = v.toReal();
-        const qreal panelT = std::clamp(m_openProgress * 254.0 / 200.0, 0.0, 1.0);
+        const qreal panelT = std::clamp(m_openProgress * 272.0 / 200.0, 0.0, 1.0);
         setRevealProgress(editorEasingOut().valueForProgress(panelT));
         update();
     });
@@ -552,7 +605,7 @@ void EditorPenPanel::syncFromCanvas() {
     if (!m_canvas)
         return;
     m_activeTip = (m_canvas->tool() == ToolType::Ballpoint) ? 0 : m_canvas->penTip();
-    for (int t = 0; t < 4; ++t)
+    for (int t = 0; t < int(PenTip::Count); ++t)
         m_tipWidths[size_t(t)] = m_canvas->penTipWidth(t);
     const auto pal = m_canvas->toolPalette(ToolType::Pen);
     const int idx = std::clamp(m_canvas->activeColorIndex(ToolType::Pen), 0, std::max(0, int(pal.size()) - 1));
@@ -572,16 +625,17 @@ void EditorPenPanel::paintEvent(QPaintEvent* event) {
     p.setRenderHint(QPainter::Antialiasing, true);
 
     struct TipInfo { int id; const char* name; };
-    const TipInfo tips[4] = {
+    const TipInfo tips[5] = {
         {1, "Pluma"},
         {0, "Bolígrafo"},
-        {2, "Grafito"},
+        {4, "Plumilla"},
+        {2, "Lápiz"},
         {3, "Tiza"},
     };
     const QEasingCurve outCurve = editorEasingOut();
 
-    for (int i = 0; i < 4; ++i) {
-        const qreal elapsed = m_openProgress * 254.0;
+    for (int i = 0; i < 5; ++i) {
+        const qreal elapsed = m_openProgress * 272.0;
         const qreal rowRaw = std::clamp((elapsed - i * 18.0) / 200.0, 0.0, 1.0);
         const qreal rowT = outCurve.valueForProgress(rowRaw);
         if (rowT <= 0.001)
@@ -650,7 +704,7 @@ void EditorPenPanel::paintEvent(QPaintEvent* event) {
 
 void EditorPenPanel::mouseMoveEvent(QMouseEvent* e) {
     int hr = -1;
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 5; ++i) {
         if (rowRect(i).contains(e->position())) {
             hr = i;
             break;
@@ -674,8 +728,8 @@ void EditorPenPanel::leaveEvent(QEvent*) {
 void EditorPenPanel::mouseReleaseEvent(QMouseEvent* e) {
     if (e->button() != Qt::LeftButton)
         return;
-    const int tipIds[4] = {1, 0, 2, 3};
-    for (int i = 0; i < 4; ++i) {
+    const int tipIds[5] = {1, 0, 4, 2, 3};
+    for (int i = 0; i < 5; ++i) {
         if (rowRect(i).contains(e->position())) {
             const bool changed = (m_activeTip != tipIds[i]);
             if (m_canvas) {
@@ -1491,7 +1545,8 @@ const QVector<ShapeVarEntry>& shapeFamilyVariants(int famIdx) {
         {1, "Cuadrado", nullptr},
         {2, "Rombo", nullptr},
         {3, "Paralelogramo", nullptr},
-        {4, "Trapecio", nullptr},
+        {4, "Trap. isósceles", nullptr},
+        {5, "Trap. rectángulo", nullptr},
         {6, "Trapezoide", nullptr},
     };
     static const QVector<ShapeVarEntry> kPolygon = {
@@ -2045,11 +2100,24 @@ void EditorShapesPanel::mouseReleaseEvent(QMouseEvent* e) {
 EditorPaperPanel::EditorPaperPanel(CanvasWidget* canvas, QWidget* parent)
     : EditorGlassCard(parent),
       m_canvas(canvas) {
+#ifdef Q_OS_ANDROID
+    setRole(Role::SidePanel);
+    setCornerRadius(16.0);
+    setFixedWidth(252);
+#else
     setRole(Role::PopoverSolid);
     setCornerRadius(16.0);
-    setFixedWidth(312);
+    setFixedWidth(340);
+#endif
     setMouseTracking(true);
     hide();
+
+#ifdef Q_OS_ANDROID
+    m_closeBtn = new EditorIconButton(QStringLiteral("x"), QStringLiteral("ui"), this);
+    m_closeBtn->setFixedSize(28, 28);
+    m_closeBtn->setIconSizePx(14.0);
+    connect(m_closeBtn, &EditorIconButton::clicked, this, &EditorPaperPanel::closeRequested);
+#endif
 
     m_formatSeg = new EditorSegControl(this);
     m_formatSeg->setOptions({QStringLiteral("A4 ↕"), QStringLiteral("A4 ↔"), QStringLiteral("Carta"), QStringLiteral("16:9")});
@@ -2066,7 +2134,11 @@ EditorPaperPanel::EditorPaperPanel(CanvasWidget* canvas, QWidget* parent)
     connect(m_scaleSeg, &EditorSegControl::currentIndexChanged, this, [this](int idx) {
         if (!m_canvas)
             return;
+#ifdef Q_OS_ANDROID
+        const double scales[4] = {0.50, 0.625, 0.875, 1.25};
+#else
         const double scales[4] = {0.8, 1.0, 1.4, 2.0};
+#endif
         m_canvas->setTemplateScale(scales[std::clamp(idx, 0, 3)]);
     });
 
@@ -2080,11 +2152,11 @@ int EditorPaperPanel::templateCount() const {
 EditorPaperPanel::TplDef EditorPaperPanel::templateAt(int i) const {
     static const TplDef kDefs[8] = {
         {BackgroundTemplate::Blank, "Lisa"},
-        {BackgroundTemplate::Grid, "Cuadríc."},
+        {BackgroundTemplate::Grid, "Cuadrícula"},
         {BackgroundTemplate::Dots, "Puntos"},
         {BackgroundTemplate::Ruled, "Rayado"},
-        {BackgroundTemplate::Engineering, "Milim."},
-        {BackgroundTemplate::Isometric, "Isomét."},
+        {BackgroundTemplate::Engineering, "Milimetrado"},
+        {BackgroundTemplate::Isometric, "Isométrico"},
         {BackgroundTemplate::Cornell, "Cornell"},
         {BackgroundTemplate::School, "Escolar"},
     };
@@ -2093,38 +2165,61 @@ EditorPaperPanel::TplDef EditorPaperPanel::templateAt(int i) const {
 
 void EditorPaperPanel::applyEditorTheme(bool dark) {
     EditorGlassCard::applyEditorTheme(dark);
+    if (m_closeBtn)
+        m_closeBtn->applyEditorTheme(dark);
     m_formatSeg->applyEditorTheme(dark);
     m_scaleSeg->applyEditorTheme(dark);
     syncFromCanvas();
 }
 
+void EditorPaperPanel::resizeEvent(QResizeEvent* event) {
+    EditorGlassCard::resizeEvent(event);
+    relayout();
+}
+
+namespace {
+constexpr int kPaperPad = 16;
+constexpr int kPaperHeaderH = 18;   // texto de sección
+constexpr int kPaperTile = 34;      // muestra de color
+constexpr int kPaperTileLbl = 16;   // nombre bajo la muestra
+constexpr int kPaperCardH = 74;     // tarjeta de patrón (vista + nombre)
+constexpr int kPaperCardLbl = 20;
+constexpr int kPaperGap = 10;
+}
+
 void EditorPaperPanel::relayout() {
-    int y = 42;
+#ifdef Q_OS_ANDROID
+    const int W = 252;
+#else
+    const int W = 340;
+#endif
+    if (m_closeBtn)
+        m_closeBtn->move(W - 36, 12);
+    int y = 16 + 24 + 12; // título + aire
     if (!m_infinite) {
-        m_formatSeg->setGeometry(14, y, width() - 28, 30);
+        m_formatSeg->setGeometry(kPaperPad, y, W - 2 * kPaperPad, 30);
         m_formatSeg->show();
-        y += 40;
+        y += 30 + 18;
     } else {
         m_formatSeg->hide();
     }
-    // Bloque de color: cabecera (16) + círculos (28) + gap (10)
-    y += 54;
-    // Bloque de plantillas: cabecera (16) + 2 filas de tarjetas con etiqueta (56 px cada fila + 8 gap)
-    const int tplRows = 2;
-    const int tplH = tplRows * 56 + (tplRows - 1) * 8;
-    y += 18 + tplH;
-
+    m_colorY = y;
+    y += kPaperHeaderH + 8 + kPaperTile + 4 + kPaperTileLbl + 18;
+    m_tplY = y;
+    const int rows = (templateCount() + 2) / 3;
+    y += kPaperHeaderH + 8 + rows * kPaperCardH + (rows - 1) * kPaperGap;
     if (!m_infinite) {
-        y += 28;
-        m_scaleSeg->setGeometry(14, y, width() - 28, 30);
+        y += 18;
+        y += kPaperHeaderH + 8;
+        m_scaleSeg->setGeometry(kPaperPad, y, W - 2 * kPaperPad, 30);
         m_scaleSeg->setEnabled(m_tpl != BackgroundTemplate::Blank);
         m_scaleSeg->show();
-        y += 30 + 14;
+        y += 30;
     } else {
         m_scaleSeg->hide();
-        y += 14;
     }
-    setFixedSize(312, y);
+    y += kPaperPad;
+    setFixedSize(W, y);
     emit panelResized();
     update();
 }
@@ -2144,11 +2239,11 @@ void EditorPaperPanel::syncFromCanvas() {
     }
     m_formatSeg->setCurrentIndex(fIdx);
 
-    m_sheetColors = m_dark
-        ? QVector<QColor>{QColor("#1A1B22"), QColor("#13241B"), QColor("#18202C"),
-                          QColor("#23201E"), QColor("#FFFFFF"), QColor("#FBF7EE")}
-        : QVector<QColor>{QColor("#FFFFFF"), QColor("#FBF7EE"), QColor("#F4F6F8"),
-                          QColor("#EEF5F0"), QColor("#1A1B22"), QColor("#152A20")};
+    // Fondos fijos (no dependen del tema): 3 claros + 3 oscuros tipo pizarra.
+    m_sheetColors = {QColor("#FFFFFF"), QColor("#F8F4E8"), QColor("#EEF1F4"),
+                     QColor("#132A23"), QColor("#1E293B"), QColor("#16181D")};
+    m_sheetColorNames = {QStringLiteral("Blanco"), QStringLiteral("Crema"), QStringLiteral("Gris"),
+                         QStringLiteral("Pizarra"), QStringLiteral("Azul"), QStringLiteral("Negro")};
 
     m_currentBg = m_canvas->customBackground().isValid()
         ? m_canvas->customBackground()
@@ -2157,28 +2252,42 @@ void EditorPaperPanel::syncFromCanvas() {
 
     const double sc = m_canvas->templateScale();
     int sIdx = 1;
+#ifdef Q_OS_ANDROID
+    if (sc < 0.56) sIdx = 0;
+    else if (sc > 1.06) sIdx = 3;
+    else if (sc > 0.75) sIdx = 2;
+#else
     if (sc < 0.9) sIdx = 0;
     else if (sc > 1.7) sIdx = 3;
     else if (sc > 1.2) sIdx = 2;
+#endif
     m_scaleSeg->setCurrentIndex(sIdx);
 
     relayout();
 }
 
+bool EditorPaperPanel::matchesPreset() const {
+    for (const auto& c : m_sheetColors)
+        if (c.rgb() == m_currentBg.rgb())
+            return true;
+    return false;
+}
+
+// i en [0, n): fondos fijos; i == n: "Otro" (color propio).
 QRectF EditorPaperPanel::colorRect(int i) const {
-    const int baseY = (m_infinite ? 42 : 82) + 20;
-    const qreal step = (width() - 28.0 - 22.0) / 6.0;
-    return QRectF(14.0 + i * step, baseY, 22.0, 22.0);
+    const int n = int(m_sheetColors.size()) + 1;
+    const qreal step = (width() - 2.0 * kPaperPad) / n;
+    const qreal x = kPaperPad + i * step + (step - kPaperTile) / 2.0;
+    return QRectF(x, m_colorY + kPaperHeaderH + 8, kPaperTile, kPaperTile);
 }
 
 QRectF EditorPaperPanel::templateRect(int i) const {
-    const int baseY = (m_infinite ? 42 : 82) + 54 + 18;
-    const int cols = m_infinite ? 3 : 4;
-    const qreal gap = 8.0;
-    const qreal w = (width() - 28.0 - gap * (cols - 1)) / cols;
+    const int cols = 3;
+    const qreal w = (width() - 2.0 * kPaperPad - kPaperGap * (cols - 1)) / cols;
     const int col = i % cols;
     const int row = i / cols;
-    return QRectF(14.0 + col * (w + gap), baseY + row * (56.0 + gap), w, 56.0);
+    return QRectF(kPaperPad + col * (w + kPaperGap),
+                  m_tplY + kPaperHeaderH + 8 + row * (kPaperCardH + kPaperGap), w, kPaperCardH);
 }
 
 void EditorPaperPanel::paintEvent(QPaintEvent* event) {
@@ -2186,58 +2295,89 @@ void EditorPaperPanel::paintEvent(QPaintEvent* event) {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
 
-    p.setFont(editorFont(13.0, QFont::Bold));
+    p.setFont(editorFont(14.0, QFont::Bold));
     p.setPen(m_pal.text);
-    p.drawText(QRectF(14, 12, 130, 22), Qt::AlignLeft | Qt::AlignVCenter,
-               m_infinite ? QStringLiteral("Fondo") : QStringLiteral("Hoja y fondo"));
+    p.drawText(QRectF(kPaperPad, 16, width() - 2 * kPaperPad, 24), Qt::AlignLeft | Qt::AlignVCenter,
+               m_infinite ? QStringLiteral("Fondo") : QStringLiteral("Hoja"));
 
-    QString fmtStr = QStringLiteral("Pizarra ∞");
-    if (!m_infinite && m_canvas) {
-        switch (m_canvas->pageFormat()) {
-        case PageFormat::A4Landscape: fmtStr = QStringLiteral("Cuaderno A4 ↔"); break;
-        case PageFormat::Letter: fmtStr = QStringLiteral("Cuaderno Carta"); break;
-        case PageFormat::Slide16x9: fmtStr = QStringLiteral("Cuaderno 16:9"); break;
-        default: fmtStr = QStringLiteral("Cuaderno A4 ↕"); break;
+    auto sectionHeader = [&](int y, const QString& txt) {
+        p.setFont(editorFont(11.0, QFont::DemiBold));
+        p.setPen(m_pal.muted);
+        p.drawText(QRectF(kPaperPad, y, width() - 2 * kPaperPad, kPaperHeaderH),
+                   Qt::AlignLeft | Qt::AlignVCenter, txt);
+    };
+
+    // ---- Color ----
+    sectionHeader(m_colorY, QStringLiteral("Color"));
+    const bool preset = matchesPreset();
+    const int n = int(m_sheetColors.size());
+    for (int i = 0; i <= n; ++i) {
+        const QRectF r = colorRect(i);
+        const bool isOther = (i == n);
+        const bool active = isOther ? !preset : (m_sheetColors.at(i).rgb() == m_currentBg.rgb());
+        const bool hover = (m_hoverColor == i);
+        p.save();
+        if (active) {
+            p.setPen(QPen(m_pal.accent, 2.2));
+            p.setBrush(Qt::NoBrush);
+            p.drawRoundedRect(r.adjusted(-4, -4, 4, 4), 12, 12);
         }
+        if (isOther) {
+            if (active) {
+                p.setPen(QPen(m_pal.border, 1.0));
+                p.setBrush(m_currentBg);
+            } else {
+                QPen dash(hover ? m_pal.text : m_pal.muted, 1.3, Qt::DashLine);
+                p.setPen(dash);
+                p.setBrush(Qt::NoBrush);
+            }
+            p.drawRoundedRect(r, 9, 9);
+            // "+" centrado, con contraste sobre el color propio.
+            const QColor plusCol = active
+                ? (m_currentBg.lightnessF() > 0.55 ? QColor(20, 20, 28) : QColor(Qt::white))
+                : (hover ? m_pal.text : m_pal.muted);
+            p.setPen(QPen(plusCol, 1.8, Qt::SolidLine, Qt::RoundCap));
+            const QPointF c = r.center();
+            p.drawLine(c - QPointF(6, 0), c + QPointF(6, 0));
+            p.drawLine(c - QPointF(0, 6), c + QPointF(0, 6));
+        } else {
+            // Borde siempre visible: los fondos oscuros no se pierden en el panel oscuro.
+            QColor edge = m_pal.text;
+            edge.setAlpha(hover ? 140 : 60);
+            p.setPen(QPen(edge, 1.0));
+            p.setBrush(m_sheetColors.at(i));
+            p.drawRoundedRect(r, 9, 9);
+        }
+        p.restore();
+
+        p.setFont(editorFont(10.0, active ? QFont::DemiBold : QFont::Normal));
+        p.setPen(active ? m_pal.text : m_pal.muted);
+        const QString name = isOther ? QStringLiteral("Otro") : m_sheetColorNames.value(i);
+        p.drawText(QRectF(r.center().x() - 30, r.bottom() + 6, 60, kPaperTileLbl),
+                   Qt::AlignCenter, name);
     }
-    p.setFont(editorFont(11.5, QFont::Medium));
-    p.setPen(m_pal.muted);
-    p.drawText(QRectF(145, 12, width() - 159, 22), Qt::AlignRight | Qt::AlignVCenter, fmtStr);
 
-    const int cy = m_infinite ? 42 : 82;
-    p.setFont(editorFont(10.0, QFont::Bold));
-    p.drawText(QRectF(14, cy, width() - 28, 16), Qt::AlignLeft | Qt::AlignVCenter,
-               m_infinite ? QStringLiteral("COLOR DE FONDO") : QStringLiteral("COLOR DE HOJA"));
-
-    bool matchedPreset = false;
-    for (int i = 0; i < m_sheetColors.size(); ++i) {
-        const bool active = (m_sheetColors.at(i).name().toLower() == m_currentBg.name().toLower());
-        matchedPreset = matchedPreset || active;
-        paintEditorSwatch(p, colorRect(i), m_sheetColors.at(i), active, m_pal);
-    }
-    paintEditorRainbowSwatch(p, colorRect(m_sheetColors.size()), !matchedPreset, m_pal);
-
-    p.setFont(editorFont(10.0, QFont::Bold));
-    p.setPen(m_pal.muted);
-    p.drawText(QRectF(14, cy + 54, width() - 28, 16), Qt::AlignLeft | Qt::AlignVCenter, QStringLiteral("PLANTILLA"));
-
+    // ---- Patrón ----
+    sectionHeader(m_tplY, QStringLiteral("Patrón"));
     const ThemeConfig sheetTheme = effectiveThemeConfig(
         m_canvas ? m_canvas->themeId() : ThemeId::PaperLight, m_currentBg);
     const int count = templateCount();
     for (int i = 0; i < count; ++i) {
         const TplDef def = templateAt(i);
         const QRectF card = templateRect(i);
-        const QRectF previewRect(card.left(), card.top(), card.width(), card.height() - 16.0);
+        const QRectF previewRect(card.left(), card.top(), card.width(), card.height() - kPaperCardLbl);
         const bool active = (m_tpl == def.tpl);
         const bool hover = (m_hoverTpl == i);
 
         p.save();
-        p.setPen(QPen(active ? m_pal.accent : (hover ? m_pal.text : m_pal.border), active ? 1.8 : 1.0));
+        QColor edge = m_pal.text;
+        edge.setAlpha(hover ? 140 : 50);
+        p.setPen(QPen(active ? m_pal.accent : edge, active ? 2.2 : 1.0));
         p.setBrush(sheetTheme.background);
-        p.drawRoundedRect(previewRect, 8.0, 8.0);
+        p.drawRoundedRect(previewRect, 10.0, 10.0);
 
         QPainterPath clip;
-        clip.addRoundedRect(previewRect.adjusted(1.0, 1.0, -1.0, -1.0), 7.0, 7.0);
+        clip.addRoundedRect(previewRect.adjusted(1.5, 1.5, -1.5, -1.5), 9.0, 9.0);
         p.setClipPath(clip);
 
         QColor lineCol = sheetTheme.patternColor;
@@ -2307,18 +2447,14 @@ void EditorPaperPanel::paintEvent(QPaintEvent* event) {
         }
         p.restore();
 
-        p.setFont(editorFont(10.0, active ? QFont::DemiBold : QFont::Normal));
+        p.setFont(editorFont(11.0, active ? QFont::DemiBold : QFont::Normal));
         p.setPen(active ? m_pal.text : m_pal.muted);
-        p.drawText(QRectF(card.left(), previewRect.bottom() + 1, card.width(), 15.0),
+        p.drawText(QRectF(card.left(), previewRect.bottom() + 2, card.width(), kPaperCardLbl - 2),
                    Qt::AlignCenter, QString::fromUtf8(def.label));
     }
 
-    if (!m_infinite) {
-        p.setFont(editorFont(10.0, QFont::Bold));
-        p.setPen(m_pal.muted);
-        p.drawText(QRectF(14, m_scaleSeg->y() - 18, width() - 28, 16),
-                   Qt::AlignLeft | Qt::AlignVCenter, QStringLiteral("TRAMA"));
-    }
+    if (!m_infinite)
+        sectionHeader(m_scaleSeg->y() - kPaperHeaderH - 8, QStringLiteral("Tamaño de la trama"));
 }
 
 void EditorPaperPanel::mouseMoveEvent(QMouseEvent* e) {
@@ -2326,19 +2462,22 @@ void EditorPaperPanel::mouseMoveEvent(QMouseEvent* e) {
     const int count = templateCount();
     for (int i = 0; i < count; ++i)
         if (templateRect(i).contains(e->position())) { ht = i; break; }
-    bool overColor = false;
-    for (int i = 0; !overColor && i <= m_sheetColors.size(); ++i)
-        overColor = colorRect(i).adjusted(-3, -3, 3, 3).contains(e->position());
-    if (ht != m_hoverTpl) {
+    int hc = -1;
+    for (int i = 0; hc < 0 && i <= m_sheetColors.size(); ++i)
+        if (colorRect(i).adjusted(-4, -4, 4, 4).contains(e->position()))
+            hc = i;
+    if (ht != m_hoverTpl || hc != m_hoverColor) {
         m_hoverTpl = ht;
+        m_hoverColor = hc;
         update();
     }
-    setCursor((ht >= 0 || overColor) ? Qt::PointingHandCursor : Qt::ArrowCursor);
+    setCursor((ht >= 0 || hc >= 0) ? Qt::PointingHandCursor : Qt::ArrowCursor);
 }
 
 void EditorPaperPanel::leaveEvent(QEvent*) {
-    if (m_hoverTpl != -1) {
+    if (m_hoverTpl != -1 || m_hoverColor != -1) {
         m_hoverTpl = -1;
+        m_hoverColor = -1;
         setCursor(Qt::ArrowCursor);
         update();
     }
@@ -2348,7 +2487,7 @@ void EditorPaperPanel::mouseReleaseEvent(QMouseEvent* e) {
     if (e->button() != Qt::LeftButton || !m_canvas)
         return;
     for (int i = 0; i < m_sheetColors.size(); ++i) {
-        if (colorRect(i).adjusted(-3, -3, 3, 3).contains(e->position())) {
+        if (colorRect(i).adjusted(-4, -4, 4, 4).contains(e->position())) {
             m_canvas->setCustomBackground(m_sheetColors.at(i));
             syncFromCanvas();
             return;

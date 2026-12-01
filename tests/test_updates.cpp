@@ -1,14 +1,12 @@
 #include "core/Types.h"
 #include "engine/ImageVectorizer.h"
 #include "engine/UpdateManager.h"
-#include "engine/VisionExtractor.h"
 
 #include <QCryptographicHash>
 #include <QFile>
 #include <QFont>
 #include <QImage>
 #include <QLinearGradient>
-#include <QNetworkRequest>
 #include <QPainter>
 #include <QPolygonF>
 #include <QTemporaryDir>
@@ -20,7 +18,7 @@
 
 using namespace finily;
 
-class TestVisionAndUpdates : public QObject {
+class TestUpdates : public QObject {
     Q_OBJECT
 
 private slots:
@@ -107,41 +105,6 @@ private slots:
         const QString expected = QString::fromLatin1(
             QCryptographicHash::hash("finily-test", QCryptographicHash::Sha256).toHex());
         QCOMPARE(computeFileSha256(filePath), expected);
-    }
-
-    void visionExtractionParsesShapesAndSnapsVertices() {
-        const QByteArray payload = QByteArrayLiteral(
-            "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":"
-            "\"```json\\n"
-            "{\\\"shapes\\\":["
-            "{\\\"kind\\\":\\\"triangle\\\",\\\"points\\\":[[100,800],[500,100],[900,800]]},"
-            "{\\\"kind\\\":\\\"line\\\",\\\"points\\\":[[502,102],[500,800]],\\\"dashed\\\":true},"
-            "{\\\"kind\\\":\\\"circle\\\",\\\"center\\\":[500,500],\\\"radius\\\":200}"
-            "],\\\"texts\\\":["
-            "{\\\"text\\\":\\\"A\\\",\\\"x\\\":80,\\\"y\\\":810,\\\"size\\\":\\\"small\\\"},"
-            "{\\\"text\\\":\\\"Hallar x\\\",\\\"x\\\":50,\\\"y\\\":30,\\\"size\\\":\\\"medium\\\"}"
-            "]}\\n```\""
-            "}]}}]}");
-
-        const QRectF target(100.0, 200.0, 400.0, 400.0);
-        const auto parsed = parseVisionExtraction(payload, target, QColor("#f8fafc"), 2.4);
-        QVERIFY(parsed.has_value());
-        QCOMPARE(parsed->shapes.size(), 3);
-        QCOMPARE(parsed->texts.size(), 2);
-
-        // El triángulo debe mapear [500,100] -> (300, 240), y [502,102] debe imantarse al vértice
-        QCOMPARE(parsed->shapes[0].kind, ShapeKind::Triangle);
-        QCOMPARE(parsed->shapes[1].kind, ShapeKind::Line);
-        QCOMPARE(parsed->shapes[1].linePattern, LinePattern::Dashed);
-        QCOMPARE(parsed->shapes[1].vertices[0], parsed->shapes[0].vertices[1]);
-        QCOMPARE(parsed->shapes[2].kind, ShapeKind::Circle);
-        QVERIFY(
-            std::abs((parsed->shapes[2].vertices[1].x() - parsed->shapes[2].vertices[0].x()) - 80.0)
-            < 0.5);
-
-        QCOMPARE(parsed->texts[0].text, QStringLiteral("A"));
-        QCOMPARE(parsed->texts[1].text, QStringLiteral("Hallar x"));
-        QVERIFY(!parsed->texts[1].bounds.isEmpty());
     }
 
     void imageVectorizerExtractsTriangleAndAltitudeIgnoringText() {
@@ -292,55 +255,211 @@ private slots:
         QVERIFY(foundLevelBase);
     }
 
-    void visionExtractorValidatesModelNamesAndRejectsInjection() {
-        QVERIFY(isValidGeminiModelName(QStringLiteral("gemini-2.5-flash")));
-        QVERIFY(isValidGeminiModelName(QStringLiteral("gemini-flash-latest")));
-        QVERIFY(isValidGeminiModelName(QStringLiteral("gemini-2.5-pro")));
-        QVERIFY(isValidGeminiModelName(QStringLiteral("gemini_1.5-pro")));
-
-        QVERIFY(!isValidGeminiModelName(QString()));
-        QVERIFY(!isValidGeminiModelName(QString(65, QLatin1Char('a'))));
-        QVERIFY(!isValidGeminiModelName(QStringLiteral("-gemini-2.5-flash")));
-        QVERIFY(!isValidGeminiModelName(QStringLiteral(".gemini-2.5-flash")));
-        QVERIFY(!isValidGeminiModelName(QStringLiteral("gemini..flash")));
-        QVERIFY(!isValidGeminiModelName(QStringLiteral("gemini-2.5-flash?key=leak")));
-        QVERIFY(!isValidGeminiModelName(QStringLiteral("gemini-2.5-flash/extra")));
-        QVERIFY(!isValidGeminiModelName(QStringLiteral("gemini-2.5-flash#frag")));
-        QVERIFY(!isValidGeminiModelName(QStringLiteral("gemini 2.5 flash")));
-        QVERIFY(!isValidGeminiModelName(QStringLiteral("gemini\t2.5")));
-        QVERIFY(!isValidGeminiModelName(QStringLiteral("gemini\n2.5")));
+    void imageVectorizerSmallTriangleDoesNotBecomeCircle() {
+        QImage img(240, 240, QImage::Format_ARGB32);
+        img.fill(Qt::white);
+        {
+            QPainter p(&img);
+            p.setRenderHint(QPainter::Antialiasing);
+            p.setPen(QPen(Qt::black, 3.0));
+            p.drawPolygon(QPolygonF{QPointF(120, 48), QPointF(58, 178), QPointF(182, 178)});
+        }
+        const VectorizeResult res = vectorizeGeometryFromImage(img, QRectF(0, 0, 240, 240));
+        QVERIFY(!res.shapes.isEmpty());
+        for (const ShapeItem& s : res.shapes) {
+            QVERIFY(s.kind != ShapeKind::Circle);
+            QVERIFY(s.kind != ShapeKind::Arc);
+        }
+        bool hasTriangle = false;
+        for (const ShapeItem& s : res.shapes) {
+            if (s.kind == ShapeKind::Triangle)
+                hasTriangle = true;
+        }
+        QVERIFY(hasTriangle);
     }
 
-    void visionExtractorBuildRequestUsesHeaderNotQueryKey() {
-        const auto reqOpt = buildVisionRequest(QStringLiteral("gemini-2.5-flash"),
-                                               QStringLiteral("  AIzaTestSecret123  "));
-        QVERIFY(reqOpt.has_value());
+    void imageVectorizerDetectsDashedAltitudeAndAttachesToTriangle() {
+        QImage img(420, 320, QImage::Format_ARGB32);
+        img.fill(Qt::white);
+        {
+            QPainter p(&img);
+            p.setRenderHint(QPainter::Antialiasing);
+            p.setPen(QPen(Qt::black, 3.0));
+            const QPointF a(70, 260), b(210, 60), c(350, 260);
+            p.drawPolygon(QPolygonF{a, b, c});
 
-        const QUrl url = reqOpt->url();
-        QCOMPARE(url.scheme(), QStringLiteral("https"));
-        QCOMPARE(url.host(), QStringLiteral("generativelanguage.googleapis.com"));
-        QCOMPARE(url.path(), QStringLiteral("/v1beta/models/gemini-2.5-flash:generateContent"));
-        QVERIFY(!url.hasQuery());
-        QVERIFY(!url.hasFragment());
-        QVERIFY(!url.toString().contains(QStringLiteral("?key="), Qt::CaseInsensitive));
-        QVERIFY(!url.toString().contains(QStringLiteral("AIzaTestSecret123")));
+            // Altura punteada/discontinua vertical desde B hasta la base AC
+            for (int y = 76; y <= 246; y += 18)
+                p.drawLine(QPointF(210, y), QPointF(210, y + 9));
+        }
 
-        QVERIFY(reqOpt->hasRawHeader("x-goog-api-key"));
-        QCOMPARE(reqOpt->rawHeader("x-goog-api-key"), QByteArray("AIzaTestSecret123"));
-        QCOMPARE(reqOpt->header(QNetworkRequest::ContentTypeHeader).toString(),
-                 QStringLiteral("application/json"));
+        const VectorizeResult res = vectorizeGeometryFromImage(img, QRectF(0, 0, 420, 320));
+        QVERIFY(res.shapes.size() >= 2);
+        bool hasTriangle = false;
+        bool hasDashedAttached = false;
+        for (const ShapeItem& s : res.shapes) {
+            if (s.kind == ShapeKind::Triangle)
+                hasTriangle = true;
+            if (s.kind == ShapeKind::Line && s.linePattern == LinePattern::Dashed) {
+                QVERIFY(!s.attachments.isEmpty());
+                hasDashedAttached = true;
+            }
+        }
+        QVERIFY(hasTriangle);
+        QVERIFY(hasDashedAttached);
+    }
 
-        QVERIFY(!buildVisionRequest(QStringLiteral("gemini-2.5-flash?alt=sse"),
-                                    QStringLiteral("AIzaTestSecret123"))
-                     .has_value());
-        QVERIFY(!buildVisionRequest(QStringLiteral("gemini-2.5-flash"), QStringLiteral("   "))
-                     .has_value());
-        QVERIFY(!buildVisionRequest(QStringLiteral("gemini-2.5-flash"),
-                                    QStringLiteral("secret\r\nX-Injected: 1"))
-                     .has_value());
-        const QString nulKey =
-            QStringLiteral("secret") + QChar(QLatin1Char('\0')) + QStringLiteral("tail");
-        QVERIFY(!buildVisionRequest(QStringLiteral("gemini-2.5-flash"), nulKey).has_value());
+    void imageVectorizerMergesOverlappingCollinearSegments() {
+        QImage img(400, 300, QImage::Format_ARGB32);
+        img.fill(Qt::white);
+        {
+            QPainter p(&img);
+            p.setRenderHint(QPainter::Antialiasing);
+            // Dos trazos casi paralelos montados formando una sola arista gruesa/doble + un triángulo limpio
+            p.setPen(QPen(Qt::black, 2.5));
+            p.drawLine(QPointF(70, 240), QPointF(330, 240));
+            p.drawLine(QPointF(90, 243), QPointF(315, 243));
+            p.drawLine(QPointF(70, 240), QPointF(200, 60));
+            p.drawLine(QPointF(330, 240), QPointF(200, 60));
+        }
+
+        const VectorizeResult res = vectorizeGeometryFromImage(img, QRectF(0, 0, 400, 300));
+        QVERIFY(!res.shapes.isEmpty());
+        // No debe producir telaraña de múltiples líneas montadas
+        QVERIFY(res.shapes.size() <= 2);
+    }
+
+    void imageVectorizerIgnoresProseTextAndShadedExcavationWall() {
+        QImage img(400, 360, QImage::Format_ARGB32);
+        img.fill(Qt::white);
+        {
+            QPainter p(&img);
+            p.setRenderHint(QPainter::Antialiasing);
+            p.setPen(QPen(QColor(28, 28, 28)));
+            p.setFont(QFont(QStringLiteral("Sans"), 9));
+            p.drawText(QRect(20, 14, 360, 16), Qt::AlignLeft,
+                       QStringLiteral("15. En la figura se muestra una excavacion para un"));
+            p.drawText(QRect(36, 31, 344, 16), Qt::AlignLeft,
+                       QStringLiteral("estudio de suelo, un maestro de obra sugiere que"));
+            p.drawText(QRect(36, 48, 344, 16), Qt::AlignLeft,
+                       QStringLiteral("en la excavacion el tramo AC debe coincidir con la"));
+            p.drawText(QRect(36, 65, 344, 16), Qt::AlignLeft,
+                       QStringLiteral("longitud BD. Calcule el angulo entre BD y AB."));
+
+            // Muro grueso sombreado/achurado tocando los vértices exteriores A, B y C
+            const QPointF A(88, 118), B(205, 274), C(314, 118), D(148, 118);
+            p.setPen(QPen(QColor(45, 45, 45), 22.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            p.drawPolyline(QPolygonF{QPointF(74, 118), QPointF(68, 278), QPointF(205, 290), QPointF(332, 274), QPointF(328, 118)});
+
+            // Limpiar interior del hueco para que el triángulo principal se apoye en el borde interno
+            p.setPen(Qt::NoPen);
+            p.setBrush(Qt::white);
+            p.drawPolygon(QPolygonF{A, B, C});
+
+            // Triángulo limpio + ceviana BD + letritas cerca de vértices
+            p.setPen(QPen(Qt::black, 2.8));
+            p.setBrush(Qt::NoBrush);
+            p.drawPolygon(QPolygonF{A, B, C});
+            p.drawLine(B, D);
+            p.drawText(QPointF(84, 112), QStringLiteral("A"));
+            p.drawText(QPointF(142, 112), QStringLiteral("D"));
+            p.drawText(QPointF(308, 112), QStringLiteral("C"));
+            p.drawText(QPointF(192, 286), QStringLiteral("B"));
+            p.drawText(QPointF(108, 134), QStringLiteral("3x"));
+            p.drawText(QPointF(274, 134), QStringLiteral("4x"));
+
+            // Opciones abajo
+            p.drawText(QPointF(50, 326), QStringLiteral("A) 20°      B) 18°      C) 16°"));
+            p.drawText(QPointF(50, 344), QStringLiteral("D) 15°      E) 24°"));
+        }
+
+        const VectorizeResult res = vectorizeGeometryFromImage(img, QRectF(0, 0, 400, 360));
+        QVERIFY(!res.shapes.isEmpty());
+        QVERIFY(res.shapes.size() <= 4);
+        bool hasTriangle = false;
+        for (const ShapeItem& s : res.shapes) {
+            if (s.kind == ShapeKind::Triangle)
+                hasTriangle = true;
+            QVERIFY(s.linePattern == LinePattern::Solid);
+            for (const QPointF& v : s.vertices) {
+                QVERIFY2(v.y() >= 85.0 && v.y() <= 300.0,
+                         qPrintable(QString("Stray vertex outside geometry zone at y=%1").arg(v.y())));
+            }
+        }
+        QVERIFY(hasTriangle);
+    }
+
+    void imageVectorizerPreservesBoldVerticesAndMidpointDots() {
+        QImage img(548, 373, QImage::Format_ARGB32);
+        img.fill(QColor(218, 214, 210));
+        {
+            QPainter p(&img);
+            p.setRenderHint(QPainter::Antialiasing);
+            p.setPen(QPen(QColor(35, 35, 35)));
+            p.setFont(QFont(QStringLiteral("Sans"), 10, QFont::DemiBold));
+            p.drawText(QRect(42, 46, 460, 20), Qt::AlignLeft,
+                       QStringLiteral("1. En la figura mostrada, si AB = BC; BP = 4 y PQ ="));
+            p.drawText(QRect(58, 66, 300, 20), Qt::AlignLeft,
+                       QStringLiteral("3, calcular PC."));
+            // Subrayados de texto superior
+            p.setPen(QPen(QColor(45, 45, 45), 1.4));
+            p.drawLine(QPointF(212, 66), QPointF(232, 66));
+            p.drawLine(QPointF(252, 66), QPointF(272, 66));
+
+            const QPointF A(131, 312), Q(223, 312), B(223, 156), P(223, 241), C(364, 241);
+            p.setPen(QPen(QColor(20, 20, 20), 2.8));
+            p.drawLine(A, B);
+            p.drawLine(A, Q);
+            p.drawLine(B, Q);
+            p.drawLine(B, C);
+            p.drawLine(P, C);
+
+            // Cuadraditos de 90° en P y Q
+            p.drawRect(QRectF(P.x(), P.y() - 14, 14, 14));
+            p.drawRect(QRectF(Q.x() - 14, Q.y() - 14, 14, 14));
+
+            // Bolitas de lápiz sobre puntos medios de AB y BC
+            p.setBrush(QColor(25, 25, 25));
+            p.drawEllipse((A + B) * 0.5, 4.5, 4.5);
+            p.drawEllipse((B + C) * 0.5, 4.5, 4.5);
+
+            // Anotación numérica junto a BP y PC + letras en negrita pegadas a los vértices
+            p.setBrush(Qt::NoBrush);
+            p.setFont(QFont(QStringLiteral("Sans"), 13, QFont::Black));
+            p.drawText(QPointF(215, 148), QStringLiteral("B"));
+            p.drawText(QPointF(228, 260), QStringLiteral("P"));
+            p.drawText(QPointF(217, 336), QStringLiteral("Q"));
+            p.drawText(QPointF(110, 326), QStringLiteral("A"));
+            p.drawText(QPointF(372, 248), QStringLiteral("C"));
+            p.setFont(QFont(QStringLiteral("Sans"), 11, QFont::Normal));
+            p.drawText(QPointF(229, 200), QStringLiteral("4"));
+            p.drawText(QPointF(229, 286), QStringLiteral("3"));
+            p.drawText(QPointF(285, 264), QStringLiteral("7"));
+        }
+
+        const VectorizeResult resDef = vectorizeGeometryFromImage(img, QRectF(0, 0, 548, 373));
+        QVERIFY(!resDef.shapes.isEmpty());
+        QVERIFY(resDef.shapes.size() <= 5);
+        bool hasTriangle = false;
+        for (const ShapeItem& s : resDef.shapes) {
+            QVERIFY(s.kind != ShapeKind::Arc);
+            QVERIFY(s.kind != ShapeKind::Circle);
+            if (s.kind == ShapeKind::Triangle)
+                hasTriangle = true;
+            for (const QPointF& v : s.vertices)
+                QVERIFY2(v.y() >= 130.0, qPrintable(QString("Stray underline vertex at y=%1").arg(v.y())));
+        }
+        QVERIFY(hasTriangle);
+
+        VectorizeOptions raOpts;
+        raOpts.detectRightAngles = true;
+        const VectorizeResult resRa = vectorizeGeometryFromImage(img, QRectF(0, 0, 548, 373), raOpts);
+        int rightAngleCount = 0;
+        for (const ShapeItem& s : resRa.shapes) {
+            if (s.kind == ShapeKind::RightAngle)
+                ++rightAngleCount;
+        }
+        QVERIFY(rightAngleCount >= 1);
     }
 
     void updateManagerTrustedUpdateUrlHardening() {
@@ -433,5 +552,5 @@ private slots:
     }
 };
 
-QTEST_MAIN(TestVisionAndUpdates)
-#include "test_vision_and_updates.moc"
+QTEST_MAIN(TestUpdates)
+#include "test_updates.moc"

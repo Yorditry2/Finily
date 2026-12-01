@@ -4,6 +4,7 @@
 #include "engine/GeometryEngine.h"
 #include "engine/InkEngine.h"
 #include "engine/PdfEngine.h"
+#include "engine/SlideTemplates.h"
 
 #include <QBuffer>
 #include <QCryptographicHash>
@@ -21,6 +22,7 @@
 #include <QTemporaryFile>
 
 #include <algorithm>
+#include <cmath>
 #include <utility>
 
 namespace finily {
@@ -30,7 +32,7 @@ QJsonObject strokeJson(const Stroke& s) {
     QJsonArray points;
     for (const auto& p : s.points)
         points.append(QJsonArray{p.x, p.y, p.pressure, double(p.timestampMs), p.tiltX, p.tiltY});
-    return {{"id", s.id},
+    QJsonObject o{{"id", s.id},
             {"groupId", s.groupId},
             {"tool", int(s.tool)},
             {"color", s.color.name(QColor::HexArgb)},
@@ -42,6 +44,9 @@ QJsonObject strokeJson(const Stroke& s) {
             {"hasHardwarePressure", s.hasHardwarePressure},
             {"tipStyle", s.tipStyle},
             {"points", points}};
+    if (s.pressureProfile == PressureProfile::Custom)
+        o.insert(QStringLiteral("pressureCurve"), pressureCurveToJson(s.pressureCurve));
+    return o;
 }
 
 QJsonObject shapeJson(const ShapeItem& shape) {
@@ -60,6 +65,8 @@ QJsonObject shapeJson(const ShapeItem& shape) {
                        {"locked", shape.locked},
                        {"solidKind", shape.solidKind},
                        {"vertices", vertices}};
+    if (shape.baseLayer)
+        result.insert("baseLayer", true);
     if (!shape.label.isEmpty())
         result.insert("label", shape.label);
     if (shape.dimensionGap >= 0.0)
@@ -149,7 +156,9 @@ QJsonObject documentSettings(ShapeKind kind, bool hold, bool guides, bool swap,
                              double templateScale,
                              int coverColorIndex,
                              int coverIconIndex,
-                             const QColor& customBackground) {
+                             const QColor& customBackground,
+                             DocumentKind docKind,
+                             const PressureCurve& pressureCurve) {
     QJsonObject obj{{"shapeKind", int(kind)},
                     {"holdToShapeEnabled", hold},
                     {"smartGuidesEnabled", guides},
@@ -166,6 +175,9 @@ QJsonObject documentSettings(ShapeKind kind, bool hold, bool guides, bool swap,
         obj.insert(QStringLiteral("coverIcon"), coverIconIndex);
     if (customBackground.isValid())
         obj.insert(QStringLiteral("customBackground"), customBackground.name(QColor::HexRgb));
+    obj.insert(QStringLiteral("docKind"), int(docKind));
+    if (profile == PressureProfile::Custom)
+        obj.insert(QStringLiteral("pressureCurve"), pressureCurveToJson(pressureCurve));
     return obj;
 }
 
@@ -189,6 +201,24 @@ QJsonObject serializePage(const PageData& document, bool& valid) {
             obj.insert(QStringLiteral("bold"), true);
         if (item.italic)
             obj.insert(QStringLiteral("italic"), true);
+        if (item.baseLayer)
+            obj.insert(QStringLiteral("baseLayer"), true);
+        if (std::abs(item.wrapWidth) > 1e-6)
+            obj.insert(QStringLiteral("wrapWidth"), item.wrapWidth);
+        if (std::abs(item.rotationDeg) > 1e-6)
+            obj.insert(QStringLiteral("rot"), item.rotationDeg);
+        if (std::abs(item.lineHeight - 1.22) > 1e-6)
+            obj.insert(QStringLiteral("lh"), item.lineHeight);
+        if (std::abs(item.letterSpacing) > 1e-6)
+            obj.insert(QStringLiteral("ls"), item.letterSpacing);
+        if (item.align != TextAlign::Left)
+            obj.insert(QStringLiteral("align"), int(item.align));
+        if (item.listKind != TextListKind::None)
+            obj.insert(QStringLiteral("list"), int(item.listKind));
+        if (item.effect != TextEffect::None)
+            obj.insert(QStringLiteral("fx"), int(item.effect));
+        if (item.effectColor.isValid())
+            obj.insert(QStringLiteral("fxColor"), item.effectColor.name(QColor::HexArgb));
         texts.append(obj);
     }
     for (const auto& image : document.images) {
@@ -225,6 +255,8 @@ QJsonObject serializePage(const PageData& document, bool& valid) {
                 pngCache().entries.clear();
             pngCache().entries.insert(key, encoded);
         }
+        if (image.baseLayer)
+            value.insert(QStringLiteral("baseLayer"), true);
         value.insert("png", encoded);
         images.append(value);
     }
@@ -237,6 +269,15 @@ QJsonObject serializePage(const PageData& document, bool& valid) {
                                               {"zoom", document.viewport.zoom}}}};
     if (document.background)
         page.insert("pageBackground", int(*document.background));
+    if (document.backdrop && document.backdrop->isValid()) {
+        const auto& backdrop = *document.backdrop;
+        QJsonObject bg{{"solid", backdrop.solidColor.name(QColor::HexArgb)}};
+        if (backdrop.gradientEndColor.isValid())
+            bg.insert("end", backdrop.gradientEndColor.name(QColor::HexArgb));
+        if (std::abs(backdrop.gradientAngleDeg - 135.0) > 1e-6)
+            bg.insert("angle", backdrop.gradientAngleDeg);
+        page.insert("backdrop", bg);
+    }
     return page;
 }
 
@@ -247,7 +288,12 @@ bool serializeDocumentToFile(const QString& path, const QVector<PageData>& pages
     static QMutex writeMutex;
     QMutexLocker writeLocker(&writeMutex);
 
+#ifdef Q_OS_ANDROID
+    const QString parentDir = path.startsWith(QStringLiteral("content://"))
+                                  ? QString() : QFileInfo(path).absolutePath();
+#else
     const QString parentDir = QFileInfo(path).absolutePath();
+#endif
     if (!parentDir.isEmpty() && !QDir().mkpath(parentDir))
         return false;
 
@@ -269,7 +315,12 @@ bool serializeDocumentToFile(const QString& path, const QVector<PageData>& pages
     root.insert("pages", serialized);
     root.insert("currentPageIndex", clampedPage);
     const auto data = QJsonDocument(root).toJson(QJsonDocument::Compact);
-    if (newFile) {
+#ifdef Q_OS_ANDROID
+    const bool atomicNewFile = newFile && !path.startsWith(QStringLiteral("content://"));
+#else
+    const bool atomicNewFile = newFile;
+#endif
+    if (atomicNewFile) {
         // Escribir en el temporal y publicarlo en la misma carpeta sin reemplazar otro cuaderno.
         QTemporaryFile pending(parentDir + QStringLiteral("/.finily-XXXXXX"));
         if (!pending.open() || pending.write(data) != data.size() || !pending.flush()
@@ -280,6 +331,9 @@ bool serializeDocumentToFile(const QString& path, const QVector<PageData>& pages
         return true;
     }
     QSaveFile file(path);
+#ifdef Q_OS_ANDROID
+    file.setDirectWriteFallback(true);
+#endif
     if (!file.open(QIODevice::WriteOnly))
         return false;
     if (file.write(data) != data.size()) {
@@ -329,16 +383,28 @@ PageData deserializePage(const QJsonObject& root,
             continue;
         }
         const int profile = o.value("pressureProfile").toInt(int(PressureProfile::Light));
-        if (profile < int(PressureProfile::Light) || profile > int(PressureProfile::Firm))
+        if (profile < int(PressureProfile::Light) || profile > int(PressureProfile::Custom))
             continue;
         s.pressureProfile = PressureProfile(profile);
+        if (s.pressureProfile == PressureProfile::Custom) {
+            if (const auto curve = pressureCurveFromJson(o.value("pressureCurve")))
+                s.pressureCurve = *curve;
+            else
+                s.pressureProfile = PressureProfile::Light; // Custom sin curva válida
+        }
         s.pressureSensitivity = std::clamp(o.value("pressureSensitivity").toDouble(0.5), 0.0, 1.0);
         s.tool = ToolType(tool);
         s.linePattern = LinePattern(pattern);
         s.id = o.value("id").toString();
         s.groupId = o.value("groupId").toString();
-        s.tipStyle = std::clamp(o.value("tipStyle").toInt(s.tool == ToolType::Pen ? 1 : 0),
-                                0, s.tool == ToolType::Highlighter ? 2 : 3);
+        if (s.tool == ToolType::Ballpoint) {
+            s.tool = ToolType::Pen;
+            s.tipStyle = int(PenTip::Ballpoint);
+        } else {
+            const int maxTip = (s.tool == ToolType::Highlighter) ? 2 : int(PenTip::Count) - 1;
+            s.tipStyle = std::clamp(o.value("tipStyle").toInt(s.tool == ToolType::Pen ? 1 : 0),
+                                    0, maxTip);
+        }
         if (s.id.isEmpty())
             s.id = freshId();
         s.color = QColor(o.value("color").toString());
@@ -371,7 +437,7 @@ PageData deserializePage(const QJsonObject& root,
                              p.size() == 6 ? std::clamp(p[5].toDouble(), -60.0, 60.0) : 0.0});
         }
         if (valid && !s.points.isEmpty()) {
-            s.bounds = computeBounds(s.points, s.size * 0.7);
+            s.bounds = computeBounds(s.points, strokeBoundsPadding(s));
             loaded.append(s);
         }
     }
@@ -390,6 +456,7 @@ PageData deserializePage(const QJsonObject& root,
         shape.kind = ShapeKind(kind);
         shape.linePattern = LinePattern(pattern);
         shape.locked = o.value("locked").toBool(false);
+        shape.baseLayer = o.value("baseLayer").toBool(false);
         shape.lineEnding = LineEnding(std::clamp(o.value("lineEnding").toInt(), 0, 2));
         if (shape.linePattern == LinePattern::Arrow || shape.linePattern == LinePattern::DoubleArrow) {
             shape.lineEnding = (shape.linePattern == LinePattern::Arrow)
@@ -516,6 +583,7 @@ PageData deserializePage(const QJsonObject& root,
         if (!image.isPdfPage)
             image.groupId = o.value("groupId").toString();
         image.locked = o.value("locked").toBool();
+        image.baseLayer = o.value("baseLayer").toBool(false);
         image.opacity = std::clamp(o.value("opacity").toDouble(1.0), 0.05, 1.0);
         image.pdfSourcePath = o.value("pdfSourcePath").toString();
         image.pdfPageIndex = o.value("pdfPageIndex").toInt(-1);
@@ -553,9 +621,30 @@ PageData deserializePage(const QJsonObject& root,
         item.text = o.value("text").toString();
         item.color = QColor(o.value("color").toString());
         item.fontSize = o.value("fontSize").toDouble(22);
-        item.fontFamilyIndex = std::clamp(o.value("fontFamily").toInt(0), 0, 2);
+        item.fontFamilyIndex = std::clamp(o.value("fontFamily").toInt(0), 0, 9);
         item.bold = o.value("bold").toBool(false);
         item.italic = o.value("italic").toBool(false);
+        item.baseLayer = o.value("baseLayer").toBool(false);
+        const double wrap = o.value("wrapWidth").toDouble(0.0);
+        item.wrapWidth = isFinite(wrap) && wrap > 0.0 ? std::clamp(wrap, 1.0, 40000.0) : 0.0;
+        const double rotation = o.value("rot").toDouble(0.0);
+        item.rotationDeg = isFinite(rotation) ? std::clamp(rotation, -3600.0, 3600.0) : 0.0;
+        const double lineHeight = o.value("lh").toDouble(1.22);
+        item.lineHeight = isFinite(lineHeight) ? std::clamp(lineHeight, 0.7, 3.0) : 1.22;
+        const double letterSpacing = o.value("ls").toDouble(0.0);
+        item.letterSpacing = isFinite(letterSpacing) ? std::clamp(letterSpacing, -50.0, 100.0) : 0.0;
+        const int align = o.value("align").toInt(int(TextAlign::Left));
+        item.align = (align >= 0 && align <= int(TextAlign::Right))
+                   ? TextAlign(align) : TextAlign::Left;
+        const int listKind = o.value("list").toInt(int(TextListKind::None));
+        item.listKind = (listKind >= 0 && listKind <= int(TextListKind::Numbered))
+                      ? TextListKind(listKind) : TextListKind::None;
+        const int effect = o.value("fx").toInt(int(TextEffect::None));
+        item.effect = (effect >= 0 && effect <= int(TextEffect::Pill))
+                    ? TextEffect(effect) : TextEffect::None;
+        const QColor effectColor(o.value("fxColor").toString());
+        if (effectColor.isValid())
+            item.effectColor = effectColor;
         if (item.text.trimmed().isEmpty() || !item.color.isValid() || !isFinite(item.fontSize)
             || item.fontSize < 1 || item.fontSize > 1000) {
             continue;
@@ -570,14 +659,30 @@ PageData deserializePage(const QJsonObject& root,
     const double zoom = view.value("zoom").toDouble(1);
     Viewport viewport;
     if (isFinite(x) && isFinite(y) && isFinite(zoom))
-        viewport = {x, y, std::clamp(zoom, 0.2, 5.0)};
+        viewport = {x, y, std::clamp(zoom, 0.2, 20.0)};
     std::optional<BackgroundTemplate> background;
     const int storedBackground = root.value("pageBackground").toInt(-1);
     if (storedBackground >= int(BackgroundTemplate::Blank)
         && storedBackground <= int(BackgroundTemplate::School)) {
         background = BackgroundTemplate(storedBackground);
     }
-    return {loaded, loadedShapes, loadedImages, loadedTexts, viewport, background};
+    std::optional<PageBackdrop> backdrop;
+    const auto bgObject = root.value("backdrop").toObject();
+    if (!bgObject.isEmpty()) {
+        const QColor solid(bgObject.value("solid").toString());
+        if (solid.isValid()) {
+            PageBackdrop value;
+            value.solidColor = solid;
+            const QColor end(bgObject.value("end").toString());
+            if (end.isValid())
+                value.gradientEndColor = end;
+            const double angle = bgObject.value("angle").toDouble(135.0);
+            if (isFinite(angle))
+                value.gradientAngleDeg = angle;
+            backdrop = value;
+        }
+    }
+    return {loaded, loadedShapes, loadedImages, loadedTexts, viewport, background, backdrop};
 }
 
 QImage renderPageThumbnail(const PageData& page, ThemeId themeId,
@@ -635,6 +740,12 @@ QImage renderPageThumbnail(const PageData& page, ThemeId themeId,
                               size.width() / zoom, size.height() / zoom);
     const QRectF sheet = sheetRectForPageFormat(pageFormat);
     const bool lightHlBg = !theme.isDark || hasPdfPage;
+    if (page.backdrop && page.backdrop->isValid()) {
+        painter.save();
+        painter.setClipRect(sheet.isEmpty() ? visibleWorld : sheet, Qt::IntersectClip);
+        drawPageBackdrop(painter, sheet.isEmpty() ? visibleWorld : sheet, *page.backdrop);
+        painter.restore();
+    }
     drawBackgroundTemplate(painter, page.background.value_or(fallbackTpl), theme,
                            Viewport{0, 0, zoom}, visibleWorld, templateScale, sheet);
     for (bool pdf : {true, false}) {
@@ -796,6 +907,7 @@ NotebookFileMeta readNotebookMetadata(const QString& path) {
     static const QRegularExpression themeRe(QStringLiteral("\"theme\"\\s*:\\s*(\\d+)"));
     static const QRegularExpression tplRe(QStringLiteral("\"template\"\\s*:\\s*(\\d+)"));
     static const QRegularExpression fmtRe(QStringLiteral("\"pageFormat\"\\s*:\\s*(\\d+)"));
+    static const QRegularExpression docKindRe(QStringLiteral("\"docKind\"\\s*:\\s*(\\d+)"));
     static const QRegularExpression scaleRe(
         QStringLiteral("\"templateScale\"\\s*:\\s*([0-9]+(?:\\.[0-9]+)?)"));
     static const QRegularExpression coverRe(QStringLiteral("\"coverColor\"\\s*:\\s*(-?\\d+)"));
@@ -864,6 +976,12 @@ NotebookFileMeta readNotebookMetadata(const QString& path) {
         anyMatched = true;
         if (isValidPageFormat(val))
             meta.pageFormat = static_cast<PageFormat>(val);
+    }
+    if (firstMatchInt(head, docKindRe, val)
+        || (!tail.isEmpty() && firstMatchInt(tail, docKindRe, val))) {
+        anyMatched = true;
+        if (val >= int(DocumentKind::Notebook) && val <= int(DocumentKind::Presentation))
+            meta.kind = static_cast<DocumentKind>(val);
     }
     if (firstMatchInt(head, coverRe, val) || (!tail.isEmpty() && firstMatchInt(tail, coverRe, val))) {
         anyMatched = true;

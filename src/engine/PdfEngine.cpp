@@ -2,12 +2,13 @@
 
 #include "GeometryEngine.h"
 #include "InkEngine.h"
+#include "PdfPageCache.h"
+#include "SlideTemplates.h"
+#include "TextEngine.h"
 
-#include <QFileInfo>
 #include <QPageLayout>
 #include <QPageSize>
 #include <QPainter>
-#include <QPdfDocument>
 #include <QPdfWriter>
 #include <QSaveFile>
 
@@ -16,55 +17,6 @@
 #include <limits>
 
 namespace finily {
-
-QVector<ImageItem> importPdfPages(const QString& path, double startY) {
-    QVector<ImageItem> pages;
-    if (!isFinite(startY))
-        return pages;
-    QPdfDocument document;
-    if (document.load(path) != QPdfDocument::Error::None)
-        return pages;
-    for (int i = 0; i < document.pageCount(); ++i) {
-        const QSizeF points = document.pagePointSize(i);
-        if (points.width() <= 0 || points.height() <= 0
-            || !isFinite(points.width()) || !isFinite(points.height())) {
-            continue;
-        }
-        const double worldScale = 1000.0 / points.width();
-        const QSizeF world = points * worldScale;
-        // Bound both a single raster and the aggregate raster storage of long PDFs.
-        const double pixelBudget = 512.0 * 1024.0 * 1024.0 / (4.0 * std::max(1, document.pageCount()));
-        const double rasterScale = std::min({
-            3.0 * worldScale,
-            3200.0 / std::max(points.width(), points.height()),
-            std::sqrt(pixelBudget / (points.width() * points.height())),
-        });
-        if (!isFinite(rasterScale) || rasterScale <= 0.0)
-            continue;
-        const QSize raster(std::max(1, int(std::ceil(points.width() * rasterScale))),
-                           std::max(1, int(std::ceil(points.height() * rasterScale))));
-        QImage rendered = document.render(i, raster);
-        if (rendered.isNull())
-            continue;
-        // Componer sobre fondo blanco opaco para que PDFs con transparencia no se vean oscuros en DarkBoard.
-        QImage image(rendered.size(), QImage::Format_ARGB32_Premultiplied);
-        image.fill(Qt::white);
-        {
-            QPainter bg(&image);
-            bg.drawImage(0, 0, rendered);
-        }
-        ImageItem page;
-        page.id = freshId();
-        // Cada hoja del PDF vive centrada en su propia página del cuaderno (estilo PPT/GoodNotes).
-        page.rect = QRectF(-world.width() / 2.0, -world.height() / 2.0, world.width(), world.height());
-        page.image = image;
-        page.isPdfPage = true;
-        page.pdfPageIndex = i;
-        page.pdfSourcePath = QFileInfo(path).absoluteFilePath();
-        pages.append(page);
-    }
-    return pages;
-}
 
 namespace {
 
@@ -209,7 +161,7 @@ bool exportDocumentToPdf(const QString& path, const QVector<Stroke>& strokes,
                          const QVector<ShapeItem>& shapes, const QVector<ImageItem>& images,
                          const ThemeConfig& theme, BackgroundTemplate tpl,
                          const QVector<TextItem>& texts) {
-    return exportPagesToPdf(path, {PageData{strokes, shapes, images, texts, {}, {}}}, theme, tpl);
+    return exportPagesToPdf(path, {PageData{strokes, shapes, images, texts, {}, {}, {}}}, theme, tpl);
 }
 
 bool exportPagesToPdf(const QString& path, const QVector<PageData>& notebook,
@@ -233,6 +185,9 @@ bool exportPagesToPdf(const QString& path, const QVector<PageData>& notebook,
         return false;
 
     QSaveFile output(path);
+#ifdef Q_OS_ANDROID
+    output.setDirectWriteFallback(true);
+#endif
     if (!output.open(QIODevice::WriteOnly))
         return false;
     bool success = true;
@@ -298,12 +253,16 @@ bool exportPagesToPdf(const QString& path, const QVector<PageData>& notebook,
             const double tplScale = clampTemplateScale(templateScale);
             if (sheet.isEmpty()) {
                 painter.fillRect(rect, theme.background);
+                if (document.backdrop && document.backdrop->isValid())
+                    drawPageBackdrop(painter, rect, *document.backdrop);
                 drawBackgroundTemplate(painter, pageTemplate, theme, Viewport{}, rect, tplScale);
             } else {
                 painter.fillRect(rect, theme.isDark ? QColor("#0c0e13") : QColor("#e6e7ec"));
                 painter.save();
                 painter.setClipRect(sheet, Qt::IntersectClip);
                 painter.fillRect(sheet, theme.background);
+                if (document.backdrop && document.backdrop->isValid())
+                    drawPageBackdrop(painter, sheet, *document.backdrop);
                 drawBackgroundTemplate(painter, pageTemplate, theme, Viewport{}, sheet, tplScale, sheet);
                 painter.restore();
             }
@@ -311,13 +270,24 @@ bool exportPagesToPdf(const QString& path, const QVector<PageData>& notebook,
                 for (const auto& image : images) {
                     if (image.isPdfPage == (pass == 0) && image.rect.intersects(rect)
                         && !image.image.isNull()) {
+                        QImage pixels = image.image;
+                        if (image.isPdfPage && image.pdfPageIndex >= 0 && image.rect.width() > 0.0) {
+                            // Exportar con la página PDF en alta resolución, no con la vista previa.
+                            const double k = 2400.0 / std::max(image.rect.width(), image.rect.height());
+                            const QImage hi = PdfPageCache::renderSync(
+                                image.pdfSourcePath, image.pdfPageIndex,
+                                QSize(std::max(1, int(image.rect.width() * k)),
+                                      std::max(1, int(image.rect.height() * k))));
+                            if (!hi.isNull())
+                                pixels = hi;
+                        }
                         if (image.opacity < 0.999) {
                             painter.save();
                             painter.setOpacity(painter.opacity() * image.opacity);
-                            painter.drawImage(image.rect, image.image);
+                            painter.drawImage(image.rect, pixels);
                             painter.restore();
                         } else {
-                            painter.drawImage(image.rect, image.image);
+                            painter.drawImage(image.rect, pixels);
                         }
                     }
                 }
@@ -341,7 +311,7 @@ bool exportPagesToPdf(const QString& path, const QVector<PageData>& notebook,
             painter.setRenderHint(QPainter::TextAntialiasing);
             for (const auto& item : texts) {
                 if (textBounds(item).intersects(rect))
-                    drawTextItem(painter, item);
+                    drawRichTextItem(painter, item, theme.isDark);
             }
             painter.restore();
         }

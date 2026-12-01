@@ -1,6 +1,8 @@
 #pragma once
 
 #include "core/Types.h"
+#include "core/FontCatalog.h"
+#include "engine/TextEngine.h"
 
 #include <QFont>
 #include <QFontMetricsF>
@@ -57,18 +59,31 @@ inline void removeAppSetting(const QString& key) {
     settings.remove(key);
 }
 
+// Calibración de presión del usuario (ajustes): "ink/customPressure/{enabled,min,max,gamma}".
+inline std::optional<PressureCurve> readCustomPressureCurve() {
+    if (!readAppSetting(QStringLiteral("ink/customPressure/enabled"), false).toBool())
+        return std::nullopt;
+    const PressureCurve c{
+        float(readAppSetting(QStringLiteral("ink/customPressure/min"), -1.0).toDouble()),
+        float(readAppSetting(QStringLiteral("ink/customPressure/max"), -1.0).toDouble()),
+        float(readAppSetting(QStringLiteral("ink/customPressure/gamma"), -1.0).toDouble())};
+    if (!c.isValid())
+        return std::nullopt;
+    return c;
+}
+
+inline void writeCustomPressureCurve(const PressureCurve& curve) {
+    const PressureCurve c = curve.sanitized();
+    writeAppSetting(QStringLiteral("ink/customPressure/min"), double(c.minP));
+    writeAppSetting(QStringLiteral("ink/customPressure/max"), double(c.maxP));
+    writeAppSetting(QStringLiteral("ink/customPressure/gamma"), double(c.gamma));
+    writeAppSetting(QStringLiteral("ink/customPressure/enabled"), true);
+}
+
+// Puentes de compatibilidad: todas las calles existentes (miniaturas, PDF,
+// caché del lienzo) heredan automáticamente fuentes, listas y efectos nuevos.
 inline QFont textFont(double size, int familyIndex = 0, bool bold = false, bool italic = false) {
-    QFont font;
-    if (familyIndex == 1)
-        font.setFamilies({QStringLiteral("Caveat"), QStringLiteral("Segoe Print"), QStringLiteral("Comic Sans MS"), QStringLiteral("cursive")});
-    else if (familyIndex == 2)
-        font.setFamilies({QStringLiteral("JetBrains Mono"), QStringLiteral("Fira Code"), QStringLiteral("Consolas"), QStringLiteral("monospace")});
-    else
-        font.setFamilies({QStringLiteral("Inter"), QStringLiteral("Sans Serif")});
-    font.setPixelSize(std::max(1, qRound(size)));
-    font.setBold(bold);
-    font.setItalic(italic);
-    return font;
+    return makeCatalogFont(familyIndex, size, bold, italic);
 }
 
 inline QFont textFont(const TextItem& item) {
@@ -76,35 +91,11 @@ inline QFont textFont(const TextItem& item) {
 }
 
 inline QRectF textBounds(const TextItem& item) {
-    const QFontMetricsF metrics(textFont(item));
-    const QStringList lines = item.text.split(QLatin1Char('\n'));
-    const double lineStep = std::max(metrics.height(), metrics.lineSpacing());
-    QRectF total;
-    for (qsizetype i = 0; i < lines.size(); ++i) {
-        const QString& line = lines.at(i);
-        const QPointF topLeft = item.pos + QPointF(0.0, double(i) * lineStep);
-        const QRectF ink = metrics.boundingRect(line).translated(topLeft + QPointF(0.0, metrics.ascent()));
-        const QRectF adv(topLeft, QSizeF(metrics.horizontalAdvance(line), metrics.height()));
-        const QRectF lineRect = ink.united(adv);
-        total = (i == 0) ? lineRect : total.united(lineRect);
-    }
-    return total;
+    return computeTextWorldBounds(item);
 }
 
 inline void drawTextItem(QPainter& painter, const TextItem& item) {
-    painter.save();
-    painter.setRenderHint(QPainter::TextAntialiasing);
-    const QFont font = textFont(item);
-    painter.setFont(font);
-    painter.setPen(item.color);
-    const QFontMetricsF metrics(font);
-    const QStringList lines = item.text.split(QLatin1Char('\n'));
-    const double lineStep = std::max(metrics.height(), metrics.lineSpacing());
-    for (qsizetype i = 0; i < lines.size(); ++i) {
-        const QPointF baseline = item.pos + QPointF(0.0, double(i) * lineStep + metrics.ascent());
-        painter.drawText(baseline, lines.at(i));
-    }
-    painter.restore();
+    drawRichTextItem(painter, item);
 }
 
 inline bool isValidPageFormat(int value) {
@@ -148,18 +139,47 @@ inline QRectF sheetRectForPageFormat(PageFormat format) {
     return {};
 }
 
+// La barra superior tapa la parte alta del lienzo: el centro útil queda un poco más abajo
+// que el centro de la ventana ((108 - 72) / 2, igual que los márgenes de clampFiniteViewport).
+constexpr double kEditorCenterShiftY = 18.0;
+
 inline Viewport fittedSheetViewport(PageFormat format, const QSize& size) {
     const auto sheet = sheetRectForPageFormat(format);
     if (sheet.isEmpty() || size.width() <= 0 || size.height() <= 0)
         return {};
+#ifdef Q_OS_ANDROID
+    constexpr double topClearance = 64.0; // barra única de 56 px + 8 px aire
+    constexpr double bottomClearance = 14.0;
+    constexpr double shiftY = (topClearance - bottomClearance) * 0.5;
+    const double availW = std::max(240.0, size.width() - 24.0);
+    const double availH = std::max(200.0, size.height() - (topClearance + bottomClearance));
+    if (sheet.width() > sheet.height()) {
+        const double zoom = std::clamp(std::min(availW / sheet.width(), availH / sheet.height()), 0.25, 2.5);
+        return {size.width() / 2.0 - sheet.center().x() * zoom,
+                size.height() / 2.0 + shiftY - sheet.center().y() * zoom,
+                zoom};
+    }
+    const double fitFull = std::min(availW / sheet.width(), availH / sheet.height());
+    const bool landscapeView = size.width() > size.height();
+    const double targetZoom = landscapeView
+        ? std::max(fitFull, (availW / sheet.width()) * 0.88)
+        : fitFull;
+    const double zoom = std::clamp(targetZoom, 0.25, 2.5);
+    const double x = size.width() / 2.0 - sheet.center().x() * zoom;
+    const double sheetScreenH = sheet.height() * zoom;
+    const double y = (sheetScreenH <= availH)
+        ? (size.height() / 2.0 + shiftY - sheet.center().y() * zoom)
+        : (topClearance - sheet.top() * zoom);
+    return {x, y, zoom};
+#else
     constexpr double topClearance = 104.0;
     if (sheet.width() > sheet.height()) {
         // Formatos apaisados: centrados y dejando >= 94 px arriba para librar la barra (84 px)
         const double availW = std::max(320.0, size.width() - 156.0);
         const double availH = std::max(220.0, size.height() - 196.0);
-        const double zoom = std::clamp(std::min(availW / sheet.width(), availH / sheet.height()), 0.3, 5.0);
+        const double zoom = std::clamp(std::min(availW / sheet.width(), availH / sheet.height()), 0.3, 1.0);
         return {size.width() / 2.0 - sheet.center().x() * zoom,
-                size.height() / 2.0 - sheet.center().y() * zoom,
+                size.height() / 2.0 + kEditorCenterShiftY - sheet.center().y() * zoom,
                 zoom};
     }
     // Hoja vertical (A4/Carta): centrada horizontalmente y con el borde superior libre bajo la barra (84 px)
@@ -167,22 +187,32 @@ inline Viewport fittedSheetViewport(PageFormat format, const QSize& size) {
     const double availH = std::max(220.0, size.height() - 196.0);
     const double fitFullH = availH / sheet.height();
     const double comfortableZoom = std::min(availW / sheet.width(), fitFullH * 1.32);
-    const double zoom = std::clamp(std::max(fitFullH, comfortableZoom), 0.3, 5.0);
+    const double zoom = std::clamp(std::max(fitFullH, comfortableZoom), 0.3, 1.0);
     const double x = size.width() / 2.0 - sheet.center().x() * zoom;
     const double sheetScreenH = sheet.height() * zoom;
     const double y = (sheetScreenH <= availH)
-        ? (size.height() / 2.0 - sheet.center().y() * zoom)
+        ? (size.height() / 2.0 + kEditorCenterShiftY - sheet.center().y() * zoom)
         : (topClearance - sheet.top() * zoom);
     return {x, y, zoom};
+#endif
 }
 
 inline Viewport fittedPdfViewport(const QRectF& bounds, const QSize& size) {
+#ifdef Q_OS_ANDROID
+    const double w = std::max(1.0, size.width() - 24.0);
+    const double h = std::max(1.0, size.height() - 78.0);
+    const double zoom = std::clamp(std::min(w / bounds.width(), h / bounds.height()), 0.2, 5.0);
+    return {size.width() / 2.0 - bounds.center().x() * zoom,
+            size.height() / 2.0 + 25.0 - bounds.center().y() * zoom,
+            zoom};
+#else
     const double w = std::max(1.0, size.width() - 140.0);
     const double h = std::max(1.0, size.height() - 196.0);
     const double zoom = std::clamp(std::min(w / bounds.width(), h / bounds.height()), 0.2, 5.0);
     return {size.width() / 2.0 - bounds.center().x() * zoom,
-            size.height() / 2.0 - bounds.center().y() * zoom,
+            size.height() / 2.0 + kEditorCenterShiftY - bounds.center().y() * zoom,
             zoom};
+#endif
 }
 
 inline QVector<int> validPageIndices(QVector<int> indices, int count) {

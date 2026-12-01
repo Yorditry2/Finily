@@ -1,0 +1,339 @@
+#include "engine/TextEngine.h"
+
+#include "core/FontCatalog.h"
+
+#include <QPainter>
+#include <QFontMetricsF>
+#include <QTextLayout>
+#include <QTextOption>
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+
+namespace finily {
+namespace {
+
+double safeSize(double size) {
+    return std::isfinite(size) ? std::clamp(size, 1.0, 1000.0) : 22.0;
+}
+
+double safeLineHeight(double value) {
+    return std::isfinite(value) ? std::clamp(value, 0.7, 3.0) : 1.22;
+}
+
+double safeLetterSpacing(double value) {
+    return std::isfinite(value) ? std::clamp(value, -50.0, 100.0) : 0.0;
+}
+
+QFont richFont(const TextItem& item) {
+    QFont font = makeCatalogFont(item.fontFamilyIndex, safeSize(item.fontSize),
+                                 item.bold, item.italic);
+    font.setLetterSpacing(QFont::PercentageSpacing, 100.0 + safeLetterSpacing(item.letterSpacing));
+    return font;
+}
+
+QPointF rotateAround(const QPointF& point, const QPointF& center, double degrees) {
+    if (std::abs(degrees) < 1e-9)
+        return point;
+    const double a = qDegreesToRadians(degrees);
+    const double c = std::cos(a);
+    const double s = std::sin(a);
+    const QPointF d = point - center;
+    return center + QPointF(d.x() * c - d.y() * s, d.x() * s + d.y() * c);
+}
+
+QPointF localToWorld(const QPointF& local, const TextLayoutResult& layout, const TextItem& item) {
+    return item.pos + rotateAround(local, layout.localCenter, item.rotationDeg);
+}
+
+struct RawSegment {
+    QString text;
+    bool startsParagraph = true;
+};
+
+} // namespace
+
+TextLayoutResult layoutTextItem(const TextItem& item) {
+    TextLayoutResult result;
+    const double fontSize = safeSize(item.fontSize);
+    const QFont font = richFont(item);
+    const QFontMetricsF metrics(font);
+    const double lineStep = fontSize * safeLineHeight(item.lineHeight);
+
+    const bool hasList = item.listKind != TextListKind::None;
+    double prefixIndent = 0.0;
+    if (item.listKind == TextListKind::Bullet)
+        prefixIndent = metrics.horizontalAdvance(QStringLiteral("•   "));
+    else if (item.listKind == TextListKind::Numbered)
+        prefixIndent = metrics.horizontalAdvance(QStringLiteral("00.   "));
+
+    const bool wrap = std::isfinite(item.wrapWidth) && item.wrapWidth > 1.0;
+    const double outerWidth = wrap ? std::max(20.0, item.wrapWidth) : 0.0;
+    const double contentWidth = wrap ? std::max(10.0, outerWidth - prefixIndent) : 0.0;
+
+    QVector<RawSegment> segments;
+    if (!wrap) {
+        const QStringList source = item.text.split(QLatin1Char('\n'));
+        segments.reserve(source.size());
+        for (const QString& line : source)
+            segments.append({line, true});
+    } else {
+        QTextLayout layout(item.text, font);
+        QTextOption option;
+        option.setWrapMode(QTextOption::WordWrap);
+        option.setAlignment(Qt::AlignLeft);
+        layout.setTextOption(option);
+        layout.beginLayout();
+        while (true) {
+            QTextLine line = layout.createLine();
+            if (!line.isValid())
+                break;
+            line.setLineWidth(contentWidth);
+            const int start = int(line.textStart());
+            const int length = int(line.textLength());
+            const bool startsParagraph = start == 0
+                || (start > 0 && start < item.text.size()
+                    && item.text.at(start - 1) == QLatin1Char('\n'));
+            segments.append({item.text.mid(start, length), startsParagraph});
+        }
+        layout.endLayout();
+    }
+    if (segments.isEmpty())
+        segments.append({QString(), true});
+
+    int number = 0;
+    for (const RawSegment& segment : segments) {
+        QString prefix;
+        if (segment.startsParagraph) {
+            if (item.listKind == TextListKind::Bullet)
+                prefix = QStringLiteral("• ");
+            else if (item.listKind == TextListKind::Numbered) {
+                ++number;
+                prefix = QString::number(number) + QStringLiteral(". ");
+            }
+        }
+        const bool continuation = hasList && !segment.startsParagraph;
+        PositionedTextLine line;
+        line.rawText = segment.text;
+        line.prefix = prefix;
+        line.displayText = prefix + segment.text;
+        line.lineIndex = int(result.lines.size());
+        const double x = continuation ? prefixIndent : 0.0;
+        const double top = double(line.lineIndex) * lineStep;
+        line.baselinePos = QPointF(x, top + metrics.ascent());
+        line.lineRect = QRectF(x, top, metrics.horizontalAdvance(line.displayText), lineStep);
+        result.lines.append(line);
+    }
+
+    double maxRight = 0.0;
+    for (const auto& line : result.lines)
+        maxRight = std::max(maxRight, line.lineRect.right());
+    const double referenceWidth = wrap ? outerWidth : maxRight;
+
+    if (item.align != TextAlign::Left) {
+        for (auto& line : result.lines) {
+            double dx = referenceWidth - line.lineRect.width();
+            if (item.align == TextAlign::Center)
+                dx *= 0.5;
+            dx = std::max(0.0, dx);
+            line.lineRect.translate(dx, 0.0);
+            line.baselinePos.rx() += dx;
+        }
+    }
+
+    const double boxWidth = std::max(1.0, wrap ? std::max(referenceWidth, maxRight) : maxRight);
+    const double boxHeight = std::max(lineStep, double(result.lines.size()) * lineStep);
+    result.localBox = QRectF(0.0, 0.0, boxWidth, boxHeight);
+    result.localCenter = result.localBox.center();
+    return result;
+}
+
+QColor effectiveTextEffectColor(const TextItem& item, bool isDarkCanvas) {
+    if (item.effectColor.isValid())
+        return item.effectColor;
+    switch (item.effect) {
+    case TextEffect::Shadow:
+        return isDarkCanvas ? QColor(0, 0, 0, 150) : QColor(15, 23, 42, 105);
+    case TextEffect::Outline: {
+        const QColor fill = item.color.isValid() ? item.color : QColor(QStringLiteral("#f8fafc"));
+        const double luminance = 0.299 * fill.redF() + 0.587 * fill.greenF() + 0.114 * fill.blueF();
+        return luminance > 0.55 ? QColor(QStringLiteral("#0f172a"))
+                                : QColor(QStringLiteral("#f8fafc"));
+    }
+    case TextEffect::Retro3D:
+        return QColor(isDarkCanvas ? QStringLiteral("#059669") : QStringLiteral("#fbbf24"));
+    case TextEffect::Neon: {
+        const QColor glow = item.color.isValid() ? item.color : QColor();
+        const double luminance = 0.299 * glow.redF() + 0.587 * glow.greenF()
+                               + 0.114 * glow.blueF();
+        return glow.isValid() && luminance > 0.25 ? glow.lighter(115)
+                                                  : QColor(QStringLiteral("#34d399"));
+    }
+    case TextEffect::Pill:
+        return QColor(isDarkCanvas ? QStringLiteral("#1e293b") : QStringLiteral("#fde047"));
+    case TextEffect::None:
+        break;
+    }
+    return QColor();
+}
+
+void drawRichTextItem(QPainter& painter, const TextItem& item, bool isDarkCanvas) {
+    const TextLayoutResult layout = layoutTextItem(item);
+    if (layout.lines.isEmpty())
+        return;
+    const double fontSize = safeSize(item.fontSize);
+    const double lineStep = fontSize * safeLineHeight(item.lineHeight);
+    const QFont font = richFont(item);
+    const QColor fill = item.color.isValid() ? item.color : QColor(QStringLiteral("#f8fafc"));
+    const QColor effect = effectiveTextEffectColor(item, isDarkCanvas);
+
+    QPainterPath glyphs;
+    for (const auto& line : layout.lines) {
+        if (!line.displayText.isEmpty())
+            glyphs.addText(line.baselinePos, font, line.displayText);
+    }
+
+    painter.save();
+    painter.setRenderHint(QPainter::TextAntialiasing, true);
+    painter.translate(item.pos + layout.localCenter);
+    if (std::abs(item.rotationDeg) > 1e-9)
+        painter.rotate(item.rotationDeg);
+    painter.translate(-layout.localCenter);
+
+    switch (item.effect) {
+    case TextEffect::None:
+        painter.fillPath(glyphs, fill);
+        break;
+    case TextEffect::Shadow: {
+        QColor near = effect;
+        near.setAlphaF(0.38);
+        painter.translate(0.0, fontSize * 0.10);
+        painter.fillPath(glyphs, near);
+        painter.translate(0.0, -fontSize * 0.10);
+        QColor far = effect;
+        far.setAlphaF(0.16);
+        painter.translate(fontSize * 0.03, fontSize * 0.17);
+        painter.fillPath(glyphs, far);
+        painter.translate(-fontSize * 0.03, -fontSize * 0.17);
+        painter.fillPath(glyphs, fill);
+        break;
+    }
+    case TextEffect::Outline: {
+        const QPen pen(effect, fontSize * 0.16, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+        painter.strokePath(glyphs, pen);
+        painter.fillPath(glyphs, fill);
+        break;
+    }
+    case TextEffect::Retro3D: {
+        painter.save();
+        painter.translate(fontSize * 0.11, fontSize * 0.11);
+        painter.fillPath(glyphs, effect);
+        painter.restore();
+        painter.fillPath(glyphs, fill);
+        break;
+    }
+    case TextEffect::Neon: {
+        struct GlowPass { double width; double alpha; };
+        const GlowPass passes[] = {{0.30, 0.10}, {0.17, 0.22}, {0.07, 0.48}};
+        for (const auto& pass : passes) {
+            QColor glow = effect;
+            glow.setAlphaF(pass.alpha);
+            painter.strokePath(glyphs, QPen(glow, fontSize * pass.width,
+                                            Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        }
+        painter.fillPath(glyphs, fill.lighter(125));
+        break;
+    }
+    case TextEffect::Pill: {
+        const double padX = fontSize * 0.22;
+        const double padY = fontSize * 0.10;
+        const double radius = fontSize * 0.28;
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(effect);
+        for (const auto& line : layout.lines) {
+            QRectF rect = line.lineRect.adjusted(-padX, -padY, padX, padY);
+            if (rect.isEmpty()) {
+                rect = QRectF(line.baselinePos.x() - padX, line.lineRect.y() - padY,
+                              padX * 2.0, lineStep);
+            }
+            painter.drawRoundedRect(rect, radius, radius);
+        }
+        painter.fillPath(glyphs, fill);
+        break;
+    }
+    }
+    painter.restore();
+}
+
+QRectF computeTextWorldBounds(const TextItem& item) {
+    const TextLayoutResult layout = layoutTextItem(item);
+    const double fontSize = safeSize(item.fontSize);
+    double left = 0.0;
+    double top = 0.0;
+    double right = 0.0;
+    double bottom = 0.0;
+    switch (item.effect) {
+    case TextEffect::Shadow:
+        left = fontSize * 0.16; top = fontSize * 0.06;
+        right = fontSize * 0.20; bottom = fontSize * 0.30;
+        break;
+    case TextEffect::Outline:
+        left = top = right = bottom = fontSize * 0.09;
+        break;
+    case TextEffect::Retro3D:
+        left = top = fontSize * 0.02;
+        right = bottom = fontSize * 0.14;
+        break;
+    case TextEffect::Neon:
+        left = top = right = bottom = fontSize * 0.31;
+        break;
+    case TextEffect::Pill:
+        left = right = fontSize * 0.24;
+        top = bottom = fontSize * 0.12;
+        break;
+    case TextEffect::None:
+        break;
+    }
+    const QRectF expanded = layout.localBox.adjusted(-left, -top, right, bottom);
+    QPolygonF corners;
+    corners.append(localToWorld(expanded.topLeft(), layout, item));
+    corners.append(localToWorld(expanded.topRight(), layout, item));
+    corners.append(localToWorld(expanded.bottomRight(), layout, item));
+    corners.append(localToWorld(expanded.bottomLeft(), layout, item));
+    const QRectF bounds = corners.boundingRect();
+    if (!std::isfinite(bounds.left()) || !std::isfinite(bounds.top())
+        || !std::isfinite(bounds.width()) || !std::isfinite(bounds.height())) {
+        return QRectF(item.pos, QSizeF(1.0, fontSize));
+    }
+    return bounds;
+}
+
+QPolygonF textOrientedQuad(const TextItem& item) {
+    const TextLayoutResult layout = layoutTextItem(item);
+    QPolygonF quad;
+    quad.append(localToWorld(layout.localBox.topLeft(), layout, item));
+    quad.append(localToWorld(layout.localBox.topRight(), layout, item));
+    quad.append(localToWorld(layout.localBox.bottomRight(), layout, item));
+    quad.append(localToWorld(layout.localBox.bottomLeft(), layout, item));
+    return quad;
+}
+
+bool hitTestTextItem(const TextItem& item, const QPointF& worldPt, double toleranceWorld) {
+    const TextLayoutResult layout = layoutTextItem(item);
+    if (!std::isfinite(worldPt.x()) || !std::isfinite(worldPt.y()))
+        return false;
+    const double angle = qDegreesToRadians(-item.rotationDeg);
+    const double ca = std::cos(angle);
+    const double sa = std::sin(angle);
+    const QPointF d = worldPt - (item.pos + layout.localCenter);
+    // Se transforma el punto al sistema LOCAL de la caja: el ancla item.pos ya
+    // está absorbida en `d`, por lo que no debe sumarse de nuevo al comparar
+    // contra layout.localBox (que empieza en el origen).
+    const QPointF local = layout.localCenter
+                        + QPointF(d.x() * ca - d.y() * sa, d.x() * sa + d.y() * ca);
+    const double tolerance = std::isfinite(toleranceWorld) ? std::abs(toleranceWorld) : 6.0;
+    return layout.localBox.adjusted(-tolerance, -tolerance, tolerance, tolerance).contains(local);
+}
+
+} // namespace finily

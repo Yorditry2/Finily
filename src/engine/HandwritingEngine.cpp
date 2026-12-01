@@ -1959,11 +1959,11 @@ bool HandwritingEngine::beautifyCluster(QVector<Stroke>& strokes,
     // 1) Nunca convertir un guion horizontal que cruza un trazo previo en '−'
     if (rec.label == QLatin1String("−") && touchesExistingStroke)
         return false;
-    // 2) Nunca convertir una 'o' dentro de una palabra en '0'
-    if (rec.label == QLatin1String("0") && closelyFlankedByWord)
+    // 2) Nunca convertir una 'o' dentro de una palabra (o trazos enlazados) en '0' o símbolo
+    if (rec.label == QLatin1String("0") && (closelyFlankedByWord || touchesExistingStroke))
         return false;
-    // 3) Umbral neuronal alto (probabilidad Softmax >= 0.78) para cero falsos positivos
-    const double minScore = rec.canonicalInWorld ? 0.85 : 0.78;
+    // 3) Umbral neuronal estricto (>= 0.90) para evitar deformar escritura cursiva o variables
+    const double minScore = 0.90;
     if (rec.score < minScore)
         return false;
 
@@ -2025,6 +2025,7 @@ bool HandwritingEngine::beautifyCluster(QVector<Stroke>& strokes,
         s.opacity = ref.opacity;
         s.linePattern = ref.linePattern;
         s.pressureProfile = ref.pressureProfile;
+        s.pressureCurve = ref.pressureCurve;
         s.pressureSensitivity = ref.pressureSensitivity;
         s.hasHardwarePressure = false;
         s.tipStyle = ref.tipStyle;

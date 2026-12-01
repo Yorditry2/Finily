@@ -9,6 +9,9 @@
 #include <QString>
 #include <QStringList>
 #include <QVector>
+#include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstdint>
 #include <optional>
 
@@ -26,8 +29,41 @@ struct StrokePoint {
 enum class PressureProfile {
     Light,   // Mano ligera: firme y fluida sin presionar fuerte
     Normal,  // Balanceada
-    Firm     // Expresiva / mayor rango dinámico
+    Firm,    // Expresiva / mayor rango dinámico
+    Custom   // Curva propia de la calibración guiada (ver PressureCurve)
 };
+
+// Curva de presión por usuario (3 floats): presión cruda efectiva [minP, maxP] -> [0,1] con t^gamma.
+// Se guarda en cada trazo Custom para que no cambie si el usuario recalibra después.
+struct PressureCurve {
+    float minP = 0.0f;
+    float maxP = 1.0f;
+    float gamma = 1.0f;
+    bool operator==(const PressureCurve& o) const {
+        return minP == o.minP && maxP == o.maxP && gamma == o.gamma;
+    }
+    bool isValid() const {
+        return std::isfinite(minP) && std::isfinite(maxP) && std::isfinite(gamma)
+               && minP >= 0.0f && maxP <= 1.0f && maxP - minP >= 0.05f
+               && gamma >= 0.3f && gamma <= 3.0f;
+    }
+    PressureCurve sanitized() const {
+        PressureCurve c;
+        if (!std::isfinite(minP) || !std::isfinite(maxP) || !std::isfinite(gamma))
+            return c;
+        c.minP = std::clamp(minP, 0.0f, 0.90f);
+        c.maxP = std::clamp(maxP, c.minP + 0.05f, 1.0f);
+        c.gamma = std::clamp(gamma, 0.3f, 3.0f);
+        return c;
+    }
+};
+
+// Normaliza la presión cruda con la curva del usuario (resultado en [0,1]).
+inline double applyPressureCurve(double raw, const PressureCurve& curve) {
+    const PressureCurve c = curve.sanitized();
+    const double t = std::clamp((raw - double(c.minP)) / double(c.maxP - c.minP), 0.0, 1.0);
+    return std::pow(t, double(c.gamma));
+}
 
 enum class ToolType {
     Pen,
@@ -43,6 +79,34 @@ enum class ToolType {
     Fill,
     Select
 };
+
+enum class PenTip : int {
+    Ballpoint = 0,
+    Fountain = 1,
+    Pencil = 2,
+    Chalk = 3,
+    Calligraphy = 4,
+    Count = 5
+};
+
+inline constexpr std::array<double, 3> kPressurePresetValues = {0.45, 0.78, 1.0};
+inline constexpr std::array<double, 3> kStabilizerPresetValues = {0.15, 0.42, 0.78};
+
+inline int pressurePresetIndex(double sensitivity) {
+    if (sensitivity <= 0.60)
+        return 0;
+    if (sensitivity <= 0.90)
+        return 1;
+    return 2;
+}
+
+inline int stabilizerPresetIndex(double stabilizer) {
+    if (stabilizer <= 0.28)
+        return 0;
+    if (stabilizer <= 0.60)
+        return 1;
+    return 2;
+}
 
 enum class ShapeKind {
     Line,
@@ -212,7 +276,29 @@ enum class ThemeId {
 enum class DocumentKind {
     Notebook = 0,
     Board = 1,
-    QuickNote = 2
+    QuickNote = 2,
+    Presentation = 3
+};
+
+// Fondo opcional por página/diapositiva: color sólido o degradado lineal de 2 paradas.
+struct PageBackdrop {
+    QColor solidColor;
+    QColor gradientEndColor;
+    double gradientAngleDeg = 135.0;
+    bool isValid() const { return solidColor.isValid(); }
+    bool operator==(const PageBackdrop&) const = default;
+};
+
+// Propiedades de caja de texto estilo Canva (ver engine/TextEngine.h).
+enum class TextAlign : uint8_t { Left = 0, Center = 1, Right = 2 };
+enum class TextListKind : uint8_t { None = 0, Bullet = 1, Numbered = 2 };
+enum class TextEffect : uint8_t {
+    None = 0,
+    Shadow = 1,
+    Outline = 2,
+    Retro3D = 3,
+    Neon = 4,
+    Pill = 5
 };
 
 struct CoverStyle {
@@ -232,6 +318,8 @@ struct NewDocumentSpec {
     bool ephemeralIfEmpty = false;
     QColor customBackground;
     QStringList tagIds;
+    PageBackdrop initialBackdrop;                  // Estilo inicial para presentaciones
+    QVector<int> initialSlideLayouts;             // Layouts iniciales (SlideLayoutKind)
 };
 
 struct ThemeConfig {
@@ -256,6 +344,7 @@ struct Stroke {
     double opacity = 1.0;
     LinePattern linePattern = LinePattern::Solid;
     PressureProfile pressureProfile = PressureProfile::Light;
+    PressureCurve pressureCurve;      // solo se usa si pressureProfile == Custom
     double pressureSensitivity = 0.5; // 0.0 (sin presión) .. 1.0 (máxima intensidad)
     bool hasHardwarePressure = false;
     int tipStyle = 0; // Lápiz: 0=Bolígrafo, 1=Pluma, 2=Lápiz grafito, 3=Tiza | Resaltador: 0=Biselado, 1=Redondo, 2=Recto
@@ -310,6 +399,7 @@ struct ShapeItem {
     QPointF shadeProbe;
     bool shadeVisible = true;
     bool locked = false;
+    bool baseLayer = false; // Diseño base de la diapositiva: ignorado por Borrador/Lazo en Modo Clase
     int solidKind = 0; // Para ShapeKind::Solid3D: 0=Cubo,1=Prisma,2=Cilindro,3=Cono,4=Esfera,5=Pirámide,6=Tetraedro,7=Octaedro,8=TroncoCono,9=TroncoPirámide
     double dimensionGap = -1.0; // Para LinePattern::Dimension: semiancho del hueco central (< 0 = automático)
     int shapeVariant = -1; // Variante explícita (p.ej. Triángulo: 0=Libre, 1=Isósceles, 2=Rectángulo, 3=Equilátero)
@@ -331,21 +421,33 @@ struct ImageItem {
     QString pdfSourcePath;
     QString groupId;
     bool locked = false;
+    bool baseLayer = false; // Parte del diseño base de la diapositiva
     double opacity = 1.0;
 };
 
 struct TextItem {
     QString id;
-    QPointF pos;              // Top-left anchor in world space
+    QPointF pos;              // Top-left anchor in world space (sin rotar)
     QString text;
     QColor color = QColor("#f8fafc");
     double fontSize = 22.0;   // World pixels
-    QRectF bounds;
+    QRectF bounds;            // AABB en mundo (incluye rotación y efectos)
     QString groupId;
     bool locked = false;
-    int fontFamilyIndex = 0;  // 0=Inter, 1=Manuscrita, 2=Mono
+    int fontFamilyIndex = 0;  // 0..9 (FontCatalog): 0=Inter, 1=Caveat, 2=JetBrains Mono
     bool bold = false;
     bool italic = false;
+
+    // Caja y estilo estilo Canva (todos con valor por defecto retrocompatible).
+    bool baseLayer = false;      // Protegida frente a Borrador/Lazo en Modo Clase
+    double wrapWidth = 0.0;      // <= 0: ancho automático; > 0: word-wrap real
+    double rotationDeg = 0.0;    // Rotación alrededor del centro de la caja lógica
+    double lineHeight = 1.22;    // Multiplicador de interlineado
+    double letterSpacing = 0.0;  // Espaciado porcentual (-5..30 %)
+    TextAlign align = TextAlign::Left;
+    TextListKind listKind = TextListKind::None;
+    TextEffect effect = TextEffect::None;
+    QColor effectColor;          // Inválido = color calculado con buen contraste
 };
 
 struct DocumentSnapshot {
@@ -358,7 +460,7 @@ struct DocumentSnapshot {
 struct Viewport {
     double x = 0.0;     // Screen X offset: screenX = worldX * zoom + x
     double y = 0.0;     // Screen Y offset: screenY = worldY * zoom + y
-    double zoom = 1.0;  // [0.2, 5.0]
+    double zoom = 1.0;  // [0.2, 20.0]
 };
 
 struct PageData {
@@ -368,6 +470,7 @@ struct PageData {
     QVector<TextItem> texts;
     Viewport viewport;
     std::optional<BackgroundTemplate> background;
+    std::optional<PageBackdrop> backdrop; // Fondo sólido/degradado de la diapositiva
 };
 
 struct NotebookSession {

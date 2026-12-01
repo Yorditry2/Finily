@@ -121,7 +121,11 @@ bool LibraryFilter::acceptsDocument(const NotebookMeta& meta) const {
         if (meta.pageFormat != PageFormat::Infinite || meta.hasPdf) return false;
         break;
     case Notebooks:
-        if (meta.pageFormat == PageFormat::Infinite || meta.hasPdf) return false;
+        if (meta.pageFormat == PageFormat::Infinite || meta.pageFormat == PageFormat::Slide16x9 || meta.hasPdf)
+            return false;
+        break;
+    case Presentations:
+        if (meta.pageFormat != PageFormat::Slide16x9 || meta.hasPdf) return false;
         break;
     case Pdfs:
         if (!meta.hasPdf) return false;
@@ -149,6 +153,7 @@ QString LibraryFilter::kindLabel(int k) {
     switch (k) {
     case Boards: return QStringLiteral("Pizarras");
     case Notebooks: return QStringLiteral("Cuadernos");
+    case Presentations: return QStringLiteral("Presentaciones");
     case Pdfs: return QStringLiteral("PDF");
     case Folders: return QStringLiteral("Carpetas");
     default: return QStringLiteral("Todo");
@@ -159,6 +164,7 @@ QString LibraryFilter::kindIcon(int k) {
     switch (k) {
     case Boards: return QStringLiteral("board");
     case Notebooks: return QStringLiteral("book");
+    case Presentations: return QStringLiteral("slides");
     case Pdfs: return QStringLiteral("pdf");
     case Folders: return QStringLiteral("folder");
     default: return {};
@@ -499,7 +505,7 @@ void FilterPanel::popup(const QRect& anchor, const LibraryFilter& filter, bool t
     layoutPanel();
 
     m_backdrop = QImage();
-    if (parentWidget()->isVisible() && !m_panel.isEmpty()) {
+    if (parentWidget()->isVisible() && !m_panel.isEmpty() && !tokens::reducedMotion()) {
         const QRect grabRect = m_panel.toAlignedRect().intersected(parentWidget()->rect());
         if (!grabRect.isEmpty())
             m_backdrop = blurBackdropImage(parentWidget()->grab(grabRect).toImage(), 11);
@@ -552,7 +558,8 @@ void FilterPanel::layoutPanel() {
         }
         y += kChipH + 12;
     };
-    chipRow(0, {0, 1, 2, 3, 4}, LibraryFilter::kindLabel, LibraryFilter::kindIcon);
+    chipRow(0, {0, 1, 2, 3, 4},
+            LibraryFilter::kindLabel, LibraryFilter::kindIcon);
     chipRow(1, {0, 1, 2, 3}, LibraryFilter::dateLabel, [](int) { return QString(); });
 
     if (!m_tags.isEmpty() && !m_trashView) {

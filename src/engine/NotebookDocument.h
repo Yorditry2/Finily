@@ -1,5 +1,7 @@
 #pragma once
 
+#include <algorithm>
+
 #include "core/Types.h"
 
 #include <QColor>
@@ -22,6 +24,7 @@ public:
         bool smartGuidesEnabled = true;
         bool swapPenButtons = false;
         PressureProfile pressureProfile = PressureProfile::Light;
+        PressureCurve pressureCurve; // solo si pressureProfile == Custom
     };
 
     struct HistoryRestoreResult {
@@ -72,6 +75,13 @@ public:
 
     const PageData& page(int index) const { return m_pages.at(index); }
     const QVector<PageData>& pages() const { return m_pages; }
+    // Páginas con PDF vuelven al encuadre por defecto: se ajustan al abrirlas, sin heredar zooms viejos.
+    void resetPdfPageViewports() {
+        for (auto& page : m_pages)
+            if (std::any_of(page.images.cbegin(), page.images.cend(),
+                            [](const ImageItem& image) { return image.isPdfPage; }))
+                page.viewport = {};
+    }
     int pageCount() const { return std::max(1, int(m_pages.size())); }
     int currentPageIndex() const { return m_currentPageIndex; }
 
@@ -90,6 +100,9 @@ public:
 
     PageFormat pageFormat() const { return m_pageFormat; }
     void setPageFormat(PageFormat format);
+
+    DocumentKind documentKind() const { return m_documentKind; }
+    void setDocumentKind(DocumentKind kind) { m_documentKind = kind; }
 
     double templateScale() const { return m_templateScale; }
     void setTemplateScale(double scale);
@@ -143,7 +156,8 @@ public:
                         PageFormat format, const Viewport& initialViewport,
                         const DocumentToolSettings& toolSettings,
                         double templateScale = 1.0, CoverStyle cover = {},
-                        const QColor& customBackground = {});
+                        const QColor& customBackground = {},
+                        DocumentKind kind = DocumentKind::Notebook);
     bool saveToFile(const QString& path, const DocumentToolSettings& toolSettings,
                     bool newFile = false);
     bool loadFromFile(const QString& path, DocumentToolSettings* outToolSettings = nullptr,
@@ -188,6 +202,7 @@ private:
     double m_templateScale = 1.0;
     CoverStyle m_cover;
     QColor m_customBackground;
+    DocumentKind m_documentKind = DocumentKind::Notebook;
 };
 
 } // namespace finily

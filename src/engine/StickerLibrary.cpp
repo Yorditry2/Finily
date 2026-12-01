@@ -3,6 +3,7 @@
 #include "core/ShapeProtocols.h"
 #include "core/Utils.h"
 #include "engine/GeometryEngine.h"
+#include "engine/DocumentSerializer.h"
 #include "engine/InkEngine.h"
 #include "engine/StickerCatalogInternal.h"
 
@@ -92,6 +93,8 @@ QJsonObject serializeStroke(const Stroke& s) {
     o[QStringLiteral("opacity")] = s.opacity;
     o[QStringLiteral("linePattern")] = static_cast<int>(s.linePattern);
     o[QStringLiteral("pressureProfile")] = static_cast<int>(s.pressureProfile);
+    if (s.pressureProfile == PressureProfile::Custom)
+        o[QStringLiteral("pressureCurve")] = pressureCurveToJson(s.pressureCurve);
     o[QStringLiteral("pressureSensitivity")] = s.pressureSensitivity;
     o[QStringLiteral("hasHardwarePressure")] = s.hasHardwarePressure;
     o[QStringLiteral("tipStyle")] = s.tipStyle;
@@ -128,12 +131,23 @@ Stroke deserializeStroke(const QJsonObject& o) {
     const int rawProfile = o[QStringLiteral("pressureProfile")].toInt(0);
     s.pressureProfile = static_cast<PressureProfile>(
         std::clamp(rawProfile, int(PressureProfile::Light), int(PressureProfile::Firm)));
+    if (rawProfile == int(PressureProfile::Custom)) {
+        if (const auto curve = pressureCurveFromJson(o[QStringLiteral("pressureCurve")])) {
+            s.pressureProfile = PressureProfile::Custom;
+            s.pressureCurve = *curve;
+        }
+    }
     const double rawSensitivity = o[QStringLiteral("pressureSensitivity")].toDouble(0.5);
     s.pressureSensitivity =
         std::isfinite(rawSensitivity) ? std::clamp(rawSensitivity, 0.0, 1.0) : 0.5;
     s.hasHardwarePressure = o[QStringLiteral("hasHardwarePressure")].toBool(false);
-    const int maxTip = (s.tool == ToolType::Highlighter) ? 2 : 3;
-    s.tipStyle = std::clamp(o[QStringLiteral("tipStyle")].toInt(0), 0, maxTip);
+    if (s.tool == ToolType::Ballpoint) {
+        s.tool = ToolType::Pen;
+        s.tipStyle = int(PenTip::Ballpoint);
+    } else {
+        const int maxTip = (s.tool == ToolType::Highlighter) ? 2 : int(PenTip::Count) - 1;
+        s.tipStyle = std::clamp(o[QStringLiteral("tipStyle")].toInt(0), 0, maxTip);
+    }
     const QJsonArray pts = o[QStringLiteral("points")].toArray();
     s.points.reserve(pts.size());
     for (const auto& v : pts) {

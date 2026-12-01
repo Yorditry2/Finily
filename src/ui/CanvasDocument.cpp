@@ -1,6 +1,7 @@
 #include "CanvasWidget.h"
 #include "CanvasWidgetInternal.h"
 #include "core/Utils.h"
+#include "engine/SlideTemplates.h"
 
 #include <QMetaObject>
 #include <QPointer>
@@ -12,6 +13,37 @@
 #include <utility>
 
 namespace finily {
+namespace {
+
+bool isPresentationSpec(const NewDocumentSpec& spec) {
+    return spec.kind == DocumentKind::Presentation || !spec.initialSlideLayouts.isEmpty();
+}
+
+QVector<PageData> presentationPages(const NewDocumentSpec& spec, const ThemeConfig& theme) {
+    QVector<int> layouts = spec.initialSlideLayouts;
+    if (layouts.isEmpty())
+        layouts = {int(SlideLayoutKind::TitleCover), int(SlideLayoutKind::ProblemHalfBoard)};
+    const std::optional<PageBackdrop> backdrop = spec.initialBackdrop.isValid()
+        ? std::optional<PageBackdrop>(spec.initialBackdrop) : std::nullopt;
+    QVector<PageData> pages;
+    pages.reserve(layouts.size());
+    for (qsizetype i = 0; i < layouts.size(); ++i) {
+        const auto kind = static_cast<SlideLayoutKind>(std::clamp(layouts.at(i), 0, 5));
+        pages.append(buildSlidePage(kind, theme, int(i) + 1, QStringLiteral("CLASE"),
+                                    spec.title, backdrop));
+    }
+    return pages;
+}
+
+// Sustituye la página en blanco creada por createNotebook/configureBlank por
+// las diapositivas generadas, conservando el historial estructural.
+void replaceBlankWithSlides(NotebookDocument& doc, const QVector<PageData>& slides) {
+    doc.insertPages(0, slides);
+    doc.deletePages({int(slides.size())});
+    doc.goToPage(0);
+}
+
+} // namespace
 
 void CanvasWidget::finishTextEditor(bool accept) {
     if (m_textEditor)
@@ -20,6 +52,14 @@ void CanvasWidget::finishTextEditor(bool accept) {
 
 bool CanvasWidget::isInlineTextEditing() const {
     return m_textEditor != nullptr;
+}
+
+void CanvasWidget::commitActiveInput() {
+    if (m_mode != InteractionMode::None)
+        endInput(lastHoverScreenPos(), Qt::NoModifier);
+    finishTextEditor(true);
+    if (m_polylineActive)
+        finishActivePolyline(false);
 }
 
 void CanvasWidget::cancelPendingBeautify() {
@@ -36,16 +76,30 @@ NotebookDocument::DocumentToolSettings CanvasWidget::toolSettingsForDocument() c
     settings.smartGuidesEnabled = m_smartGuidesEnabled;
     settings.swapPenButtons = m_swapPenButtons;
     settings.pressureProfile = m_pressureProfile;
+    settings.pressureCurve = m_pressureCurve;
     return settings;
 }
 
 void CanvasWidget::applyDocumentToolSettings(const NotebookDocument::DocumentToolSettings& settings) {
     m_shapeKind = settings.shapeKind;
-    m_holdToShapeEnabled = settings.holdToShapeEnabled;
+#ifdef Q_OS_ANDROID
+    m_holdToShapeEnabled = false;
+#else
+    m_holdToShapeEnabled =
+        readAppSetting(QStringLiteral("autoShape/holdToShape"), settings.holdToShapeEnabled).toBool();
+#endif
     m_smartGuidesEnabled = settings.smartGuidesEnabled;
     m_smartGuideOptions.enabled = m_smartGuidesEnabled;
     m_swapPenButtons = settings.swapPenButtons;
     m_pressureProfile = settings.pressureProfile;
+    m_pressureCurve = settings.pressureCurve;
+    if (m_pressureProfile == PressureProfile::Light) {
+        // Documento sin perfil propio: se aplica la calibración personal del usuario.
+        if (const auto custom = readCustomPressureCurve()) {
+            m_pressureProfile = PressureProfile::Custom;
+            m_pressureCurve = *custom;
+        }
+    }
 }
 
 void CanvasWidget::waitForAutosave() {
@@ -100,7 +154,9 @@ void CanvasWidget::afterPageLoaded(bool structureChanged) {
     m_rightClickOnSelection = false;
 
     Viewport& vp = m_doc.viewport();
+    bool autoFitted = false;
     if (!size().isEmpty() && vp.x == 0.0 && vp.y == 0.0 && vp.zoom == 1.0) {
+        autoFitted = true;
         bool fittedPdf = false;
         for (const auto& image : m_doc.images()) {
             if (image.isPdfPage && !image.rect.isEmpty()) {
@@ -114,6 +170,8 @@ void CanvasWidget::afterPageLoaded(bool structureChanged) {
     }
 
     clampFiniteViewport();
+    if (autoFitted)
+        rememberFit();
     clearSelection();
     updateCursorShape();
     invalidateStaticCache();
@@ -249,8 +307,31 @@ void CanvasWidget::clearBoard() {
     if (m_polylineActive)
         cancelActivePolyline();
     flushPendingBeautify();
+    const DocumentSnapshot before = currentSnapshot();
+    const bool hasAnnotations = !before.strokes.isEmpty()
+        || std::any_of(before.shapes.cbegin(), before.shapes.cend(),
+                       [](const ShapeItem& s) { return !s.baseLayer; })
+        || std::any_of(before.texts.cbegin(), before.texts.cend(),
+                       [](const TextItem& t) { return !t.baseLayer; })
+        || std::any_of(before.images.cbegin(), before.images.cend(),
+                       [](const ImageItem& i) { return !i.baseLayer && !i.isPdfPage; });
+    if (!hasAnnotations)
+        return;
     if (!m_doc.clearCurrentPage())
         return;
+    // "Borrar anotaciones de la página" deja intacta la capa base de la diapo.
+    for (const auto& shape : before.shapes) {
+        if (shape.baseLayer)
+            m_doc.shapes().append(shape);
+    }
+    for (const auto& text : before.texts) {
+        if (text.baseLayer)
+            m_doc.texts().append(text);
+    }
+    for (const auto& image : before.images) {
+        if (image.baseLayer || image.isPdfPage)
+            m_doc.images().append(image);
+    }
     clearSelection();
     invalidateStaticCache();
     saveAutosave();
@@ -309,6 +390,62 @@ void CanvasWidget::startEphemeralDocument(ThemeId theme, BackgroundTemplate back
     m_autosaveTimer->stop();
 }
 
+bool CanvasWidget::createDocumentFromSpec(const QString& path, const NewDocumentSpec& spec) {
+    if (!isPresentationSpec(spec) || m_mode != InteractionMode::None || path.isEmpty())
+        return false;
+    const PageFormat format = PageFormat::Slide16x9;
+    const bool hadPendingAutosave = m_autosaveTimer->isActive();
+    m_autosaveTimer->stop();
+    waitForAutosave();
+    if (!m_doc.createNotebook(path, spec.theme, spec.tpl, format,
+                              fittedSheetViewport(format, size()), toolSettingsForDocument(),
+                              spec.templateScale, spec.cover, spec.customBackground, spec.kind)) {
+        if (hadPendingAutosave)
+            saveAutosave();
+        return false;
+    }
+    m_doc.setDocumentKind(spec.kind);
+    m_doc.setPageFormat(format);
+    const ThemeConfig theme = effectiveThemeConfig(spec.theme, spec.customBackground);
+    QVector<PageData> slides = presentationPages(spec, theme);
+    for (auto& page : slides)
+        page.viewport = fittedSheetViewport(format, size());
+    replaceBlankWithSlides(m_doc, slides);
+    finishTextEditor(false);
+    cancelPendingBeautify();
+    if (m_polylineActive)
+        cancelActivePolyline();
+    refreshActiveColorFromTheme();
+    afterPageLoaded(true);
+    resetViewport();
+    return true;
+}
+
+void CanvasWidget::startEphemeralDocumentFromSpec(const NewDocumentSpec& spec) {
+    if (!isPresentationSpec(spec))
+        return;
+    const PageFormat format = PageFormat::Slide16x9;
+    m_autosaveTimer->stop();
+    waitForAutosave();
+    finishTextEditor(false);
+    cancelPendingBeautify();
+    if (m_polylineActive)
+        cancelActivePolyline();
+    m_doc.configureBlank(spec.theme, spec.tpl, format, spec.templateScale, spec.cover,
+                         fittedSheetViewport(format, size()), spec.customBackground);
+    m_doc.setDocumentKind(spec.kind);
+    m_doc.setPageFormat(format);
+    const ThemeConfig theme = effectiveThemeConfig(spec.theme, spec.customBackground);
+    QVector<PageData> slides = presentationPages(spec, theme);
+    for (auto& page : slides)
+        page.viewport = fittedSheetViewport(format, size());
+    replaceBlankWithSlides(m_doc, slides);
+    refreshActiveColorFromTheme();
+    afterPageLoaded(true);
+    resetViewport();
+    m_autosaveTimer->stop();
+}
+
 bool CanvasWidget::saveToFile(const QString& path, bool newFile, bool silent) {
     if (path.isEmpty() || !preparePageChange())
         return false;
@@ -339,6 +476,11 @@ void CanvasWidget::flushAutosave() {
         m_autosaveTimer->stop();
         writeAutosaveNow(false);
     }
+}
+
+void CanvasWidget::flushAutosaveAsync() {
+    m_autosaveTimer->stop();
+    writeAutosaveNow(true);
 }
 
 void CanvasWidget::writeAutosaveNow(bool async) {
@@ -393,15 +535,18 @@ void CanvasWidget::writeAutosaveNow(bool async) {
              wroteNotebook,
              savedCover]() mutable {
                 const bool ok = NotebookDocument::executeAutosaveJob(std::move(job));
-                if (ok && wroteNotebook && guard) {
+                if (ok && guard) {
                     QMetaObject::invokeMethod(
                         guard,
-                        [guard, rev, epoch, savedCover] {
+                        [guard, rev, epoch, wroteNotebook, savedCover] {
                             if (guard && guard->m_doc.sessionEpoch() == epoch) {
-                                guard->m_doc.markSaved(rev);
-                                if (savedCover)
-                                    guard->m_doc.markCoverThumbSaved(rev);
-                                emit guard->stateChanged();
+                                if (wroteNotebook) {
+                                    guard->m_doc.markSaved(rev);
+                                    if (savedCover)
+                                        guard->m_doc.markCoverThumbSaved(rev);
+                                    emit guard->stateChanged();
+                                }
+                                emit guard->autosaveCompleted();
                             }
                         },
                         Qt::QueuedConnection);
@@ -454,6 +599,7 @@ bool CanvasWidget::loadFromFile(const QString& path) {
         cancelActivePolyline();
     applyDocumentToolSettings(ts);
     refreshActiveColorFromTheme();
+    m_doc.resetPdfPageViewports();
     afterPageLoaded(true);
     return true;
 }

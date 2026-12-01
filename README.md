@@ -1,13 +1,26 @@
 # Finily
 
-**Pizarra digital nativa y anotador de PDF para Linux y Windows x64** (C++20 + Qt 6), diseñada para clases, apuntes y resolución de ejercicios con **tableta gráfica** (Wacom, Huion, XP-Pen, etc.) o **mouse**. En Linux es compatible con **Wayland** y **X11**.
+**Pizarra digital nativa y anotador de PDF para Linux, Windows y Android** (C++20 + Qt 6), diseñada para clases, apuntes y resolución de ejercicios con **tableta gráfica** (Wacom, Huion, XP-Pen, etc.), **lápiz digital**, **pantalla táctil** o **mouse**. En Linux es compatible con **Wayland** y **X11**.
+
+## Capturas de pantalla
+
+| Pizarra infinita (tema oscuro) | Cuaderno A4 (escritura real con tableta) |
+| --- | --- |
+| ![Editor en pizarra oscura](assets/screenshots/editor-dark.png) | ![Editor en hoja A4 con escritura real](assets/screenshots/editor-light.png) |
+
+<details>
+<summary>Biblioteca de cuadernos y pizarras (Pantalla de inicio)</summary>
+
+![Biblioteca de cuadernos en Finily](assets/screenshots/home-library.png)
+
+</details>
 
 ## Características principales
 
 - **Tinta líquida a 200 Hz:** soporte nativo de presión e inclinación por hardware (`QTabletEvent`), estabilizador gaussiano por velocidad con protección de esquinas, sensibilidad configurable y **4 puntas reales** (*Bolígrafo*, *Pluma fuente*, *Lápiz grafito* y *Tiza*), además de escritura fluida con mouse.
 - **Biblioteca de cuadernos:** pantalla de inicio con modo claro/oscuro, miniaturas reales, búsqueda en vivo, formatos **Infinita**, **Hoja A4** y **Diapo 16:9**, temas de pizarra y papel, y autoguardado automático.
 - **Herramientas completas:** Pluma fuente, Bolígrafo gel, Resaltador (2 modos minimalistas, mezcla *Multiply* sobre fondos claros/PDF y trazo recto al mantener), Borrador (**Por trazo** o **Parcial** con corte limpio en trazos/figuras y recorte exacto hasta intersecciones con `Shift`), Balde/relleno con **capas de profundidad** en sólidos 3D y regiones cerradas, Figuras geométricas + *Hold-to-Shape* + marcas de congruencia, Polilínea, Lazo (mover fluido, escalar, rotar, duplicar, nivelar letras y pasar a texto), Texto inline y Puntero láser.
-- **Modo Ecuación (`∑`, tecla `M`):** modo opcional separado de la escritura libre con red neuronal convolucional embebida en C++ puro (100 % offline, sin dependencias de Python/ONNX) para embellecer números, signos matemáticos (auto-coloreados), grados y alinear métricas por renglón.
+- **Auto-embellecer al pausar (tecla `M`):** opcional y desactivado por defecto. Al pausar el lápiz, nivela y ordena la escritura recién hecha con la pluma o el bolígrafo; el primer `Ctrl+Z` devuelve el trazo original. Además, el lazo puede pasar lo escrito a texto con un reconocedor matemático embebido en C++ (100 % offline).
 - **PDF e imágenes:** importa PDF multipágina o imágenes desde disco/portapapeles (`Ctrl+V`) y exporta tu clase completa en PDF vectorial (`Ctrl+E`).
 
 ## Descarga directa (Windows y Linux)
@@ -17,6 +30,16 @@ Desde [Releases](../../releases) puedes descargar los binarios listos para usar:
 - **Windows x64 (`Finily-Setup-x64.exe`):** instalador por usuario (sin permisos de administrador) que incluye Qt y añade Finily al menú Inicio.
 - **Ubuntu / Debian x64 (`Finily-Linux-x64.deb`):** paquete instalable con `sudo apt install ./Finily-Linux-x64.deb`.
 - **Linux x64 portable (`Finily-Linux-x64.tar.gz`):** paquete autocontenido con Qt 6 incluido; descomprímelo y ejecuta `./Finily/finily`, o instala los accesos de escritorio locales con `./Finily/install.sh`.
+
+## Compilar el APK de Android
+
+Android se compila como un destino independiente, sin cambiar los binarios de Windows o Linux:
+
+```bash
+./android/build-apk.sh
+```
+
+Consulta [`android/README.md`](android/README.md) para instalar Qt para Android, el NDK y el JDK, firmar el APK e instalarlo en una tablet. El resultado queda en `dist-android/Finily-Android.apk`.
 
 ## Compilar desde el código fuente (Linux)
 
@@ -76,7 +99,7 @@ El instalador se genera en `build-windows\Finily-Setup-x64.exe`.
 | --- | --- |
 | `P` / `B` / `H` / `E` | Pluma / Bolígrafo / Resaltador / Borrador |
 | `S` / `L` / `A` / `T` / `K` | Figuras / Polilínea / Lazo / Texto / Láser |
-| `M` | Alternar **Modo Ecuación (`∑`)** / Escritura libre |
+| `M` | Activar / desactivar **Auto-embellecer al pausar** |
 | `Tab` | Ocultar / mostrar interfaz (modo presentación) |
 | `Espacio` (mantener) | Mover lienzo (mano) |
 | `Ctrl+Z` / `Ctrl+Shift+Z` | Deshacer / Rehacer |

@@ -6,6 +6,7 @@
 #include <QDateTime>
 #include <QHash>
 #include <QImage>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QSize>
 #include <QString>
@@ -15,6 +16,21 @@ namespace finily {
 
 QString autosavePath();
 
+// PressureCurve <-> JSON [min, max, gamma]. Campo opcional: ausente/ inválido => nullopt.
+inline QJsonArray pressureCurveToJson(const PressureCurve& c) {
+    return QJsonArray{double(c.minP), double(c.maxP), double(c.gamma)};
+}
+inline std::optional<PressureCurve> pressureCurveFromJson(const QJsonValue& v) {
+    const QJsonArray a = v.toArray();
+    if (a.size() != 3)
+        return std::nullopt;
+    PressureCurve c{float(a[0].toDouble(-1.0)), float(a[1].toDouble(-1.0)),
+                    float(a[2].toDouble(-1.0))};
+    if (!c.isValid())
+        return std::nullopt;
+    return c;
+}
+
 QJsonObject documentSettings(ShapeKind kind, bool hold, bool guides, bool swap,
                              PressureProfile profile, ThemeId theme,
                              BackgroundTemplate tpl, Viewport viewport,
@@ -22,7 +38,9 @@ QJsonObject documentSettings(ShapeKind kind, bool hold, bool guides, bool swap,
                              double templateScale = 1.0,
                              int coverColorIndex = -1,
                              int coverIconIndex = 0,
-                             const QColor& customBackground = {});
+                             const QColor& customBackground = {},
+                             DocumentKind docKind = DocumentKind::Notebook,
+                             const PressureCurve& pressureCurve = {});
 
 QJsonObject serializePage(const PageData& document, bool& valid);
 
@@ -48,6 +66,7 @@ struct NotebookFileMeta {
     int coverColorIndex = -1;
     int coverIconIndex = 0;
     QColor customBackground;
+    DocumentKind kind = DocumentKind::Notebook;
     bool found = false;
 };
 

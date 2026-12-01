@@ -12,3 +12,8 @@ CMakeUserPresets.json
 compile_commands.json
 *.swp
 *.finily.bak
+
+# Herramientas locales / instaladores
+aqtinstall.log
+qt.qt*/
+mockups/

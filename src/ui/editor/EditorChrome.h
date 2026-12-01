@@ -167,6 +167,7 @@ signals:
     void paperRequested(const QRect& anchorRect);
     void exportRequested(const QRect& anchorRect);
     void gearRequested();
+    void presentationRequested();
     void fullscreenRequested();
     void zoomInRequested();
     void zoomOutRequested();
@@ -184,7 +185,7 @@ protected:
 
 private:
     enum class HitKind {
-        None, Home, Tab, TabClose, NewTab, Fullscreen,
+        None, Home, Tab, TabClose, NewTab, Present, Fullscreen,
         WinMinimize, WinMaximize, WinClose,
         Undo, Redo, Tool, Elements,
         WidthSlot, ColorSwatch, ColorWheel,
@@ -220,6 +221,7 @@ private:
     int m_pageCount = 1;
     bool m_infinitePage = true;
     bool m_darkSheet = false;
+    bool m_presentation = false;
 
     std::array<double, 3> m_widths{1.2, 2.4, 4.5};
     int m_activeWidthSlot = 1;
@@ -228,6 +230,8 @@ private:
     int m_lastPenTip = -1;
     ToolType m_lastWedgeTool = ToolType::Select;
     EditorWedgeSlider* m_wedgeSlider = nullptr;
+    EditorSlider* m_shapeSlider = nullptr;
+    bool m_showShapeSlider = false;
 
     QVector<QColor> m_colors;
     int m_activeColorIdx = 0;

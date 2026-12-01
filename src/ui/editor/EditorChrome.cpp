@@ -32,6 +32,13 @@ struct ToolSpec {
 
 const QVector<ToolSpec>& canonicalTools() {
     static const QVector<ToolSpec> list = {
+#ifdef Q_OS_ANDROID
+        {ToolType::Pen, "pen", true, false},
+        {ToolType::Highlighter, "hl", true, false},
+        {ToolType::Eraser, "er", true, false},
+        {ToolType::Lasso, "lasso", true, true},
+        {ToolType::Laser, "laser", false, true},
+#else
         {ToolType::Select, "sel", false, false},
         {ToolType::Hand, "hand", false, false},
         {ToolType::Pen, "pen", true, true},
@@ -40,9 +47,9 @@ const QVector<ToolSpec>& canonicalTools() {
         {ToolType::Fill, "fill", true, false},
         {ToolType::Lasso, "lasso", true, true},
         {ToolType::Shape, "shapes", true, true},
-        {ToolType::Text, "text", false, false},
-        {ToolType::Select, "el", false, false, true},
+        // Texto y "Elementos e inserción" ocultos por ahora (simplificación 2026-11-30).
         {ToolType::Laser, "laser", false, false},
+#endif
     };
     return list;
 }
@@ -71,7 +78,11 @@ qreal pillHeightForTool(ToolType t, double mm) {
         return std::clamp(mm * 0.45, 2.5, 8.0);
     if (t == ToolType::Eraser)
         return std::clamp(mm * 0.28, 2.5, 8.0);
+#ifdef Q_OS_ANDROID
+    return std::clamp(mm * 1.9, 1.8, 7.6);
+#else
     return std::clamp(mm * 1.15, 2.0, 8.0);
+#endif
 }
 
 } // namespace
@@ -173,7 +184,11 @@ void EditorDropdownMenu::paintEvent(QPaintEvent* event) {
 
         QColor fg = item.danger ? m_pal.danger : m_pal.text;
         if (!item.enabled)
+#ifdef Q_OS_ANDROID
+            fg = m_pal.checkOff;
+#else
             fg.setAlphaF(0.4);
+#endif
 
         qreal tx = rr.left() + 10.0;
         if (!item.iconName.isEmpty()) {
@@ -228,6 +243,9 @@ void EditorDropdownMenu::leaveEvent(QEvent*) {
 void EditorDropdownMenu::mouseReleaseEvent(QMouseEvent* event) {
     if (event->button() != Qt::LeftButton)
         return;
+#ifdef Q_OS_ANDROID
+    m_hoverIndex = -1;
+#endif
     const QVector<QRectF> rects = rowRects();
     for (int i = 0; i < rects.size(); ++i) {
         if (rects.at(i).contains(event->position()) && m_items.at(i).enabled) {
@@ -498,7 +516,11 @@ EditorTopBar::EditorTopBar(QWidget* parent)
     : EditorGlassCard(parent) {
     setRole(Role::BarGlass);
     setCornerRadius(0.0);
+#ifdef Q_OS_ANDROID
+    setFixedHeight(56);
+#else
     setFixedHeight(98);
+#endif
     setMouseTracking(true);
 
     m_renameEdit = new EditorLineEdit(this);
@@ -510,6 +532,14 @@ EditorTopBar::EditorTopBar(QWidget* parent)
     m_wedgeSlider = new EditorWedgeSlider(this);
     m_wedgeSlider->hide();
     connect(m_wedgeSlider, &EditorWedgeSlider::valueChanged, this, [this](double mm) {
+        emit toolWidthChanged(m_activeTool, mm);
+    });
+
+    // Figuras: un slider continuo de grosor (los puntos fijos son para lápiz/resaltador/borrador).
+    m_shapeSlider = new EditorSlider(this);
+    m_shapeSlider->setRange(0.5, 12.0, 0.1);
+    m_shapeSlider->hide();
+    connect(m_shapeSlider, &EditorSlider::valueChanged, this, [this](double mm) {
         emit toolWidthChanged(m_activeTool, mm);
     });
 }
@@ -538,7 +568,11 @@ void EditorTopBar::setDockMode(ToolbarDockMode mode) {
         return;
     finishInlineRename(false);
     m_dockMode = mode;
+#ifdef Q_OS_ANDROID
+    setFixedHeight(mode == ToolbarDockMode::Top ? 56 : 42);
+#else
     setFixedHeight(mode == ToolbarDockMode::Top ? 98 : 42);
+#endif
     rebuildHits();
     update();
 }
@@ -579,15 +613,17 @@ void EditorTopBar::syncFromCanvas(CanvasWidget* canvas) {
     m_pageCount = std::max(1, canvas->pageCount());
     m_infinitePage = (canvas->pageFormat() == PageFormat::Infinite);
     m_darkSheet = canvas->isCurrentSheetDark();
+    m_presentation = canvas->isPresentationDocument();
 
     m_widths = canvas->toolWidths(m_activeTool);
     m_activeWidthSlot = canvas->activeWidthSlot(m_activeTool);
-    m_showWidths = false;
-    m_showWedge = toolUsesWidth(m_activeTool);
+    m_showShapeSlider = toolUsesWidth(m_activeTool) && isShapeGroup(m_activeTool);
+    m_showWidths = toolUsesWidth(m_activeTool) && !m_showShapeSlider;
+    m_showWedge = false;
 
     m_colors = canvas->toolPalette(m_activeTool);
-    if (m_colors.size() > 10)
-        m_colors.resize(10);
+    if (m_colors.size() > 5)
+        m_colors.resize(5);
     m_activeColorIdx = canvas->activeColorIndex(m_activeTool);
     m_showColors = toolUsesColors(m_activeTool);
 
@@ -618,20 +654,28 @@ void EditorTopBar::syncFromCanvas(CanvasWidget* canvas) {
 
         if (m_activeTool == ToolType::Eraser) {
             m_wedgeSlider->setRange(6.0, 60.0, 1.0);
+            m_wedgeSlider->setPresetKey(QStringLiteral("widthPresets/eraser"));
             m_wedgeSlider->setEraserStyle(true);
             m_wedgeSlider->setValue(canvas->eraserSize(), shouldAnim);
         } else if (m_activeTool == ToolType::Highlighter) {
             m_wedgeSlider->setRange(4.0, 28.0, 1.0);
+            m_wedgeSlider->setPresetKey(QStringLiteral("widthPresets/highlighter"));
             m_wedgeSlider->setEraserStyle(false);
             m_wedgeSlider->setThumbColor(m_hlBarColor);
             m_wedgeSlider->setValue(canvas->strokeSize(), shouldAnim);
         } else if (isShapeGroup(m_activeTool)) {
+            if (m_shapeSlider) {
+                m_shapeSlider->setValue(canvas->strokeSize());
+                m_shapeSlider->applyEditorTheme(m_darkSheet);
+            }
             m_wedgeSlider->setRange(0.5, 12.0, 0.5);
+            m_wedgeSlider->setPresetKey(QStringLiteral("widthPresets/shape"));
             m_wedgeSlider->setEraserStyle(false);
             m_wedgeSlider->setThumbColor(m_penNibColor);
             m_wedgeSlider->setValue(canvas->strokeSize(), shouldAnim);
         } else {
             m_wedgeSlider->setRange(0.3, 8.0, 0.1);
+            m_wedgeSlider->setPresetKey(QStringLiteral("widthPresets/pen%1").arg(curTip));
             m_wedgeSlider->setEraserStyle(false);
             m_wedgeSlider->setThumbColor(m_penNibColor);
             m_wedgeSlider->setValue(canvas->penTipWidth(curTip), shouldAnim);
@@ -665,15 +709,140 @@ void EditorTopBar::rebuildHits() {
     if (W <= 60)
         return;
 
+#ifdef Q_OS_ANDROID
+    if (m_wedgeSlider)
+        m_wedgeSlider->hide();
+    if (m_shapeSlider)
+        m_shapeSlider->hide();
+
+    // En tablet Android: barra única limpia de 56 px (sin fila de pestañas ni zoom +/-).
+    const bool compact = (W < 820);
+    const bool tight = (W < 640);
+    const qreal btnSz = tight ? 32.0 : (compact ? 36.0 : 40.0);
+    const qreal btnY = (56.0 - btnSz) * 0.5;
+    const qreal step = btnSz + (tight ? 2.0 : 4.0);
+
+    qreal lx = tight ? 6.0 : 10.0;
+    m_hits.append({QRectF(lx, btnY, btnSz, btnSz), HitKind::Home, 0, ToolType::Pen, false, QStringLiteral("home"), {}});
+    lx += step;
+    m_hits.append({QRectF(lx, btnY, btnSz, btnSz), HitKind::Undo, 0, ToolType::Pen, false, QStringLiteral("undo"), {}});
+    lx += step;
+    m_hits.append({QRectF(lx, btnY, btnSz, btnSz), HitKind::Redo, 0, ToolType::Pen, false, QStringLiteral("redo"), {}});
+    lx += btnSz;
+
+    qreal rx = W - (tight ? 6.0 : 10.0);
+    rx -= btnSz;
+    m_hits.append({QRectF(rx, btnY, btnSz, btnSz), HitKind::Fullscreen, 0, ToolType::Pen, false, QStringLiteral("fit"), {}});
+    rx -= step;
+    m_hits.append({QRectF(rx, btnY, btnSz, btnSz), HitKind::Export, 0, ToolType::Pen, false, QStringLiteral("export"), {}});
+    rx -= step;
+    m_hits.append({QRectF(rx, btnY, btnSz, btnSz), HitKind::Paper, 0, ToolType::Pen, false, QStringLiteral("paper"), {}});
+
+    const int leftBound = int(std::ceil(lx)) + (tight ? 6 : 10);
+    const int rightBound = int(std::floor(rx)) - (tight ? 6 : 10);
+    const int availCenter = std::max(180, rightBound - leftBound);
+
+    const auto& tools = canonicalTools();
+    const int colorSlots = 5;
+    qreal sepGap = tight ? 6.0 : (compact ? 9.0 : 14.0);
+    qreal toolBtnW = btnSz;
+    qreal toolStep = btnSz + (tight ? 2.0 : 3.0);
+    qreal widthSlotW = tight ? 24.0 : (compact ? 28.0 : 34.0);
+    qreal widthStep = widthSlotW + 2.0;
+    qreal swatchSz = tight ? 16.0 : (compact ? 19.0 : 22.0);
+    qreal colorStep = swatchSz + (tight ? 3.0 : 5.0);
+
+    auto measureCenter = [&] {
+        qreal total = 0.0;
+        for (const auto& t : tools) {
+            if (t.sepBefore)
+                total += sepGap;
+            total += toolStep;
+        }
+        total += sepGap + 3.0 * widthStep;
+        total += sepGap + colorSlots * colorStep + swatchSz + 2.0;
+        return int(std::ceil(total));
+    };
+
+    int reservedCenterW = measureCenter();
+    if (reservedCenterW > availCenter) {
+        sepGap = 5.0;
+        toolBtnW = std::max(26.0, toolBtnW - 4.0);
+        toolStep = toolBtnW + 1.0;
+        widthSlotW = 22.0;
+        widthStep = 23.0;
+        swatchSz = 15.0;
+        colorStep = 17.0;
+        reservedCenterW = measureCenter();
+    }
+    if (reservedCenterW > availCenter) {
+        const qreal scale = qreal(availCenter) / std::max(1, reservedCenterW);
+        sepGap *= scale;
+        toolBtnW = std::max(22.0, toolBtnW * scale);
+        toolStep *= scale;
+        widthSlotW = std::max(18.0, widthSlotW * scale);
+        widthStep *= scale;
+        swatchSz = std::max(13.0, swatchSz * scale);
+        colorStep *= scale;
+        reservedCenterW = measureCenter();
+    }
+
+    const int cx = std::clamp((W - reservedCenterW) / 2, leftBound,
+                              std::max(leftBound, rightBound - reservedCenterW));
+    qreal x = cx;
+    const qreal toolY = (56.0 - toolBtnW) * 0.5;
+    for (const auto& t : tools) {
+        if (t.sepBefore) {
+            m_row2Dividers.append(x + sepGap * 0.5);
+            x += sepGap;
+        }
+        m_hits.append({QRectF(x, toolY, toolBtnW, toolBtnW),
+                       t.isElements ? HitKind::Elements : HitKind::Tool,
+                       0, t.tool, t.hasSub, QString::fromLatin1(t.icon), {}});
+        x += toolStep;
+    }
+
+    if (m_showWidths) {
+        m_row2Dividers.append(x + sepGap * 0.5);
+        x += sepGap;
+        const qreal wy = (56.0 - 30.0) * 0.5;
+        for (int i = 0; i < 3; ++i) {
+            m_hits.append({QRectF(x, wy, widthSlotW, 30.0), HitKind::WidthSlot, i, m_activeTool, false, {}, {}});
+            x += widthStep;
+        }
+    } else {
+        x += sepGap + 3.0 * widthStep;
+    }
+
+    if (m_showColors) {
+        m_row2Dividers.append(x + sepGap * 0.5);
+        x += sepGap;
+        const qreal sy = (56.0 - swatchSz) * 0.5;
+        for (int i = 0; i < m_colors.size(); ++i) {
+            m_hits.append({QRectF(x, sy, swatchSz, swatchSz), HitKind::ColorSwatch, i, m_activeTool, false, {}, {}});
+            x += colorStep;
+        }
+    }
+#else
+
     const bool winCtrls = showWindowControls();
 
     // Fila 1 (42 px): Inicio + pestañas + (+) + controles derecha (si Left/Float) + Pantalla completa (+ controles de ventana en Windows)
     m_hits.append({QRectF(8, 4, 34, 34), HitKind::Home, 0, ToolType::Pen, false, QStringLiteral("home"), {}});
 
-    int rightUsed = 46 + (winCtrls ? 108 : 0); // fullscreen button (+ window controls) on right
+    int rightUsed = 4 + (winCtrls ? 108 : 0); // fullscreen button (+ window controls) on right
+#ifndef Q_OS_ANDROID
+    if (m_presentation)
+        rightUsed += 42;
+#endif
     if (m_dockMode != ToolbarDockMode::Top) {
+#ifndef Q_OS_ANDROID
         rightUsed += 34 + 34 + 12; // undo + redo + div
-        rightUsed += 34 + 8 + 30 + 58 + 30 + 8 + 34 + 34 + 12; // paper + zoom(-,%,+) + export + gear + gap
+#endif
+        rightUsed += 34 + 8 + 30 + 58 + 30 + 8 + 34 + 12; // paper + zoom(-,%,+) + export + gap
+#ifndef Q_OS_ANDROID
+        rightUsed += 34; // gear
+#endif
     }
 
     const int tabStartX = 48;
@@ -699,11 +868,20 @@ void EditorTopBar::rebuildHits() {
     }
 
     int rx = winCtrls ? (W - 148) : (W - 42);
-    m_hits.append({QRectF(rx, 4, 34, 34), HitKind::Fullscreen, 0, ToolType::Pen, false, QStringLiteral("fit"), {}});
+#ifndef Q_OS_ANDROID
+    if (m_presentation) {
+        rx -= 42;
+        m_hits.append({QRectF(rx, 4, 34, 34), HitKind::Present, 0, ToolType::Pen, false, QStringLiteral("present"), {}});
+    }
+#endif
+    // Botón de pantalla completa oculto por ahora (F11 sigue funcionando).
+    rx += 44;
 
     if (m_dockMode != ToolbarDockMode::Top) {
         rx -= 10;
+#ifndef Q_OS_ANDROID
         rx -= 34; m_hits.append({QRectF(rx, 4, 34, 34), HitKind::Gear, 0, ToolType::Pen, false, QStringLiteral("gear"), {}});
+#endif
         rx -= 36; m_hits.append({QRectF(rx, 4, 34, 34), HitKind::Export, 0, ToolType::Pen, false, QStringLiteral("export"), {}});
         rx -= 8;
         rx -= 30; m_hits.append({QRectF(rx, 4, 30, 34), HitKind::ZoomIn, 0, ToolType::Pen, false, QStringLiteral("plus"), {}});
@@ -712,24 +890,32 @@ void EditorTopBar::rebuildHits() {
         rx -= 8;
         rx -= 34; m_hits.append({QRectF(rx, 4, 34, 34), HitKind::Paper, 0, ToolType::Pen, false, QStringLiteral("paper"), {}});
         rx -= 10;
+#ifndef Q_OS_ANDROID
         rx -= 34; m_hits.append({QRectF(rx, 4, 34, 34), HitKind::Redo, 0, ToolType::Pen, false, QStringLiteral("redo"), {}});
         rx -= 36; m_hits.append({QRectF(rx, 4, 34, 34), HitKind::Undo, 0, ToolType::Pen, false, QStringLiteral("undo"), {}});
+#endif
     }
 
     if (m_dockMode != ToolbarDockMode::Top) {
         if (m_wedgeSlider)
             m_wedgeSlider->hide();
+            if (m_shapeSlider)
+                m_shapeSlider->hide();
         return;
     }
 
     // Fila 2 (y = 42..98, alto 56 px, botones 40 px centrados en y2 = 50)
     const qreal y2 = 50.0;
+#ifndef Q_OS_ANDROID
     m_hits.append({QRectF(10, y2, 40, 40), HitKind::Undo, 0, ToolType::Pen, false, QStringLiteral("undo"), {}});
     m_hits.append({QRectF(52, y2, 40, 40), HitKind::Redo, 0, ToolType::Pen, false, QStringLiteral("redo"), {}});
+#endif
 
     // Calcular bloque derecho primero para evitar solapamientos
     int r2x = W - 10;
+#ifndef Q_OS_ANDROID
     r2x -= 40; m_hits.append({QRectF(r2x, y2, 40, 40), HitKind::Gear, 0, ToolType::Pen, false, QStringLiteral("gear"), {}});
+#endif
     r2x -= 42; m_hits.append({QRectF(r2x, y2, 40, 40), HitKind::Export, 0, ToolType::Pen, false, QStringLiteral("export"), {}});
     m_row2Dividers.append(r2x - 9.5);
     r2x -= 19; // 9 px margen + 1 px divisor + 9 px margen
@@ -743,11 +929,15 @@ void EditorTopBar::rebuildHits() {
     // Reservar ancho fijo (herramientas + slider-cuña + 5 colores + arcoíris) para que los iconos
     // de herramientas no salten horizontalmente al cambiar entre herramientas.
     const auto& tools = canonicalTools();
+#ifdef Q_OS_ANDROID
+    const int leftBound = 10;
+#else
     const int leftBound = 102;
+#endif
     const int rightBound = r2x - 10;
     const int availCenter = std::max(320, rightBound - leftBound);
 
-    const int colorSlots = 10;
+    const int colorSlots = 5;
     const int fullToolsW = int(tools.size()) * 42 + 3 * 19;
     const int fullReservedW = fullToolsW + (19 + 130) + (19 + colorSlots * 24 + 20 + 4);
     const bool compact = (availCenter < fullReservedW);
@@ -755,7 +945,9 @@ void EditorTopBar::rebuildHits() {
     const qreal sepGap = compact ? 11.0 : 19.0;
     const qreal toolBtnW = compact ? 34.0 : 40.0;
     const qreal toolStep = compact ? 36.0 : 42.0;
-    const int wedgeW = compact ? 96 : 130;
+    const qreal widthSlotW = compact ? 26.0 : 30.0;
+    const qreal widthStep = widthSlotW + 2.0;
+    const int wedgeW = int(3.0 * widthStep);
     const qreal swatchSz = compact ? 18.0 : 20.0;
     const qreal colorStep = compact ? 20.0 : 24.0;
 
@@ -784,15 +976,25 @@ void EditorTopBar::rebuildHits() {
         x += toolStep;
     }
 
-    if (m_showWedge && m_wedgeSlider) {
+    if (m_wedgeSlider)
+        m_wedgeSlider->hide();
+    if (m_shapeSlider)
+        m_shapeSlider->setVisible(m_showShapeSlider);
+    if (m_showShapeSlider && m_shapeSlider) {
         m_row2Dividers.append(x + sepGap * 0.5);
         x += sepGap;
-        m_wedgeSlider->setFixedSize(wedgeW, 28);
-        m_wedgeSlider->move(int(std::round(x)), int(std::round(y2 + 6.0)));
-        m_wedgeSlider->show();
+        m_shapeSlider->setFixedSize(wedgeW, 28);
+        m_shapeSlider->move(int(std::round(x)), int(std::round(y2 + 6.0)));
         x += wedgeW;
-    } else if (m_wedgeSlider) {
-        m_wedgeSlider->hide();
+    }
+    if (m_showWidths) {
+        m_row2Dividers.append(x + sepGap * 0.5);
+        x += sepGap;
+        const qreal wy = y2 + (40.0 - 30.0) * 0.5;
+        for (int i = 0; i < 3; ++i) {
+            m_hits.append({QRectF(x, wy, widthSlotW, 30.0), HitKind::WidthSlot, i, m_activeTool, false, {}, {}});
+            x += widthStep;
+        }
     }
 
     if (m_showColors) {
@@ -803,8 +1005,8 @@ void EditorTopBar::rebuildHits() {
             m_hits.append({QRectF(x, sy, swatchSz, swatchSz), HitKind::ColorSwatch, i, m_activeTool, false, {}, {}});
             x += colorStep;
         }
-        m_hits.append({QRectF(x, sy, swatchSz, swatchSz), HitKind::ColorWheel, 0, m_activeTool, false, {}, {}});
     }
+#endif
 }
 
 int EditorTopBar::hitIndexAt(const QPointF& pos) const {
@@ -832,7 +1034,16 @@ void EditorTopBar::paintEvent(QPaintEvent* event) {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
 
-    // Fondo vidrio translúcido + fila 1 de pestañas (42 px)
+#ifdef Q_OS_ANDROID
+    p.fillRect(rect(), m_pal.surfaceSolid);
+    p.setPen(QPen(m_pal.border, 1.0));
+    p.drawLine(QPointF(0, height() - 0.5), QPointF(width(), height() - 0.5));
+    p.setPen(QPen(m_pal.borderSoft, 1.0));
+    for (const qreal rawX : m_row2Dividers) {
+        const qreal dx = std::round(rawX) + 0.5;
+        p.drawLine(QPointF(dx, 15.0), QPointF(dx, 41.0));
+    }
+#else
     p.fillRect(rect(), m_pal.surfaceGlass);
     p.fillRect(QRectF(0, 0, width(), 42), m_pal.tabsBg);
     p.setPen(QPen(m_pal.borderSoft, 1.0));
@@ -851,6 +1062,7 @@ void EditorTopBar::paintEvent(QPaintEvent* event) {
             p.drawLine(QPointF(dx, 58.0), QPointF(dx, 82.0));
         }
     }
+#endif
 
     for (int i = 0; i < m_hits.size(); ++i) {
         const auto& h = m_hits.at(i);
@@ -940,10 +1152,6 @@ void EditorTopBar::paintEvent(QPaintEvent* event) {
             continue;
         }
 
-        if (h.kind == HitKind::ColorWheel) {
-            paintEditorRainbowSwatch(p, h.rect, m_activeColorIdx < 0 || m_activeColorIdx >= m_colors.size(), m_pal);
-            continue;
-        }
 
         if (h.kind == HitKind::WinMinimize || h.kind == HitKind::WinMaximize || h.kind == HitKind::WinClose) {
             p.setPen(Qt::NoPen);
@@ -1019,14 +1227,19 @@ void EditorTopBar::paintEvent(QPaintEvent* event) {
 
         QColor fg = active ? m_pal.accentFg : m_pal.icon;
         if (!enabled)
+#ifdef Q_OS_ANDROID
+            fg = m_pal.checkOff;
+#else
             fg.setAlphaF(0.32);
+#endif
 
         const qreal icSz = (h.rect.height() >= 38.0) ? 22.0 : ((h.rect.height() <= 30.0) ? 16.0 : 19.0);
         const bool hasColorBar = (h.kind == HitKind::Tool
             && (h.tool == ToolType::Pen || h.tool == ToolType::Highlighter || h.tool == ToolType::Fill));
         const qreal icYOff = hasColorBar ? -1.5 : 0.0;
         const QRectF ir(h.rect.center().x() - icSz * 0.5, h.rect.center().y() - icSz * 0.5 + icYOff, icSz, icSz);
-        paintUiIcon(&p, ir, h.iconName, fg, QStringLiteral("tools"));
+        paintUiIcon(&p, ir, h.iconName, fg,
+                    h.kind == HitKind::Present ? QStringLiteral("editor") : QStringLiteral("tools"));
 
         if (hasColorBar) {
             const QColor barCol = (h.tool == ToolType::Pen) ? m_penNibColor
@@ -1047,6 +1260,8 @@ void EditorTopBar::mouseMoveEvent(QMouseEvent* event) {
     if (idx != m_hoverHit) {
         m_hoverHit = idx;
         setCursor(idx >= 0 ? Qt::PointingHandCursor : Qt::ArrowCursor);
+        setToolTip(idx >= 0 && m_hits.at(idx).kind == HitKind::Present
+                   ? QStringLiteral("Presentar (F5)") : QString());
         update();
     }
 }
@@ -1055,6 +1270,7 @@ void EditorTopBar::leaveEvent(QEvent*) {
     if (m_hoverHit != -1) {
         m_hoverHit = -1;
         setCursor(Qt::ArrowCursor);
+        setToolTip(QString());
         update();
     }
 }
@@ -1136,6 +1352,12 @@ void EditorTopBar::mouseReleaseEvent(QMouseEvent* event) {
     if (event->button() != Qt::LeftButton)
         return;
 
+#ifdef Q_OS_ANDROID
+    if (m_hoverHit != -1) {
+        m_hoverHit = -1;
+        update();
+    }
+#endif
     const int idx = hitIndexAt(event->position());
     if (idx < 0)
         return;
@@ -1147,6 +1369,7 @@ void EditorTopBar::mouseReleaseEvent(QMouseEvent* event) {
     case HitKind::Tab: emit tabSelected(h.index); break;
     case HitKind::TabClose: emit closeTabRequested(h.index); break;
     case HitKind::NewTab: emit addTabRequested(anchorInParent); break;
+    case HitKind::Present: emit presentationRequested(); break;
     case HitKind::Fullscreen: emit fullscreenRequested(); break;
     case HitKind::WinMinimize:
         if (QWidget* w = window())
@@ -1175,8 +1398,13 @@ void EditorTopBar::mouseReleaseEvent(QMouseEvent* event) {
     case HitKind::ZoomIn: emit zoomInRequested(); break;
     case HitKind::Export: emit exportRequested(anchorInParent); break;
     case HitKind::Gear: emit gearRequested(); break;
-    case HitKind::ColorSwatch: emit colorSwatchSelected(h.tool, h.index); break;
-    case HitKind::ColorWheel: emit customColorRequested(h.tool, anchorInParent); break;
+    case HitKind::ColorSwatch:
+        // Toque sobre el color ya activo: editarlo ahí mismo (selector de color).
+        if (h.index == m_activeColorIdx)
+            emit customColorRequested(h.tool, anchorInParent);
+        else
+            emit colorSwatchSelected(h.tool, h.index);
+        break;
     case HitKind::WidthSlot:
         if (h.index == m_activeWidthSlot)
             emit fineWidthRequested(h.tool, anchorInParent);
@@ -1230,7 +1458,7 @@ QRect EditorTopBar::exportButtonRect() const {
 
 QRect EditorTopBar::activeColorAreaRect() const {
     for (const auto& h : m_hits)
-        if (h.kind == HitKind::ColorWheel)
+        if (h.kind == HitKind::ColorSwatch && h.index == m_activeColorIdx)
             return QRect(mapTo(parentWidget(), h.rect.topLeft().toPoint()), h.rect.size().toSize());
     return QRect(width() / 2, 48, 20, 20);
 }
@@ -1273,8 +1501,8 @@ void EditorDetachedDock::syncFromCanvas(CanvasWidget* canvas, ToolbarDockMode mo
     m_activeWidthSlot = canvas->activeWidthSlot(m_activeTool);
     m_showWidths = false;
     m_colors = canvas->toolPalette(m_activeTool);
-    if (m_colors.size() > 10)
-        m_colors.resize(10);
+    if (m_colors.size() > 5)
+        m_colors.resize(5);
     m_activeColorIdx = canvas->activeColorIndex(m_activeTool);
     m_showColors = toolUsesColors(m_activeTool);
 
@@ -1306,6 +1534,37 @@ void EditorDetachedDock::rebuildLayoutAndHits() {
     const bool vertical = (m_dockMode == ToolbarDockMode::Left);
 
     if (vertical) {
+#ifdef Q_OS_ANDROID
+        constexpr qreal buttonX = 7.0;
+        constexpr qreal buttonW = 40.0;
+        constexpr qreal buttonH = 36.0;
+        constexpr qreal buttonStep = 43.0;
+        qreal y = 7.0;
+        for (const auto& t : tools) {
+            if (t.sepBefore)
+                y += 10.0;
+            m_hits.append({QRectF(buttonX, y, buttonW, buttonH),
+                           t.isElements ? HitKind::Elements : HitKind::Tool,
+                           0, t.tool, t.hasSub, QString::fromLatin1(t.icon)});
+            y += buttonStep;
+        }
+        if (m_showWidths) {
+            y += 10.0;
+            for (int i = 0; i < 3; ++i) {
+                m_hits.append({QRectF(buttonX, y, buttonW, 26.0), HitKind::WidthSlot, i, m_activeTool, false, {}});
+                y += 29.0;
+            }
+        }
+        if (m_showColors) {
+            y += 10.0;
+            for (int i = 0; i < m_colors.size(); ++i) {
+                m_hits.append({QRectF(16.0, y, 22.0, 22.0), HitKind::ColorSwatch, i, m_activeTool, false, {}});
+                y += 26.0;
+            }
+            y += 24.0;
+        }
+        setFixedSize(54, int(std::ceil(y + 7.0)));
+#else
         qreal y = 6.0;
         for (const auto& t : tools) {
             if (t.sepBefore)
@@ -1328,10 +1587,10 @@ void EditorDetachedDock::rebuildLayoutAndHits() {
                 m_hits.append({QRectF(13.0, y, 20.0, 20.0), HitKind::ColorSwatch, i, m_activeTool, false, {}});
                 y += 23.0;
             }
-            m_hits.append({QRectF(13.0, y, 20.0, 20.0), HitKind::ColorWheel, 0, m_activeTool, false, {}});
             y += 22.0;
         }
         setFixedSize(46, int(std::ceil(y + 6.0)));
+#endif
     } else {
         qreal x = 6.0;
         for (const auto& t : tools) {
@@ -1355,7 +1614,6 @@ void EditorDetachedDock::rebuildLayoutAndHits() {
                 m_hits.append({QRectF(x, 13.0, 20.0, 20.0), HitKind::ColorSwatch, i, m_activeTool, false, {}});
                 x += 24.0;
             }
-            m_hits.append({QRectF(x, 13.0, 20.0, 20.0), HitKind::ColorWheel, 0, m_activeTool, false, {}});
             x += 22.0;
         }
         setFixedSize(int(std::ceil(x + 6.0)), 46);
@@ -1414,10 +1672,6 @@ void EditorDetachedDock::paintEvent(QPaintEvent* event) {
             paintEditorSwatch(p, h.rect, c, h.index == m_activeColorIdx, m_pal);
             continue;
         }
-        if (h.kind == HitKind::ColorWheel) {
-            paintEditorRainbowSwatch(p, h.rect, m_activeColorIdx < 0 || m_activeColorIdx >= m_colors.size(), m_pal);
-            continue;
-        }
 
         bool active = false;
         if (h.kind == HitKind::Tool)
@@ -1440,7 +1694,11 @@ void EditorDetachedDock::paintEvent(QPaintEvent* event) {
         const QColor fg = active ? m_pal.accentFg : m_pal.icon;
         const bool hasColorBar = (h.kind == HitKind::Tool
             && (h.tool == ToolType::Pen || h.tool == ToolType::Highlighter || h.tool == ToolType::Fill));
+#ifdef Q_OS_ANDROID
+        const qreal icSz = 24.0;
+#else
         const qreal icSz = 20.0;
+#endif
         const qreal icYOff = hasColorBar ? -1.5 : 0.0;
         const QRectF ir(h.rect.center().x() - icSz * 0.5, h.rect.center().y() - icSz * 0.5 + icYOff, icSz, icSz);
         paintUiIcon(&p, ir, h.iconName, fg, QStringLiteral("tools"));
@@ -1490,6 +1748,12 @@ void EditorDetachedDock::mousePressEvent(QMouseEvent* event) {
 void EditorDetachedDock::mouseReleaseEvent(QMouseEvent* event) {
     if (event->button() != Qt::LeftButton)
         return;
+#ifdef Q_OS_ANDROID
+    if (m_hoverHit != -1) {
+        m_hoverHit = -1;
+        update();
+    }
+#endif
     const int idx = hitIndexAt(event->position());
     if (idx < 0)
         return;
@@ -1498,8 +1762,13 @@ void EditorDetachedDock::mouseReleaseEvent(QMouseEvent* event) {
 
     switch (h.kind) {
     case HitKind::Elements: emit elementsPanelToggled(); break;
-    case HitKind::ColorSwatch: emit colorSwatchSelected(h.tool, h.index); break;
-    case HitKind::ColorWheel: emit customColorRequested(h.tool, anchorInParent); break;
+    case HitKind::ColorSwatch:
+        // Toque sobre el color ya activo: editarlo ahí mismo (selector de color).
+        if (h.index == m_activeColorIdx)
+            emit customColorRequested(h.tool, anchorInParent);
+        else
+            emit colorSwatchSelected(h.tool, h.index);
+        break;
     case HitKind::WidthSlot:
         if (h.index == m_activeWidthSlot)
             emit fineWidthRequested(h.tool, anchorInParent);
@@ -1532,7 +1801,7 @@ QRect EditorDetachedDock::anchorRectForTool(ToolType tool) const {
 
 QRect EditorDetachedDock::activeColorAreaRect() const {
     for (const auto& h : m_hits)
-        if (h.kind == HitKind::ColorWheel)
+        if (h.kind == HitKind::ColorSwatch && h.index == m_activeColorIdx)
             return QRect(mapTo(parentWidget(), h.rect.topLeft().toPoint()), h.rect.size().toSize());
     return QRect(mapTo(parentWidget(), QPoint(0, 0)), size());
 }
@@ -1550,7 +1819,11 @@ EditorPageCapsule::EditorPageCapsule(QWidget* parent)
     : EditorGlassCard(parent) {
     setRole(Role::ContextCapsule);
     setCornerRadius(12.0);
+#ifdef Q_OS_ANDROID
+    setFixedSize(164, 38);
+#else
     setFixedSize(142, 34);
+#endif
     setMouseTracking(true);
     hide();
 }
@@ -1573,10 +1846,17 @@ void EditorPageCapsule::paintEvent(QPaintEvent* event) {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
 
+#ifdef Q_OS_ANDROID
+    const QRectF rPrev(4, 4, 32, 30);
+    const QRectF rLbl(38, 4, 54, 30);
+    const QRectF rNext(94, 4, 32, 30);
+    const QRectF rAdd(128, 4, 32, 30);
+#else
     const QRectF rPrev(4, 4, 26, 26);
     const QRectF rLbl(32, 4, 50, 26);
     const QRectF rNext(84, 4, 26, 26);
     const QRectF rAdd(112, 4, 26, 26);
+#endif
     const QRectF zones[4] = {rPrev, rLbl, rNext, rAdd};
     const bool enabledZone[4] = {m_current > 1, true, m_current < m_count, true};
 
@@ -1594,8 +1874,12 @@ void EditorPageCapsule::paintEvent(QPaintEvent* event) {
 
     QColor prevCol = m_pal.icon;
     if (m_current <= 1)
+#ifdef Q_OS_ANDROID
+        prevCol = m_pal.checkOff;
+#else
         prevCol.setAlphaF(0.32);
-    paintUiIcon(&p, rPrev.adjusted(6, 6, -6, -6), QStringLiteral("chevL"), prevCol);
+#endif
+    paintUiIcon(&p, rPrev.adjusted(7, 7, -7, -7), QStringLiteral("chevL"), prevCol);
 
     p.setFont(editorFont(11.5, QFont::DemiBold));
     p.setPen(m_panelOpen ? m_pal.accentFg : m_pal.text);
@@ -1603,15 +1887,23 @@ void EditorPageCapsule::paintEvent(QPaintEvent* event) {
 
     QColor nextCol = m_pal.icon;
     if (m_current >= m_count)
+#ifdef Q_OS_ANDROID
+        nextCol = m_pal.checkOff;
+#else
         nextCol.setAlphaF(0.32);
-    paintUiIcon(&p, rNext.adjusted(6, 6, -6, -6), QStringLiteral("chevR"), nextCol);
+#endif
+    paintUiIcon(&p, rNext.adjusted(7, 7, -7, -7), QStringLiteral("chevR"), nextCol);
 
-    paintUiIcon(&p, rAdd.adjusted(6, 6, -6, -6), QStringLiteral("plus"), m_pal.icon);
+    paintUiIcon(&p, rAdd.adjusted(7, 7, -7, -7), QStringLiteral("plus"), m_pal.icon);
 }
 
 void EditorPageCapsule::mouseMoveEvent(QMouseEvent* event) {
     const qreal x = event->position().x();
+#ifdef Q_OS_ANDROID
+    int part = (x < 37) ? 0 : (x < 93 ? 1 : (x < 127 ? 2 : 3));
+#else
     int part = (x < 31) ? 0 : (x < 83 ? 1 : (x < 111 ? 2 : 3));
+#endif
     const bool enabled = (part == 0) ? (m_current > 1) : ((part == 2) ? (m_current < m_count) : true);
     if (!enabled)
         part = -1;
@@ -1633,7 +1925,24 @@ void EditorPageCapsule::leaveEvent(QEvent*) {
 void EditorPageCapsule::mouseReleaseEvent(QMouseEvent* event) {
     if (event->button() != Qt::LeftButton)
         return;
+#ifdef Q_OS_ANDROID
+    if (m_hoverPart != -1) {
+        m_hoverPart = -1;
+        update();
+    }
+#endif
     const qreal x = event->position().x();
+#ifdef Q_OS_ANDROID
+    if (x < 37) {
+        if (m_current > 1) emit prevPageRequested();
+    } else if (x < 93) {
+        emit pagesPanelRequested();
+    } else if (x < 127) {
+        if (m_current < m_count) emit nextPageRequested();
+    } else {
+        emit addPageRequested();
+    }
+#else
     if (x < 31) {
         if (m_current > 1) emit prevPageRequested();
     } else if (x < 83) {
@@ -1643,6 +1952,7 @@ void EditorPageCapsule::mouseReleaseEvent(QMouseEvent* event) {
     } else {
         emit addPageRequested();
     }
+#endif
 }
 
 } // namespace finily

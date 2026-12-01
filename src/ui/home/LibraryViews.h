@@ -19,7 +19,7 @@ namespace finily {
 // Filtro y orden de la biblioteca (mockup 09, escena 02). El orden se recuerda
 // entre sesiones; tipo, fecha y etiquetas se reinician al cerrar (DESIGN.md).
 struct LibraryFilter {
-    enum Kind { AllKinds = 0, Boards, Notebooks, Pdfs, Folders };
+    enum Kind { AllKinds = 0, Boards, Notebooks, Pdfs, Folders, Presentations };
     enum Date { AnyDate = 0, Today, LastWeek, ThisMonth };
     enum Sort { Recent = 0, Name = 1, Created = 2 };
 

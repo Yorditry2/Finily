@@ -14,6 +14,7 @@
 #include "ui/home/NewBoardSheet.h"
 #include "ui/home/NewFolderSheet.h"
 #include "ui/home/NewNotebookSheet.h"
+#include "ui/home/NewPresentationSheet.h"
 #include "ui/home/NotebookCards.h"
 #include "ui/home/SettingsView.h"
 #include "ui/home/TrashCards.h"
@@ -44,6 +45,9 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QScrollBar>
+#ifdef Q_OS_ANDROID
+#include <QScroller>
+#endif
 #include <QSequentialAnimationGroup>
 #include <QShortcut>
 #include <QStyleHints>
@@ -176,7 +180,9 @@ HomeScreen::HomeScreen(QWidget* parent)
                     if (m_boardSheet && m_boardSheet->isVisible())
                         m_boardSheet->openColorPopover();
                 });
-            } else if (snapSheet == QLatin1String("notebook")) m_notebookSheet->openCreate({}, pal, m_dark);
+            }
+            else if (snapSheet == QLatin1String("presentation")) m_presentationSheet->openCreate({}, pal, m_dark);
+            else if (snapSheet == QLatin1String("notebook")) m_notebookSheet->openCreate({}, pal, m_dark);
             else if (snapSheet == QLatin1String("notebook-land")) {
                 m_notebookSheet->openCreate({}, pal, m_dark);
                 QMetaObject::invokeMethod(m_notebookSheet, "setLandscapeOrientation", Q_ARG(bool, true));
@@ -331,6 +337,9 @@ void HomeScreen::buildLayout() {
     m_scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     m_scroll->viewport()->setAutoFillBackground(false);
     m_scroll->viewport()->setAttribute(Qt::WA_StyledBackground, false);
+#ifdef Q_OS_ANDROID
+    QScroller::grabGesture(m_scroll->viewport(), QScroller::TouchGesture);
+#endif
 
     m_gridContent = new QWidget;
     m_gridContent->setObjectName(QStringLiteral("finilyHomeGrid"));
@@ -347,7 +356,12 @@ void HomeScreen::buildLayout() {
     connect(m_settings, &SettingsView::homePrefsChanged, this, [this] { refreshLibrary(); });
     connect(m_settings, &SettingsView::pressureSensitivityChanged, this,
             &HomeScreen::pressureSensitivityChanged);
+    connect(m_settings, &SettingsView::pressureCurveCalibrated, this,
+            &HomeScreen::pressureCurveCalibrated);
+    connect(m_settings, &SettingsView::stabilizerChanged, this,
+            &HomeScreen::stabilizerChanged);
     connect(m_settings, &SettingsView::palmRejectionChanged, this, &HomeScreen::palmRejectionChanged);
+    connect(m_settings, &SettingsView::stylusOnlyChanged, this, &HomeScreen::stylusOnlyChanged);
     connect(m_settings, &SettingsView::libraryDirChanged, this, [this] { refreshLibrary(); });
     connect(m_settings, &SettingsView::checkUpdatesRequested, this, [this] {
         if (m_toast)
@@ -386,6 +400,12 @@ void HomeScreen::buildOverlays() {
         m_boardSheet->setFolders(m_allFolders);
         m_boardSheet->setTags(m_allTags);
         m_boardSheet->openCreate(folder, homePaletteFor(m_dark), m_dark);
+    });
+    connect(m_createMenu, &CreateMenu::presentationChosen, this, [this] {
+        const QString folder = (m_viewMode == ViewMode::Folder) ? m_currentFolder : QString();
+        m_presentationSheet->setFolders(m_allFolders);
+        m_presentationSheet->setTags(m_allTags);
+        m_presentationSheet->openCreate(folder, homePaletteFor(m_dark), m_dark);
     });
     connect(m_createMenu, &CreateMenu::notebookChosen, this, [this] {
         const QString folder = (m_viewMode == ViewMode::Folder) ? m_currentFolder : QString();
@@ -455,6 +475,16 @@ void HomeScreen::buildOverlays() {
         if (!created.id.isEmpty()) {
             refreshLibrary();
             m_boardSheet->setTags(m_allTags);
+        }
+    });
+
+    m_presentationSheet = new NewPresentationSheet(this);
+    connect(m_presentationSheet, &NewPresentationSheet::createRequested, this, &HomeScreen::createDocumentRequested);
+    connect(m_presentationSheet, &NewPresentationSheet::tagCreateRequested, this, [this](const QString& name) {
+        const TagInfo created = LibraryStore::createTag(name);
+        if (!created.id.isEmpty()) {
+            refreshLibrary();
+            m_presentationSheet->setTags(m_allTags);
         }
     });
 
@@ -665,7 +695,9 @@ void HomeScreen::setDarkMode(bool dark, bool animated) {
         return;
     QPixmap beforeSnap;
     QPoint origin;
-    const bool doReveal = animated && isVisible() && m_sidebar;
+    // Sin animación de cambio claro/oscuro (simplificación 2026-11-30).
+    Q_UNUSED(animated);
+    const bool doReveal = false;
     if (doReveal) {
         beforeSnap = grab();
         origin = m_sidebar->isVisible() ? m_sidebar->themeButtonCenterIn(this) : rect().center();
@@ -725,11 +757,16 @@ void HomeScreen::paintEvent(QPaintEvent*) {
 
 void HomeScreen::resizeEvent(QResizeEvent* event) {
     QWidget::resizeEvent(event);
+#ifdef Q_OS_ANDROID
+    if (width() < 600 && !m_sidebarCollapsed)
+        setSidebarCollapsed(true, false);
+#endif
     if (m_createMenu && m_createMenu->isVisible())
         m_createMenu->reposition(createMenuAnchor());
     for (auto* sheet : {static_cast<GlassSheet*>(m_folderSheet),
                         static_cast<GlassSheet*>(m_boardSheet),
                         static_cast<GlassSheet*>(m_notebookSheet),
+                        static_cast<GlassSheet*>(m_presentationSheet),
                         static_cast<GlassSheet*>(m_moveSheet)}) {
         if (sheet && sheet->isVisible())
             sheet->repositionOnResize();
@@ -793,6 +830,10 @@ void HomeScreen::refreshLibrary() {
         if (m_notebookSheet) {
             m_notebookSheet->setFolders(m_allFolders);
             m_notebookSheet->setTags(m_allTags);
+        }
+        if (m_presentationSheet) {
+            m_presentationSheet->setFolders(m_allFolders);
+            m_presentationSheet->setTags(m_allTags);
         }
         if (m_settingsOpen) {
             m_sidebar->setSelectedSettings();
@@ -1072,6 +1113,12 @@ void HomeScreen::revealNotebookPath(const QString& filePath) {
 
 void HomeScreen::runAnimatedFolderTransition(const QPointF& pivotInViewport, bool entering,
                                              const std::function<void()>& applyState) {
+#ifdef Q_OS_ANDROID
+    Q_UNUSED(pivotInViewport);
+    Q_UNUSED(entering);
+    applyState();
+    return;
+#endif
     if (!m_scroll || !m_scroll->viewport()->isVisible() || m_settingsOpen) {
         applyState();
         return;
@@ -1347,8 +1394,13 @@ void HomeScreen::configureEmptyState(int totalVisible) {
             QStringLiteral("Usa <b>+&nbsp;Nuevo</b> › <b>Carpeta</b> para organizar tus pizarras y cuadernos."));
     } else if (firstRun) {
         m_emptyState->setContent(QStringLiteral("library"), QStringLiteral("Tu biblioteca está lista"),
+#ifdef Q_OS_ANDROID
+                                 QStringLiteral("Crea tu primera pizarra o cuaderno con <b>+&nbsp;Nuevo</b>, "
+                                                "abre una nota rápida o importa un PDF."));
+#else
                                  QStringLiteral("Crea tu primera pizarra o cuaderno con <b>+&nbsp;Nuevo</b>, abre una nota "
                                                 "rápida con <kbd>Ctrl&nbsp;N</kbd> o suelta aquí un PDF."));
+#endif
     } else {
         m_emptyState->setContent(QStringLiteral("library"), QStringLiteral("No hay documentos aquí"),
                                  QStringLiteral("Lo que abras o crees con <b>+&nbsp;Nuevo</b> aparecerá en esta vista."));
@@ -1786,6 +1838,7 @@ bool HomeScreen::eventFilter(QObject* watched, QEvent* event) {
                 if (me->button() == Qt::LeftButton) {
                     if (!(me->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier)))
                         clearSelection();
+#ifndef Q_OS_ANDROID
                     if (m_viewMode != ViewMode::Trash) {
                         m_marqueeActive = true;
                         m_marqueeOrigin = pos;
@@ -1796,6 +1849,7 @@ bool HomeScreen::eventFilter(QObject* watched, QEvent* event) {
                             m_marquee->raise();
                         }
                     }
+#endif
                 } else if (me->button() == Qt::RightButton && m_viewMode != ViewMode::Trash) {
                     showEmptySpaceMenu(me->globalPosition().toPoint());
                     return true;
@@ -1854,8 +1908,13 @@ QVector<QPair<QString, QWidget*>> HomeScreen::currentCardWidgets() const {
 
 void HomeScreen::refreshLibraryWithFlip(const QHash<QString, QPoint>& beforePos, int staggerMs) {
     refreshLibrary();
+#ifndef Q_OS_ANDROID
     if (!m_skipNextFlip)
         animateGridFlip(beforePos, currentCardWidgets(), staggerMs);
+#else
+    Q_UNUSED(beforePos);
+    Q_UNUSED(staggerMs);
+#endif
 }
 
 void HomeScreen::openCreateMenu() {

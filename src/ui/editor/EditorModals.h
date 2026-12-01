@@ -13,13 +13,14 @@
 
 class QLabel;
 class QGridLayout;
-class QNetworkAccessManager;
 class QScrollArea;
 class QVBoxLayout;
 
 namespace finily {
 
 class CanvasWidget;
+class EditorSegControl;
+class EditorSwitch;
 
 // Diagrama vectorial monocromático del lápiz Wacom que refleja acciones e «Invertir» en vivo.
 class WacomStylusDiagram : public QWidget {
@@ -46,7 +47,7 @@ private:
     EditorPalette m_pal;
 };
 
-// Modal global de ⚙ Ajustes del editor (690x560, 9 secciones).
+// Modal compacto de ⚙ Ajustes avanzados del editor (480x278, 3 controles esenciales).
 class EditorSettingsModal : public QWidget {
     Q_OBJECT
 
@@ -74,27 +75,25 @@ protected:
     void tabletEvent(QTabletEvent* event) override;
 
 private:
-    void buildSectionContent();
+    void syncControls();
     void centerCard();
-    void updateNavStyles();
 
     QPointer<CanvasWidget> m_canvas;
-    DropdownRequestFn m_dropdownOpener;
-    ToolbarDockMode m_dockMode = ToolbarDockMode::Top;
-    int m_pageNavDir = 0;
     bool m_dark = false;
     EditorPalette m_pal;
 
-    QString m_currentSection = QStringLiteral("escritura");
     EditorGlassCard* m_card = nullptr;
-    QWidget* m_navHost = nullptr;
-    QVector<EditorChipButton*> m_navBtns;
-    QVector<QString> m_navKeys;
     EditorIconButton* m_closeBtn = nullptr;
-    QScrollArea* m_scroll = nullptr;
-    QWidget* m_bodyHost = nullptr;
-    QVBoxLayout* m_bodyLayout = nullptr;
-    QNetworkAccessManager* m_nam = nullptr;
+    QLabel* m_titleLbl = nullptr;
+    QVector<QLabel*> m_rowTitles;
+    QVector<QLabel*> m_rowDescs;
+    EditorSegControl* m_stabSeg = nullptr;
+    EditorSegControl* m_pressSeg = nullptr;
+    EditorSwitch* m_holdSwitch = nullptr;
+#ifdef Q_OS_ANDROID
+    EditorSwitch* m_stylusOnlySwitch = nullptr;
+    EditorSwitch* m_palmSwitch = nullptr;
+#endif
 };
 
 // Modal de Biblioteca (690x560): Escritura, Figuras, Elementos, Paletas, Atajos 1-5.

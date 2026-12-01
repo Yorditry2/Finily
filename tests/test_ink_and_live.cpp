@@ -1,5 +1,6 @@
 #include "TestHelpers.h"
 #include "core/Types.h"
+#include "core/TouchGestures.h"
 #include "core/Utils.h"
 #include "engine/InkEngine.h"
 #include "engine/LiveStroke.h"
@@ -19,6 +20,22 @@ class TestInkAndLive : public QObject {
     Q_OBJECT
 
 private slots:
+    void touchPinchKeepsAnchorAndRejectsInvalidGesture() {
+        const Viewport start{100.0, 50.0, 1.0};
+        const Viewport zoomed = touchPinchViewport(start, QPointF(200.0, 150.0), 100.0,
+                                                  QPointF(220.0, 170.0), 200.0);
+        QCOMPARE(zoomed.zoom, 2.0);
+        QCOMPARE(zoomed.x, 20.0);
+        QCOMPARE(zoomed.y, -30.0);
+
+        const Viewport panned = touchPinchViewport(start, QPointF(200.0, 150.0), 100.0,
+                                                   QPointF(210.0, 170.0), 100.0);
+        QCOMPARE(panned.x, 110.0);
+        QCOMPARE(panned.y, 70.0);
+        QCOMPARE(touchPinchViewport(start, QPointF(200.0, 150.0), 0.0,
+                                    QPointF(220.0, 170.0), 200.0).zoom, start.zoom);
+    }
+
     void inkSmootherPreservesEndpointsAndSharpCorner() {
         Stroke stroke;
         stroke.tool = ToolType::Pen;
@@ -48,6 +65,107 @@ private slots:
                  qPrintable(QString("Corner drift too large: %1").arg(cornerDrift)));
     }
 
+    static QImage renderStroke(const Stroke& stroke, const QSize& size = QSize(400, 200)) {
+        QImage img(size, QImage::Format_ARGB32_Premultiplied);
+        img.fill(Qt::transparent);
+        QPainter painter(&img);
+        drawStroke(painter, stroke, true);
+        painter.end();
+        return img;
+    }
+    static QRect inkBounds(const QImage& img) {
+        QRect r;
+        for (int y = 0; y < img.height(); ++y)
+            for (int x = 0; x < img.width(); ++x)
+                if (qAlpha(img.pixel(x, y)) > 8)
+                    r = r.united(QRect(x, y, 1, 1));
+        return r;
+    }
+    static qint64 inkArea(const QImage& img) {
+        qint64 a = 0;
+        for (int y = 0; y < img.height(); ++y)
+            for (int x = 0; x < img.width(); ++x)
+                a += qAlpha(img.pixel(x, y));
+        return a;
+    }
+
+    void centripetalCurveDoesNotOvershootUnevenPoints() {
+        Stroke stroke;
+        stroke.tool = ToolType::Ballpoint;
+        stroke.size = 2.0;
+        // Spacing 100 px then 1 px then 100 px: uniform Catmull-Rom loops out here.
+        const double xs[] = {20, 120, 121, 221, 222, 322};
+        const double ys[] = {100, 100, 110, 110, 100, 100};
+        for (int i = 0; i < 6; ++i)
+            stroke.points.push_back({xs[i], ys[i], 0.5, i * 10, 0.0, 0.0});
+        const QRect b = inkBounds(renderStroke(stroke));
+        QVERIFY(!b.isEmpty());
+        QVERIFY2(b.top() >= 92 && b.bottom() <= 118,
+                 qPrintable(QString("overshoot: top=%1 bottom=%2").arg(b.top()).arg(b.bottom())));
+        QVERIFY(b.left() >= 15 && b.right() <= 328);
+        // Duplicate points must not produce NaN/empty geometry.
+        Stroke dup = stroke;
+        dup.points.insert(1, dup.points[1]);
+        QVERIFY(!inkBounds(renderStroke(dup)).isEmpty());
+    }
+
+    void inkSmootherPressureHasNoLag() {
+        InkSmoother smoother;
+        smoother.reset(8.0, InkSmoother::kMaxRadius);
+        Stroke live;
+        const int n = 41;
+        for (int i = 0; i < n; ++i) {
+            live.points.push_back({double(i) * 2.0, 0.0, i < 20 ? 0.2 : 0.8, i * 5, 0.0, 0.0});
+            smoother.push(live);
+        }
+        // Step at index 20: centered smoothing crosses the midpoint at ~20, not later.
+        QVERIFY(live.points[14].pressure < 0.3);
+        QVERIFY(live.points[26].pressure > 0.7);
+        QVERIFY(live.points[19].pressure < 0.5);
+        QVERIFY(live.points[20].pressure > 0.5);
+        QCOMPARE(live.points.back().pressure, 0.8);
+        // Disabled sigma: only light centered smoothing, still no lag.
+        InkSmoother off;
+        off.reset(0.0, InkSmoother::kMaxRadius);
+        Stroke s2;
+        for (int i = 0; i < n; ++i) {
+            s2.points.push_back({double(i) * 2.0, 0.0, i < 20 ? 0.2 : 0.8, i * 5, 0.0, 0.0});
+            off.push(s2);
+        }
+        QVERIFY(s2.points[19].pressure < 0.5);
+        QVERIFY(s2.points[20].pressure > 0.5);
+        QCOMPARE(s2.points[10].x, 20.0);
+    }
+
+    void stabilizerPassesRawPressure() {
+        VelocityGaussianStabilizer stab;
+        stab.setStrength(0.5);
+        stab.filter({0.0, 0.0, 0.2, 0, 0.0, 0.0});
+        QCOMPARE(stab.filter({1.0, 0.0, 0.9, 5, 0.0, 0.0}).pressure, 0.9);
+    }
+
+    void pressureProfilesGiveDifferentWidths() {
+        auto area = [](PressureProfile profile, PenTip tip) {
+            Stroke stroke;
+            stroke.tool = ToolType::Pen;
+            stroke.tipStyle = int(tip);
+            stroke.size = 10.0;
+            stroke.hasHardwarePressure = true;
+            stroke.pressureSensitivity = 1.0;
+            stroke.pressureProfile = profile;
+            for (int i = 0; i <= 40; ++i)
+                stroke.points.push_back({20.0 + i * 8.0, 100.0, 0.5, i * 5, 0.0, 0.0});
+            return inkArea(renderStroke(stroke));
+        };
+        for (PenTip tip : {PenTip::Fountain, PenTip::Pencil}) {
+            const qint64 light = area(PressureProfile::Light, tip);
+            const qint64 normal = area(PressureProfile::Normal, tip);
+            const qint64 firm = area(PressureProfile::Firm, tip);
+            QVERIFY(light > normal);
+            QVERIFY(normal > firm);
+        }
+    }
+
     void eraseStrokePartiallySplitsLine() {
         Stroke stroke;
         stroke.id = "s1";
@@ -67,21 +185,28 @@ private slots:
     }
 
     void liveStrokePredictsTipAndCapsStep() {
+        // Velocidad constante 1 px/ms: la punta se adelanta ~1 cuadro (16 ms) en línea recta.
         Stroke pen = test::makeLineStroke(QPointF(0.0, 0.0), QPointF(30.0, 0.0), 3);
         const auto tip = predictTip(pen, 1.0);
         QVERIFY(tip.has_value());
-        QVERIFY(tip->x > 30.0);
+        QVERIFY(std::abs((tip->x - 30.0) - 11.2) < 0.5); // 70% de 16 px a alta velocidad
         QVERIFY(std::abs(tip->y) < 1e-6);
-        QCOMPARE(tip->timestampMs, qint64(40));
-        QVERIFY(tip->x - 30.0 <= 14.0 + 1e-6);
+        QCOMPARE(tip->timestampMs, qint64(46));
 
-        // High speed is capped to 14.0 / zoom.
+        // predictedTipPoints devuelve solo los puntos extra y no toca el trazo.
+        const auto extra = predictedTipPoints(pen, 1.0);
+        QCOMPARE(extra.size(), 2);
+        QCOMPARE(pen.points.size(), 4);
+        QVERIFY(extra[0].x > 30.0 && extra[0].x < extra[1].x);
+        QCOMPARE(withPredictedTip(pen, 1.0).points.size(), 6);
+
+        // Distancia máxima en pantalla: tope escalado con la velocidad, máx 24 px (zoom 2 -> 12 mundo).
         Stroke fast = test::makeLineStroke(QPointF(0.0, 0.0), QPointF(90.0, 0.0), 3);
         const auto capped = predictTip(fast, 2.0);
         QVERIFY(capped.has_value());
-        QVERIFY(std::abs((capped->x - 90.0) - 7.0) < 1e-6);
+        QVERIFY(std::abs((capped->x - 90.0) - 12.0) < 1e-6);
 
-        // Highlighter, short strokes, stalled timestamps, reversals, and invalid zoom return nullopt.
+        // Highlighter, trazos cortos, tiempos detenidos, inversiones y zoom inválido: sin predicción.
         Stroke hl = pen;
         hl.tool = ToolType::Highlighter;
         QVERIFY(!predictTip(hl, 1.0).has_value());
@@ -97,6 +222,60 @@ private slots:
         reversed.points.back().x = 15.0;
         QVERIFY(!predictTip(reversed, 1.0).has_value());
         QVERIFY(!predictTip(pen, 0.0).has_value());
+
+        // Parada brusca: iba a 1 px/ms y el último tramo casi no avanza -> sin overshoot.
+        Stroke stopping;
+        stopping.tool = ToolType::Pen;
+        stopping.size = 2.5;
+        stopping.points = {{0, 0, 0.5, 0, 0, 0}, {10, 0, 0.5, 10, 0, 0}, {20, 0, 0.5, 20, 0, 0},
+                           {30, 0, 0.5, 30, 0, 0}, {30.5, 0, 0.5, 40, 0, 0}, {30.6, 0, 0.5, 50, 0, 0}};
+        const auto stop = predictTip(stopping, 1.0);
+        QVERIFY(!stop.has_value() || stop->x - 30.6 < 1.0);
+
+        // Frenado fuerte (v 1 -> 0.3 px/ms): no se predice.
+        Stroke braking = stopping;
+        braking.points = {{0, 0, 0.5, 0, 0, 0}, {10, 0, 0.5, 10, 0, 0}, {20, 0, 0.5, 20, 0, 0},
+                          {23, 0, 0.5, 30, 0, 0}, {26, 0, 0.5, 40, 0, 0}};
+        QVERIFY(!predictTip(braking, 1.0).has_value());
+
+        // Curva cerrada (círculo r = 6 px a 0.6 px/ms): la predicción se amortigua mucho
+        // frente a la recta tangente (que daría ~9.6 px).
+        Stroke circle;
+        circle.tool = ToolType::Pen;
+        circle.size = 2.5;
+        for (int i = 0; i < 12; ++i) {
+            const double ang = i * 0.1;
+            circle.points.push_back({6.0 * std::cos(ang), 6.0 * std::sin(ang), 0.5, i * 10, 0, 0});
+        }
+        const auto curved = predictTip(circle, 1.0);
+        QVERIFY(!curved.has_value() || std::hypot(curved->x - circle.points.back().x,
+                                                 curved->y - circle.points.back().y) < 5.0);
+
+        // Aceleración: arrancando (0.5 -> 1 px/ms) predice más lejos que a velocidad constante.
+        Stroke accel;
+        accel.tool = ToolType::Pen;
+        accel.size = 2.5;
+        double x = 0.0;
+        for (int i = 0; i < 6; ++i) {
+            accel.points.push_back({x, 0, 0.5, i * 10, 0, 0});
+            x += 5.0 + i;
+        }
+        const auto acc = predictTip(accel, 1.0);
+        QVERIFY(acc.has_value());
+        QVERIFY(acc->x - accel.points.back().x > 10.0); // medido 10.99; antes bajado a 7.7 (iba corta)
+
+        // Rampa de velocidad (a = 0.02 px/ms^2, muestras cada 8 ms): cubre >= 65% del avance real
+        // a 16 ms (antes 63%) y a v ~ 1.0 px/ms mas que a velocidad constante (11.2 px).
+        Stroke ramp;
+        ramp.tool = ToolType::Pen;
+        ramp.size = 2.5;
+        for (int t = 0; t <= 64; t += 8)
+            ramp.points.push_back({0.5 * 0.02 * t * t, 0, 0.5, t, 0, 0});
+        const auto rp = predictTip(ramp, 1.0);
+        QVERIFY(rp.has_value());
+        const double trueAdv = 0.5 * 0.02 * 80.0 * 80.0 - ramp.points.back().x;
+        QVERIFY2((rp->x - ramp.points.back().x) / trueAdv >= 0.65,
+                 qPrintable(QString::number((rp->x - ramp.points.back().x) / trueAdv)));
     }
 
     void liveStrokeTrimsPenHooks() {
@@ -318,6 +497,240 @@ private slots:
         QCOMPARE(layer.devicePixelRatio(), 2.0);
         QVERIFY(renderer.usable(vp, pixels, 2.0));
         QVERIFY(!renderer.usable(vp, pixels, 1.0));
+    }
+
+    // Umbral documentado: tras escribir en vivo (advance en cada punto + drawLive) el trazo debe
+    // coincidir con drawStroke del mismo trazo: como mucho 0.5% de los píxeles con tinta
+    // difieren en gris > 48/255 respecto a todo su vecindario 3x3 (tolera 1 px de antialiasing): < 0.5% y área total +-1.5%
+    // (medido: ~0.1% y +0.6..0.8%; lápiz y caligrafía dan 0%). Fuera de la zona de remate (60 uds
+    // del final) tras soltar (trimPenHooks + taperPenFlick) el umbral es el mismo (+-3% de área).
+    static Stroke liveTestStroke(int tip, ToolType tool = ToolType::Pen) {
+        Stroke s;
+        s.id = QStringLiteral("live_cmp");
+        s.tool = tool;
+        s.tipStyle = tip;
+        s.color = QColor(QStringLiteral("#1d4ed8"));
+        s.size = 4.0;
+        s.hasHardwarePressure = true;
+        s.pressureSensitivity = 0.7;
+        for (int i = 0; i < 220; ++i) {
+            const double x = 20.0 + i * 4.0;
+            const double y = 140.0 + 40.0 * std::sin(i * 0.09);
+            const double pressure = 0.35 + 0.45 * (0.5 + 0.5 * std::cos(i * 0.07));
+            s.points.push_back({x, y, pressure, i * 8, 8.0, -4.0});
+        }
+        return s;
+    }
+
+    static double liveVsFinalMismatch(const Stroke& finalStroke, const Stroke& liveSource,
+                                      const QRectF& ignore, double* inkOut = nullptr,
+                                      double* areaRatioOut = nullptr) {
+        const Viewport vp{0.0, 0.0, 1.0};
+        const QSize pixels(1000, 300);
+        LiveInkRenderer renderer;
+        QImage layer;
+        Stroke partial = liveSource;
+        partial.points.clear();
+        for (const auto& pt : liveSource.points) {
+            partial.points.push_back(pt);
+            renderer.advance(partial, layer, vp, pixels, 1.0);
+        }
+        if (!renderer.usable(vp, pixels, 1.0))
+            return 1.0;
+        QImage live(pixels, QImage::Format_ARGB32_Premultiplied);
+        live.fill(Qt::white);
+        {
+            QPainter p(&live);
+            renderer.drawLive(p, liveSource, {}, layer, QRect(QPoint(0, 0), pixels));
+        }
+        QImage ref(pixels, QImage::Format_ARGB32_Premultiplied);
+        ref.fill(Qt::white);
+        {
+            QPainter p(&ref);
+            drawStroke(p, finalStroke, false);
+        }
+        // Tolerante a 1 px (antialiasing de bordes): un píxel es "malo" si su gris en vivo
+        // difiere en > 48 de TODOS los vecinos 3x3 del final (y viceversa).
+        auto gray = [&](const QImage& im, int x, int y) {
+            x = std::clamp(x, 0, pixels.width() - 1);
+            y = std::clamp(y, 0, pixels.height() - 1);
+            return qGray(im.pixel(x, y));
+        };
+        auto farFromAll = [&](const QImage& from, const QImage& to, int x, int y) {
+            const int v = gray(from, x, y);
+            for (int dy = -1; dy <= 1; ++dy)
+                for (int dx = -1; dx <= 1; ++dx)
+                    if (std::abs(v - gray(to, x + dx, y + dy)) <= 48)
+                        return false;
+            return true;
+        };
+        int ink = 0, bad = 0;
+        double covLive = 0, covRef = 0;
+        for (int y = 0; y < pixels.height(); ++y)
+            for (int x = 0; x < pixels.width(); ++x) {
+                if (ignore.contains(x, y))
+                    continue;
+                if (gray(live, x, y) < 250 || gray(ref, x, y) < 250)
+                    ++ink;
+                covLive += 255 - gray(live, x, y);
+                covRef += 255 - gray(ref, x, y);
+                if (farFromAll(live, ref, x, y) || farFromAll(ref, live, x, y)) {
+                    ++bad;
+                }
+            }
+        if (inkOut)
+            *inkOut = ink;
+        if (areaRatioOut)
+            *areaRatioOut = covRef > 0 ? covLive / covRef : 0.0;
+        return ink > 0 ? double(bad) / ink : 1.0;
+    }
+
+    void liveFrameMatchesFinalStrokeForEachFrozenTip_data() {
+        QTest::addColumn<int>("tip");
+        QTest::addColumn<int>("tool");
+        QTest::newRow("fountain") << int(PenTip::Fountain) << int(ToolType::Pen);
+        QTest::newRow("ballpoint") << int(PenTip::Ballpoint) << int(ToolType::Ballpoint);
+        QTest::newRow("pencil") << int(PenTip::Pencil) << int(ToolType::Pen);
+        QTest::newRow("calligraphy") << int(PenTip::Calligraphy) << int(ToolType::Pen);
+        QTest::newRow("chalk") << int(PenTip::Chalk) << int(ToolType::Pen);
+    }
+
+    static Stroke tiltedPencil(double tx, double ty) {
+        Stroke s = liveTestStroke(int(PenTip::Pencil));
+        for (auto& p : s.points) { p.tiltX = tx; p.tiltY = ty; }
+        return s;
+    }
+
+    void pencilStrongTiltWidensAndLightens() {
+        const QSize sz(1000, 260);
+        const QImage flat = renderStroke(tiltedPencil(0, 0), sz);
+        const QImage tilted = renderStroke(tiltedPencil(50, 20), sz);
+        const qint64 aF = inkArea(flat), aT = inkArea(tilted);
+        auto bbArea = [](const QRect& r) { return r.width() * r.height(); };
+        const QRect bF = inkBounds(flat), bT = inkBounds(tilted);
+        qInfo() << "tilt area flat/tilted" << aF << aT << "bounds" << bF << bT;
+        QVERIFY(bbArea(bT) > bbArea(bF));
+        // lighter: mean alpha over covered pixels drops
+        auto meanA = [](const QImage& im) {
+            double sum = 0; qint64 n = 0;
+            for (int y = 0; y < im.height(); ++y)
+                for (int x = 0; x < im.width(); ++x) {
+                    const int a = qAlpha(im.pixel(x, y));
+                    if (a > 8) { sum += a; ++n; }
+                }
+            return n ? sum / n : 0.0;
+        };
+        QVERIFY2(meanA(tilted) < meanA(flat), "tilted pencil must be lighter");
+    }
+
+    // Primer punto con presion ~0 (tabletas que lo mandan asi) y luego 0.5: el inicio no debe quedar
+    // como mancha ni como hilo; se compara contra el mismo trazo con presion 0.5 desde el principio.
+    static Stroke startStroke(int tip, ToolType tool, double firstPressure, int zeros = 1) {
+        Stroke s;
+        s.id = QStringLiteral("start");
+        s.tool = tool;
+        s.tipStyle = tip;
+        s.color = QColor(Qt::black);
+        s.size = 4.0;
+        s.hasHardwarePressure = true;
+        s.pressureSensitivity = 0.7;
+        InkSmoother smoother; // mismo camino que la entrada real
+        smoother.reset(3.0, InkSmoother::kMaxRadius, InkSmoother::kMinStepPx);
+        for (int i = 0; i < 40; ++i) {
+            const double p = i < zeros ? firstPressure : 0.5;
+            smoother.add(s, {20.0 + i * 4.0, 50.0, p, i * 8, 0.0, 0.0});
+        }
+        return s;
+    }
+
+    void strokeStartWithZeroPressureFirstPointIsClean_data() {
+        QTest::addColumn<int>("tip");
+        QTest::addColumn<int>("tool");
+        QTest::newRow("fountain") << int(PenTip::Fountain) << int(ToolType::Pen);
+        QTest::newRow("ballpoint") << int(PenTip::Ballpoint) << int(ToolType::Ballpoint);
+        QTest::newRow("pencil") << int(PenTip::Pencil) << int(ToolType::Pen);
+    }
+
+    void strokeStartWithZeroPressureFirstPointIsClean() {
+        QFETCH(int, tip);
+        QFETCH(int, tool);
+        const QSize sz(260, 100);
+        // ink in the first 24 px of the stroke (x in [20,44)): sum of alpha per column
+        auto startInk = [&](const Stroke& st) {
+            const QImage img = renderStroke(st, sz);
+            double a = 0; int x0 = 20;
+            for (int y = 0; y < img.height(); ++y)
+                for (int x = x0; x < x0 + 24; ++x) a += qAlpha(img.pixel(x, y));
+            return a;
+        };
+        const double ref = startInk(startStroke(tip, ToolType(tool), 0.5, 0));
+        const double a = startInk(startStroke(tip, ToolType(tool), 0.0, 1));
+        const double b = startInk(startStroke(tip, ToolType(tool), 0.0, 3));
+        qInfo() << "start ink ref/zero1/zero3" << ref << a << b << "ratio" << a / ref << b / ref;
+        QVERIFY2(a / ref > 0.80, qPrintable(QString("thread: %1").arg(a / ref)));
+        QVERIFY2(b / ref > 0.80, qPrintable(QString("thread3: %1").arg(b / ref)));
+        QVERIFY2(a / ref < 1.25, qPrintable(QString("blob: %1").arg(a / ref)));
+        // live == final also with the zero-pressure start
+        const Stroke st = startStroke(tip, ToolType(tool), 0.0, 1);
+        double ink = 0, area = 0;
+        const double mismatch = liveVsFinalMismatch(st, st, QRectF(), &ink, &area);
+        QVERIFY2(mismatch < 0.005, qPrintable(QString::number(mismatch)));
+    }
+
+    void pencilSmallTiltUnchanged() {
+        const QSize sz(1000, 260);
+        QCOMPARE(inkArea(renderStroke(tiltedPencil(0, 0), sz)),
+                 inkArea(renderStroke(tiltedPencil(8, -4), sz)));
+    }
+
+    void pencilLiveMatchesFinalWithStrongVaryingTilt() {
+        Stroke s = tiltedPencil(0, 0);
+        for (int i = 0; i < s.points.size(); ++i) {
+            s.points[i].tiltX = 55.0 * std::sin(i * 0.05);
+            s.points[i].tiltY = 25.0 * std::cos(i * 0.03);
+        }
+        double ink = 0, area = 0;
+        const double mismatch = liveVsFinalMismatch(s, s, QRectF(), &ink, &area);
+        qInfo() << "tilt live-vs-final" << mismatch << area;
+        QVERIFY2(mismatch < 0.005, qPrintable(QString::number(mismatch)));
+        QVERIFY2(std::abs(area - 1.0) < 0.03, qPrintable(QString::number(area)));
+    }
+
+    void liveFrameMatchesFinalStrokeForEachFrozenTip() {
+        QFETCH(int, tip);
+        QFETCH(int, tool);
+        const Stroke s = liveTestStroke(tip, ToolType(tool));
+        QVERIFY(LiveInkRenderer::eligible(s));
+        double ink = 0, area = 0;
+        const double mismatch = liveVsFinalMismatch(s, s, QRectF(), &ink, &area);
+        qInfo() << "live-vs-final mismatch" << tip << mismatch << "area ratio" << area;
+        QVERIFY2(mismatch < 0.005, qPrintable(QString::number(mismatch)));
+        QVERIFY2(std::abs(area - 1.0) < 0.015, qPrintable(QString::number(area)));
+    }
+
+    void liveFrameMatchesFinalWithSlowEntryPooling() {
+        Stroke s = liveTestStroke(int(PenTip::Fountain));
+        for (int i = 0; i < s.points.size(); ++i)
+            s.points[i].timestampMs = i < 10 ? i * 40 : 360 + (i - 9) * 8;
+        double area = 0;
+        const double mismatch = liveVsFinalMismatch(s, s, QRectF(), nullptr, &area);
+        qInfo() << "pooling live-vs-final" << mismatch << area;
+        QVERIFY2(mismatch < 0.005, qPrintable(QString::number(mismatch)));
+        QVERIFY2(std::abs(area - 1.0) < 0.015, qPrintable(QString::number(area)));
+    }
+
+    void liveFrameMatchesCommittedStrokeOutsideReleaseZone() {
+        const Stroke live = liveTestStroke(int(PenTip::Fountain));
+        Stroke committed = live;
+        trimPenHooks(committed, 1.0);
+        taperPenFlick(committed, 1.0);
+        const QPointF end(live.points.back().x, live.points.back().y);
+        const QRectF zone(end.x() - 60.0, 0.0, 200.0, 300.0);
+        double area = 0;
+        const double mismatch = liveVsFinalMismatch(committed, live, zone, nullptr, &area);
+        qInfo() << "release mismatch outside end zone" << mismatch << "area ratio" << area;
+        QVERIFY2(mismatch < 0.005, qPrintable(QString::number(mismatch)));
+        QVERIFY2(std::abs(area - 1.0) < 0.015, qPrintable(QString::number(area)));
     }
 
     void liveInkRendererIncrementalMatchesFullStrokeAndReusesLayer() {
@@ -574,6 +987,228 @@ private slots:
         QVERIFY(qAlpha(roundImg.pixel(14, 30)) > 0);
         // Outside circle of radius 8 around (20, 30): dist((13, 23), (20, 30)) = sqrt(98) > 8.
         QCOMPARE(qAlpha(roundImg.pixel(13, 23)), 0);
+    }
+
+    void ballpointIsConstantWidthAndNoFlick() {
+        auto renderBall = [](double pressure, bool fast) {
+            Stroke s;
+            s.tool = ToolType::Pen;
+            s.tipStyle = int(PenTip::Ballpoint);
+            s.size = 4.0;
+            s.color = Qt::white;
+            s.hasHardwarePressure = true;
+            s.pressureSensitivity = 1.0;
+            for (int i = 0; i <= 10; ++i) {
+                s.points.push_back({10.0 + i * 8.0, 30.0, pressure, i * (fast ? 3 : 25), 0.0, 0.0});
+            }
+            QImage img(110, 60, QImage::Format_ARGB32_Premultiplied);
+            img.fill(Qt::transparent);
+            QPainter p(&img);
+            drawStroke(p, s, false);
+            return img;
+        };
+
+        auto litCount = [](const QImage& img) {
+            int cnt = 0;
+            for (int y = 0; y < img.height(); ++y) {
+                const QRgb* row = reinterpret_cast<const QRgb*>(img.constScanLine(y));
+                for (int x = 0; x < img.width(); ++x) {
+                    if (qAlpha(row[x]) > 128)
+                        ++cnt;
+                }
+            }
+            return cnt;
+        };
+
+        const int lowP = litCount(renderBall(0.10, false));
+        const int highP = litCount(renderBall(0.95, true));
+        QVERIFY(lowP > 150);
+        QVERIFY(std::abs(lowP - highP) <= 10);
+    }
+
+    void fountainPenFlickTapersAndPreservesShortDots() {
+        // Un punto o tilde muy corto (< 8 px) jamás debe recortarse ni llevar colita.
+        Stroke dot;
+        dot.tool = ToolType::Pen;
+        dot.tipStyle = int(PenTip::Fountain);
+        dot.size = 2.4;
+        dot.hasHardwarePressure = true;
+        dot.points = {
+            {10.0, 10.0, 0.7, 0, 0.0, 0.0},
+            {10.5, 10.2, 0.7, 3, 0.0, 0.0},
+            {11.0, 10.5, 0.7, 6, 0.0, 0.0},
+            {11.4, 10.8, 0.7, 9, 0.0, 0.0},
+            {11.8, 11.0, 0.7, 12, 0.0, 0.0},
+            {12.1, 11.2, 0.7, 15, 0.0, 0.0},
+        };
+        QVERIFY(!trimPenHooks(dot, 1.0));
+        QVERIFY(!taperPenFlick(dot, 1.0));
+        QCOMPARE(dot.points.size(), 6);
+
+        // Un trazo rápido de Pluma (incluso con mouse / hasHardwarePressure=false) genera colita fina real.
+        Stroke flick;
+        flick.tool = ToolType::Pen;
+        flick.tipStyle = int(PenTip::Fountain);
+        flick.size = 4.0;
+        flick.color = Qt::white;
+        flick.hasHardwarePressure = false;
+        flick.points = {
+            {10.0, 30.0, 0.55, 0, 0.0, 0.0},
+            {20.0, 30.0, 0.55, 8, 0.0, 0.0},
+            {30.0, 30.0, 0.55, 16, 0.0, 0.0},
+            {45.0, 30.0, 0.55, 24, 0.0, 0.0},
+            {60.0, 30.0, 0.55, 32, 0.0, 0.0},
+            {80.0, 30.0, 0.55, 40, 0.0, 0.0},
+            {100.0, 30.0, 0.55, 48, 0.0, 0.0},
+        };
+        QVERIFY(taperPenFlick(flick, 1.0));
+        QVERIFY(flick.points.size() > 7);
+        QCOMPARE(flick.points.back().pressure, 0.0);
+
+        QImage img(140, 60, QImage::Format_ARGB32_Premultiplied);
+        img.fill(Qt::transparent);
+        {
+            QPainter p(&img);
+            drawStroke(p, flick, false);
+        }
+        auto colHeight = [&](int x) {
+            int h = 0;
+            for (int y = 0; y < img.height(); ++y) {
+                if (qAlpha(img.pixel(x, y)) > 64)
+                    ++h;
+            }
+            return h;
+        };
+        const int bodyH = colHeight(30);
+        const int tipH = colHeight(qRound(flick.points.back().x) - 1);
+        QVERIFY(bodyH >= 3);
+        QVERIFY(tipH < bodyH);
+    }
+
+    // Cobertura (suma de alfa) de la columna x: ancho subpíxel del trazo horizontal.
+    static double columnWidth(const QImage& img, int x) {
+        double sum = 0.0;
+        for (int y = 0; y < img.height(); ++y)
+            sum += qAlpha(img.pixel(x, y)) / 255.0;
+        return sum;
+    }
+
+    static Stroke straightFountain(double entrySpeed, double cruiseSpeed) {
+        Stroke s;
+        s.tool = ToolType::Pen;
+        s.tipStyle = int(PenTip::Fountain);
+        s.size = 6.0;
+        s.color = Qt::white;
+        s.hasHardwarePressure = false;
+        double x = 10.0;
+        qint64 t = 0;
+        for (int i = 0; i < 60; ++i) {
+            s.points.push_back({x, 30.0, 0.5, t, 0.0, 0.0});
+            const double v = i < 8 ? entrySpeed : cruiseSpeed;
+            x += 2.0;
+            t += qint64(std::llround(2.0 / v));
+        }
+        return s;
+    }
+
+    static QImage renderFountain(const Stroke& s) {
+        QImage img(140, 60, QImage::Format_ARGB32_Premultiplied);
+        img.fill(Qt::transparent);
+        QPainter p(&img);
+        drawStroke(p, s, false);
+        return img;
+    }
+
+    void fountainInkPoolsOnlyOnSlowEntry() {
+        // Entrada lenta (0.1 px/ms) -> ensanche inicial; entrada rápida (0.5) -> sin ensanche.
+        const QImage slow = renderFountain(straightFountain(0.1, 0.5));
+        const QImage fast = renderFountain(straightFountain(0.5, 0.5));
+        const double slowStart = columnWidth(slow, 14), slowMid = columnWidth(slow, 70);
+        const double fastStart = columnWidth(fast, 14), fastMid = columnWidth(fast, 70);
+        qInfo() << "pooling slow" << slowStart << slowMid << "fast" << fastStart << fastMid;
+        QVERIFY(slowStart > slowMid * 1.03);
+        QVERIFY(fastStart < fastMid * 1.0);
+    }
+
+    void fountainFastWritingThinsModerately() {
+        const double slow = columnWidth(renderFountain(straightFountain(0.3, 0.3)), 70);
+        const double fast = columnWidth(renderFountain(straightFountain(2.5, 2.5)), 70);
+        qInfo() << "speed thinning" << slow << fast;
+        QVERIFY(fast < slow);
+        QVERIFY(fast >= slow * 0.75);
+    }
+
+    void calligraphyNibThickVerticalThinDiagonalWithoutPressure() {
+        auto makeCalligraphy = [](QPointF a, QPointF b) {
+            Stroke s = test::makeLineStroke(a, b, 14, 6.0, ToolType::Pen, Qt::white);
+            s.tipStyle = int(PenTip::Calligraphy);
+            s.hasHardwarePressure = false; // No depende de hardware pressure
+            return s;
+        };
+
+        auto renderStroke = [](const Stroke& s) {
+            QImage img(160, 160, QImage::Format_ARGB32_Premultiplied);
+            img.fill(Qt::transparent);
+            QPainter p(&img);
+            drawStroke(p, s, false);
+            return img;
+        };
+
+        auto countInk = [](const QImage& img) {
+            int lit = 0;
+            for (int y = 0; y < img.height(); ++y) {
+                const QRgb* row = reinterpret_cast<const QRgb*>(img.constScanLine(y));
+                for (int x = 0; x < img.width(); ++x) {
+                    if (qAlpha(row[x]) > 128)
+                        ++lit;
+                }
+            }
+            return lit;
+        };
+
+        // Ambas líneas miden 80 px de longitud: vertical (90°) vs diagonal ascendente (-35°).
+        const Stroke vert = makeCalligraphy(QPointF(80.0, 30.0), QPointF(80.0, 110.0));
+        const double rad = -35.0 * 3.14159265358979323846 / 180.0;
+        const Stroke diag = makeCalligraphy(
+            QPointF(30.0, 110.0),
+            QPointF(30.0 + 80.0 * std::cos(rad), 110.0 + 80.0 * std::sin(rad)));
+
+        const int vertLit = countInk(renderStroke(vert));
+        const int diagLit = countInk(renderStroke(diag));
+        QVERIFY2(vertLit * 2 > diagLit * 5,
+                 qPrintable(QString("Expected vertical calligraphy (%1) > 2.5x diagonal (%2)")
+                                .arg(vertLit)
+                                .arg(diagLit)));
+
+        // Un trazo horizontal debe ser más grueso al inicio/cuerpo que en su salida afilada.
+        const Stroke horiz = makeCalligraphy(QPointF(20.0, 80.0), QPointF(140.0, 80.0));
+        const QImage hImg = renderStroke(horiz);
+        auto colHeight = [&](int x) {
+            int h = 0;
+            for (int y = 0; y < hImg.height(); ++y) {
+                if (qAlpha(hImg.pixel(x, y)) > 64)
+                    ++h;
+            }
+            return h;
+        };
+        const int startH = colHeight(35);
+        const int exitH = colHeight(136);
+        QVERIFY(startH >= 4);
+        QVERIFY2(startH > exitH,
+                 qPrintable(QString("Expected start thickness (%1) > exit tail (%2)").arg(startH).arg(exitH)));
+
+        // Plumilla ahora usa LiveInkRenderer con su propia geometría (no la circular).
+        QVERIFY(LiveInkRenderer::eligible(vert));
+    }
+
+    void penTipPresetsMapCleanly() {
+        QCOMPARE(int(PenTip::Count), 5);
+        QCOMPARE(pressurePresetIndex(kPressurePresetValues[0]), 0);
+        QCOMPARE(pressurePresetIndex(kPressurePresetValues[1]), 1);
+        QCOMPARE(pressurePresetIndex(kPressurePresetValues[2]), 2);
+        QCOMPARE(stabilizerPresetIndex(kStabilizerPresetValues[0]), 0);
+        QCOMPARE(stabilizerPresetIndex(kStabilizerPresetValues[1]), 1);
+        QCOMPARE(stabilizerPresetIndex(kStabilizerPresetValues[2]), 2);
     }
 };
 

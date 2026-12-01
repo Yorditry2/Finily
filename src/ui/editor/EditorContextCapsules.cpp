@@ -1,5 +1,6 @@
 #include "ui/editor/EditorContextCapsules.h"
 
+#include "core/FontCatalog.h"
 #include "core/ShapeProtocols.h"
 #include "engine/StickerLibrary.h"
 #include "ui/CanvasWidget.h"
@@ -15,6 +16,7 @@
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QVariantAnimation>
+#include <QWheelEvent>
 
 #include <algorithm>
 #include <cmath>
@@ -32,6 +34,12 @@ public:
         setCursor(Qt::PointingHandCursor);
         setFocusPolicy(Qt::NoFocus);
         setToolTip(QStringLiteral("Color"));
+    }
+    void setColor(const QColor& col) {
+        if (m_color == col)
+            return;
+        m_color = col;
+        update();
     }
     std::function<void()> onClicked;
 
@@ -82,6 +90,10 @@ public:
           m_paintGlyph(std::move(glyphPainter)) {
         setCursor(Qt::PointingHandCursor);
         setFocusPolicy(Qt::NoFocus);
+        if (label.isEmpty()) {
+            setFixedSize(40, 34); // ficha solo icono
+            return;
+        }
         const QFontMetricsF fm(editorFont(12.5, active ? QFont::DemiBold : QFont::Medium));
         const int w = int(std::ceil(7.0 + 20.0 + 6.0 + fm.horizontalAdvance(label) + 10.0));
         setFixedSize(std::max(54, w), 34);
@@ -106,9 +118,13 @@ protected:
         }
 
         const QColor fg = (m_active || m_hovered) ? m_pal.text : (m_dark ? QColor("#A1A1AA") : m_pal.muted);
-        const QRectF glyphR(7.0, (height() - 20.0) * 0.5, 20.0, 20.0);
+        const qreal gs = m_label.isEmpty() ? 24.0 : 20.0;
+        const qreal glyphX = m_label.isEmpty() ? (width() - gs) * 0.5 : 7.0;
+        const QRectF glyphR(glyphX, (height() - gs) * 0.5, gs, gs);
         if (m_paintGlyph)
             m_paintGlyph(p, glyphR, fg);
+        if (m_label.isEmpty())
+            return;
 
         p.setFont(editorFont(12.5, m_active ? QFont::DemiBold : QFont::Medium));
         p.setPen(fg);
@@ -240,25 +256,56 @@ private:
 };
 
 QFont textFamilyPreviewFont(int idx, qreal px) {
-    QFont f;
-    if (idx == 1) {
-        f.setFamilies({QStringLiteral("Caveat"), QStringLiteral("Segoe Print"),
-                       QStringLiteral("Comic Neue"), QStringLiteral("Inter")});
-        f.setPixelSize(int(std::round(px * 1.25)));
-    } else if (idx == 2) {
-        f.setFamilies({QStringLiteral("JetBrains Mono"), QStringLiteral("Fira Code"),
-                       QStringLiteral("DejaVu Sans Mono"), QStringLiteral("monospace")});
-        f.setPixelSize(int(std::round(px)));
-    } else {
-        f = editorFont(px, QFont::Medium);
-    }
-    return f;
+    return makeCatalogFont(idx, px, false, false);
 }
 
 QString textFamilyLabel(int idx) {
-    if (idx == 1) return QStringLiteral("Manuscrita");
-    if (idx == 2) return QStringLiteral("Mono");
-    return QStringLiteral("Inter");
+    return QString::fromLatin1(bundledFontAt(idx).displayName);
+}
+
+void paintTextEffectGlyph(QPainter& p, const QRectF& r, TextEffect effect, const QColor& fg) {
+    p.save();
+    p.setRenderHint(QPainter::Antialiasing, true);
+    const QFont font = makeCatalogFont(0, 14.0, true, false);
+    const QFontMetricsF fm(font);
+    const QPointF baseline(r.left() + 1.0, r.center().y() + (fm.ascent() - fm.descent()) * 0.5);
+    const auto textPath = [&]() {
+        QPainterPath path;
+        path.addText(baseline, font, QStringLiteral("A"));
+        return path;
+    };
+    const QPainterPath path = textPath();
+
+    if (effect == TextEffect::Pill) {
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(250, 204, 21, 75));
+        p.drawRoundedRect(r.adjusted(0, 2, -0.5, -2), 6.0, 6.0);
+    } else if (effect == TextEffect::Shadow) {
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(15, 23, 42, 75));
+        p.drawPath(path.translated(1.4, 1.4));
+    } else if (effect == TextEffect::Outline) {
+        p.setPen(QPen(QColor("#7FC4A0"), 2.2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.setBrush(Qt::NoBrush);
+        p.drawPath(path);
+    } else if (effect == TextEffect::Retro3D) {
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor("#F59E0B"));
+        p.drawPath(path.translated(1.5, 1.5));
+    } else if (effect == TextEffect::Neon) {
+        p.setBrush(Qt::NoBrush);
+        for (const auto& halo : {QPair<qreal, int>{4.0, 35}, QPair<qreal, int>{2.4, 70}}) {
+            QColor neon("#67E8F9");
+            neon.setAlpha(halo.second);
+            p.setPen(QPen(neon, halo.first, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            p.drawPath(path);
+        }
+    }
+
+    p.setPen(Qt::NoPen);
+    p.setBrush(effect == TextEffect::Neon ? QColor("#ECFEFF") : fg);
+    p.drawPath(path);
+    p.restore();
 }
 
 // Botón «Fuente ▾» de T1 (nombre escrito en su propia fuente).
@@ -454,7 +501,7 @@ EditorFontPopover::EditorFontPopover(QWidget* parent)
     : EditorGlassCard(parent) {
     setRole(Role::PopoverSolid);
     setCornerRadius(14.0);
-    setFixedSize(168, 132); // 6 + 3*40 + 6
+    setFixedSize(252, 340); // 10 filas de 40 px con desplazamiento interno
     setMouseTracking(true);
     hide();
 
@@ -466,6 +513,14 @@ EditorFontPopover::EditorFontPopover(QWidget* parent)
         setRevealProgress(m_openT);
         update();
     });
+
+    m_scrollAnim = new QVariantAnimation(this);
+    m_scrollAnim->setDuration(120);
+    m_scrollAnim->setEasingCurve(editorEasingOut());
+    connect(m_scrollAnim, &QVariantAnimation::valueChanged, this, [this](const QVariant& v) {
+        m_scrollOffset = v.toInt();
+        update();
+    });
 }
 
 void EditorFontPopover::applyEditorTheme(bool dark) {
@@ -473,12 +528,20 @@ void EditorFontPopover::applyEditorTheme(bool dark) {
 }
 
 QRectF EditorFontPopover::rowRect(int idx) const {
-    return QRectF(6.0, 6.0 + idx * 40.0, width() - 12.0, 40.0);
+    return QRectF(6.0, 6.0 + idx * 40.0 - m_scrollOffset, width() - 12.0, 40.0);
+}
+
+int EditorFontPopover::maxScrollOffset() const {
+    return std::max(0, 6 + int(bundledFonts().size()) * 40 + 6 - (height() - 12));
 }
 
 void EditorFontPopover::openAbove(const QRect& anchorInParent, const QSize& bounds, int activeFamilyIdx) {
-    m_activeIdx = std::clamp(activeFamilyIdx, 0, 2);
+    m_activeIdx = std::clamp(activeFamilyIdx, 0, int(bundledFonts().size()) - 1);
     m_hoverIdx = -1;
+    if (m_scrollAnim)
+        m_scrollAnim->stop();
+    m_scrollTarget = std::clamp(m_activeIdx * 40 - (height() - 52) / 2, 0, maxScrollOffset());
+    m_scrollOffset = m_scrollTarget;
     const int margin = 10;
     const int x = std::clamp(anchorInParent.center().x() - width() / 2,
                              margin, std::max(margin, bounds.width() - width() - margin));
@@ -506,6 +569,8 @@ void EditorFontPopover::closePopover() {
     if (!isVisible())
         return;
     m_openAnim->stop();
+    if (m_scrollAnim)
+        m_scrollAnim->stop();
     m_hoverIdx = -1;
     hide();
     emit visibilityChanged();
@@ -520,8 +585,13 @@ void EditorFontPopover::paintEvent(QPaintEvent* event) {
         p.translate(0.0, (1.0 - m_openT) * 6.0);
     }
 
-    for (int i = 0; i < 3; ++i) {
+    p.save();
+    p.setClipRect(QRectF(6.0, 6.0, width() - 12.0, height() - 12.0));
+    const auto& fonts = bundledFonts();
+    for (int i = 0; i < fonts.size(); ++i) {
         const QRectF r = rowRect(i);
+        if (!r.intersects(QRectF(6.0, 6.0, width() - 12.0, height() - 12.0)))
+            continue;
         const bool active = (i == m_activeIdx);
         const bool hovered = (i == m_hoverIdx);
         if (active) {
@@ -534,23 +604,35 @@ void EditorFontPopover::paintEvent(QPaintEvent* event) {
             p.drawRoundedRect(r, 9.0, 9.0);
         }
 
-        p.setFont(textFamilyPreviewFont(i, 16.0));
+        const qreal rightReserve = active ? 30.0 : 10.0;
+        const QRectF categoryRect(r.right() - rightReserve - 66.0, r.top(), 66.0, r.height());
+        const QRectF nameRect(r.left() + 10.0, r.top(),
+                              categoryRect.left() - r.left() - 20.0, r.height());
+        p.setFont(makeCatalogFont(fonts.at(i).index, 15.0, false, false));
         p.setPen(active ? m_pal.text : (m_dark ? QColor("#D4D4D8") : m_pal.text));
-        p.drawText(QRectF(r.left() + 12.0, r.top(), r.width() - 36.0, r.height()),
-                   Qt::AlignLeft | Qt::AlignVCenter, textFamilyLabel(i));
+        const QString name = QString::fromLatin1(fonts.at(i).displayName);
+        p.drawText(nameRect, Qt::AlignLeft | Qt::AlignVCenter,
+                   QFontMetricsF(p.font()).elidedText(name, Qt::ElideRight, int(nameRect.width())));
+
+        p.setFont(editorFont(9.0, QFont::Medium));
+        p.setPen(m_dark ? QColor(110, 113, 125) : QColor(150, 150, 158));
+        const QString category = QString::fromLatin1(fonts.at(i).categoryName);
+        p.drawText(categoryRect, Qt::AlignRight | Qt::AlignVCenter,
+                   QFontMetricsF(p.font()).elidedText(category, Qt::ElideRight, int(categoryRect.width())));
 
         if (active) {
             p.setFont(editorFont(13.0, QFont::DemiBold));
             p.setPen(m_pal.accent);
-            p.drawText(QRectF(r.right() - 28.0, r.top(), 20.0, r.height()),
+            p.drawText(QRectF(r.right() - 26.0, r.top(), 18.0, r.height()),
                        Qt::AlignCenter, QStringLiteral("✓"));
         }
     }
+    p.restore();
 }
 
 void EditorFontPopover::mouseMoveEvent(QMouseEvent* e) {
     int hit = -1;
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < bundledFonts().size(); ++i) {
         if (rowRect(i).contains(e->position())) { hit = i; break; }
     }
     if (hit != m_hoverIdx) {
@@ -571,13 +653,29 @@ void EditorFontPopover::leaveEvent(QEvent*) {
 void EditorFontPopover::mouseReleaseEvent(QMouseEvent* e) {
     if (e->button() != Qt::LeftButton)
         return;
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < bundledFonts().size(); ++i) {
         if (rowRect(i).contains(e->position())) {
             closePopover();
             emit fontPicked(i);
             return;
         }
     }
+}
+
+void EditorFontPopover::wheelEvent(QWheelEvent* e) {
+    const int next = std::clamp(m_scrollTarget + int(e->angleDelta().y() / 120) * 40,
+                                0, maxScrollOffset());
+    m_scrollTarget = next;
+    if (tokens::reducedMotion() || !m_scrollAnim) {
+        m_scrollOffset = next;
+        update();
+    } else {
+        m_scrollAnim->stop();
+        m_scrollAnim->setStartValue(m_scrollOffset);
+        m_scrollAnim->setEndValue(next);
+        m_scrollAnim->start();
+    }
+    e->accept();
 }
 
 // ---------------- EditorSelectionMoreMenu (P1) ----------------
@@ -587,7 +685,7 @@ EditorSelectionMoreMenu::EditorSelectionMoreMenu(CanvasWidget* canvas, QWidget* 
       m_canvas(canvas) {
     setRole(Role::PopoverSolid);
     setCornerRadius(14.0);
-    setFixedSize(192, 232);
+    setFixedSize(220, 232);
     setMouseTracking(true);
     hide();
 
@@ -605,7 +703,75 @@ void EditorSelectionMoreMenu::applyEditorTheme(bool dark) {
     EditorGlassCard::applyEditorTheme(dark);
 }
 
+int EditorSelectionMoreMenu::menuHeight() const {
+    int rows = 0;
+    if (m_canvas && (m_canvas->canGroupSelection() || m_canvas->canUngroupSelection()))
+        ++rows;
+    if (m_canvas && m_canvas->hasLockableSelection())
+        ++rows;
+    if (m_canvas && m_canvas->isPresentationDocument())
+        ++rows;
+    return 164 + rows * 34;
+}
+
+QVector<EditorSelectionMoreMenu::Zone> EditorSelectionMoreMenu::zones() const {
+    const qreal qaW = (width() - 20.0) * 0.5;
+    QVector<Zone> result = {
+        {HitId::Cut, QRectF(8.0, 8.0, qaW, 50.0), QStringLiteral("Cortar (Ctrl+X)")},
+        {HitId::Copy, QRectF(12.0 + qaW, 8.0, qaW, 50.0), QStringLiteral("Copiar (Ctrl+C)")},
+        {HitId::FlipH, QRectF(width() - 80.0, 74.0, 34.0, 30.0), QStringLiteral("Horizontal")},
+        {HitId::FlipV, QRectF(width() - 42.0, 74.0, 34.0, 30.0), QStringLiteral("Vertical")},
+        {HitId::Front, QRectF(width() - 80.0, 112.0, 34.0, 30.0), QStringLiteral("Traer al frente")},
+        {HitId::Back, QRectF(width() - 42.0, 112.0, 34.0, 30.0), QStringLiteral("Enviar al fondo")},
+    };
+    qreal y = 156.0;
+    if (m_canvas && (m_canvas->canGroupSelection() || m_canvas->canUngroupSelection())) {
+        result.append({HitId::Group, QRectF(6.0, y, width() - 12.0, 34.0), {}});
+        y += 34.0;
+    }
+    if (m_canvas && m_canvas->hasLockableSelection()) {
+        result.append({HitId::Lock, QRectF(6.0, y, width() - 12.0, 34.0), {}});
+        y += 34.0;
+    }
+    if (m_canvas && m_canvas->isPresentationDocument()) {
+        result.append({HitId::Base, QRectF(6.0, y, width() - 12.0, 34.0),
+                       QStringLiteral("Fijar como base de diapo")});
+    }
+    return result;
+}
+
+bool EditorSelectionMoreMenu::actionEnabled(HitId id) const {
+    if (!m_canvas)
+        return false;
+    switch (id) {
+    case HitId::Cut: case HitId::Copy: case HitId::Front: case HitId::Back:
+        return m_canvas->hasSelection();
+    case HitId::FlipH: case HitId::FlipV:
+        return m_canvas->hasSelectedShape() || m_canvas->hasSelectedStrokes();
+    case HitId::Group:
+        return m_canvas->canGroupSelection() || m_canvas->canUngroupSelection();
+    case HitId::Lock:
+        return m_canvas->hasLockableSelection();
+    case HitId::Base:
+        return m_canvas->isPresentationDocument();
+    default:
+        return false;
+    }
+}
+
+EditorSelectionMoreMenu::HitId EditorSelectionMoreMenu::hitAt(const QPointF& pos, QString* outTip) const {
+    for (const auto& zone : zones()) {
+        if (actionEnabled(zone.id) && zone.rect.contains(pos)) {
+            if (outTip) *outTip = zone.tip;
+            return zone.id;
+        }
+    }
+    if (outTip) outTip->clear();
+    return HitId::None;
+}
+
 void EditorSelectionMoreMenu::openAbove(const QRect& moreBtnInParent, const QSize& bounds) {
+    setFixedHeight(menuHeight());
     const int margin = 10;
     const int x = std::clamp(moreBtnInParent.right() - width() + 1,
                              margin, std::max(margin, bounds.width() - width() - margin));
@@ -615,7 +781,6 @@ void EditorSelectionMoreMenu::openAbove(const QRect& moreBtnInParent, const QSiz
     m_hover = HitId::None;
     show();
     raise();
-
     if (!tokens::reducedMotion()) {
         m_openAnim->stop();
         m_openT = 0.0;
@@ -641,125 +806,118 @@ void EditorSelectionMoreMenu::closeMenu() {
     emit visibilityChanged();
 }
 
-QVector<EditorSelectionMoreMenu::Zone> EditorSelectionMoreMenu::zones() const {
-    const qreal qaW = (width() - 16.0 - 4.0) * 0.5;
-    return {
-        {HitId::Cut,   QRectF(8.0, 8.0, qaW, 50.0), QStringLiteral("Cortar (Ctrl+X)")},
-        {HitId::Copy,  QRectF(8.0 + qaW + 4.0, 8.0, qaW, 50.0), QStringLiteral("Copiar (Ctrl+C)")},
-        {HitId::FlipH, QRectF(width() - 80.0, 74.0, 34.0, 30.0), QStringLiteral("Horizontal")},
-        {HitId::FlipV, QRectF(width() - 42.0, 74.0, 34.0, 30.0), QStringLiteral("Vertical")},
-        {HitId::Front, QRectF(width() - 80.0, 112.0, 34.0, 30.0), QStringLiteral("Traer al frente")},
-        {HitId::Back,  QRectF(width() - 42.0, 112.0, 34.0, 30.0), QStringLiteral("Enviar al fondo")},
-        {HitId::Group, QRectF(6.0, 156.0, width() - 12.0, 34.0), QString()},
-        {HitId::Lock,  QRectF(6.0, 190.0, width() - 12.0, 34.0), QString()},
-    };
-}
-
-EditorSelectionMoreMenu::HitId EditorSelectionMoreMenu::hitAt(const QPointF& pos, QString* outTip) const {
-    for (const auto& z : zones()) {
-        if (z.rect.contains(pos)) {
-            if (outTip) *outTip = z.tip;
-            return z.id;
-        }
-    }
-    if (outTip) outTip->clear();
-    return HitId::None;
-}
-
 void EditorSelectionMoreMenu::paintEvent(QPaintEvent* event) {
     EditorGlassCard::paintEvent(event);
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
     if (m_openT < 0.999) {
         p.setOpacity(m_openT);
-        const qreal sc = 0.97 + 0.03 * m_openT;
+        const qreal scale = 0.97 + 0.03 * m_openT;
         p.translate(width(), height());
-        p.scale(sc, sc);
+        p.scale(scale, scale);
         p.translate(-width(), -height() + (1.0 - m_openT) * 6.0);
     }
 
-    const QVector<Zone> zs = zones();
+    const QVector<Zone> zones = this->zones();
+    const auto zone = [&zones](HitId id) -> const Zone* {
+        for (const auto& value : zones)
+            if (value.id == id) return &value;
+        return nullptr;
+    };
     const QColor tileBg = m_dark ? QColor(255, 255, 255, 10) : m_pal.subtle;
     const QColor tileHover = m_dark ? QColor(255, 255, 255, 22) : m_pal.hover;
     const QColor textCol = m_dark ? QColor("#D4D4D8") : m_pal.text;
-    const QColor icCol = m_dark ? QColor("#C4C6CF") : m_pal.icon;
+    const QColor iconCol = m_dark ? QColor("#C4C6CF") : m_pal.icon;
 
-    // 1. Accesos rápidos: Cortar y Copiar
-    auto drawQuick = [&](const Zone& z, const QString& ic, const QString& pack, const QString& lbl) {
+    auto drawQuick = [&](HitId id, const QString& icon, const QString& pack, const QString& label) {
+        const Zone* value = zone(id);
+        if (!value) return;
         p.setPen(Qt::NoPen);
-        p.setBrush(m_hover == z.id ? tileHover : tileBg);
-        p.drawRoundedRect(z.rect, 10.0, 10.0);
-        paintUiIcon(&p, QRectF(z.rect.center().x() - 9.5, z.rect.top() + 8.0, 19.0, 19.0), ic, icCol, pack);
+        p.setBrush(m_hover == id ? tileHover : tileBg);
+        p.drawRoundedRect(value->rect, 10.0, 10.0);
+        paintUiIcon(&p, QRectF(value->rect.center().x() - 9.5, value->rect.top() + 8.0, 19.0, 19.0),
+                    icon, iconCol, pack);
         p.setFont(editorFont(11.0, QFont::Medium));
         p.setPen(textCol);
-        p.drawText(QRectF(z.rect.left(), z.rect.bottom() - 19.0, z.rect.width(), 16.0), Qt::AlignCenter, lbl);
+        p.drawText(QRectF(value->rect.left(), value->rect.bottom() - 19.0, value->rect.width(), 16.0),
+                   Qt::AlignCenter, label);
     };
-    drawQuick(zs[0], QStringLiteral("cut"), QStringLiteral("editor"), QStringLiteral("Cortar"));
-    drawQuick(zs[1], QStringLiteral("copy"), QStringLiteral("ui"), QStringLiteral("Copiar"));
+    drawQuick(HitId::Cut, QStringLiteral("cut"), QStringLiteral("editor"), QStringLiteral("Cortar"));
+    drawQuick(HitId::Copy, QStringLiteral("copy"), QStringLiteral("ui"), QStringLiteral("Copiar"));
 
-    // Separador 1
     p.setPen(QPen(m_dark ? QColor(255, 255, 255, 18) : m_pal.borderSoft, 1.0));
     p.drawLine(QPointF(12.0, 64.5), QPointF(width() - 12.0, 64.5));
-
-    // 2. Filas Voltear y Orden
     p.setFont(editorFont(13.0, QFont::Medium));
     p.setPen(textCol);
-    p.drawText(QRectF(16.0, 70.0, 90.0, 38.0), Qt::AlignLeft | Qt::AlignVCenter, QStringLiteral("Voltear"));
-    p.drawText(QRectF(16.0, 108.0, 90.0, 38.0), Qt::AlignLeft | Qt::AlignVCenter, QStringLiteral("Orden"));
+    p.drawText(QRectF(16.0, 70.0, 100.0, 38.0), Qt::AlignLeft | Qt::AlignVCenter, QStringLiteral("Voltear"));
+    p.drawText(QRectF(16.0, 108.0, 100.0, 38.0), Qt::AlignLeft | Qt::AlignVCenter, QStringLiteral("Orden"));
 
-    auto drawPairBtn = [&](const Zone& z, const QString& ic) {
+    auto drawPair = [&](HitId id, const QString& icon) {
+        const Zone* value = zone(id);
+        if (!value) return;
+        const bool enabled = actionEnabled(id);
+        p.save();
+        if (!enabled) p.setOpacity(0.35);
         p.setPen(Qt::NoPen);
-        p.setBrush(m_hover == z.id ? tileHover : tileBg);
-        p.drawRoundedRect(z.rect, 8.0, 8.0);
-        paintUiIcon(&p, QRectF(z.rect.center().x() - 8.5, z.rect.center().y() - 8.5, 17.0, 17.0),
-                    ic, icCol, QStringLiteral("editor"));
+        p.setBrush(m_hover == id ? tileHover : tileBg);
+        p.drawRoundedRect(value->rect, 8.0, 8.0);
+        paintUiIcon(&p, QRectF(value->rect.center().x() - 8.5, value->rect.center().y() - 8.5, 17.0, 17.0),
+                    icon, iconCol, QStringLiteral("editor"));
+        p.restore();
     };
-    drawPairBtn(zs[2], QStringLiteral("flip-h"));
-    drawPairBtn(zs[3], QStringLiteral("flip-v"));
-    drawPairBtn(zs[4], QStringLiteral("front"));
-    drawPairBtn(zs[5], QStringLiteral("back"));
+    drawPair(HitId::FlipH, QStringLiteral("flip-h"));
+    drawPair(HitId::FlipV, QStringLiteral("flip-v"));
+    drawPair(HitId::Front, QStringLiteral("front"));
+    drawPair(HitId::Back, QStringLiteral("back"));
 
-    // Separador 2
     p.setPen(QPen(m_dark ? QColor(255, 255, 255, 18) : m_pal.borderSoft, 1.0));
     p.drawLine(QPointF(12.0, 150.5), QPointF(width() - 12.0, 150.5));
 
-    // 3. Agrupar / Desagrupar + Bloquear / Desbloquear
     const bool ungroup = m_canvas && m_canvas->canUngroupSelection();
     const bool locked = m_canvas && m_canvas->isSelectionLocked();
-
-    auto drawRow = [&](const Zone& z, const QString& ic, const QString& lbl, const QString& sc) {
-        if (m_hover == z.id) {
+    const bool baseLayer = m_canvas && m_canvas->isSelectionBaseLayer();
+    auto drawRow = [&](HitId id, const QString& icon, const QString& label,
+                       const QString& shortcut = {}, bool checked = false) {
+        const Zone* value = zone(id);
+        if (!value) return;
+        if (m_hover == id) {
             p.setPen(Qt::NoPen);
             p.setBrush(m_dark ? QColor(255, 255, 255, 15) : m_pal.hover);
-            p.drawRoundedRect(z.rect, 9.0, 9.0);
+            p.drawRoundedRect(value->rect, 9.0, 9.0);
         }
-        paintUiIcon(&p, QRectF(z.rect.left() + 10.0, z.rect.center().y() - 8.5, 17.0, 17.0),
-                    ic, m_dark ? QColor("#9A9CA6") : m_pal.muted, QStringLiteral("editor"));
-        p.setFont(editorFont(13.0, QFont::Medium));
+        paintUiIcon(&p, QRectF(value->rect.left() + 10.0, value->rect.center().y() - 8.5, 17.0, 17.0),
+                    icon, m_dark ? QColor("#9A9CA6") : m_pal.muted, QStringLiteral("editor"));
+        p.setFont(editorFont(id == HitId::Base ? 11.0 : 13.0, QFont::Medium));
         p.setPen(textCol);
-        p.drawText(QRectF(z.rect.left() + 37.0, z.rect.top(), z.rect.width() - 48.0, z.rect.height()),
-                   Qt::AlignLeft | Qt::AlignVCenter, lbl);
-        if (!sc.isEmpty()) {
+        const qreal rightReserve = checked ? 28.0 : 10.0;
+        p.drawText(QRectF(value->rect.left() + 37.0, value->rect.top(),
+                          value->rect.width() - 47.0 - rightReserve, value->rect.height()),
+                   Qt::AlignLeft | Qt::AlignVCenter, label);
+        if (!shortcut.isEmpty()) {
             p.setFont(editorFont(11.5, QFont::Normal));
             p.setPen(m_dark ? QColor("#6B6E7A") : m_pal.muted);
-            p.drawText(QRectF(z.rect.left(), z.rect.top(), z.rect.width() - 10.0, z.rect.height()),
-                       Qt::AlignRight | Qt::AlignVCenter, sc);
+            p.drawText(QRectF(value->rect.left(), value->rect.top(), value->rect.width() - 10.0, value->rect.height()),
+                       Qt::AlignRight | Qt::AlignVCenter, shortcut);
         }
+        if (checked)
+            paintUiIcon(&p, QRectF(value->rect.right() - 24.0, value->rect.center().y() - 7.0, 14.0, 14.0),
+                        QStringLiteral("check"), m_pal.accent, QStringLiteral("ui"));
     };
-    drawRow(zs[6], QStringLiteral("group"),
-            ungroup ? QStringLiteral("Desagrupar") : QStringLiteral("Agrupar"),
-            QStringLiteral("Ctrl+G"));
-    drawRow(zs[7], locked ? QStringLiteral("unlock") : QStringLiteral("lock"),
-            locked ? QStringLiteral("Desbloquear") : QStringLiteral("Bloquear"),
-            QString());
+    drawRow(HitId::Group, QStringLiteral("group"),
+            ungroup ? QStringLiteral("Desagrupar") : QStringLiteral("Agrupar"), QStringLiteral("Ctrl+G"));
+    drawRow(HitId::Lock, locked ? QStringLiteral("unlock") : QStringLiteral("lock"),
+            locked ? QStringLiteral("Desbloquear") : QStringLiteral("Bloquear"));
+    drawRow(HitId::Base, QStringLiteral("lock"),
+            baseLayer ? QStringLiteral("Quitar de la base de diapo") : QStringLiteral("Fijar como base de diapo"),
+            {}, baseLayer);
 }
 
 void EditorSelectionMoreMenu::mouseMoveEvent(QMouseEvent* e) {
     QString tip;
-    const HitId h = hitAt(e->position(), &tip);
-    if (h != m_hover) {
-        m_hover = h;
-        setCursor(h != HitId::None ? Qt::PointingHandCursor : Qt::ArrowCursor);
+    const HitId hit = hitAt(e->position(), &tip);
+    if (hit != m_hover) {
+        m_hover = hit;
+        setCursor(hit != HitId::None ? Qt::PointingHandCursor : Qt::ArrowCursor);
         setToolTip(tip);
         update();
     }
@@ -777,14 +935,13 @@ void EditorSelectionMoreMenu::leaveEvent(QEvent*) {
 void EditorSelectionMoreMenu::mouseReleaseEvent(QMouseEvent* e) {
     if (e->button() != Qt::LeftButton || !m_canvas)
         return;
-    const HitId h = hitAt(e->position());
-    switch (h) {
-    case HitId::Cut:   m_canvas->cutSelection(); closeMenu(); break;
-    case HitId::Copy:  m_canvas->copySelection(); closeMenu(); break;
-    case HitId::FlipH: m_canvas->flipSelectionHorizontal(); break; // no cierra
-    case HitId::FlipV: m_canvas->flipSelectionVertical(); break;   // no cierra
-    case HitId::Front: m_canvas->bringSelectionToFront(); break;   // no cierra
-    case HitId::Back:  m_canvas->sendSelectionToBack(); break;     // no cierra
+    switch (hitAt(e->position())) {
+    case HitId::Cut: m_canvas->cutSelection(); closeMenu(); break;
+    case HitId::Copy: m_canvas->copySelection(); closeMenu(); break;
+    case HitId::FlipH: m_canvas->flipSelectionHorizontal(); break;
+    case HitId::FlipV: m_canvas->flipSelectionVertical(); break;
+    case HitId::Front: m_canvas->bringSelectionToFront(); break;
+    case HitId::Back: m_canvas->sendSelectionToBack(); break;
     case HitId::Group:
         if (m_canvas->canUngroupSelection()) m_canvas->ungroupSelection();
         else m_canvas->groupSelection();
@@ -792,6 +949,10 @@ void EditorSelectionMoreMenu::mouseReleaseEvent(QMouseEvent* e) {
         break;
     case HitId::Lock:
         m_canvas->toggleLockSelection();
+        closeMenu();
+        break;
+    case HitId::Base:
+        m_canvas->toggleSelectionBaseLayer();
         closeMenu();
         break;
     default: break;
@@ -917,34 +1078,6 @@ void EditorContextCapsule::playRevealAnimation(bool hasTop) {
     m_revealAnim->start();
 }
 
-void EditorContextCapsule::addMoreButton(QHBoxLayout* targetLayout, QWidget* parentCard) {
-    auto* moreBtn = new EditorIconButton(QStringLiteral("more"), QStringLiteral("ui"), parentCard);
-    moreBtn->setFixedSize(34, 34);
-    moreBtn->setIconSizePx(20.0);
-    moreBtn->setToolTip(QStringLiteral("Más"));
-    moreBtn->setActive(m_moreMenu && m_moreMenu->isVisible());
-    moreBtn->applyEditorTheme(m_dark);
-    m_moreBtn = moreBtn;
-    connect(moreBtn, &EditorIconButton::clicked, this, [this, moreBtn] {
-        if (!m_moreMenu || !parentWidget())
-            return;
-        if (m_moreMenu->isVisible()) {
-            m_moreMenu->closeMenu();
-        } else {
-            emit transientPopoverAboutToOpen();
-            const QPoint tl = moreBtn->mapTo(parentWidget(), QPoint(0, 0));
-            QRect anchorRect(tl, moreBtn->size());
-            if (m_topCard && m_topCard->isVisible()) {
-                const int capsuleTopY = m_topCard->mapTo(parentWidget(), QPoint(0, 0)).y();
-                anchorRect.setTop(std::min(anchorRect.top(), capsuleTopY));
-            }
-            m_moreMenu->openAbove(anchorRect, parentWidget()->size());
-            moreBtn->setActive(true);
-        }
-    });
-    targetLayout->addWidget(moreBtn);
-}
-
 void EditorContextCapsule::syncFromCanvas() {
     if (m_draggingSlider)
         return;
@@ -952,6 +1085,7 @@ void EditorContextCapsule::syncFromCanvas() {
     const bool isEditingText = m_canvas && m_canvas->isInlineTextEditing();
     if (!m_canvas || (!m_canvas->isDrawingPolyline() && !m_canvas->hasSelection() && !isEditingText)) {
         m_lastSignature.clear();
+        m_variantsOpen = false;
         m_pizzaIconWidget = nullptr;
         closeMoreMenu();
         closeFontPopover();
@@ -979,7 +1113,7 @@ void EditorContextCapsule::syncFromCanvas() {
         ? (qRound(m_canvas->selectedCircleSweepDegrees() / 15.0) * 15) : 360;
     const int elemCount = m_canvas->hasLassoSelection() ? m_canvas->selectedElementCount() : 0;
 
-    QString sig = QStringLiteral("%1|%2|%3|%4|%5|%6|%7|%8|%9|%10|%11|%12")
+    QString sig = QStringLiteral("%1|%2|%3|%4|%5|%6|%7|%8|%9|%10|%11")
                       .arg(m_dark)
                       .arg(isPolyline)
                       .arg(isAxes)
@@ -990,11 +1124,12 @@ void EditorContextCapsule::syncFromCanvas() {
                       .arg(isStrokes)
                       .arg(isText)
                       .arg(isEditingText)
-                      .arg(elemCount)
-                      .arg(st.color ? st.color->rgba() : 0u);
+                      .arg(elemCount);
     if (isText) {
-        sig += QStringLiteral("|T:%1:%2:%3:%4")
-                   .arg(tst.fontFamilyIndex).arg(qRound(tst.fontSize)).arg(tst.bold).arg(tst.italic);
+        sig += QStringLiteral("|T:%1:%2:%3:%4:%5:%6:%7:%8:%9")
+                   .arg(tst.fontFamilyIndex).arg(qRound(tst.fontSize)).arg(tst.bold).arg(tst.italic)
+                   .arg(int(tst.align)).arg(int(tst.listKind)).arg(int(tst.effect))
+                   .arg(tst.effectColor.rgba()).arg(tst.baseLayer);
     }
     if (!editableField && isShape) {
         const int sigFamVal = (fam == ShapeFamily::Circle) ? (famVal == 3 ? 3 : 0) : famVal;
@@ -1004,14 +1139,20 @@ void EditorContextCapsule::syncFromCanvas() {
                    .arg(int(st.ending.value_or(LineEnding::None)))
                    .arg(hasAngles ? 1 : 0)
                    .arg(sweepRounded);
+        sig += m_variantsOpen ? QStringLiteral("|VO") : QString();
     }
 
     const bool wasVisible = isVisible();
-    if (sig == m_lastSignature && wasVisible)
+    if (sig == m_lastSignature && wasVisible) {
+        const QColor curCol = st.color.value_or(m_canvas ? m_canvas->inkColor() : m_pal.text);
+        if (m_updateSwatchColor)
+            m_updateSwatchColor(curCol);
         return;
+    }
     m_lastSignature = sig;
 
     m_pizzaIconWidget = nullptr;
+    m_updateSwatchColor = {};
     clearLayout(m_topLayout);
     clearLayout(m_bottomLayout);
 
@@ -1052,9 +1193,40 @@ void EditorContextCapsule::syncFromCanvas() {
         lay->addWidget(delBtn);
     };
 
+    auto addMoreButton = [this](QHBoxLayout* lay, QWidget* host) {
+        auto* moreBtn = new EditorIconButton(QStringLiteral("more"), QStringLiteral("ui"), host);
+        moreBtn->setFixedSize(34, 34);
+        moreBtn->setIconSizePx(20.0);
+        moreBtn->applyEditorTheme(m_dark);
+        moreBtn->setToolTip(QStringLiteral("Más"));
+        moreBtn->setActive(m_moreMenu && m_moreMenu->isVisible());
+        m_moreBtn = moreBtn;
+        connect(moreBtn, &EditorIconButton::clicked, this, [this, moreBtn] {
+            if (!m_moreMenu || !parentWidget())
+                return;
+            if (m_moreMenu->isVisible()) {
+                m_moreMenu->closeMenu();
+                return;
+            }
+            emit transientPopoverAboutToOpen();
+            const QPoint topLeft = moreBtn->mapTo(parentWidget(), QPoint(0, 0));
+            QRect anchor(topLeft, moreBtn->size());
+            if (m_topCard && m_topCard->isVisible())
+                anchor.setTop(std::min(anchor.top(), m_topCard->mapTo(parentWidget(), QPoint(0, 0)).y()));
+            m_moreMenu->openAbove(anchor, parentWidget()->size());
+            moreBtn->setActive(true);
+        });
+        lay->addWidget(moreBtn);
+    };
+
     auto addColorAndWedge = [this, &st](QHBoxLayout* lay, QWidget* host, bool withWidth) {
         const QColor curCol = st.color.value_or(m_canvas ? m_canvas->inkColor() : m_pal.text);
         auto* colBtn = new CapsuleColorSwatchBtn(curCol, m_dark, host);
+        const QPointer<CapsuleColorSwatchBtn> colGuard(colBtn);
+        m_updateSwatchColor = [colGuard](const QColor& nextCol) {
+            if (colGuard)
+                colGuard->setColor(nextCol);
+        };
         colBtn->onClicked = [this, colBtn] {
             const QPoint p = colBtn->mapTo(parentWidget(), QPoint(0, 0));
             emit selectionColorRequested(QRect(p, colBtn->size()));
@@ -1062,22 +1234,19 @@ void EditorContextCapsule::syncFromCanvas() {
         lay->addWidget(colBtn);
 
         if (withWidth && st.width.has_value()) {
-            auto* wedge = new EditorWedgeSlider(host);
-            wedge->setCompact(true); // 78x26 px
-            wedge->setRange(0.5, 16.0, 0.5);
-            wedge->setThumbColor(curCol);
-            wedge->setValue(*st.width, false);
-            wedge->applyEditorTheme(m_dark);
-            connect(wedge, &EditorWedgeSlider::draggingChanged, this, [this](bool d) {
-                m_draggingSlider = d;
-            });
-            connect(wedge, &EditorWedgeSlider::valueChanged, this, [this](double w) {
+            auto* slider = new EditorSlider(host);
+            slider->setRange(0.3, 16.0, 0.1);
+            slider->setValue(*st.width);
+            slider->setFixedWidth(96);
+            slider->setToolTip(QStringLiteral("Grosor"));
+            slider->applyEditorTheme(m_dark);
+            connect(slider, &EditorSlider::valueChanged, this, [this](double w) {
                 if (!m_canvas) return;
                 SelectionStyle s;
                 s.width = w;
                 m_canvas->setSelectionStyle(s);
             });
-            lay->addWidget(wedge);
+            lay->addWidget(slider);
         }
     };
 
@@ -1132,13 +1301,6 @@ void EditorContextCapsule::syncFromCanvas() {
         connect(vecBtn, &EditorChipButton::clicked, this, &EditorContextCapsule::vectorizeRequested);
         m_bottomLayout->addWidget(vecBtn);
 
-        auto* aiBtn = new EditorChipButton(QStringLiteral("Extraer con IA"), m_bottomCard);
-        aiBtn->setIcon(QStringLiteral("sparkle"), QStringLiteral("ui"));
-        aiBtn->setChecked(true);
-        aiBtn->applyEditorTheme(m_dark);
-        connect(aiBtn, &EditorChipButton::clicked, this, &EditorContextCapsule::extractAiRequested);
-        m_bottomLayout->addWidget(aiBtn);
-
         auto* opSlider = new EditorSlider(m_bottomCard);
         opSlider->setRange(15.0, 100.0, 5.0);
         opSlider->setValue(m_canvas->selectedImageOpacity() * 100.0);
@@ -1169,7 +1331,7 @@ void EditorContextCapsule::syncFromCanvas() {
         m_bottomLayout->addWidget(edit);
         makeSep(m_bottomLayout, m_bottomCard);
         addDupAndDel(m_bottomLayout, m_bottomCard);
-        addMoreButton(m_bottomLayout, m_bottomCard);
+        // Sin «⋯»: el clic derecho sobre la figura ya abre ese menú.
     } else if (isShape) {
         const bool closed = st.filled.has_value() || st.fillColor.has_value()
                          || (fam != ShapeFamily::None && !(fam == ShapeFamily::Circle && famVal == 1));
@@ -1177,7 +1339,7 @@ void EditorContextCapsule::syncFromCanvas() {
         const LineEnding curEnd = st.ending.value_or(LineEnding::None);
         const bool isDim = (curPat == LinePattern::Dimension);
 
-        // PISO INFERIOR: Color · Cuña · | · Estilo · | · Duplicar · Eliminar · Más
+        // PISO INFERIOR: Color · Cuña · | · Estilo · | · Duplicar · Eliminar
         addColorAndWedge(m_bottomLayout, m_bottomCard, true);
         makeSep(m_bottomLayout, m_bottomCard);
         auto* styleSeg = new CapsuleStyleSeg(curPat, isDim, m_dark, m_bottomCard);
@@ -1192,16 +1354,17 @@ void EditorContextCapsule::syncFromCanvas() {
         m_bottomLayout->addWidget(styleSeg);
         makeSep(m_bottomLayout, m_bottomCard);
         addDupAndDel(m_bottomLayout, m_bottomCard);
-        addMoreButton(m_bottomLayout, m_bottomCard);
+        // Sin «⋯»: el clic derecho sobre la figura ya abre ese menú.
 
         // PISO SUPERIOR: variantes con glifo + nombre completo
         auto addAnglesChip = [this, hasAngles] {
             auto* angChip = new CapsuleVariantChip(
-                QStringLiteral("Ángulos"), hasAngles, m_dark,
+                QString(), hasAngles, m_dark,
                 [](QPainter& p, const QRectF& r, const QColor& c) {
                     paintUiIcon(&p, r, QStringLiteral("shp-angle"), c, QStringLiteral("editor"));
                 },
                 m_topCard);
+            angChip->setToolTip(QStringLiteral("Ángulos"));
             angChip->onClicked = [this] {
                 if (m_canvas) m_canvas->toggleSelectedShapeAngles();
                 m_lastSignature.clear();
@@ -1224,108 +1387,147 @@ void EditorContextCapsule::syncFromCanvas() {
             }
         };
 
+        // Variantes agrupadas: un solo botón con la variante actual; al tocarlo se
+        // despliegan los demás iconos (solo icono, nombre en el tooltip).
+        struct VOpt { QString name; int val; };
+        auto addVariantGroup = [this, &makeSep, &hasTopFloor, &addAnglesChip](
+                                   ShapeFamily family, const QVector<VOpt>& opts, int curVal) {
+            hasTopFloor = true;
+            auto makeChip = [this, family](const VOpt& o, bool on) {
+                auto* chip = new CapsuleVariantChip(
+                    QString(), on, m_dark,
+                    [family, v = o.val](QPainter& p, const QRectF& r, const QColor& c) {
+                        paintShapeVariantGlyph(p, r, family, v, c);
+                    },
+                    m_topCard);
+                chip->setToolTip(o.name);
+                return chip;
+            };
+            const VOpt* cur = &opts.first();
+            for (const auto& o : opts)
+                if (o.val == curVal) cur = &o;
+            if (!m_variantsOpen) {
+                auto* chip = makeChip(*cur, true);
+                chip->onClicked = [this] {
+                    m_variantsOpen = true;
+                    m_lastSignature.clear();
+                    syncFromCanvas();
+                };
+                m_topLayout->addWidget(chip);
+            } else {
+                for (const auto& o : opts) {
+                    auto* chip = makeChip(o, o.val == curVal);
+                    chip->onClicked = [this, family, v = o.val] {
+                        m_variantsOpen = false;
+                        if (m_canvas) m_canvas->applySelectedShapeVariant(family, v);
+                        m_lastSignature.clear();
+                        syncFromCanvas();
+                    };
+                    m_topLayout->addWidget(chip);
+                }
+            }
+            makeSep(m_topLayout, m_topCard);
+            addAnglesChip();
+        };
+
         if (closed && fam == ShapeFamily::Quad) {
-            hasTopFloor = true;
-            struct QOpt { const char* name; int val; };
-            const QOpt opts[6] = {
-                {"Rectángulo", 0}, {"Cuadrado", 1}, {"Rombo", 2},
-                {"Paralelogramo", 3}, {"Trapecio", 4}, {"Trapezoide", 6},
-            };
-            for (const auto& o : opts) {
-                const bool on = (famVal == o.val) || (o.val == 4 && famVal == 5);
-                auto* chip = new CapsuleVariantChip(
-                    QString::fromUtf8(o.name), on, m_dark,
-                    [v = o.val](QPainter& p, const QRectF& r, const QColor& c) {
-                        paintShapeVariantGlyph(p, r, ShapeFamily::Quad, v, c);
-                    },
-                    m_topCard);
-                chip->onClicked = [this, v = o.val] {
-                    if (m_canvas) m_canvas->applySelectedShapeVariant(ShapeFamily::Quad, v);
-                };
-                m_topLayout->addWidget(chip);
-            }
-            makeSep(m_topLayout, m_topCard);
-            addAnglesChip();
+            addVariantGroup(ShapeFamily::Quad,
+                {{QStringLiteral("Rectángulo"), 0}, {QStringLiteral("Cuadrado"), 1},
+                 {QStringLiteral("Rombo"), 2}, {QStringLiteral("Paralelogramo"), 3},
+                 {QStringLiteral("Trapecio isósceles"), 4}, {QStringLiteral("Trapecio rectángulo"), 5},
+                 {QStringLiteral("Trapezoide (irregular)"), 6}},
+                famVal);
         } else if (closed && fam == ShapeFamily::Triangle) {
-            hasTopFloor = true;
-            struct TOpt { const char* name; int val; };
-            const TOpt opts[4] = {
-                {"Libre", 0}, {"Isósceles", 1}, {"Rectángulo", 2}, {"Equilátero", 3},
-            };
-            for (const auto& o : opts) {
-                auto* chip = new CapsuleVariantChip(
-                    QString::fromUtf8(o.name), famVal == o.val, m_dark,
-                    [v = o.val](QPainter& p, const QRectF& r, const QColor& c) {
-                        paintShapeVariantGlyph(p, r, ShapeFamily::Triangle, v, c);
-                    },
-                    m_topCard);
-                chip->onClicked = [this, v = o.val] {
-                    if (m_canvas) m_canvas->applySelectedShapeVariant(ShapeFamily::Triangle, v);
-                };
-                m_topLayout->addWidget(chip);
-            }
-            makeSep(m_topLayout, m_topCard);
-            addAnglesChip();
+            addVariantGroup(ShapeFamily::Triangle,
+                {{QStringLiteral("Libre"), 0}, {QStringLiteral("Isósceles"), 1},
+                 {QStringLiteral("Rectángulo"), 2}, {QStringLiteral("Equilátero"), 3}},
+                famVal);
         } else if (closed && fam == ShapeFamily::Polygon) {
-            hasTopFloor = true;
-            for (int n = 5; n <= 8; ++n) {
-                auto* chip = new CapsuleVariantChip(
-                    QStringLiteral("%1 lados").arg(n), famVal == n, m_dark,
-                    [n](QPainter& p, const QRectF& r, const QColor& c) {
-                        paintShapeVariantGlyph(p, r, ShapeFamily::Polygon, n, c);
-                    },
-                    m_topCard);
-                chip->onClicked = [this, n] {
-                    if (m_canvas) m_canvas->applySelectedShapeVariant(ShapeFamily::Polygon, n);
-                };
-                m_topLayout->addWidget(chip);
-            }
-            makeSep(m_topLayout, m_topCard);
-            addAnglesChip();
+            addVariantGroup(ShapeFamily::Polygon,
+                {{QStringLiteral("5 lados"), 5}, {QStringLiteral("6 lados"), 6},
+                 {QStringLiteral("7 lados"), 7}, {QStringLiteral("8 lados"), 8}},
+                famVal);
         } else if (fam == ShapeFamily::Circle) {
+            // Tres opciones exclusivas, solo icono: Círculo · Elipse · Sector circular.
             hasTopFloor = true;
             const bool isEllipse = (famVal == 3);
+            const double curDeg = (!isEllipse && m_canvas) ? m_canvas->selectedCircleSweepDegrees() : 360.0;
+            const bool isSector = !isEllipse && curDeg < 359.5;
+            auto strokePen = [](const QColor& c) {
+                return QPen(c, 1.7, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+            };
+            auto softFill = [](QColor c) { c.setAlphaF(0.16); return c; };
+
             auto* cChip = new CapsuleVariantChip(
-                QStringLiteral("Círculo"), !isEllipse, m_dark,
-                [](QPainter& p, const QRectF& r, const QColor& c) {
-                    paintShapeVariantGlyph(p, r, ShapeFamily::Circle, 0, c);
+                QString(), !isEllipse && !isSector, m_dark,
+                [=](QPainter& p, const QRectF& r, const QColor& c) {
+                    p.save();
+                    p.setPen(strokePen(c));
+                    p.setBrush(softFill(c));
+                    p.drawEllipse(r.adjusted(2.0, 2.0, -2.0, -2.0));
+                    p.restore();
                 },
                 m_topCard);
-            cChip->onClicked = [this] {
-                if (m_canvas) m_canvas->applySelectedShapeVariant(ShapeFamily::Circle, 0);
+            cChip->setToolTip(QStringLiteral("Círculo"));
+            cChip->onClicked = [this, isEllipse, isSector] {
+                if (!m_canvas) return;
+                if (isEllipse)
+                    m_canvas->applySelectedShapeVariant(ShapeFamily::Circle, 0);
+                else if (isSector)
+                    m_canvas->setSelectedCircleSweepDegrees(360.0);
+                m_lastSignature.clear();
+                syncFromCanvas();
             };
             m_topLayout->addWidget(cChip);
 
             auto* eChip = new CapsuleVariantChip(
-                QStringLiteral("Elipse"), isEllipse, m_dark,
-                [](QPainter& p, const QRectF& r, const QColor& c) {
-                    paintShapeVariantGlyph(p, r, ShapeFamily::Circle, 3, c);
+                QString(), isEllipse, m_dark,
+                [=](QPainter& p, const QRectF& r, const QColor& c) {
+                    p.save();
+                    p.setPen(strokePen(c));
+                    p.setBrush(softFill(c));
+                    const qreal h = r.height() * 0.58;
+                    p.drawEllipse(QRectF(r.left() + 1.0, r.center().y() - h * 0.5, r.width() - 2.0, h));
+                    p.restore();
                 },
                 m_topCard);
-            eChip->onClicked = [this] {
-                if (m_canvas) m_canvas->applySelectedShapeVariant(ShapeFamily::Circle, 3);
+            eChip->setToolTip(QStringLiteral("Elipse"));
+            eChip->onClicked = [this, isEllipse] {
+                if (!m_canvas || isEllipse) return;
+                m_canvas->applySelectedShapeVariant(ShapeFamily::Circle, 3);
+                m_lastSignature.clear();
+                syncFromCanvas();
             };
             m_topLayout->addWidget(eChip);
 
-            if (!isEllipse) {
-                makeSep(m_topLayout, m_topCard);
-                const double curDeg = m_canvas ? m_canvas->selectedCircleSweepDegrees() : 360.0;
-                auto* pizzaIc = new CapsulePizzaIcon(curDeg, m_dark, m_topCard);
-                m_pizzaIconWidget = pizzaIc;
-                m_topLayout->addWidget(pizzaIc);
-
-                auto* pizzaSlider = new EditorSlider(m_topCard);
-                pizzaSlider->setRange(15.0, 360.0, 15.0);
-                pizzaSlider->setValue(curDeg);
-                pizzaSlider->setFixedWidth(90);
-                pizzaSlider->applyEditorTheme(m_dark);
-                connect(pizzaSlider, &EditorSlider::valueChanged, this, [this, pizzaIc](double deg) {
-                    pizzaIc->setDegrees(deg);
-                    if (m_canvas)
-                        m_canvas->setSelectedCircleSweepDegrees(deg);
-                });
-                m_topLayout->addWidget(pizzaSlider);
-            }
+            auto* sChip = new CapsuleVariantChip(
+                QString(), isSector, m_dark,
+                [=](QPainter& p, const QRectF& r, const QColor& c) {
+                    // Sector de 90° que ocupa todo el icono (centro abajo-izquierda).
+                    const qreal pad = 2.5;
+                    const QPointF ctr(r.left() + pad, r.bottom() - pad);
+                    const qreal rad = r.width() - 2.0 * pad;
+                    QPainterPath pie;
+                    pie.moveTo(ctr);
+                    pie.arcTo(QRectF(ctr.x() - rad, ctr.y() - rad, 2.0 * rad, 2.0 * rad), 0.0, 90.0);
+                    pie.closeSubpath();
+                    p.save();
+                    p.setPen(strokePen(c));
+                    p.setBrush(softFill(c));
+                    p.drawPath(pie);
+                    p.restore();
+                },
+                m_topCard);
+            sChip->setToolTip(QStringLiteral("Sector circular"));
+            sChip->onClicked = [this, isEllipse, isSector] {
+                if (!m_canvas || isSector) return;
+                if (isEllipse)
+                    m_canvas->applySelectedShapeVariant(ShapeFamily::Circle, 0);
+                m_canvas->setSelectedCircleSweepDegrees(90.0);
+                m_lastSignature.clear();
+                syncFromCanvas();
+            };
+            m_topLayout->addWidget(sChip);
         } else if (!closed && fam == ShapeFamily::None) {
             // Figura abierta: Sin punta · Flecha · Doble flecha · Cota
             hasTopFloor = true;
@@ -1363,9 +1565,45 @@ void EditorContextCapsule::syncFromCanvas() {
             }
         }
     } else if (isText) {
-        // Cápsula de Texto T1 (DESIGN §7.7):
-        // Escribiendo: color ● | Fuente ▾ | − 24 + | B I
-        // Seleccionado: lo mismo + | Duplicar · Eliminar · ⋯
+        // Super-Texto C3: efectos en un clic arriba; controles tipográficos directos abajo.
+        hasTopFloor = true;
+        struct EffectChip { const char* label; TextEffect effect; };
+        const EffectChip effects[6] = {
+            {"Limpio", TextEffect::None}, {"Sombra", TextEffect::Shadow},
+            {"Contorno", TextEffect::Outline}, {"Retro 3D", TextEffect::Retro3D},
+            {"Neón", TextEffect::Neon}, {"Pastilla", TextEffect::Pill},
+        };
+        for (const auto& effect : effects) {
+            auto* chip = new CapsuleVariantChip(
+                QString::fromUtf8(effect.label), tst.effect == effect.effect, m_dark,
+                [fx = effect.effect](QPainter& p, const QRectF& r, const QColor& c) {
+                    paintTextEffectGlyph(p, r, fx, c);
+                },
+                m_topCard);
+            chip->onClicked = [this, tst, fx = effect.effect] {
+                if (m_canvas)
+                    m_canvas->setInlineTextExtendedStyle(tst.align, tst.listKind, fx, tst.effectColor);
+                m_lastSignature.clear();
+                syncFromCanvas();
+            };
+            m_topLayout->addWidget(chip);
+        }
+        makeSep(m_topLayout, m_topCard);
+        auto* baseChip = new CapsuleVariantChip(
+            QStringLiteral("Fijar base"), tst.baseLayer, m_dark,
+            [](QPainter& p, const QRectF& r, const QColor& c) {
+                paintUiIcon(&p, r, QStringLiteral("lock"), c, QStringLiteral("editor"));
+            },
+            m_topCard);
+        baseChip->setToolTip(QStringLiteral("Fijar como base de diapo"));
+        baseChip->onClicked = [this] {
+            if (m_canvas)
+                m_canvas->toggleSelectionBaseLayer();
+            m_lastSignature.clear();
+            syncFromCanvas();
+        };
+        m_topLayout->addWidget(baseChip);
+
         addColorAndWedge(m_bottomLayout, m_bottomCard, false);
         makeSep(m_bottomLayout, m_bottomCard);
 
@@ -1427,6 +1665,34 @@ void EditorContextCapsule::syncFromCanvas() {
                 m_canvas->setInlineTextStyle(tst.fontFamilyIndex, tst.fontSize, tst.bold, !tst.italic);
         };
         m_bottomLayout->addWidget(italicBtn);
+
+        makeSep(m_bottomLayout, m_bottomCard);
+        const char* alignIcons[3] = {"align-left", "align-center", "align-right"};
+        const int alignIdx = std::clamp(int(tst.align), 0, 2);
+        auto* alignBtn = new CapsuleToggleIconBtn(QString::fromLatin1(alignIcons[alignIdx]), false, m_dark,
+                                                  QStringLiteral("Alineación"), m_bottomCard);
+        alignBtn->onClicked = [this, tst] {
+            if (!m_canvas) return;
+            const auto next = static_cast<TextAlign>((int(tst.align) + 1) % 3);
+            m_canvas->setInlineTextExtendedStyle(next, tst.listKind, tst.effect, tst.effectColor);
+            m_lastSignature.clear();
+            syncFromCanvas();
+        };
+        m_bottomLayout->addWidget(alignBtn);
+
+        const bool numbered = tst.listKind == TextListKind::Numbered;
+        auto* listBtn = new CapsuleToggleIconBtn(numbered ? QStringLiteral("list-numbers")
+                                                         : QStringLiteral("list-bullet"),
+                                                 tst.listKind != TextListKind::None, m_dark,
+                                                 QStringLiteral("Lista"), m_bottomCard);
+        listBtn->onClicked = [this, tst] {
+            if (!m_canvas) return;
+            const auto next = static_cast<TextListKind>((int(tst.listKind) + 1) % 3);
+            m_canvas->setInlineTextExtendedStyle(tst.align, next, tst.effect, tst.effectColor);
+            m_lastSignature.clear();
+            syncFromCanvas();
+        };
+        m_bottomLayout->addWidget(listBtn);
 
         if (!isEditingText) {
             makeSep(m_bottomLayout, m_bottomCard);

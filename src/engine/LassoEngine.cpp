@@ -2,6 +2,7 @@
 
 #include "GeometryEngine.h"
 #include "InkEngine.h"
+#include "TextEngine.h"
 
 #include <QElapsedTimer>
 #include <QPainterPath>
@@ -948,7 +949,9 @@ void scaleSelection(QVector<Stroke>& strokes,
                     const QSet<QString>& shapeIds,
                     const QPointF& anchor,
                     double sx,
-                    double sy) {
+                    double sy,
+                    QVector<TextItem>* texts,
+                    const QSet<QString>* textIds) {
     if (!std::isfinite(sx) || !std::isfinite(sy) || sx <= 0.0 || sy <= 0.0) {
         return;
     }
@@ -974,6 +977,19 @@ void scaleSelection(QVector<Stroke>& strokes,
                                    (s.shadeProbe.y() - anchor.y()) * sy);
         }
     }
+    if (texts && textIds) {
+        const double uniform = std::sqrt(sx * sy);
+        for (auto& item : *texts) {
+            if (item.locked || !textIds->contains(item.id))
+                continue;
+            item.pos = anchor + QPointF((item.pos.x() - anchor.x()) * sx,
+                                        (item.pos.y() - anchor.y()) * sy);
+            item.fontSize = std::clamp(item.fontSize * uniform, 1.0, 1000.0);
+            if (item.wrapWidth > 0.0)
+                item.wrapWidth = std::clamp(item.wrapWidth * uniform, 1.0, 40000.0);
+            item.bounds = computeTextWorldBounds(item);
+        }
+    }
 }
 
 void rotateSelection(QVector<Stroke>& strokes,
@@ -981,7 +997,9 @@ void rotateSelection(QVector<Stroke>& strokes,
                      const QSet<QString>& strokeIds,
                      const QSet<QString>& shapeIds,
                      const QPointF& center,
-                     double angle) {
+                     double angle,
+                     QVector<TextItem>* texts,
+                     const QSet<QString>* textIds) {
     if (!std::isfinite(angle) || std::abs(angle) < 1e-12) {
         return;
     }
@@ -1005,6 +1023,21 @@ void rotateSelection(QVector<Stroke>& strokes,
             const double ty = p.tiltY;
             p.tiltX = tx * cosA - ty * sinA;
             p.tiltY = tx * sinA + ty * cosA;
+        }
+    }
+    if (texts && textIds) {
+        const double degrees = angle * 180.0 / std::numbers::pi;
+        for (auto& item : *texts) {
+            if (item.locked || !textIds->contains(item.id))
+                continue;
+            const QPointF d = item.pos - center;
+            item.pos = center + QPointF(d.x() * cosA - d.y() * sinA,
+                                        d.x() * sinA + d.y() * cosA);
+            double total = std::fmod(item.rotationDeg + degrees, 360.0);
+            if (total > 180.0) total -= 360.0;
+            if (total < -180.0) total += 360.0;
+            item.rotationDeg = total;
+            item.bounds = computeTextWorldBounds(item);
         }
     }
 }

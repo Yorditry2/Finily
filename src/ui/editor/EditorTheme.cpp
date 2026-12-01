@@ -1,5 +1,7 @@
+#include <limits>
 #include "ui/editor/EditorTheme.h"
 
+#include "core/Utils.h"
 #include "ui/UiIcons.h"
 #include "ui/home/HomeTheme.h"
 
@@ -62,7 +64,24 @@ EditorPalette editorPaletteFor(bool dark) {
     pal.accentFg = tk.accentFg;
     pal.unsavedAmber = QColor("#F59E0B");
     pal.selectionBlue = QColor("#2563EB");
+#ifdef Q_OS_ANDROID
+    pal.surfaceGlass = pal.surfaceSolid;
+    if (dark) {
+        pal.border = QColor("#363848");
+        pal.borderSoft = QColor("#292B37");
+        pal.hover = QColor("#2B2D3A");
+        pal.checkOff = QColor("#56596B");
+    } else {
+        pal.border = QColor("#DCDCE0");
+        pal.borderSoft = QColor("#EBEBED");
+        pal.hover = QColor("#F2F2F4");
+        pal.checkOff = QColor("#B4B4BC");
+    }
+    pal.glassHi = pal.border;
+    pal.veil = QColor(0, 0, 0, 0);
+#else
     pal.veil = QColor(15, 23, 42, 72);
+#endif
     return pal;
 }
 
@@ -87,6 +106,18 @@ QColor resolveAdaptableInkColor(const QColor& stored, bool sheetDark) {
         return QColor("#F4F4F5");
     if (!sheetDark && (hex == QLatin1String("#f4f4f5") || hex == QLatin1String("#f8fafc")))
         return QColor("#18181B");
+#ifdef Q_OS_ANDROID
+    if (sheetDark && stored.lightness() < 90) {
+        float hue = 0.0F;
+        float saturation = 0.0F;
+        float lightness = 0.0F;
+        float alpha = stored.alphaF();
+        stored.getHslF(&hue, &saturation, &lightness, &alpha);
+        QColor visible = stored;
+        visible.setHslF(hue, saturation, std::max(lightness, 0.72F), alpha);
+        return visible;
+    }
+#endif
     return stored;
 }
 
@@ -160,12 +191,12 @@ void paintEditorWidthSlot(QPainter& p, const QRectF& rect, qreal pillThickness,
         p.setBrush(pal.hover);
         p.drawRoundedRect(rect, 8.0, 8.0);
     }
-    const qreal w = 15.0;
-    const qreal h = std::clamp(pillThickness, 2.0, 8.0);
-    const QRectF pill(rect.center().x() - w * 0.5, rect.center().y() - h * 0.5, w, h);
+    // Punto: el diámetro crece con el grosor (pillThickness 2..8 → 8..22 px).
+    const qreal t = std::clamp((pillThickness - 2.0) / 6.0, 0.0, 1.0);
+    const qreal d = 8.0 + t * 14.0;
     p.setPen(Qt::NoPen);
     p.setBrush(active ? pal.accentFg : inkColor);
-    p.drawRoundedRect(pill, h * 0.5, h * 0.5);
+    p.drawEllipse(rect.center(), d * 0.5, d * 0.5);
     p.restore();
 }
 
@@ -255,9 +286,11 @@ void paintShapeVariantGlyph(QPainter& p, const QRectF& box, ShapeFamily family,
         case 3: // Paralelogramo
             drawNormalizedPoly({{380, 150}, {590, 150}, {530, 290}, {320, 290}});
             break;
-        case 4:
-        case 5: // Trapecio
+        case 4: // Trapecio isósceles
             drawNormalizedPoly({{395, 150}, {505, 150}, {585, 290}, {315, 290}});
+            break;
+        case 5: // Trapecio rectángulo
+            drawNormalizedPoly({{330, 150}, {480, 150}, {580, 290}, {330, 290}});
             break;
         case 6: // Trapezoide
             drawNormalizedPoly({{370, 160}, {545, 130}, {590, 290}, {330, 275}});
@@ -417,8 +450,10 @@ void EditorGlassCard::refreshBackdrop(QWidget* canvasSource) {
 void EditorGlassCard::paintEvent(QPaintEvent*) {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
+#ifndef Q_OS_ANDROID
     if (m_reveal < 0.999)
         p.setOpacity(m_reveal);
+#endif
 
     const QRectF frame = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
     if (frame.isEmpty())
@@ -431,6 +466,10 @@ void EditorGlassCard::paintEvent(QPaintEvent*) {
 
     p.save();
     p.setClipPath(clip);
+#ifdef Q_OS_ANDROID
+    Q_UNUSED(useGlass);
+    p.fillRect(frame, m_pal.surfaceSolid);
+#else
     if (useGlass && !m_blurredBackdrop.isNull() && !tokens::reducedMotion()) {
         p.drawImage(frame, m_blurredBackdrop);
         p.fillRect(frame, m_pal.surfaceGlass);
@@ -446,6 +485,7 @@ void EditorGlassCard::paintEvent(QPaintEvent*) {
         p.drawLine(QPointF(frame.left() + inset, frame.top() + 1.0),
                    QPointF(frame.right() - inset, frame.top() + 1.0));
     }
+#endif
     p.restore();
 
     p.setPen(QPen(m_pal.border, 1.0));
@@ -651,6 +691,9 @@ void EditorIconButton::mousePressEvent(QMouseEvent* e) {
 void EditorIconButton::mouseReleaseEvent(QMouseEvent* e) {
     const bool wasPressed = m_pressed;
     m_pressed = false;
+#ifdef Q_OS_ANDROID
+    m_hovered = false;
+#endif
     update();
     if (m_enabled && wasPressed && e->button() == Qt::LeftButton && rect().contains(e->pos()))
         emit clicked();
@@ -1169,6 +1212,7 @@ void EditorSlider::tabletEvent(QTabletEvent* e) {
 EditorWedgeSlider::EditorWedgeSlider(QWidget* parent)
     : QWidget(parent) {
     setFixedSize(130, 28);
+    setMouseTracking(true);
     setCursor(Qt::PointingHandCursor);
     setFocusPolicy(Qt::NoFocus);
     m_pal = editorPaletteFor(false);
@@ -1219,7 +1263,7 @@ void EditorWedgeSlider::setCompact(bool compact) {
     if (m_compact == compact)
         return;
     m_compact = compact;
-    setFixedSize(compact ? 78 : 130, compact ? 26 : 28);
+    setFixedSize(compact ? 100 : 130, compact ? 26 : 28);
     update();
 }
 
@@ -1236,14 +1280,84 @@ void EditorWedgeSlider::applyEditorTheme(bool dark) {
     update();
 }
 
-void EditorWedgeSlider::updateFromX(qreal x) {
-    const qreal left = 4.0;
-    const qreal right = std::max<qreal>(left + 1.0, width() - 4.0);
+// Grosor por 3 puntos configurables (2026-11-30): tocar un punto lo elige;
+// tocar el punto ya activo abre un slider en el mismo sitio para ajustar su tamaño.
+namespace {
+constexpr int kWidthPresetCount = 3;
+constexpr double kWidthPresetDefaultT[kWidthPresetCount] = {0.08, 0.25, 0.55};
+}
+
+double EditorWedgeSlider::presetValue(int index) const {
+    return m_presets[std::clamp(index, 0, kWidthPresetCount - 1)];
+}
+
+void EditorWedgeSlider::loadPresets() {
+    for (int i = 0; i < kWidthPresetCount; ++i) {
+        double v = m_min + kWidthPresetDefaultT[i] * (m_max - m_min);
+        if (m_step > 0.0)
+            v = m_min + std::round((v - m_min) / m_step) * m_step;
+        if (!m_presetKey.isEmpty()) {
+            bool ok = false;
+            const double stored = readAppSetting(m_presetKey + QStringLiteral("/%1").arg(i)).toDouble(&ok);
+            if (ok && std::isfinite(stored) && stored > 0.0)
+                v = stored;
+        }
+        m_presets[i] = std::clamp(v, m_min, m_max);
+    }
+}
+
+void EditorWedgeSlider::savePresets() const {
+    if (m_presetKey.isEmpty())
+        return;
+    for (int i = 0; i < kWidthPresetCount; ++i)
+        writeAppSetting(m_presetKey + QStringLiteral("/%1").arg(i), m_presets[i]);
+}
+
+void EditorWedgeSlider::setPresetKey(const QString& key) {
+    if (m_presetKey == key && m_presets[0] > 0.0)
+        return;
+    m_presetKey = key;
+    m_editing = false;
+    loadPresets();
+    update();
+}
+
+int EditorWedgeSlider::activePreset() const {
+    int best = 0;
+    double bestDist = std::numeric_limits<double>::max();
+    for (int i = 0; i < kWidthPresetCount; ++i) {
+        const double d = std::abs(presetValue(i) - m_value);
+        if (d < bestDist) {
+            bestDist = d;
+            best = i;
+        }
+    }
+    return best;
+}
+
+int EditorWedgeSlider::presetAt(qreal x) const {
+    const qreal slot = qreal(width()) / kWidthPresetCount;
+    return std::clamp(int(x / slot), 0, kWidthPresetCount - 1);
+}
+
+double EditorWedgeSlider::valueFromTrackX(qreal x) const {
+    const qreal left = 12.0;
+    const qreal right = std::max<qreal>(left + 1.0, width() - 12.0);
     const double t = std::clamp((x - left) / (right - left), 0.0, 1.0);
-    double raw = m_min + t * (m_max - m_min);
+    double v = m_min + t * (m_max - m_min);
     if (m_step > 0.0)
-        raw = m_min + std::round((raw - m_min) / m_step) * m_step;
-    raw = std::clamp(raw, m_min, m_max);
+        v = m_min + std::round((v - m_min) / m_step) * m_step;
+    return std::clamp(v, m_min, m_max);
+}
+
+void EditorWedgeSlider::updateFromX(qreal x) {
+    double raw;
+    if (m_editing) {
+        raw = valueFromTrackX(x);
+        m_presets[m_editIndex] = raw;
+    } else {
+        raw = presetValue(presetAt(x));
+    }
     m_anim->stop();
     m_displayValue = raw;
     if (std::abs(raw - m_value) >= 1e-6) {
@@ -1259,109 +1373,115 @@ void EditorWedgeSlider::paintEvent(QPaintEvent*) {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
 
-    const qreal left = 4.0;
-    const qreal right = std::max<qreal>(left + 1.0, width() - 4.0);
     const qreal cy = height() * 0.5;
-    const qreal t = std::clamp((m_displayValue - m_min) / (m_max - m_min), 0.0, 1.0);
-    const qreal x = left + t * (right - left);
+    const QColor dotColor = m_thumbColor.isValid() ? m_thumbColor : m_pal.text;
+    const QColor outline = m_dark ? QColor(255, 255, 255, 70) : QColor(15, 23, 42, 60);
 
-    if (m_compact) {
-        // Cápsula C3 (DESIGN §7.5.2): 78x26, x 4->74, alto 2->18 px, recorrido blanco 55%, resto 13%
-        const qreal hhStart = 1.0;
-        const qreal hhEnd = 9.0;
-        const qreal hhCur = hhStart + t * (hhEnd - hhStart);
-
-        QPainterPath bg;
-        bg.moveTo(left, cy - hhStart);
-        bg.lineTo(right, cy - hhEnd);
-        bg.lineTo(right, cy + hhEnd);
-        bg.lineTo(left, cy + hhStart);
-        bg.closeSubpath();
-
-        QPainterPath fill;
-        fill.moveTo(left, cy - hhStart);
-        fill.lineTo(x, cy - hhCur);
-        fill.lineTo(x, cy + hhCur);
-        fill.lineTo(left, cy + hhStart);
-        fill.closeSubpath();
-
-        p.setPen(Qt::NoPen);
-        p.setBrush(m_dark ? QColor(255, 255, 255, 33) : QColor(15, 23, 42, 30));
-        p.drawPath(bg);
-        p.setBrush(m_dark ? QColor(255, 255, 255, 140) : QColor(15, 23, 42, 115));
-        p.drawPath(fill);
-
-        const qreal diam = 8.0 + t * 10.0; // 8 -> 18 px
-        const qreal r = diam * 0.5;
-        const qreal cx = std::clamp(x, r + 2.0, width() - r - 2.0);
+    if (m_editing) {
+        // Slider para ajustar el tamaño del punto activo.
+        const qreal left = 12.0;
+        const qreal right = std::max<qreal>(left + 1.0, width() - 12.0);
+        const qreal t = std::clamp((m_value - m_min) / (m_max - m_min), 0.0, 1.0);
+        const qreal x = left + t * (right - left);
+        p.setPen(QPen(m_dark ? QColor(255, 255, 255, 40) : QColor(15, 23, 42, 34), 4.0, Qt::SolidLine, Qt::RoundCap));
+        p.drawLine(QPointF(left, cy), QPointF(right, cy));
+        p.setPen(QPen(m_pal.accent, 4.0, Qt::SolidLine, Qt::RoundCap));
+        p.drawLine(QPointF(left, cy), QPointF(x, cy));
+        const qreal r = 3.0 + t * (height() * 0.5 - 5.0);
         p.setPen(QPen(m_dark ? QColor("#FFFFFF") : m_pal.surfaceSolid, 2.0));
-        p.setBrush(m_thumbColor.isValid() ? m_thumbColor : m_pal.text);
-        p.drawEllipse(QPointF(cx, cy), r, r);
-    } else {
-        // Barra superior (04c): 130x28, triángulo M4 14 L126 7 L126 21 Z, relleno acento #7fc4a0
-        const qreal hhMax = 7.0;
-        const qreal hhCur = t * hhMax;
+        p.setBrush(m_eraserStyle ? m_pal.muted : dotColor);
+        p.drawEllipse(QPointF(x, cy), std::max<qreal>(r, 5.0), std::max<qreal>(r, 5.0));
+        return;
+    }
 
-        QPainterPath bg;
-        bg.moveTo(left, cy);
-        bg.lineTo(right, cy - hhMax);
-        bg.lineTo(right, cy + hhMax);
-        bg.closeSubpath();
+    const qreal slot = qreal(width()) / kWidthPresetCount;
+    const qreal maxR = std::min(slot, qreal(height())) * 0.5 - 2.0;
+    const int active = activePreset();
 
-        QPainterPath fill;
-        fill.moveTo(left, cy);
-        fill.lineTo(x, cy - hhCur);
-        fill.lineTo(x, cy + hhCur);
-        fill.closeSubpath();
+    for (int i = 0; i < kWidthPresetCount; ++i) {
+        const QPointF c(slot * (i + 0.5), cy);
+        // El tamaño dibujado refleja el valor real del punto dentro del rango.
+        const qreal t = std::clamp((m_presets[i] - m_min) / (m_max - m_min), 0.0, 1.0);
+        const qreal r = 2.0 + std::pow(t, 0.7) * std::max<qreal>(1.0, maxR - 3.5);
 
-        p.setPen(Qt::NoPen);
-        p.setBrush(m_dark ? QColor(255, 255, 255, 36) : QColor(15, 23, 42, 30));
-        p.drawPath(bg);
-        p.setBrush(m_pal.accent);
-        p.drawPath(fill);
-
-        const qreal diam = 10.0 + t * 14.0; // 10 -> 24 px
-        const qreal r = diam * 0.5;
-        const qreal cx = std::clamp(x, r + 2.0, width() - r - 2.0);
-
-        // Anillo exterior blanco 40% + anillo interior del fondo de la barra
-        p.setPen(QPen(m_dark ? QColor(255, 255, 255, 102) : QColor(15, 23, 42, 64), 1.5));
-        p.setBrush(Qt::NoBrush);
-        p.drawEllipse(QPointF(cx, cy), r + 1.5, r + 1.5);
-
-        p.setPen(QPen(m_dark ? QColor("#171A22") : m_pal.surfaceSolid, 2.0));
-        if (m_eraserStyle) {
-            p.setBrush(m_dark ? QColor(244, 244, 245, 56) : QColor(24, 24, 27, 36));
-            p.drawEllipse(QPointF(cx, cy), r, r);
-            p.setPen(QPen(m_pal.text, 1.6));
-            p.setBrush(Qt::NoBrush);
-            p.drawEllipse(QPointF(cx, cy), std::max<qreal>(2.0, r - 1.2), std::max<qreal>(2.0, r - 1.2));
-        } else {
-            p.setBrush(m_thumbColor.isValid() ? m_thumbColor : m_pal.text);
-            p.drawEllipse(QPointF(cx, cy), r, r);
+        if (i == active) {
+            QColor bg = m_pal.accent;
+            bg.setAlphaF(0.18);
+            p.setPen(QPen(m_pal.accent, 1.6));
+            p.setBrush(bg);
+            p.drawEllipse(c, maxR, maxR);
+        } else if (i == m_hoverPreset) {
+            p.setPen(Qt::NoPen);
+            p.setBrush(m_dark ? QColor(255, 255, 255, 18) : QColor(15, 23, 42, 14));
+            p.drawEllipse(c, maxR, maxR);
         }
+
+        if (m_eraserStyle) {
+            p.setPen(QPen(i == active ? m_pal.text : m_pal.muted, 1.5));
+            p.setBrush(m_dark ? QColor(244, 244, 245, 30) : QColor(24, 24, 27, 20));
+        } else {
+            p.setPen(QPen(outline, 1.0));
+            p.setBrush(dotColor);
+        }
+        p.drawEllipse(c, r, r);
     }
 }
 
 void EditorWedgeSlider::mousePressEvent(QMouseEvent* e) {
-    if (e->button() == Qt::LeftButton) {
-        m_dragging = true;
-        emit draggingChanged(true);
+    if (e->button() != Qt::LeftButton)
+        return;
+    m_dragging = true;
+    emit draggingChanged(true);
+    if (m_editing) {
         updateFromX(e->position().x());
+        return;
+    }
+    const int idx = presetAt(e->position().x());
+    if (idx == activePreset() && std::abs(presetValue(idx) - m_value) < 1e-6) {
+        // Segundo toque sobre el punto activo: abrir el ajuste de su tamaño.
+        m_editing = true;
+        m_justOpened = true;
+        m_editIndex = idx;
+        update();
     }
 }
 
 void EditorWedgeSlider::mouseMoveEvent(QMouseEvent* e) {
-    if (m_dragging)
-        updateFromX(e->position().x());
+    if (m_editing) {
+        if (m_dragging)
+            updateFromX(e->position().x());
+        return;
+    }
+    const int h = presetAt(e->position().x());
+    if (h != m_hoverPreset) {
+        m_hoverPreset = h;
+        update();
+    }
+}
+
+void EditorWedgeSlider::leaveEvent(QEvent*) {
+    m_hoverPreset = -1;
+    if (m_editing && !m_dragging) {
+        m_editing = false;
+        savePresets();
+    }
+    update();
 }
 
 void EditorWedgeSlider::mouseReleaseEvent(QMouseEvent* e) {
-    if (m_dragging && e->button() == Qt::LeftButton) {
+    if (!m_dragging || e->button() != Qt::LeftButton)
+        return;
+    m_dragging = false;
+    if (m_editing) {
+        if (m_justOpened) {
+            m_justOpened = false; // queda abierto esperando el ajuste
+        } else {
+            savePresets();        // sigue abierto; se cierra al salir el cursor
+        }
+    } else if (rect().contains(e->position().toPoint())) {
         updateFromX(e->position().x());
-        m_dragging = false;
-        emit draggingChanged(false);
     }
+    emit draggingChanged(false);
 }
 
 void EditorWedgeSlider::tabletEvent(QTabletEvent* e) {

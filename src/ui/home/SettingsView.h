@@ -11,6 +11,8 @@ class QVBoxLayout;
 
 namespace finily {
 
+class PressureCalibrationOverlay;
+
 class AccentPicker;
 class CurvePreviewWidget;
 class PenTestCanvas;
@@ -42,7 +44,10 @@ signals:
     void appearanceChanged();
     void homePrefsChanged();
     void pressureSensitivityChanged(double value);
+    void pressureCurveCalibrated(float minP, float maxP, float gamma);
+    void stabilizerChanged(double value);
     void palmRejectionChanged(bool enabled);
+    void stylusOnlyChanged(bool enabled);
     void libraryDirChanged();
     void checkUpdatesRequested();
     void closeRequested();
@@ -50,6 +55,7 @@ signals:
 protected:
     void paintEvent(QPaintEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
+    void resizeEvent(QResizeEvent* event) override;
     bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
@@ -80,10 +86,13 @@ private:
     ToggleSwitch* m_foldersFirst = nullptr;
     ToggleSwitch* m_openInNewTab = nullptr;
 
+    SegmentedControl* m_stabilizerSeg = nullptr;
     SegmentedControl* m_pressureSeg = nullptr;
     CurvePreviewWidget* m_curvePreview = nullptr;
     PenTestCanvas* m_penTest = nullptr;
     ToggleSwitch* m_palmRejection = nullptr;
+    ToggleSwitch* m_stylusOnly = nullptr;
+    PressureCalibrationOverlay* m_calibration = nullptr;
 
     StorageMeterWidget* m_storageMeter = nullptr;
     SegmentedControl* m_retentionSeg = nullptr;

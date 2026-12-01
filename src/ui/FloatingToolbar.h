@@ -11,6 +11,8 @@
 #include <QVector>
 #include <QWidget>
 
+class QShortcut;
+
 namespace finily {
 
 class CanvasWidget;
@@ -107,8 +109,6 @@ signals:
     void renameRequested(const QString& newName);
     void checkForUpdatesRequested();
     void vectorizeSelectedImageRequested();
-    void extractSelectedImageRequested();
-    void configureAiApiRequested();
     void newTabRequested();
     void createDocumentRequested(const finily::NewDocumentSpec& spec);
     void openNotebookInNewTabRequested(const QString& filePath);
@@ -161,6 +161,7 @@ private:
     void closeTransientPopovers();
 
     QPointer<CanvasWidget> m_canvas;
+    QPointer<QShortcut> m_presentShortcut;
     ToolbarDockMode m_dockMode = ToolbarDockMode::Top;
     PageNavDirection m_pageNavDir = PageNavDirection::Horizontal;
     bool m_darkUi = false;
@@ -215,6 +216,7 @@ private:
     QWidget* m_openPopover = nullptr;
     QRect m_openPopoverAnchor;
     QRegion m_lastOverlayMask;
+    bool m_updatingMask = false;
 };
 
 } // namespace finily

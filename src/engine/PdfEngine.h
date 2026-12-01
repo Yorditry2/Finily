@@ -2,10 +2,9 @@
 
 #include "core/Types.h"
 #include "core/Utils.h"
+#include "PdfImport.h"
 
 namespace finily {
-
-QVector<ImageItem> importPdfPages(const QString& filePath, double startY = 40.0);
 
 bool exportDocumentToPdf(const QString& filePath, const QVector<Stroke>& strokes,
                          const QVector<ShapeItem>& shapes, const QVector<ImageItem>& images,

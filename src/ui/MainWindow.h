@@ -2,7 +2,6 @@
 
 #include "core/Types.h"
 #include "engine/UpdateManager.h"
-#include "engine/VisionExtractor.h"
 
 #include <QMainWindow>
 
@@ -10,8 +9,10 @@
 #include <functional>
 
 class QShortcut;
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
 class QSocketNotifier;
+class QTimer;
+#elif defined(Q_OS_ANDROID)
 class QTimer;
 #endif
 class QStackedWidget;
@@ -48,8 +49,11 @@ private:
     void setupEditorPage();
     void setupHomeConnections();
     void setupToolbarConnections();
-    void setupVisionCallbacks();
+    void setupImageCallbacks();
     void setupUpdateCallbacks();
+#ifdef Q_OS_ANDROID
+    void handleAndroidPendingIntent();
+#endif
     void saveAllDirtyTabsBeforeExit();
     bool openInReusableOrNewTab(const std::function<bool()>& loader);
     void launchNewDocument(const NewDocumentSpec& spec);
@@ -60,9 +64,10 @@ private:
     void closeOpenTabsMatching(const std::function<bool(const QString&)>& predicate);
 
     void installShortcuts();
+    void togglePresentationMode();
     void reloadPadActions();
     void executeTabletAction(TabletAction action, const QPointF& screenPos = {});
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
     void setupWacomPadListener();
     void onWacomPadReadable();
 #endif
@@ -72,7 +77,6 @@ private:
     void showHomePage();
     void startUpdateInstall();
     void vectorizeSelectedImage();
-    void startImageExtraction();
     void syncActiveTabFromCanvas();
     void syncTabBarUi();
     void switchToTab(int index);
@@ -94,9 +98,6 @@ private:
     QString m_lastTabBarSig;
     bool m_materializingEphemeral = false;
     UpdateManager* m_updater = nullptr;
-    VisionExtractor* m_visionExtractor = nullptr;
-    QString m_visionTargetTabId;
-    int m_visionTargetPageIndex = -1;
     UpdateInfo m_availableUpdate;
     QString m_pendingInstallerPath;
     QVector<QShortcut*> m_presetShortcuts;
@@ -104,7 +105,7 @@ private:
     QShortcut* m_pageNextAltShortcut = nullptr;
     std::array<TabletAction, 4> m_padActions{
         TabletAction::Undo, TabletAction::Redo, TabletAction::Lasso, TabletAction::RadialMenu};
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
     int m_padFd = -1;
     QSocketNotifier* m_padNotifier = nullptr;
     QTimer* m_padReconnectTimer = nullptr;

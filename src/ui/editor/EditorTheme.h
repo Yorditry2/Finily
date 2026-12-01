@@ -389,6 +389,9 @@ public:
     void setThumbColor(const QColor& color);
     void setCompact(bool compact);
     void setEraserStyle(bool isEraser);
+    // Clave de ajustes donde se guardan los 3 tamaños de esta herramienta.
+    // Llamar después de setRange (los valores por defecto dependen del rango).
+    void setPresetKey(const QString& key);
     void applyEditorTheme(bool dark);
 
 signals:
@@ -400,10 +403,17 @@ protected:
     void mousePressEvent(QMouseEvent* e) override;
     void mouseMoveEvent(QMouseEvent* e) override;
     void mouseReleaseEvent(QMouseEvent* e) override;
+    void leaveEvent(QEvent* e) override;
     void tabletEvent(QTabletEvent* e) override;
 
 private:
     void updateFromX(qreal x);
+    double presetValue(int index) const;
+    int activePreset() const;
+    int presetAt(qreal x) const;
+    double valueFromTrackX(qreal x) const;
+    void loadPresets();
+    void savePresets() const;
 
     double m_min = 0.3;
     double m_max = 8.0;
@@ -414,6 +424,12 @@ private:
     bool m_compact = false;
     bool m_eraserStyle = false;
     bool m_dragging = false;
+    int m_hoverPreset = -1;
+    QString m_presetKey;
+    double m_presets[3] = {0.0, 0.0, 0.0};
+    bool m_editing = false;      // slider abierto para ajustar el punto activo
+    int m_editIndex = 0;
+    bool m_justOpened = false;
     bool m_dark = false;
     EditorPalette m_pal;
     QVariantAnimation* m_anim = nullptr;

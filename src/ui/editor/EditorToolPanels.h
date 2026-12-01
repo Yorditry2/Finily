@@ -87,7 +87,7 @@ private:
     EditorPalette m_pal;
 };
 
-// 1. Panel de Pinceles (D1, 360 px): 4 filas con punta recortada e inclinada, nombre y trazo con grosor recordado.
+// 1. Panel de Pinceles (D1, 360 px): 5 filas con punta recortada e inclinada, nombre y trazo con grosor recordado.
 class EditorPenPanel : public EditorGlassCard {
     Q_OBJECT
 
@@ -113,7 +113,7 @@ private:
 
     QPointer<CanvasWidget> m_canvas;
     int m_activeTip = 1;
-    std::array<double, 4> m_tipWidths{0.6, 1.2, 1.0, 3.5};
+    std::array<double, 5> m_tipWidths{1.4, 2.4, 2.2, 4.6, 3.2};
     QColor m_activeColor{"#18181B"};
     int m_hoverRow = -1;
     int m_animRow = -1;
@@ -340,9 +340,11 @@ public:
 signals:
     void customSheetColorRequested(const QRect& anchorRect);
     void panelResized();
+    void closeRequested();
 
 protected:
     void paintEvent(QPaintEvent* event) override;
+    void resizeEvent(QResizeEvent* event) override;
     void mouseMoveEvent(QMouseEvent* e) override;
     void leaveEvent(QEvent*) override;
     void mouseReleaseEvent(QMouseEvent* e) override;
@@ -359,13 +361,19 @@ private:
     void relayout();
 
     QPointer<CanvasWidget> m_canvas;
+    EditorIconButton* m_closeBtn = nullptr;
     EditorSegControl* m_formatSeg = nullptr;
     EditorSegControl* m_scaleSeg = nullptr;
     QVector<QColor> m_sheetColors;
     bool m_infinite = true;
+    QStringList m_sheetColorNames;
     QColor m_currentBg{"#FFFFFF"};
     BackgroundTemplate m_tpl = BackgroundTemplate::Grid;
     int m_hoverTpl = -1;
+    int m_hoverColor = -1;
+    int m_colorY = 48;   // cabecera de la sección Color
+    int m_tplY = 140;    // cabecera de la sección Patrón
+    bool matchesPreset() const;
 };
 
 } // namespace finily
