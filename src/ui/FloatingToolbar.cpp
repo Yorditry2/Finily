@@ -1157,9 +1157,9 @@ void FloatingToolbar::positionFloatingCard(QWidget* card, const QRect& anchorRec
 
     if (preferLeft)
         x = anchorRect.right() - card->width();
-    // Color de fondo: pegado al borde derecho (fijo, no depende del ancla).
+    // Color de fondo: cerca del borde derecho, con 64 px de aire (fijo, no depende del ancla).
     if (card == m_colorPopover && m_sheetColorMode)
-        x = width() - card->width() - margin;
+        x = width() - card->width() - 64;
     if (m_dockMode == ToolbarDockMode::Left && anchorRect.left() < 90 && anchorRect.top() > 40) {
         x = anchorRect.right() + 10;
         y = anchorRect.top() - 8;
