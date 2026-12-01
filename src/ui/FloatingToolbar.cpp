@@ -1157,6 +1157,9 @@ void FloatingToolbar::positionFloatingCard(QWidget* card, const QRect& anchorRec
 
     if (preferLeft)
         x = anchorRect.right() - card->width();
+    // Color de fondo: pegado al borde derecho (fijo, no depende del ancla).
+    if (card == m_colorPopover && m_sheetColorMode)
+        x = width() - card->width() - margin;
     if (m_dockMode == ToolbarDockMode::Left && anchorRect.left() < 90 && anchorRect.top() > 40) {
         x = anchorRect.right() + 10;
         y = anchorRect.top() - 8;
@@ -1580,6 +1583,8 @@ void FloatingToolbar::applySnapshotScene(const QString& scene) {
     } else if (scene == QLatin1String("color")) {
         selectTool(ToolType::Pen);
         openColorPopover(ToolType::Pen, QRect(width() / 2 + 120, 56, 24, 24), false, false, false);
+    } else if (scene == QLatin1String("paperColor")) {
+        openColorPopover(ToolType::Pen, QRect(width() - 120, 300, 30, 30), false, true);
     } else if (scene == QLatin1String("paper")) {
         openPaperPanel(m_topBar->paperButtonRect());
     } else if (scene == QLatin1String("elements")) {
