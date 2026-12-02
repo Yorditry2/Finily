@@ -18,6 +18,7 @@ class SidebarDivider;
 class SidebarIconButton;
 class SidebarNavRow;
 class SidebarTreeBox;
+class SidebarUpdateButton;
 class UpdateBanner;
 
 // Barra lateral del Inicio (mockups 00, 09, 11): marca + colapsar, Documentos,
@@ -34,6 +35,10 @@ public:
 
     UpdateBanner* updateBanner() const { return m_updateBanner; }
     void setUpdateDotVisible(bool visible);
+    void setUpdateAvailable(const QString& version, bool canInstallInApp);
+    void setUpdateDownloadProgress(int percent);
+    void setUpdateReadyToInstall(const QString& version);
+    void resetUpdateButtonState();
 
     void setSelectedFilter(int filterIndex);
     void setSelectedFolder(const QString& relativePath);
@@ -66,6 +71,8 @@ signals:
     void darkModeToggled(bool dark);
     void settingsRequested();
     void collapseRequested();
+    void updateActionRequested();
+    void updateRestartActionRequested();
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -110,6 +117,7 @@ private:
     SidebarNavRow* m_trashRow = nullptr;
     SidebarDivider* m_footLine = nullptr;
     SidebarIconButton* m_themeBtn = nullptr;
+    SidebarUpdateButton* m_updateBtn = nullptr;
     SidebarIconButton* m_settingsBtn = nullptr;
 };
 

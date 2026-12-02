@@ -22,7 +22,7 @@
 namespace finily {
 namespace {
 
-constexpr qint64 kAutoCheckIntervalSecs = 86400; // 24 h
+constexpr qint64 kAutoCheckIntervalSecs = 900; // 15 min
 
 QVersionNumber parseVersionParts(QString raw, QString* prereleaseOut = nullptr) {
     raw = raw.trimmed();

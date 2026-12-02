@@ -238,6 +238,9 @@ private:
     bool m_sidebarCollapsed = false;
     bool m_skipNextFlip = false;
     bool m_updateDismissed = false;
+    QString m_updateVersion;
+    bool m_updateCanInstall = false;
+    QString m_updateSummary;
 
     QVector<ResultGroupLabel*> m_groupLabels;
     LibraryFilter m_filter;

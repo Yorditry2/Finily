@@ -275,6 +275,14 @@ void HomeScreen::buildLayout() {
             m_settings->reload();
     });
     connect(m_sidebar, &HomeSidebar::settingsRequested, this, &HomeScreen::openSettings);
+    connect(m_sidebar, &HomeSidebar::updateActionRequested, this, [this] {
+        m_updateDismissed = false;
+        if (m_updateBanner && !m_updateVersion.isEmpty() && !m_updateBanner->isVisible())
+            m_updateBanner->showUpdate(m_updateVersion, m_updateCanInstall, m_updateSummary);
+        emit updateInstallRequested();
+    });
+    connect(m_sidebar, &HomeSidebar::updateRestartActionRequested, this,
+            &HomeScreen::updateRestartRequested);
     if (m_updateBanner) {
         connect(m_updateBanner, &UpdateBanner::installRequested, this, &HomeScreen::updateInstallRequested);
         connect(m_updateBanner, &UpdateBanner::cancelRequested, this, &HomeScreen::updateCancelRequested);
@@ -1914,6 +1922,11 @@ void HomeScreen::launchQuickNote() {
 }
 
 void HomeScreen::showUpdateBanner(const QString& version, bool canInstallInApp, const QString& summary) {
+    m_updateVersion = version;
+    m_updateCanInstall = canInstallInApp;
+    m_updateSummary = summary;
+    if (m_sidebar)
+        m_sidebar->setUpdateAvailable(version, canInstallInApp);
     if (m_updateDismissed)
         return;
     if (m_updateBanner)
@@ -1922,21 +1935,29 @@ void HomeScreen::showUpdateBanner(const QString& version, bool canInstallInApp, 
 }
 
 void HomeScreen::setUpdateDownloadProgress(int percent) {
+    if (m_sidebar)
+        m_sidebar->setUpdateDownloadProgress(percent);
     if (m_updateBanner)
         m_updateBanner->setDownloadProgress(percent);
 }
 
 void HomeScreen::showUpdateReadyToInstall(const QString& version) {
+    if (m_sidebar)
+        m_sidebar->setUpdateReadyToInstall(version);
     if (m_updateBanner)
         m_updateBanner->showReadyToInstall(version);
 }
 
 void HomeScreen::showUpdateError(const QString& message) {
+    if (m_sidebar)
+        m_sidebar->resetUpdateButtonState();
     if (m_updateBanner)
         m_updateBanner->showError(message);
 }
 
 void HomeScreen::resetUpdateBannerState() {
+    if (m_sidebar)
+        m_sidebar->resetUpdateButtonState();
     if (m_updateBanner)
         m_updateBanner->resetState();
 }

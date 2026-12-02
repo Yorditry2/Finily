@@ -11,6 +11,7 @@
 #include <QLabel>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPropertyAnimation>
 #include <QResizeEvent>
 #include <QScrollArea>
@@ -396,6 +397,217 @@ private:
     HomePalette m_pal = homePaletteFor(false);
 };
 
+// Botón circular de descarga de actualización (flecha hacia abajo en círculo)
+// que aparece en el pie del sidebar únicamente cuando hay una nueva versión.
+class SidebarUpdateButton : public QWidget {
+    Q_OBJECT
+    Q_PROPERTY(qreal animScale READ animScale WRITE setAnimScale)
+
+public:
+    enum class State { Hidden, Available, Downloading, ReadyToInstall };
+
+    explicit SidebarUpdateButton(QWidget* parent = nullptr)
+        : QWidget(parent) {
+        setFixedSize(34, 34);
+        setCursor(Qt::PointingHandCursor);
+        setFocusPolicy(Qt::NoFocus);
+        setAttribute(Qt::WA_Hover, true);
+        hide();
+    }
+
+    State state() const { return m_state; }
+
+    void setAvailable(const QString& version, bool canInstallInApp) {
+        const bool wasHidden = (m_state == State::Hidden);
+        m_version = version;
+        m_canInstall = canInstallInApp;
+        m_progress = 0;
+        m_state = State::Available;
+        setToolTip(canInstallInApp
+                       ? QStringLiteral("Descargar e instalar Finily v%1").arg(version)
+                       : QStringLiteral("Descargar Finily v%1").arg(version));
+        show();
+        update();
+        if (wasHidden)
+            playPulse();
+    }
+
+    void setProgress(int percent) {
+        if (m_state == State::Hidden)
+            return;
+        m_state = State::Downloading;
+        m_progress = std::clamp(percent, 0, 100);
+        setToolTip(QStringLiteral("Descargando Finily v%1 (%2%)…").arg(m_version).arg(m_progress));
+        show();
+        update();
+    }
+
+    void setReadyToInstall(const QString& version) {
+        if (!version.isEmpty())
+            m_version = version;
+        m_progress = 100;
+        m_state = State::ReadyToInstall;
+        setToolTip(QStringLiteral("Reiniciar e instalar Finily v%1").arg(m_version));
+        show();
+        update();
+        playPulse();
+    }
+
+    void resetToAvailable() {
+        if (m_version.isEmpty())
+            return;
+        m_progress = 0;
+        m_state = State::Available;
+        setToolTip(m_canInstall
+                       ? QStringLiteral("Descargar e instalar Finily v%1").arg(m_version)
+                       : QStringLiteral("Descargar Finily v%1").arg(m_version));
+        show();
+        update();
+    }
+
+    void setTheme(const HomePalette& pal, bool dark) {
+        m_pal = pal;
+        m_dark = dark;
+        update();
+    }
+
+    qreal animScale() const { return m_animScale; }
+    void setAnimScale(qreal s) {
+        m_animScale = s;
+        update();
+    }
+
+    void playPulse() {
+        if (tokens::reducedMotion())
+            return;
+        if (!m_pulseGroup) {
+            m_pulseGroup = new QSequentialAnimationGroup(this);
+            auto* shrink = new QPropertyAnimation(this, "animScale", m_pulseGroup);
+            shrink->setDuration(85);
+            shrink->setEasingCurve(tokens::motion::in());
+            shrink->setStartValue(1.0);
+            shrink->setEndValue(0.86);
+            auto* pop = new QPropertyAnimation(this, "animScale", m_pulseGroup);
+            pop->setDuration(tokens::motion::duration(tokens::motion::Base));
+            pop->setEasingCurve(tokens::motion::spring());
+            pop->setStartValue(0.86);
+            pop->setEndValue(1.0);
+            m_pulseGroup->addAnimation(shrink);
+            m_pulseGroup->addAnimation(pop);
+        }
+        m_pulseGroup->stop();
+        m_pulseGroup->start();
+    }
+
+signals:
+    void downloadClicked();
+    void restartClicked();
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        if (m_state == State::Hidden)
+            return;
+
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+
+        const tokens::Palette tk = tokens::paletteFor(m_dark);
+        const QPointF c(width() * 0.5, height() * 0.5);
+        if (std::abs(m_animScale - 1.0) > 0.001) {
+            p.translate(c);
+            p.scale(m_animScale, m_animScale);
+            p.translate(-c);
+        }
+
+        const qreal radius = 12.5;
+        const QRectF circleRect(c.x() - radius, c.y() - radius, radius * 2.0, radius * 2.0);
+        const bool hovered = underMouse();
+
+        if (m_state == State::ReadyToInstall) {
+            QColor fill = tk.accent;
+            if (hovered)
+                fill = m_dark ? fill.lighter(110) : fill.darker(108);
+            p.setPen(Qt::NoPen);
+            p.setBrush(fill);
+            p.drawEllipse(circleRect);
+
+            // Checkmark blanco centrado
+            QPen chkPen(QColor(255, 255, 255), 2.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+            p.setPen(chkPen);
+            p.setBrush(Qt::NoBrush);
+            QPainterPath chk;
+            chk.moveTo(c.x() - 4.8, c.y() + 0.3);
+            chk.lineTo(c.x() - 1.3, c.y() + 3.8);
+            chk.lineTo(c.x() + 5.2, c.y() - 3.6);
+            p.drawPath(chk);
+            return;
+        }
+
+        // Fondo sutil circular con tinte de acento
+        QColor tint = tk.accent;
+        tint.setAlpha(hovered ? (m_dark ? 56 : 42) : (m_dark ? 32 : 22));
+        p.setPen(Qt::NoPen);
+        p.setBrush(tint);
+        p.drawEllipse(circleRect);
+
+        if (m_state == State::Downloading) {
+            // Pista del anillo + arco de progreso horario desde las 12 en punto
+            QColor track = tk.accent;
+            track.setAlpha(m_dark ? 65 : 55);
+            p.setPen(QPen(track, 1.8));
+            p.setBrush(Qt::NoBrush);
+            p.drawEllipse(circleRect);
+
+            if (m_progress > 0) {
+                QPen arcPen(tk.accent, 2.2, Qt::SolidLine, Qt::RoundCap);
+                p.setPen(arcPen);
+                const int spanAngle = -int(std::round((m_progress / 100.0) * 360.0 * 16.0));
+                p.drawArc(circleRect, 90 * 16, spanAngle);
+            }
+        } else {
+            // Borde circular nítido con acento
+            QColor ring = tk.accent;
+            ring.setAlpha(hovered ? 255 : (m_dark ? 220 : 210));
+            p.setPen(QPen(ring, 1.65));
+            p.setBrush(Qt::NoBrush);
+            p.drawEllipse(circleRect);
+        }
+
+        // Flecha hacia abajo vectorial centrada dentro del círculo
+        QPen arrowPen(tk.accent, 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+        p.setPen(arrowPen);
+        p.setBrush(Qt::NoBrush);
+        p.drawLine(QPointF(c.x(), c.y() - 4.8), QPointF(c.x(), c.y() + 4.4));
+        QPainterPath head;
+        head.moveTo(c.x() - 3.9, c.y() + 0.8);
+        head.lineTo(c.x(), c.y() + 4.7);
+        head.lineTo(c.x() + 3.9, c.y() + 0.8);
+        p.drawPath(head);
+    }
+
+    void enterEvent(QEnterEvent*) override { update(); }
+    void leaveEvent(QEvent*) override { update(); }
+
+    void mouseReleaseEvent(QMouseEvent* event) override {
+        if (event->button() == Qt::LeftButton && rect().contains(event->pos())) {
+            if (m_state == State::ReadyToInstall)
+                emit restartClicked();
+            else if (m_state == State::Available || m_state == State::Downloading)
+                emit downloadClicked();
+        }
+    }
+
+private:
+    State m_state = State::Hidden;
+    QString m_version;
+    bool m_canInstall = false;
+    int m_progress = 0;
+    bool m_dark = false;
+    qreal m_animScale = 1.0;
+    QSequentialAnimationGroup* m_pulseGroup = nullptr;
+    HomePalette m_pal = homePaletteFor(false);
+};
+
 // Contenedor de árbol: dibuja la guía vertical de 1 px (y guías por nivel en subcarpetas).
 class SidebarTreeBox : public QWidget {
 public:
@@ -603,6 +815,12 @@ HomeSidebar::HomeSidebar(QWidget* parent)
     connect(m_themeBtn, &SidebarIconButton::clicked, this, [this] { emit darkModeToggled(!m_dark); });
     icons->addWidget(m_themeBtn);
 
+    // Botón circular de descarga (flecha hacia abajo en círculo): solo visible cuando hay actualización.
+    m_updateBtn = new SidebarUpdateButton(this);
+    connect(m_updateBtn, &SidebarUpdateButton::downloadClicked, this, &HomeSidebar::updateActionRequested);
+    connect(m_updateBtn, &SidebarUpdateButton::restartClicked, this, &HomeSidebar::updateRestartActionRequested);
+    icons->addWidget(m_updateBtn);
+
     // Ajustes oculto por ahora (simplificación 2026-11-30); m_settingsBtn queda nulo.
     icons->addStretch(1);
     col->addLayout(icons);
@@ -667,6 +885,26 @@ void HomeSidebar::setUpdateDotVisible(bool visible) {
     m_updateDotVisible = visible;
     if (m_settingsBtn)
         m_settingsBtn->setDot(visible);
+}
+
+void HomeSidebar::setUpdateAvailable(const QString& version, bool canInstallInApp) {
+    if (m_updateBtn)
+        m_updateBtn->setAvailable(version, canInstallInApp);
+}
+
+void HomeSidebar::setUpdateDownloadProgress(int percent) {
+    if (m_updateBtn)
+        m_updateBtn->setProgress(percent);
+}
+
+void HomeSidebar::setUpdateReadyToInstall(const QString& version) {
+    if (m_updateBtn)
+        m_updateBtn->setReadyToInstall(version);
+}
+
+void HomeSidebar::resetUpdateButtonState() {
+    if (m_updateBtn)
+        m_updateBtn->resetToAvailable();
 }
 
 void HomeSidebar::setSelectedFilter(int filterIndex) {
@@ -840,6 +1078,8 @@ void HomeSidebar::applyTheme(const HomePalette& pal, bool dark) {
         if (btn)
             btn->setTheme(pal, dark);
     }
+    if (m_updateBtn)
+        m_updateBtn->setTheme(pal, dark);
 
     m_themeBtn->setIcon(dark ? QStringLiteral("sun") : QStringLiteral("moon"));
     m_themeBtn->setToolTip(dark ? QStringLiteral("Modo claro") : QStringLiteral("Modo oscuro"));
