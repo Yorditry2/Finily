@@ -112,6 +112,33 @@ bool isValidSha256Hex(const QString& value) {
     return true;
 }
 
+struct ParsedManifestAsset {
+    QString asset;
+    QString url;
+    QString sha256;
+};
+
+bool parseManifestAsset(const QJsonValue& val, ParsedManifestAsset& out) {
+    if (!val.isObject())
+        return false;
+    const QJsonObject pkgObj = val.toObject();
+    const QString asset = pkgObj.value(QLatin1String("asset")).toString().trimmed();
+    const QString url = pkgObj.value(QLatin1String("url")).toString().trimmed();
+    const QString sha = pkgObj.value(QLatin1String("sha256")).toString().trimmed().toLower();
+
+    if (!isSafeInstallerAssetName(asset))
+        return false;
+    if (!isTrustedUpdateUrl(QUrl(url)))
+        return false;
+    if (!isValidSha256Hex(sha))
+        return false;
+
+    out.asset = asset;
+    out.url = url;
+    out.sha256 = sha;
+    return true;
+}
+
 QNetworkRequest makeGitHubRequest(const QUrl& url) {
     QNetworkRequest req(url);
     const QString ver = QCoreApplication::applicationVersion().isEmpty()
@@ -202,24 +229,37 @@ std::optional<UpdateInfo> parseUpdateManifest(const QByteArray& jsonBytes) {
     info.releaseUrl = releaseUrl;
 
     if (obj.contains(QLatin1String("windows"))) {
-        const QJsonValue winVal = obj.value(QLatin1String("windows"));
-        if (!winVal.isObject())
+        ParsedManifestAsset winAsset;
+        if (!parseManifestAsset(obj.value(QLatin1String("windows")), winAsset))
             return std::nullopt;
-        const QJsonObject winObj = winVal.toObject();
-        const QString asset = winObj.value(QLatin1String("asset")).toString().trimmed();
-        const QString url = winObj.value(QLatin1String("url")).toString().trimmed();
-        const QString sha = winObj.value(QLatin1String("sha256")).toString().trimmed().toLower();
+        info.installerAsset = winAsset.asset;
+        info.installerUrl = winAsset.url;
+        info.installerSha256 = winAsset.sha256;
+    }
 
-        if (!isSafeInstallerAssetName(asset))
-            return std::nullopt;
-        if (!isTrustedUpdateUrl(QUrl(url)))
-            return std::nullopt;
-        if (!isValidSha256Hex(sha))
-            return std::nullopt;
+    QJsonValue flatpakVal(QJsonValue::Undefined);
+    bool hasFlatpak = false;
+    if (obj.contains(QLatin1String("linux"))) {
+        const QJsonValue linuxVal = obj.value(QLatin1String("linux"));
+        const QJsonObject linuxObj = linuxVal.toObject();
+        if (linuxObj.contains(QLatin1String("flatpak"))) {
+            flatpakVal = linuxObj.value(QLatin1String("flatpak"));
+            hasFlatpak = true;
+        }
+    }
+    if (!hasFlatpak && obj.contains(QLatin1String("flatpak"))) {
+        flatpakVal = obj.value(QLatin1String("flatpak"));
+        hasFlatpak = true;
+    }
 
-        info.installerAsset = asset;
-        info.installerUrl = url;
-        info.installerSha256 = sha;
+    if (hasFlatpak) {
+        ParsedManifestAsset fpAsset;
+        if (!parseManifestAsset(flatpakVal, fpAsset))
+            return std::nullopt;
+        info.flatpakAppId = flatpakVal.toObject().value(QLatin1String("app_id")).toString().trimmed();
+        info.flatpakAsset = fpAsset.asset;
+        info.flatpakUrl = fpAsset.url;
+        info.flatpakSha256 = fpAsset.sha256;
     }
 
     info.valid = true;
@@ -378,6 +418,11 @@ void UpdateManager::checkForUpdates(bool manual) {
 }
 
 void UpdateManager::downloadUpdate(const UpdateInfo& info) {
+#ifndef Q_OS_WIN
+    Q_UNUSED(info);
+    emit downloadFailed(tr("La descarga automática del instalador solo está disponible en Windows."));
+    return;
+#else
     if (!info.valid || !isSafeInstallerAssetName(info.installerAsset) ||
         !isTrustedUpdateUrl(QUrl(info.installerUrl)) || !isValidSha256Hex(info.installerSha256)) {
         emit downloadFailed(tr("Metadatos del instalador inválidos o incompletos."));
@@ -519,6 +564,7 @@ void UpdateManager::downloadUpdate(const UpdateInfo& info) {
 
         emit installerReady(finalPath, infoCopy);
     });
+#endif
 }
 
 void UpdateManager::cancelDownload() {

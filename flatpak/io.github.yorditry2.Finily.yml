@@ -1,0 +1,44 @@
+id: io.github.yorditry2.Finily
+runtime: org.kde.Platform
+runtime-version: '6.11'
+sdk: org.kde.Sdk
+base: io.qt.qtwebengine.BaseApp
+base-version: '6.11'
+command: finily
+
+finish-args:
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --share=ipc
+  - --device=dri
+  - --share=network
+  - --filesystem=xdg-documents/Finily:create
+
+cleanup-commands:
+  - /app/cleanup-BaseApp.sh
+
+modules:
+  - name: onnxruntime
+    buildsystem: simple
+    build-commands:
+      - python3 -m zipfile -e onnxruntime.whl wheel
+      - install -Dm755 wheel/onnxruntime/capi/libonnxruntime.so* -t /app/lib/
+      - install -Dm755 wheel/onnxruntime/capi/libonnxruntime_providers_shared.so -t /app/lib/
+      - ln -s libonnxruntime.so.1.31.1 /app/lib/libonnxruntime.so
+      - install -Dm644 wheel/onnxruntime/LICENSE /app/share/licenses/onnxruntime/LICENSE
+    sources:
+      - type: file
+        url: https://files.pythonhosted.org/packages/eb/27/c6a823bac55b2977bea2027c3ec9393a2c1002cb9a09eb40354563e02730/onnxruntime-1.31.1-cp312-cp312-manylinux_2_28_x86_64.whl
+        sha256: 1f3dea47f2f0e5117c2404cea7d21fd253ae7836a3bf167a501cdfbb2600d536
+        dest-filename: onnxruntime.whl
+  - name: finily
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DFINILY_BUILD_TESTS=OFF
+      - -DFINILY_DEV_SNAPSHOTS=OFF
+      - -DFINILY_FLATPAK=ON
+      - -DCMAKE_PREFIX_PATH=/app
+    sources:
+      - type: dir
+        path: ..

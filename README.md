@@ -28,18 +28,45 @@
 Desde [Releases](../../releases) puedes descargar los binarios listos para usar:
 
 - **Windows x64 (`Finily-Setup-x64.exe`):** instalador por usuario (sin permisos de administrador) que incluye Qt y añade Finily al menú Inicio.
+- **Linux universal (`Finily-x86_64.flatpak`):** paquete **Flatpak** para Arch, Ubuntu, Fedora y otras distribuciones sin modificar las bibliotecas Qt 6 del sistema.
 - **Ubuntu / Debian x64 (`Finily-Linux-x64.deb`):** paquete instalable con `sudo apt install ./Finily-Linux-x64.deb`.
 - **Linux x64 portable (`Finily-Linux-x64.tar.gz`):** paquete autocontenido con Qt 6 incluido; descomprímelo y ejecuta `./Finily/finily`, o instala los accesos de escritorio locales con `./Finily/install.sh`.
 
 Free code signing provided by SignPath.io, certificate by SignPath Foundation. Consulta [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) y [PRIVACY.md](PRIVACY.md).
 
+### Instalar y usar en Linux (Flatpak)
+
+1. Habilita Flathub (necesario una sola vez para el runtime Qt 6 de KDE):
+   ```bash
+   flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+   ```
+2. Instala `Finily-x86_64.flatpak` para tu usuario (o ábrelo con doble clic en Discover / GNOME Software):
+   ```bash
+   flatpak install --user Finily-x86_64.flatpak
+   ```
+3. Ejecútalo desde el menú de aplicaciones o con:
+   ```bash
+   flatpak run io.github.yorditry2.Finily
+   ```
+
+* **Actualizaciones:** descarga el nuevo `Finily-x86_64.flatpak` desde [Releases](../../releases) y ejecuta `flatpak install --user --reinstall Finily-x86_64.flatpak`. En Linux el comprobador integrado solo notifica nuevas versiones y abre Releases (no descarga el instalador `.exe`).
+* **Cuadernos y PDFs:** los cuadernos se guardan en `Documentos/Finily` (con respaldo automático en los datos locales de la aplicación si restringes el acceso a Documentos). La importación y exportación de PDFs e imágenes usa el portal nativo de archivos.
+* **Tableta Wacom en Flatpak:** el lápiz (`QTabletEvent`, presión e inclinación) funciona de fábrica en Wayland y X11. Para usar los **4 botones físicos del Pad** por `/dev/input/js*` dentro del sandbox, puedes asignar en tu compositor los atajos equivalentes o habilitar el acceso a dispositivos de entrada:
+  ```bash
+  # Flatpak >= 1.16 (Arch, Fedora, distros recientes):
+  flatpak override --user --device=input io.github.yorditry2.Finily
+
+  # Flatpak 1.14 (Ubuntu 24.04 LTS / Debian 12):
+  flatpak override --user --device=all io.github.yorditry2.Finily
+  ```
+
 ## Compilar desde el código fuente (Linux)
 
 - **Arch / EndeavourOS / Manjaro:**
   ```bash
-  sudo pacman -S cmake ninja gcc qt6-base qt6-svg qt6-webengine # o qt6-pdf si está separado
+  sudo pacman -Syu --needed cmake ninja gcc qt6-base qt6-svg qt6-webengine
   ```
-  *(Nota: en Arch Linux `Qt6::Pdf` viene incluido en el paquete `qt6-webengine`.)*
+  *(Nota: en Arch Linux `Qt6::Pdf` viene incluido en el paquete `qt6-webengine`. Usa `-Syu` para evitar actualizaciones parciales e incompatibilidades de ABI con `qt6-base`.)*
 - **Ubuntu / Debian (24.04+):**
   ```bash
   sudo apt install cmake ninja-build g++ qt6-base-dev qt6-svg-dev qt6-pdf-dev qt6-wayland
@@ -50,6 +77,8 @@ Free code signing provided by SignPath.io, certificate by SignPath Foundation. C
   ```
 
 ```bash
+git clone https://github.com/Yorditry2/Finily.git
+cd Finily
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ./build/finily

@@ -34,7 +34,7 @@ int main(int argc, char* argv[]) {
     QApplication::setApplicationDisplayName("Finily");
     QApplication::setOrganizationName("Finily");
     QApplication::setOrganizationDomain("finily.app");
-    QGuiApplication::setDesktopFileName(QStringLiteral("finily"));
+    QGuiApplication::setDesktopFileName(QStringLiteral(FINILY_DESKTOP_ID));
     QApplication::setApplicationVersion(QStringLiteral(FINILY_VERSION));
     QApplication::setWindowIcon(QIcon(QStringLiteral(":/resources/icons/app/finily-app.svg")));
 

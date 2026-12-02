@@ -7,6 +7,13 @@ set(CMAKE_AUTOMOC ON)
 
 option(FINILY_BUILD_TESTS "Build automated unit tests" ON)
 option(FINILY_DEV_SNAPSHOTS "Enable developer FINILY_SNAPSHOT* capture hooks" OFF)
+option(FINILY_FLATPAK "Install reverse-DNS desktop metadata for Flatpak" OFF)
+
+if(FINILY_FLATPAK)
+    set(FINILY_DESKTOP_ID "io.github.yorditry2.Finily")
+else()
+    set(FINILY_DESKTOP_ID "finily")
+endif()
 
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Network Widgets Pdf Svg)
 
@@ -175,7 +182,10 @@ target_link_libraries(finily PRIVATE finily_engine Qt6::Widgets)
 find_package(Qt6 REQUIRED COMPONENTS OpenGL OpenGLWidgets)
 target_link_libraries(finily PRIVATE Qt6::OpenGL Qt6::OpenGLWidgets)
 target_compile_definitions(finily PRIVATE FINILY_HAS_GPU_CANVAS=1)
-target_compile_definitions(finily PRIVATE FINILY_VERSION="${PROJECT_VERSION}")
+target_compile_definitions(finily PRIVATE
+    FINILY_VERSION="${PROJECT_VERSION}"
+    FINILY_DESKTOP_ID="${FINILY_DESKTOP_ID}"
+)
 
 # Las fuentes viven en finily_engine para que tanto la app como las suites de
 # ctest (QT_QPA_PLATFORM=offscreen) encuentren :/resources/fonts/*.ttf.
@@ -218,9 +228,25 @@ if(WIN32)
 elseif(UNIX AND NOT APPLE)
     include(GNUInstallDirs)
     install(TARGETS finily RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-    install(FILES linux/finily.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
-    install(FILES linux/finily-mime.xml DESTINATION ${CMAKE_INSTALL_DATADIR}/mime/packages RENAME finily.xml)
-    install(FILES resources/icons/app/finily-app.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps RENAME finily.svg)
+    if(FINILY_FLATPAK)
+        file(READ "${CMAKE_CURRENT_SOURCE_DIR}/linux/finily.desktop" _finily_desktop_content)
+        string(REPLACE "Icon=finily" "Icon=${FINILY_DESKTOP_ID}" _finily_desktop_content "${_finily_desktop_content}")
+        file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/${FINILY_DESKTOP_ID}.desktop" "${_finily_desktop_content}")
+        install(FILES "${CMAKE_CURRENT_BINARY_DIR}/${FINILY_DESKTOP_ID}.desktop"
+            DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+        install(FILES linux/finily-mime.xml
+            DESTINATION ${CMAKE_INSTALL_DATADIR}/mime/packages
+            RENAME ${FINILY_DESKTOP_ID}.xml)
+        install(FILES resources/icons/app/finily-app.svg
+            DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps
+            RENAME ${FINILY_DESKTOP_ID}.svg)
+        install(FILES linux/io.github.yorditry2.Finily.metainfo.xml
+            DESTINATION ${CMAKE_INSTALL_DATADIR}/metainfo)
+    else()
+        install(FILES linux/finily.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+        install(FILES linux/finily-mime.xml DESTINATION ${CMAKE_INSTALL_DATADIR}/mime/packages RENAME finily.xml)
+        install(FILES resources/icons/app/finily-app.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps RENAME finily.svg)
+    endif()
     file(GLOB FINILY_FONT_LICENSES RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}"
          "${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts/*-OFL.txt")
     install(FILES LICENSE ${FINILY_FONT_LICENSES} DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/finily)
