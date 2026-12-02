@@ -46,6 +46,7 @@ jobs:
             mingw-w64-ucrt-x86_64-qt6-base
             mingw-w64-ucrt-x86_64-qt6-svg
             mingw-w64-ucrt-x86_64-qt6-pdf
+            mingw-w64-ucrt-x86_64-onnxruntime
 
       - name: Configure and build
         shell: pwsh
@@ -89,6 +90,7 @@ jobs:
             'build-windows/stage/Qt6OpenGLWidgets.dll',
             'build-windows/stage/Qt6Pdf.dll',
             'build-windows/stage/Qt6Svg.dll',
+            'build-windows/stage/onnxruntime.dll',
             'build-windows/stage/platforms/qwindows.dll',
             'build-windows/stage/iconengines/qsvgicon.dll',
             'build-windows/stage/imageformats/qsvg.dll',

@@ -24,8 +24,10 @@ void appendLibraryCandidatesFromDir(const QString& dirPath, QStringList& out) {
         return;
 
 #ifdef Q_OS_WIN
-    const QStringList exactNames = {QStringLiteral("onnxruntime.dll")};
-    const QStringList globFilters = {QStringLiteral("onnxruntime*.dll")};
+    const QStringList exactNames = {QStringLiteral("onnxruntime.dll"),
+                                    QStringLiteral("libonnxruntime.dll")};
+    const QStringList globFilters = {QStringLiteral("onnxruntime*.dll"),
+                                     QStringLiteral("libonnxruntime*.dll")};
 #elif defined(Q_OS_MACOS)
     const QStringList exactNames = {QStringLiteral("libonnxruntime.dylib")};
     const QStringList globFilters = {QStringLiteral("libonnxruntime*.dylib")};
@@ -102,9 +104,14 @@ QStringList buildOrtLibraryCandidates() {
             candidates.append(envPath);
     }
 
-    // 2) Junto al ejecutable
-    if (QCoreApplication::instance())
-        appendLibraryCandidatesFromDir(QCoreApplication::applicationDirPath(), candidates);
+    // 2) Junto al ejecutable (y ../lib en bundles portables Linux)
+    if (QCoreApplication::instance()) {
+        const QString appDir = QCoreApplication::applicationDirPath();
+        appendLibraryCandidatesFromDir(appDir, candidates);
+#ifndef Q_OS_WIN
+        appendLibraryCandidatesFromDir(QDir(appDir).filePath(QStringLiteral("../lib")), candidates);
+#endif
+    }
 
     // 3) Ubicaciones de datos de usuario (GenericDataLocation/Finily/runtime y AppDataLocation)
     const QString genericData = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
@@ -130,6 +137,7 @@ QStringList buildOrtLibraryCandidates() {
                << QStringLiteral("/opt/homebrew/lib/libonnxruntime.dylib")
                << QStringLiteral("/usr/local/lib/libonnxruntime.dylib");
 #else
+    appendLibraryCandidatesFromDir(QStringLiteral("/usr/lib/finily"), candidates);
     candidates << QStringLiteral("onnxruntime")
                << QStringLiteral("libonnxruntime.so.1")
                << QStringLiteral("/usr/lib/libonnxruntime.so")

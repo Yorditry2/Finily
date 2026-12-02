@@ -595,12 +595,14 @@ private:
         int expectedPage = 0;
     };
     bool m_mathOcrBusy = false;
+    bool m_pendingMathOcrAfterDownload = false;
     bool m_smartCalcOcrWarningShown = false; // aviso «falta el modelo» una sola vez por sesión
     QVector<PendingSmartCalc> m_pendingSmartCalcs;
     uint64_t m_latexOcrAltEpoch = 0;
     QHash<QString, QStringList> m_latexOcrAlternatives;
     QStringList m_latexOcrAltOrder;
     bool m_textOcrBusy = false;
+    bool m_pendingTextOcrAfterDownload = false;
     uint64_t m_textOcrAltEpoch = 0;
     QHash<QString, QStringList> m_textOcrAlternatives;
     QHash<QString, QString> m_textOcrOriginals;

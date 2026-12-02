@@ -4,6 +4,17 @@ if(POLICY CMP0207)
 endif()
 cmake_path(CONVERT "${UCRT}" TO_CMAKE_PATH_LIST UCRT NORMALIZE)
 
+# Bundle MSYS2 UCRT64 ONNX Runtime so Finily never falls back to Windows' stub
+# System32/onnxruntime.dll (which does not export OrtGetApiBase).
+if(EXISTS "${UCRT}/bin/onnxruntime.dll")
+    file(COPY "${UCRT}/bin/onnxruntime.dll" DESTINATION "${STAGE}")
+else()
+    message(FATAL_ERROR "Missing ${UCRT}/bin/onnxruntime.dll (install mingw-w64-ucrt-x86_64-onnxruntime)")
+endif()
+if(EXISTS "${UCRT}/bin/onnxruntime_providers_shared.dll")
+    file(COPY "${UCRT}/bin/onnxruntime_providers_shared.dll" DESTINATION "${STAGE}")
+endif()
+
 # The MSYS2 Qt DLLs use shared libraries from the UCRT64 toolchain.
 # windeployqt selects Qt plugins, then CMake follows each PE import.
 file(GLOB_RECURSE plugins "${STAGE}/*.dll")
@@ -61,6 +72,7 @@ set(required_stage_files
     "${STAGE}/Qt6Pdf.dll"
     "${STAGE}/Qt6Svg.dll"
     "${STAGE}/Qt6Widgets.dll"
+    "${STAGE}/onnxruntime.dll"
     "${STAGE}/platforms/qwindows.dll"
     "${STAGE}/iconengines/qsvgicon.dll"
     "${STAGE}/imageformats/qsvg.dll"

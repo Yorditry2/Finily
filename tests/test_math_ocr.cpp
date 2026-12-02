@@ -2,6 +2,8 @@
 #include "core/Types.h"
 #include "engine/MathOcrEngine.h"
 #include "engine/MathRenderEngine.h"
+#include "engine/OcrModelDownloader.h"
+#include "engine/UpdateManager.h"
 
 #include <QDir>
 #include <QImage>
@@ -367,6 +369,23 @@ private slots:
         const MathOcrResult emptyStrokeRes = MathOcrEngine::instance().recognizeStrokes({}, {});
         QVERIFY(!emptyStrokeRes.ok);
         QVERIFY(!emptyStrokeRes.error.isEmpty());
+    }
+
+    void ocrModelDownloaderSpecsAreTrusted() {
+        for (const OcrModelPack pack : {OcrModelPack::Math, OcrModelPack::Handwriting}) {
+            const auto files = OcrModelDownloader::filesForPack(pack);
+            QVERIFY(!files.isEmpty());
+            const QString targetDir = OcrModelDownloader::targetDirForPack(pack);
+            QVERIFY(!targetDir.isEmpty());
+            for (const auto& f : files) {
+                QVERIFY(isSafeInstallerAssetName(f.assetName));
+                QVERIFY(isSafeInstallerAssetName(f.localFileName));
+                QVERIFY(f.sizeBytes > 0);
+                QCOMPARE(f.sha256.size(), 64);
+                const QUrl url(OcrModelDownloader::baseReleaseUrl() + QLatin1Char('/') + f.assetName);
+                QVERIFY(isTrustedUpdateUrl(url));
+            }
+        }
     }
 
     void realInferenceWhenModelInstalled() {

@@ -5,6 +5,7 @@
 #include "engine/PdfPageCache.h"
 #include "engine/GeometryEngine.h"
 #include "engine/InkEngine.h"
+#include "engine/OcrModelDownloader.h"
 #include "ui/editor/EditorTheme.h"
 
 #include <QClipboard>
@@ -271,6 +272,43 @@ CanvasWidget::CanvasWidget(QWidget* parent)
     loadAutosave();
     refreshActiveColorFromTheme();
     updateCursorShape();
+
+    auto& ocrDownloader = OcrModelDownloader::instance();
+    connect(&ocrDownloader, &OcrModelDownloader::downloadStarted, this, [this](OcrModelPack pack) {
+        emit toastRequested(pack == OcrModelPack::Math
+                                ? QStringLiteral("Descargando modelo matemático (primera vez)…")
+                                : QStringLiteral("Descargando modelo de escritura (primera vez)…"));
+    });
+    connect(&ocrDownloader, &OcrModelDownloader::downloadProgress, this,
+            [this](OcrModelPack pack, int percent, qint64 /*received*/, qint64 /*total*/) {
+                emit toastRequested(pack == OcrModelPack::Math
+                                        ? QStringLiteral("Descargando modelo matemático (%1%)…").arg(percent)
+                                        : QStringLiteral("Descargando modelo de escritura (%1%)…").arg(percent));
+            });
+    connect(&ocrDownloader, &OcrModelDownloader::downloadFinished, this, [this](OcrModelPack pack) {
+        if (pack == OcrModelPack::Math) {
+            const bool runPending = m_pendingMathOcrAfterDownload;
+            m_pendingMathOcrAfterDownload = false;
+            m_smartCalcOcrWarningShown = false;
+            emit toastRequested(QStringLiteral("Modelo matemático listo ✓"));
+            if (runPending && m_mode == InteractionMode::None && !m_selectedStrokeIds.isEmpty())
+                convertSelectionToLatex();
+        } else {
+            const bool runPending = m_pendingTextOcrAfterDownload;
+            m_pendingTextOcrAfterDownload = false;
+            emit toastRequested(QStringLiteral("Modelo de escritura listo ✓"));
+            if (runPending && m_mode == InteractionMode::None && !m_selectedStrokeIds.isEmpty())
+                convertSelectionToText();
+        }
+    });
+    connect(&ocrDownloader, &OcrModelDownloader::downloadFailed, this,
+            [this](OcrModelPack pack, const QString& error) {
+                if (pack == OcrModelPack::Math)
+                    m_pendingMathOcrAfterDownload = false;
+                else
+                    m_pendingTextOcrAfterDownload = false;
+                emit toastRequested(QStringLiteral("Error al descargar modelo OCR: ") + error);
+            });
 }
 
 CanvasWidget::~CanvasWidget() {

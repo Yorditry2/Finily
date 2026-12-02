@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(finily VERSION 0.4.0 LANGUAGES CXX)
+project(finily VERSION 0.4.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -64,6 +64,8 @@ add_library(finily_engine STATIC
     src/engine/SlideBlocks.cpp
     src/engine/OnnxRuntimeLoader.h
     src/engine/OnnxRuntimeLoader.cpp
+    src/engine/OcrModelDownloader.h
+    src/engine/OcrModelDownloader.cpp
     src/engine/MathRenderEngine.h
     src/engine/MathRenderEngine.cpp
     src/engine/MathOcrEngine.h

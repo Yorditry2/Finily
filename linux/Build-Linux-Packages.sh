@@ -38,6 +38,17 @@ cp -a "$ROOT_DIR/resources/fonts/"*-OFL.txt "$BUNDLE_DIR/Licencias/"
 cp -a "$ROOT_DIR/third_party/MicroTeX/LICENSE" "$BUNDLE_DIR/Licencias/MicroTeX-LICENSE.txt"
 cp -a "$ROOT_DIR/third_party/MicroTeX/res/lm-math/README" "$BUNDLE_DIR/Licencias/LatinModernMath-LICENSE.txt"
 
+if [[ -n "${FINILY_LINUX_ORT_DIR:-}" && -d "${FINILY_LINUX_ORT_DIR}" ]]; then
+  for ort_so in "${FINILY_LINUX_ORT_DIR}"/libonnxruntime*.so*; do
+    if [[ -e "$ort_so" ]]; then
+      cp -a "$ort_so" "$BUNDLE_DIR/lib/"
+    fi
+  done
+  if [[ -f "${FINILY_LINUX_ORT_DIR}/LICENSE" ]]; then
+    cp -a "${FINILY_LINUX_ORT_DIR}/LICENSE" "$BUNDLE_DIR/Licencias/ONNXRuntime-LICENSE.txt"
+  fi
+fi
+
 if command -v qtpaths6 >/dev/null 2>&1; then
   QT_PLUGINS_DIR="$(qtpaths6 --plugin-dir)"
 elif [[ -x /usr/lib/qt6/bin/qtpaths6 ]]; then
@@ -166,6 +177,17 @@ if command -v dpkg-deb >/dev/null 2>&1; then
   DEB_STAGE="$BUILD_DIR/deb-stage"
   rm -rf "$DEB_STAGE"
   DESTDIR="$DEB_STAGE" cmake --install "$BUILD_DIR" --prefix /usr
+  if [[ -n "${FINILY_LINUX_ORT_DIR:-}" && -d "${FINILY_LINUX_ORT_DIR}" ]]; then
+    mkdir -p "$DEB_STAGE/usr/lib/finily" "$DEB_STAGE/usr/share/licenses/finily"
+    for ort_so in "${FINILY_LINUX_ORT_DIR}"/libonnxruntime*.so*; do
+      if [[ -e "$ort_so" ]]; then
+        cp -a "$ort_so" "$DEB_STAGE/usr/lib/finily/"
+      fi
+    done
+    if [[ -f "${FINILY_LINUX_ORT_DIR}/LICENSE" ]]; then
+      cp -a "${FINILY_LINUX_ORT_DIR}/LICENSE" "$DEB_STAGE/usr/share/licenses/finily/ONNXRuntime-LICENSE.txt"
+    fi
+  fi
   mkdir -p "$DEB_STAGE/DEBIAN"
 
   DEPS=""

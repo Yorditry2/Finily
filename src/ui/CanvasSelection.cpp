@@ -10,6 +10,7 @@
 #include "engine/MathEvaluator.h"
 #include "engine/MathOcrEngine.h"
 #include "engine/MathRenderEngine.h"
+#include "engine/OcrModelDownloader.h"
 #include "engine/PdfEngine.h"
 #include "engine/SmartCalc.h"
 #include "engine/SlideBlocks.h"
@@ -2018,8 +2019,13 @@ void CanvasWidget::convertSelectionToLatex() {
         return;
     }
     if (!ocr.isModelReady()) {
-        emit toastRequested(QStringLiteral("Modelo matemático no encontrado en ")
-                            + MathOcrEngine::defaultModelDir());
+        m_pendingMathOcrAfterDownload = true;
+        auto& downloader = OcrModelDownloader::instance();
+        if (downloader.isDownloading(OcrModelPack::Math)) {
+            emit toastRequested(QStringLiteral("Descargando modelo matemático…"));
+        } else {
+            downloader.ensureModelDownloaded(OcrModelPack::Math);
+        }
         return;
     }
 
@@ -2264,8 +2270,13 @@ void CanvasWidget::convertSelectionToText() {
         return;
     }
     if (!ocr.isModelReady()) {
-        emit toastRequested(QStringLiteral("Modelo de escritura no encontrado en ")
-                            + HandwritingOcrEngine::defaultModelDir());
+        m_pendingTextOcrAfterDownload = true;
+        auto& downloader = OcrModelDownloader::instance();
+        if (downloader.isDownloading(OcrModelPack::Handwriting)) {
+            emit toastRequested(QStringLiteral("Descargando modelo de escritura…"));
+        } else {
+            downloader.ensureModelDownloaded(OcrModelPack::Handwriting);
+        }
         return;
     }
 
@@ -2705,12 +2716,21 @@ void CanvasWidget::runSmartCalcIfEquals() {
 
     auto& ocr = MathOcrEngine::instance();
     QString err;
-    if (!ocr.isRuntimeAvailable(&err) || !ocr.isModelReady()) {
-        qInfo() << "SmartCalc: OCR no disponible:" << err;
+    if (!ocr.isRuntimeAvailable(&err)) {
+        qInfo() << "SmartCalc: runtime ONNX no disponible:" << err;
         if (!m_smartCalcOcrWarningShown) {
             m_smartCalcOcrWarningShown = true;
-            emit toastRequested(QStringLiteral("Calculadora: falta el modelo matemático para "
-                                               "reconocer la expresión"));
+            emit toastRequested(QStringLiteral("Calculadora: falta runtime ONNX: ") + err);
+        }
+        return;
+    }
+    if (!ocr.isModelReady()) {
+        auto& downloader = OcrModelDownloader::instance();
+        if (!downloader.isDownloading(OcrModelPack::Math)) {
+            downloader.ensureModelDownloaded(OcrModelPack::Math);
+        } else if (!m_smartCalcOcrWarningShown) {
+            m_smartCalcOcrWarningShown = true;
+            emit toastRequested(QStringLiteral("Descargando modelo matemático para la calculadora…"));
         }
         return;
     }

@@ -21,10 +21,47 @@ jobs:
           sudo apt-get install -y cmake ninja-build g++ \
             qt6-base-dev qt6-svg-dev qt6-pdf-dev qt6-wayland dpkg-dev
 
+      - name: Fetch Linux ONNX Runtime
+        run: |
+          python3 - <<'PY'
+          import hashlib, os, urllib.request, zipfile
+          from pathlib import Path
+
+          url = "https://files.pythonhosted.org/packages/eb/27/c6a823bac55b2977bea2027c3ec9393a2c1002cb9a09eb40354563e02730/onnxruntime-1.31.1-cp312-cp312-manylinux_2_28_x86_64.whl"
+          expected_sha = "1f3dea47f2f0e5117c2404cea7d21fd253ae7836a3bf167a501cdfbb2600d536"
+          whl = Path("ort.whl")
+          urllib.request.urlretrieve(url, whl)
+          got_sha = hashlib.sha256(whl.read_bytes()).hexdigest().lower()
+          if got_sha != expected_sha:
+              raise RuntimeError(f"ONNX Runtime SHA-256 mismatch: {got_sha}")
+
+          out_dir = Path("ort-linux")
+          out_dir.mkdir(exist_ok=True)
+          main_so = None
+          with zipfile.ZipFile(whl) as zf:
+              for member in zf.namelist():
+                  base = Path(member).name
+                  if member.startswith("onnxruntime/capi/") and base.startswith("libonnxruntime") and ".so" in base:
+                      dst = out_dir / base
+                      dst.write_bytes(zf.read(member))
+                      os.chmod(dst, 0o755)
+                      if base.startswith("libonnxruntime.so."):
+                          main_so = base
+                  elif member == "onnxruntime/LICENSE" or member.endswith(".dist-info/LICENSE"):
+                      (out_dir / "LICENSE").write_bytes(zf.read(member))
+          whl.unlink()
+          if not main_so:
+              raise RuntimeError("libonnxruntime.so.* not found in wheel")
+          link = out_dir / "libonnxruntime.so"
+          if not link.exists():
+              os.symlink(main_so, link)
+          print("Staged Linux ONNX Runtime:", sorted(p.name for p in out_dir.iterdir()))
+          PY
+
       - name: Build, test, and package Linux binaries
         run: |
           chmod +x linux/Build-Linux-Packages.sh
-          ./linux/Build-Linux-Packages.sh build-linux dist-linux
+          FINILY_LINUX_ORT_DIR="$PWD/ort-linux" ./linux/Build-Linux-Packages.sh build-linux dist-linux
           cp build-linux/finily-version.txt dist-linux/finily-version.txt
 
       - name: Generate Linux checksums and manifest fragment
@@ -85,6 +122,7 @@ jobs:
             mingw-w64-ucrt-x86_64-qt6-base
             mingw-w64-ucrt-x86_64-qt6-svg
             mingw-w64-ucrt-x86_64-qt6-pdf
+            mingw-w64-ucrt-x86_64-onnxruntime
 
       - name: Build Windows installer
         shell: cmd

@@ -11,11 +11,7 @@
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 #endif
 
-#if __has_include("onnxruntime_c_api.h")
-#include "onnxruntime_c_api.h"
-#else
 #include "../../third_party/onnxruntime/onnxruntime_c_api.h"
-#endif
 
 #if defined(__GNUC__) || defined(__clang__)
 #pragma GCC diagnostic pop

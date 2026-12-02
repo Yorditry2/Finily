@@ -23,4 +23,4 @@ Fuentes integradas (SIL Open Font License 1.1, carpeta Licencias/):
 Componentes adicionales integrados:
 - MicroTeX (MIT License): Licencias/MicroTeX-LICENSE.txt
 - Latin Modern Math (GUST Font License): Licencias/LatinModernMath-LICENSE.txt
-- Cabeceras C API de ONNX Runtime (MIT License, carga dinámica opcional)
+- ONNX Runtime (MIT License, MSYS2 UCRT64): https://packages.msys2.org/package/mingw-w64-ucrt-x86_64-onnxruntime
