@@ -24,6 +24,6 @@ if exist "%STAGE%" rmdir /s /q "%STAGE%"
 if exist "%STAGE%" exit /b 1
 cmake --install "%BUILD%" --prefix "%STAGE%" || exit /b 1
 windeployqt --release --no-translations --no-compiler-runtime --no-system-d3d-compiler --no-system-dxc-compiler "%STAGE%\finily.exe" || exit /b 1
-cmake "-DSTAGE=%STAGE%" "-DUCRT=%UCRT%" "-DOBJDUMP=%UCRT%/bin/objdump.exe" -P "%~dp0Stage-Runtime.cmake" || exit /b 1
+cmake "-DSTAGE=%STAGE%" "-DUCRT=%UCRT%" "-DOBJDUMP=%UCRT%/bin/objdump.exe" "-DORT_DIR=%FINILY_WIN_ORT_DIR%" -P "%~dp0Stage-Runtime.cmake" || exit /b 1
 makensis /INPUTCHARSET UTF8 "/DPAYLOAD_DIR=%STAGE%" "/DSETUP_FILE=%SETUP%" "/DFINILY_VERSION=%VERSION%" "%~dp0Finily.nsi" || exit /b 1
 echo %SETUP%

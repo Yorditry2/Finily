@@ -122,10 +122,40 @@ jobs:
             mingw-w64-ucrt-x86_64-qt6-base
             mingw-w64-ucrt-x86_64-qt6-svg
             mingw-w64-ucrt-x86_64-qt6-pdf
-            mingw-w64-ucrt-x86_64-onnxruntime
+
+      - name: Fetch Windows ONNX Runtime
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $url = 'https://files.pythonhosted.org/packages/45/b2/793b4051d8dc6acb379ead9b72050f0ffa283ca49a6904add2e218b83e2e/onnxruntime-1.31.1-cp312-cp312-win_amd64.whl'
+          $expectedSha = 'ae8a9a351efda685cc59a66226cdefaa37a126c1d66872ca23a2de9425326130'
+          Invoke-WebRequest -Uri $url -OutFile 'ort-win.whl'
+          $gotSha = (Get-FileHash 'ort-win.whl' -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($gotSha -ne $expectedSha) {
+            throw "ONNX Runtime SHA-256 mismatch: $gotSha"
+          }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          New-Item -ItemType Directory -Force -Path 'ort-windows' | Out-Null
+          $zip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path 'ort-win.whl').Path)
+          try {
+            foreach ($entry in $zip.Entries) {
+              if ($entry.FullName -eq 'onnxruntime/capi/onnxruntime.dll' -or
+                  $entry.FullName -eq 'onnxruntime/capi/onnxruntime_providers_shared.dll') {
+                $dst = Join-Path 'ort-windows' ([System.IO.Path]::GetFileName($entry.FullName))
+                [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $dst, $true)
+              } elseif ($entry.FullName -eq 'onnxruntime/LICENSE') {
+                [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, 'ort-windows/LICENSE', $true)
+              }
+            }
+          } finally {
+            $zip.Dispose()
+          }
+          Remove-Item -Force 'ort-win.whl'
 
       - name: Build Windows installer
         shell: cmd
+        env:
+          FINILY_WIN_ORT_DIR: ${{ github.workspace }}\ort-windows
         run: windows\Build-Installer.cmd "${{ steps.msys2.outputs.msys2-location }}\ucrt64"
 
       - name: Package Windows checksum and manifest fragment

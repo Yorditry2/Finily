@@ -46,7 +46,6 @@ jobs:
             mingw-w64-ucrt-x86_64-qt6-base
             mingw-w64-ucrt-x86_64-qt6-svg
             mingw-w64-ucrt-x86_64-qt6-pdf
-            mingw-w64-ucrt-x86_64-onnxruntime
 
       - name: Configure and build
         shell: pwsh
@@ -70,6 +69,35 @@ jobs:
           $env:QT_ASSUME_STDERR_HAS_CONSOLE = '1'
           ctest --test-dir build-windows --output-on-failure
 
+      - name: Fetch Windows ONNX Runtime
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $url = 'https://files.pythonhosted.org/packages/45/b2/793b4051d8dc6acb379ead9b72050f0ffa283ca49a6904add2e218b83e2e/onnxruntime-1.31.1-cp312-cp312-win_amd64.whl'
+          $expectedSha = 'ae8a9a351efda685cc59a66226cdefaa37a126c1d66872ca23a2de9425326130'
+          Invoke-WebRequest -Uri $url -OutFile 'ort-win.whl'
+          $gotSha = (Get-FileHash 'ort-win.whl' -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($gotSha -ne $expectedSha) {
+            throw "ONNX Runtime SHA-256 mismatch: $gotSha"
+          }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          New-Item -ItemType Directory -Force -Path 'ort-windows' | Out-Null
+          $zip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path 'ort-win.whl').Path)
+          try {
+            foreach ($entry in $zip.Entries) {
+              if ($entry.FullName -eq 'onnxruntime/capi/onnxruntime.dll' -or
+                  $entry.FullName -eq 'onnxruntime/capi/onnxruntime_providers_shared.dll') {
+                $dst = Join-Path 'ort-windows' ([System.IO.Path]::GetFileName($entry.FullName))
+                [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $dst, $true)
+              } elseif ($entry.FullName -eq 'onnxruntime/LICENSE') {
+                [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, 'ort-windows/LICENSE', $true)
+              }
+            }
+          } finally {
+            $zip.Dispose()
+          }
+          Remove-Item -Force 'ort-win.whl'
+
       - name: Verify Windows runtime staging
         shell: pwsh
         run: |
@@ -82,7 +110,7 @@ jobs:
           }
           cmake --install build-windows --prefix build-windows/stage
           windeployqt --release --no-translations --no-compiler-runtime --no-system-d3d-compiler --no-system-dxc-compiler build-windows/stage/finily.exe
-          cmake "-DSTAGE=build-windows/stage" "-DUCRT=$ucrt" "-DOBJDUMP=$ucrt/bin/objdump.exe" -P windows/Stage-Runtime.cmake
+          cmake "-DSTAGE=build-windows/stage" "-DUCRT=$ucrt" "-DOBJDUMP=$ucrt/bin/objdump.exe" "-DORT_DIR=ort-windows" -P windows/Stage-Runtime.cmake
           $required = @(
             'build-windows/stage/finily.exe',
             'build-windows/stage/Qt6Network.dll',
@@ -98,10 +126,20 @@ jobs:
             'build-windows/stage/Licencias/LICENSE',
             'build-windows/stage/Licencias/Componentes.txt',
             'build-windows/stage/Licencias/MicroTeX-LICENSE.txt',
-            'build-windows/stage/Licencias/LatinModernMath-LICENSE.txt'
+            'build-windows/stage/Licencias/LatinModernMath-LICENSE.txt',
+            'build-windows/stage/Licencias/ONNXRuntime-LICENSE.txt'
           ) + (Get-ChildItem 'resources/fonts/*-OFL.txt' | ForEach-Object { "build-windows/stage/Licencias/$($_.Name)" })
           foreach ($file in $required) {
             if (-not (Test-Path -PathType Leaf $file)) {
               throw "Missing staged runtime file: $file"
             }
+          }
+          $env:QT_PLUGIN_PATH = "$ucrt\share\qt6\plugins"
+          $env:QT_QPA_PLATFORM = 'offscreen'
+          $env:QT_ASSUME_STDERR_HAS_CONSOLE = '1'
+          $env:FINILY_ONNXRUNTIME_LIB = (Resolve-Path 'build-windows/stage/onnxruntime.dll').Path
+          $ocrOut = & build-windows/test_math_ocr.exe realInferenceWhenModelInstalled 2>&1 | Out-String
+          Write-Host $ocrOut
+          if ($ocrOut -match 'ONNX Runtime no disponible') {
+            throw "Bundled onnxruntime.dll failed to load on Windows!"
           }

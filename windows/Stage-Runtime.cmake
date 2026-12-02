@@ -4,17 +4,6 @@ if(POLICY CMP0207)
 endif()
 cmake_path(CONVERT "${UCRT}" TO_CMAKE_PATH_LIST UCRT NORMALIZE)
 
-# Bundle MSYS2 UCRT64 ONNX Runtime so Finily never falls back to Windows' stub
-# System32/onnxruntime.dll (which does not export OrtGetApiBase).
-if(EXISTS "${UCRT}/bin/onnxruntime.dll")
-    file(COPY "${UCRT}/bin/onnxruntime.dll" DESTINATION "${STAGE}")
-else()
-    message(FATAL_ERROR "Missing ${UCRT}/bin/onnxruntime.dll (install mingw-w64-ucrt-x86_64-onnxruntime)")
-endif()
-if(EXISTS "${UCRT}/bin/onnxruntime_providers_shared.dll")
-    file(COPY "${UCRT}/bin/onnxruntime_providers_shared.dll" DESTINATION "${STAGE}")
-endif()
-
 # The MSYS2 Qt DLLs use shared libraries from the UCRT64 toolchain.
 # windeployqt selects Qt plugins, then CMake follows each PE import.
 file(GLOB_RECURSE plugins "${STAGE}/*.dll")
@@ -49,6 +38,36 @@ foreach(dependency IN LISTS dependencies)
         file(COPY "${dependency}" DESTINATION "${STAGE}")
     endif()
 endforeach()
+
+# Bundle official Microsoft ONNX Runtime (win-x64) so Finily never falls back to
+# Windows' stub System32/onnxruntime.dll (which does not export OrtGetApiBase).
+if(NOT DEFINED ORT_DIR OR NOT EXISTS "${ORT_DIR}/onnxruntime.dll")
+    message(FATAL_ERROR "Missing ORT_DIR/onnxruntime.dll (got ORT_DIR='${ORT_DIR}')")
+endif()
+file(COPY "${ORT_DIR}/onnxruntime.dll" DESTINATION "${STAGE}")
+if(EXISTS "${ORT_DIR}/onnxruntime_providers_shared.dll")
+    file(COPY "${ORT_DIR}/onnxruntime_providers_shared.dll" DESTINATION "${STAGE}")
+endif()
+if(EXISTS "${ORT_DIR}/LICENSE")
+    configure_file("${ORT_DIR}/LICENSE" "${STAGE}/Licencias/ONNXRuntime-LICENSE.txt" COPYONLY)
+endif()
+
+# Stage MSVC CRT redistributable DLLs required by official onnxruntime.dll so
+# OCR works even on fresh Windows installs without VC++ Redistributable.
+file(GLOB vs_crt_dirs
+    "C:/Program Files/Microsoft Visual Studio/*/*/VC/Redist/MSVC/*/x64/Microsoft.VC*.CRT"
+    "C:/Program Files (x86)/Microsoft Visual Studio/*/*/VC/Redist/MSVC/*/x64/Microsoft.VC*.CRT"
+)
+if(vs_crt_dirs)
+    list(SORT vs_crt_dirs)
+    list(GET vs_crt_dirs -1 vs_crt_dir)
+    foreach(crt_dll IN ITEMS vcruntime140.dll vcruntime140_1.dll msvcp140.dll msvcp140_1.dll)
+        if(EXISTS "${vs_crt_dir}/${crt_dll}")
+            file(COPY "${vs_crt_dir}/${crt_dll}" DESTINATION "${STAGE}")
+        endif()
+    endforeach()
+endif()
+
 file(COPY "${UCRT}/share/licenses/" DESTINATION "${STAGE}/Licencias")
 file(COPY "${CMAKE_CURRENT_LIST_DIR}/Componentes.txt" DESTINATION "${STAGE}/Licencias")
 file(COPY "${CMAKE_CURRENT_LIST_DIR}/../LICENSE" DESTINATION "${STAGE}/Licencias")
@@ -81,6 +100,7 @@ set(required_stage_files
     "${STAGE}/Licencias/Componentes.txt"
     "${STAGE}/Licencias/MicroTeX-LICENSE.txt"
     "${STAGE}/Licencias/LatinModernMath-LICENSE.txt"
+    "${STAGE}/Licencias/ONNXRuntime-LICENSE.txt"
 )
 foreach(font_license IN LISTS font_licenses)
     get_filename_component(font_license_name "${font_license}" NAME)
