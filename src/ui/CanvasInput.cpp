@@ -741,6 +741,12 @@ bool CanvasWidget::tryBeginSelectTool(const QPointF& world) {
             startSelectionTransform(handle, world);
             return true;
         }
+        // Si ya hay una selección múltiple/lazo (p. ej. fórmula LaTeX + figura) y se
+        // arrastra desde dentro de su marco, mover todo junto sin deshacer la selección.
+        if (m_lassoBounds.contains(world)) {
+            startSelectionTransform(-1, world);
+            return true;
+        }
     }
 
     // Textos por encima de formas, trazos e imágenes (salvo los tiradores ya activos).
@@ -955,6 +961,12 @@ bool CanvasWidget::tryBeginLassoTool(const QPointF& world) {
         const int handle = hitTestLassoHandle(m_lassoBounds, world, zoom);
         if (handle >= 0) {
             startSelectionTransform(handle, world);
+            return true;
+        }
+        // Si ya hay una selección múltiple/lazo (p. ej. fórmula LaTeX + figura) y se
+        // arrastra desde dentro de su marco, mover todo junto sin deshacer la selección.
+        if (m_lassoBounds.contains(world)) {
+            startSelectionTransform(-1, world);
             return true;
         }
     }
@@ -1829,15 +1841,6 @@ void CanvasWidget::moveShapeEdit(const QPointF& world, Qt::KeyboardModifiers mod
         }
     }
     updateLinkedPreview(m_snapshotBeforeShapeEdit.shapes, {m_selectedShapeId});
-    if (const auto* edited = findShapeById(m_selectedShapeId)) {
-        for (const auto& orig : m_snapshotBeforeShapeEdit.shapes) {
-            if (orig.id == m_selectedShapeId) {
-                const ShapeItem editedCopy = *edited;
-                syncAutoAnglesAfterShapeChange(orig, editedCopy);
-                break;
-            }
-        }
-    }
     update();
 }
 
@@ -2238,8 +2241,14 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
             for (const auto& text : texts) {
                 if (text.baseLayer)
                     continue;
-                if (isRectSelect ? text.bounds.intersects(selR)
-                                 : m_lassoPolygon.containsPoint(text.bounds.center(), Qt::OddEvenFill)) {
+                const QRectF tb = text.bounds.isEmpty() ? textBounds(text) : text.bounds;
+                const QPolygonF tQuad = textOrientedQuad(text);
+                const QRectF tRect = tQuad.size() == 4 ? tQuad.boundingRect() : tb;
+                const bool hitText = isRectSelect
+                    ? tRect.intersects(selR)
+                    : (m_lassoPolygon.containsPoint(tRect.center(), Qt::OddEvenFill)
+                       || m_lassoPolygon.intersects(tQuad.size() == 4 ? tQuad : QPolygonF(tb)));
+                if (hitText) {
                     m_selectedTextIds.insert(text.id);
                 }
             }
@@ -2298,22 +2307,8 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
                     image.rect.translate(delta);
                 }
             }
-            if (!m_selectedShapeIds.isEmpty()) {
+            if (!m_selectedShapeIds.isEmpty())
                 updateShapeLinks(shapes, m_snapshotBeforeLassoTransform.shapes, m_selectedShapeIds);
-                for (const QString& sid : std::as_const(m_selectedShapeIds)) {
-                    const ShapeItem* oldShape = nullptr;
-                    for (const auto& s : m_snapshotBeforeLassoTransform.shapes) {
-                        if (s.id == sid) {
-                            oldShape = &s;
-                            break;
-                        }
-                    }
-                    if (!oldShape || oldShape->kind == ShapeKind::AngleMarker)
-                        continue;
-                    if (const auto* newShape = findShapeById(sid))
-                        syncAutoAnglesAfterShapeChange(*oldShape, *newShape);
-                }
-            }
             m_lassoBounds = lassoSelectionBounds();
             pushUndoSnapshot(m_snapshotBeforeLassoTransform);
             documentChanged = true;
@@ -2325,22 +2320,8 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
     case InteractionMode::LassoRotate:
         moveLassoTransform(world);
         if (pointDistance(world, m_lassoDragStartWorld) * zoom > 0.01) {
-            if (!m_selectedShapeIds.isEmpty()) {
+            if (!m_selectedShapeIds.isEmpty())
                 updateShapeLinks(m_doc.shapes(), m_snapshotBeforeLassoTransform.shapes, m_selectedShapeIds);
-                for (const QString& sid : std::as_const(m_selectedShapeIds)) {
-                    const ShapeItem* oldShape = nullptr;
-                    for (const auto& s : m_snapshotBeforeLassoTransform.shapes) {
-                        if (s.id == sid) {
-                            oldShape = &s;
-                            break;
-                        }
-                    }
-                    if (!oldShape || oldShape->kind == ShapeKind::AngleMarker)
-                        continue;
-                    if (const auto* newShape = findShapeById(sid))
-                        syncAutoAnglesAfterShapeChange(*oldShape, *newShape);
-                }
-            }
             pushUndoSnapshot(m_snapshotBeforeLassoTransform);
             documentChanged = true;
         }

@@ -1114,8 +1114,11 @@ void EditorTopBar::mousePressEvent(QMouseEvent* event) {
     if (event->button() == Qt::RightButton) {
         if (h.kind == HitKind::Tab)
             emit tabMenuRequested(h.index, event->globalPosition().toPoint());
-        else if (h.kind == HitKind::WidthSlot)
+        else if (h.kind == HitKind::WidthSlot) {
+            if (h.index != m_activeWidthSlot)
+                emit widthSlotSelected(h.tool, h.index);
             emit fineWidthRequested(h.tool, QRect(mapTo(parentWidget(), h.rect.topLeft().toPoint()), h.rect.size().toSize()));
+        }
         return;
     }
 }
@@ -1314,7 +1317,7 @@ void EditorDetachedDock::syncFromCanvas(CanvasWidget* canvas, ToolbarDockMode mo
     m_darkSheet = canvas->isCurrentSheetDark();
     m_widths = canvas->toolWidths(m_activeTool);
     m_activeWidthSlot = canvas->activeWidthSlot(m_activeTool);
-    m_showWidths = false;
+    m_showWidths = toolUsesWidth(m_activeTool);
     m_colors = canvas->toolPalette(m_activeTool);
     if (m_colors.size() > 5)
         m_colors.resize(5);
@@ -1346,7 +1349,7 @@ void EditorDetachedDock::syncFromCanvas(CanvasWidget* canvas, ToolbarDockMode mo
 void EditorDetachedDock::rebuildLayoutAndHits() {
     m_hits.clear();
     const auto& tools = canonicalTools();
-    const bool vertical = (m_dockMode == ToolbarDockMode::Left);
+    const bool vertical = (m_dockMode == ToolbarDockMode::Left || m_dockMode == ToolbarDockMode::Right);
 
     if (vertical) {
         qreal y = 6.0;
@@ -1361,8 +1364,8 @@ void EditorDetachedDock::rebuildLayoutAndHits() {
         if (m_showWidths) {
             y += 7.0;
             for (int i = 0; i < 3; ++i) {
-                m_hits.append({QRectF(6.0, y, 34.0, 22.0), HitKind::WidthSlot, i, m_activeTool, false, {}});
-                y += 23.0;
+                m_hits.append({QRectF(6.0, y, 34.0, 26.0), HitKind::WidthSlot, i, m_activeTool, false, {}});
+                y += 28.0;
             }
         }
         if (m_showColors) {
@@ -1371,7 +1374,6 @@ void EditorDetachedDock::rebuildLayoutAndHits() {
                 m_hits.append({QRectF(13.0, y, 20.0, 20.0), HitKind::ColorSwatch, i, m_activeTool, false, {}});
                 y += 23.0;
             }
-            y += 22.0;
         }
         setFixedSize(46, int(std::ceil(y + 6.0)));
     } else {
@@ -1387,8 +1389,8 @@ void EditorDetachedDock::rebuildLayoutAndHits() {
         if (m_showWidths) {
             x += 8.0;
             for (int i = 0; i < 3; ++i) {
-                m_hits.append({QRectF(x, 9.0, 30.0, 28.0), HitKind::WidthSlot, i, m_activeTool, false, {}});
-                x += 31.0;
+                m_hits.append({QRectF(x, 8.0, 30.0, 30.0), HitKind::WidthSlot, i, m_activeTool, false, {}});
+                x += 32.0;
             }
         }
         if (m_showColors) {
@@ -1397,7 +1399,6 @@ void EditorDetachedDock::rebuildLayoutAndHits() {
                 m_hits.append({QRectF(x, 13.0, 20.0, 20.0), HitKind::ColorSwatch, i, m_activeTool, false, {}});
                 x += 24.0;
             }
-            x += 22.0;
         }
         setFixedSize(int(std::ceil(x + 6.0)), 46);
     }
@@ -1415,7 +1416,7 @@ void EditorDetachedDock::paintEvent(QPaintEvent* event) {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
 
-    const bool vertical = (m_dockMode == ToolbarDockMode::Left);
+    const bool vertical = (m_dockMode == ToolbarDockMode::Left || m_dockMode == ToolbarDockMode::Right);
     p.setPen(QPen(m_pal.border, 1.0));
     for (int i = 1; i < m_hits.size(); ++i) {
         const auto& prev = m_hits.at(i - 1);
@@ -1519,6 +1520,8 @@ void EditorDetachedDock::mousePressEvent(QMouseEvent* event) {
         return;
     const auto& h = m_hits.at(idx);
     if (event->button() == Qt::RightButton && h.kind == HitKind::WidthSlot) {
+        if (h.index != m_activeWidthSlot)
+            emit widthSlotSelected(h.tool, h.index);
         emit fineWidthRequested(h.tool, QRect(mapTo(parentWidget(), h.rect.topLeft().toPoint()), h.rect.size().toSize()));
         return;
     }

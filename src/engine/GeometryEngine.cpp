@@ -1819,9 +1819,13 @@ RegionFace regionAt(QPointF point, const QVector<ShapeItem>& shapes, const QHash
     return closedFaceAt(point, outlines, boundary);
 }
 
+bool isVertexAngleShape(const ShapeItem& shape) {
+    return shape.kind == ShapeKind::AngleMarker || shape.kind == ShapeKind::RightAngle;
+}
+
 bool hasAttachableEnds(const ShapeItem& shape) {
     return shape.kind == ShapeKind::Line || shape.kind == ShapeKind::Curve || shape.kind == ShapeKind::Brace
-        || (shape.kind == ShapeKind::Polyline && !shape.closed) || isAutoVertexAngle(shape);
+        || (shape.kind == ShapeKind::Polyline && !shape.closed) || isVertexAngleShape(shape);
 }
 
 constexpr int centerAnchor = -1;
@@ -1942,7 +1946,7 @@ void bindEndpoints(QVector<ShapeItem>& shapes, qsizetype index, const ShapeItem*
                    const QSet<QString>& edited = {}) {
     auto& shape = shapes[index];
     if (!hasAttachableEnds(shape) || shape.vertices.size() < 2) return;
-    if (isAutoVertexAngle(shape) && shape.vertices.size() == 3) {
+    if (isVertexAngleShape(shape) && shape.vertices.size() == 3) {
         QVector<ShapeAttachment> attachments;
         for (int vertex : {0, 1, 2}) {
             if (before && vertex < before->vertices.size()) {
@@ -2064,10 +2068,130 @@ bool updateShapeLinks(QVector<ShapeItem>& shapes, const QVector<ShapeItem>& orig
     QSet<QString> changed;
     for (const auto& shape : original) if (!indices.contains(shape.id)) changed.insert(shape.id);
     bool dependentChanged = false;
+    // Self-heal legacy angle markers that were saved with fewer than 3 vertex attachments
+    // (e.g. only apex attached to edge 0) by binding all 3 vertices against `original`.
+    for (qsizetype i = 0; i < shapes.size(); ++i) {
+        auto& shape = shapes[i];
+        if (!isVertexAngleShape(shape) || shape.vertices.size() != 3 || shape.attachments.size() >= 3)
+            continue;
+        if (edited.contains(shape.id))
+            continue;
+        qsizetype origIdx = -1;
+        for (qsizetype oi = 0; oi < original.size(); ++oi) {
+            if (original[oi].id == shape.id) {
+                origIdx = oi;
+                break;
+            }
+        }
+        if (origIdx < 0)
+            continue;
+        QVector<ShapeAttachment> healed;
+        for (int v = 0; v < 3; ++v) {
+            if (auto link = nearestAttachment(original, origIdx, v))
+                healed.append(*link);
+        }
+        if (healed.size() == 3) {
+            shape.attachments = std::move(healed);
+            shape.attachmentsKnown = true;
+        }
+    }
     // Closed figures are targets only. Connectors can depend on earlier connectors.
     for (int connectors = 0; connectors < 2; ++connectors) {
         for (auto& shape : shapes) {
             if (shape.kind == ShapeKind::ShadedRegion || hasAttachableEnds(shape) != bool(connectors)) continue;
+            if (isVertexAngleShape(shape) && shape.vertices.size() == 3) {
+                const int apexIdx = (shape.kind == ShapeKind::RightAngle) ? 1 : 0;
+                const int armA = (shape.kind == ShapeKind::RightAngle) ? 0 : 1;
+                const int armB = 2;
+                const bool anyTargetChanged = std::any_of(shape.attachments.cbegin(), shape.attachments.cend(),
+                    [&](const ShapeAttachment& link) {
+                        return indices.contains(link.targetId)
+                            && (changed.contains(link.targetId) || changedByGesture.contains(shape.id));
+                    });
+                if (anyTargetChanged) {
+                    const ShapeItem* oldShape = before.value(shape.id);
+                    const auto& refVerts = (oldShape && oldShape->vertices.size() == 3) ? oldShape->vertices : shape.vertices;
+                    const double origLenA = length(refVerts[armA] - refVerts[apexIdx]);
+                    const double origLenB = length(refVerts[armB] - refVerts[apexIdx]);
+                    double desiredArm = (origLenA > 1e-3 && origLenB > 1e-3)
+                        ? 0.5 * (origLenA + origLenB)
+                        : std::max(origLenA, origLenB);
+
+                    std::optional<QPointF> resolved[3];
+                    double edgeLenLimit = std::numeric_limits<double>::infinity();
+                    auto resolveArmFallbackDir = [&](const ShapeItem& tgt, const ShapeAttachment& link, const QPointF& apexPt) -> std::optional<QPointF> {
+                        if (link.edge < 0)
+                            return std::nullopt;
+                        const auto p0 = attachmentPoint(tgt, ShapeAttachment{link.vertex, link.targetId, link.edge, 0.0});
+                        const auto p1 = attachmentPoint(tgt, ShapeAttachment{link.vertex, link.targetId, link.edge, 1.0});
+                        if (!p0 || !p1)
+                            return std::nullopt;
+                        const double eLen = length(*p1 - *p0);
+                        if (eLen > 1e-3)
+                            edgeLenLimit = std::min(edgeLenLimit, eLen * 0.45);
+                        const QPointF cand = (length(*p0 - apexPt) >= length(*p1 - apexPt)) ? *p0 : *p1;
+                        return (length(cand - apexPt) > 1e-4) ? std::optional<QPointF>(cand) : std::nullopt;
+                    };
+
+                    const ShapeAttachment* linkFor[3] = {nullptr, nullptr, nullptr};
+                    for (const auto& link : shape.attachments) {
+                        if (link.vertex < 0 || link.vertex >= 3)
+                            continue;
+                        const qsizetype target = indices.value(link.targetId, -1);
+                        if (target < 0)
+                            continue;
+                        linkFor[link.vertex] = &link;
+                        resolved[link.vertex] = attachmentPoint(shapes[target], link);
+                        if (link.vertex != apexIdx && link.edge >= 0) {
+                            const auto p0 = attachmentPoint(shapes[target], ShapeAttachment{link.vertex, link.targetId, link.edge, 0.0});
+                            const auto p1 = attachmentPoint(shapes[target], ShapeAttachment{link.vertex, link.targetId, link.edge, 1.0});
+                            if (p0 && p1) {
+                                const double eLen = length(*p1 - *p0);
+                                if (eLen > 1e-3)
+                                    edgeLenLimit = std::min(edgeLenLimit, eLen * 0.45);
+                            }
+                        }
+                    }
+
+                    const QPointF newApex = resolved[apexIdx].value_or(shape.vertices[apexIdx]);
+                    QPointF newA = resolved[armA].value_or(shape.vertices[armA] + (newApex - shape.vertices[apexIdx]));
+                    QPointF newB = resolved[armB].value_or(shape.vertices[armB] + (newApex - shape.vertices[apexIdx]));
+
+                    if (length(newA - newApex) < 1e-4 && linkFor[armA]) {
+                        const qsizetype target = indices.value(linkFor[armA]->targetId, -1);
+                        if (target >= 0) {
+                            if (const auto fb = resolveArmFallbackDir(shapes[target], *linkFor[armA], newApex))
+                                newA = *fb;
+                        }
+                    }
+                    if (length(newB - newApex) < 1e-4 && linkFor[armB]) {
+                        const qsizetype target = indices.value(linkFor[armB]->targetId, -1);
+                        if (target >= 0) {
+                            if (const auto fb = resolveArmFallbackDir(shapes[target], *linkFor[armB], newApex))
+                                newB = *fb;
+                        }
+                    }
+
+                    const double la = length(newA - newApex);
+                    const double lb = length(newB - newApex);
+                    if (la > 1e-4 && lb > 1e-4 && desiredArm > 1e-3) {
+                        const double arm = std::min(desiredArm, edgeLenLimit);
+                        newA = newApex + ((newA - newApex) / la) * arm;
+                        newB = newApex + ((newB - newApex) / lb) * arm;
+                    }
+
+                    if (shape.vertices[apexIdx] != newApex || shape.vertices[armA] != newA || shape.vertices[armB] != newB) {
+                        shape.vertices[apexIdx] = newApex;
+                        shape.vertices[armA] = newA;
+                        shape.vertices[armB] = newB;
+                        shape.bounds = computeShapeBounds(shape);
+                        dependentChanged = true;
+                    }
+                }
+                const auto* old = before.value(shape.id);
+                if (!old || !sameGeometry(shape, *old)) changed.insert(shape.id);
+                continue;
+            }
             if (shape.vertices.size() >= 2) {
                 QPointF firstDelta, lastDelta;
                 for (auto& link : shape.attachments) {
@@ -2085,14 +2209,6 @@ bool updateShapeLinks(QVector<ShapeItem>& shapes, const QVector<ShapeItem>& orig
                             })) link.position += circleDirection(*oldTarget);
                     }
                     if (const auto point = attachmentPoint(shapes[target], link)) {
-                        if (isAutoVertexAngle(shape)) {
-                            if (shape.vertices[link.vertex] != *point) {
-                                shape.vertices[link.vertex] = *point;
-                                shape.bounds = computeShapeBounds(shape);
-                                dependentChanged = true;
-                            }
-                            continue;
-                        }
                         const auto delta = *point - shape.vertices[link.vertex];
                         if (link.vertex == 0) firstDelta = delta;
                         if (link.vertex == shape.vertices.size() - 1) lastDelta = delta;
@@ -2134,7 +2250,7 @@ bool updateShapeLinks(QVector<ShapeItem>& shapes, const QVector<ShapeItem>& orig
     }
     const qsizetype beforeCount = shapes.size();
     shapes.erase(std::remove_if(shapes.begin(), shapes.end(), [&](const ShapeItem& shape) {
-        if (!isAutoVertexAngle(shape) || shape.attachments.isEmpty())
+        if (!isVertexAngleShape(shape) || shape.attachments.isEmpty())
             return false;
         return std::any_of(shape.attachments.cbegin(), shape.attachments.cend(),
                            [&](const ShapeAttachment& link) {

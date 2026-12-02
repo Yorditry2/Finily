@@ -1428,7 +1428,14 @@ void CanvasWidget::syncAutoAnglesAfterShapeChange(const ShapeItem& oldShape, con
         marker.color = newShape.color;
         marker.size = std::clamp(newShape.size * 0.85, 1.4, 3.2);
         marker.opacity = newShape.opacity;
-        marker.attachments = {ShapeAttachment{0, newShape.id, 0, 0.0}};
+        const qsizetype prevEdge = (i - 1 + n) % n;
+        const qsizetype nextEdge = i;
+        marker.attachments = {
+            ShapeAttachment{0, newShape.id, int(nextEdge), 0.0},
+            ShapeAttachment{1, newShape.id, int(prevEdge), std::clamp(1.0 - arm / l1, 0.05, 0.99)},
+            ShapeAttachment{2, newShape.id, int(nextEdge), std::clamp(arm / l2, 0.01, 0.95)},
+        };
+        marker.attachmentsKnown = true;
         marker.vertices = {
             curr,
             curr + ((prev - curr) / l1) * arm,
@@ -1661,12 +1668,18 @@ bool CanvasWidget::toggleSelectedShapeAngles() {
     for (const ShapeItem& s : m_doc.shapes()) {
         if (!isAutoVertexAngle(s) || s.vertices.isEmpty())
             continue;
-        for (const QPointF& v : poly) {
-            if (pointDistance(s.vertices.front(), v) <= tol) {
-                existingIds.insert(s.id);
-                break;
+        bool match = std::any_of(s.attachments.cbegin(), s.attachments.cend(),
+                                 [&](const ShapeAttachment& att) { return att.targetId == base->id; });
+        if (!match) {
+            for (const QPointF& v : poly) {
+                if (pointDistance(s.vertices.front(), v) <= tol) {
+                    match = true;
+                    break;
+                }
             }
         }
+        if (match)
+            existingIds.insert(s.id);
     }
 
     if (!existingIds.isEmpty()) {
@@ -1698,7 +1711,14 @@ bool CanvasWidget::toggleSelectedShapeAngles() {
         marker.color = base->color;
         marker.size = autoAngleStrokeWidth(base->size);
         marker.opacity = base->opacity;
-        marker.attachments = {ShapeAttachment{0, base->id, 0, 0.0}};
+        const qsizetype prevEdge = (i - 1 + n) % n;
+        const qsizetype nextEdge = i;
+        marker.attachments = {
+            ShapeAttachment{0, base->id, int(nextEdge), 0.0},
+            ShapeAttachment{1, base->id, int(prevEdge), std::clamp(1.0 - arm / l1, 0.05, 0.99)},
+            ShapeAttachment{2, base->id, int(nextEdge), std::clamp(arm / l2, 0.01, 0.95)},
+        };
+        marker.attachmentsKnown = true;
         marker.vertices = {
             curr,
             curr + ((prev - curr) / l1) * arm,

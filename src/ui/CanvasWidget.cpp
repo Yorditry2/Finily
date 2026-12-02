@@ -421,20 +421,11 @@ void CanvasWidget::setShadeOpacity(double opacity) {
 
 void CanvasWidget::setPenTip(int tip) {
     tip = std::clamp(tip, 0, int(PenTip::Count) - 1);
-    if (m_penTip != tip) {
-        m_penTipWidths[size_t(std::clamp(m_penTip, 0, int(PenTip::Count) - 1))] = std::clamp(m_size, 0.3, 20.0);
-        writeAppSetting(QStringLiteral("ink/penTipWidth%1").arg(m_penTip),
-                        m_penTipWidths[size_t(m_penTip)]);
-    }
     m_penTip = tip;
-    const double restoredW = std::clamp(m_penTipWidths[size_t(tip)], 0.3, 20.0);
-    const int slot = std::clamp(m_penBank.activeSlot, 0, 2);
-    m_penBank.widths[size_t(slot)] = restoredW;
-    saveToolBank(BankKey::Pen);
     if (m_tool == ToolType::Pen || m_tool == ToolType::Ballpoint) {
         m_tool = ToolType::Pen;
         m_lastWriteTool = ToolType::Pen;
-        m_size = restoredW;
+        syncActiveToolFromBank();
     }
     writeAppSetting(QStringLiteral("ink/penTip"), tip);
     emit stateChanged();
@@ -786,7 +777,6 @@ void CanvasWidget::loadToolBanksAndSettings() {
             settings->value(QStringLiteral("ink/penTipWidth%1").arg(i), defaultTipWidths[size_t(i)]).toDouble(),
             0.3, 20.0);
     }
-    m_penBank.widths[size_t(std::clamp(m_penBank.activeSlot, 0, 2))] = m_penTipWidths[size_t(m_penTip)];
     m_shadeOpacity = std::clamp(settings->value(QStringLiteral("fill/opacity"), 0.70).toDouble(), 0.10, 1.0);
     m_lastTextFontSize = std::clamp(settings->value(QStringLiteral("text/fontSize"), 22.0).toDouble(), 10.0, 96.0);
     m_tipPredictionEnabled = true;

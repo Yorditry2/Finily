@@ -36,7 +36,7 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
     setAutoFillBackground(false);
     setMouseTracking(true);
 
-    m_dockMode = ToolbarDockMode(std::clamp(readAppSetting(QStringLiteral("toolbar/dockMode"), 0).toInt(), 0, 2));
+    m_dockMode = ToolbarDockMode(std::clamp(readAppSetting(QStringLiteral("toolbar/dockMode"), 0).toInt(), 0, 3));
     m_pageNavDir = PageNavDirection(std::clamp(readAppSetting(QStringLiteral("pages/navDir"), 0).toInt(), 0, 1));
     m_elementsRight = readAppSetting(QStringLiteral("panels/elementsRight"), false).toBool();
 
@@ -1097,6 +1097,9 @@ void FloatingToolbar::positionFloatingCard(QWidget* card, const QRect& anchorRec
     if (m_dockMode == ToolbarDockMode::Left && anchorRect.left() < 90 && anchorRect.top() > 40) {
         x = anchorRect.right() + 10;
         y = anchorRect.top() - 8;
+    } else if (m_dockMode == ToolbarDockMode::Right && anchorRect.right() > width() - 90 && anchorRect.top() > 40) {
+        x = anchorRect.left() - card->width() - 10;
+        y = anchorRect.top() - 8;
     } else if (m_dockMode == ToolbarDockMode::Float && anchorRect.bottom() > height() - 90) {
         x = anchorRect.center().x() - card->width() / 2;
         y = anchorRect.top() - card->height() - 10;
@@ -1114,7 +1117,9 @@ void FloatingToolbar::positionContextCapsule() {
     const int minX = (m_elementsPanel->isVisible() && !m_elementsRight)
         ? m_elementsPanel->geometry().right() + 12
         : ((m_dockMode == ToolbarDockMode::Left && m_detachedDock->isVisible()) ? m_detachedDock->geometry().right() + 12 : 12);
-    int maxRight = m_pagesPanel->isVisible() ? m_pagesPanel->geometry().left() - 12 : width() - 12;
+    int maxRight = m_pagesPanel->isVisible()
+        ? m_pagesPanel->geometry().left() - 12
+        : ((m_dockMode == ToolbarDockMode::Right && m_detachedDock->isVisible()) ? m_detachedDock->geometry().left() - 12 : width() - 12);
     const int availCenter = (minX + maxRight) / 2;
     const int x = std::clamp(availCenter - m_contextCapsule->width() / 2,
                              minX, std::max(minX, maxRight - m_contextCapsule->width()));
@@ -1145,7 +1150,12 @@ void FloatingToolbar::positionAll() {
         m_topBar->show();
 
         if (m_dockMode == ToolbarDockMode::Left) {
-            m_detachedDock->move(12, 56);
+            const int dockY = std::clamp((H - m_detachedDock->height()) / 2, 54, std::max(54, H - m_detachedDock->height() - 12));
+            m_detachedDock->move(12, dockY);
+            m_detachedDock->show();
+        } else if (m_dockMode == ToolbarDockMode::Right) {
+            const int dockY = std::clamp((H - m_detachedDock->height()) / 2, 54, std::max(54, H - m_detachedDock->height() - 12));
+            m_detachedDock->move(std::max(12, W - m_detachedDock->width() - 12), dockY);
             m_detachedDock->show();
         } else if (m_dockMode == ToolbarDockMode::Float) {
             m_detachedDock->move(std::max(12, (W - m_detachedDock->width()) / 2), H - m_detachedDock->height() - 16);
@@ -1158,20 +1168,24 @@ void FloatingToolbar::positionAll() {
         const int sideBottom = (m_dockMode == ToolbarDockMode::Float && m_detachedDock->isVisible())
             ? m_detachedDock->geometry().top() - 12 : H - 12;
         const int sideH = std::max(180, sideBottom - sideTop);
+        const int rightEdge = (m_dockMode == ToolbarDockMode::Right && m_detachedDock->isVisible())
+            ? m_detachedDock->geometry().left() - 10 : W - 12;
 
+        if (m_pagesPanel->isVisible()) {
+            m_pagesPanel->setGeometry(std::max(12, rightEdge - m_pagesPanel->width()), sideTop, m_pagesPanel->width(), sideH);
+        }
         if (m_elementsPanel->isVisible()) {
             const int ex = m_elementsRight
-                ? (m_pagesPanel->isVisible() ? m_pagesPanel->geometry().left() - m_elementsPanel->width() - 10 : W - m_elementsPanel->width() - 12)
+                ? (m_pagesPanel->isVisible() ? m_pagesPanel->geometry().left() - m_elementsPanel->width() - 10 : std::max(12, rightEdge - m_elementsPanel->width()))
                 : (m_dockMode == ToolbarDockMode::Left ? m_detachedDock->geometry().right() + 10 : 12);
             m_elementsPanel->setGeometry(ex, sideTop, m_elementsPanel->width(), sideH);
-        }
-        if (m_pagesPanel->isVisible()) {
-            m_pagesPanel->setGeometry(W - m_pagesPanel->width() - 12, sideTop, m_pagesPanel->width(), sideH);
         }
         const bool showPgCap = m_canvas && m_canvas->pageFormat() != PageFormat::Infinite
             && !m_pagesPanel->isVisible();
         if (showPgCap) {
-            const int px = W - m_pageCapsule->width() - 16;
+            const int px = (m_dockMode == ToolbarDockMode::Right && m_detachedDock->isVisible())
+                ? std::max(12, m_detachedDock->geometry().left() - m_pageCapsule->width() - 12)
+                : W - m_pageCapsule->width() - 16;
             const int py = H - m_pageCapsule->height() - 16;
             m_pageCapsule->move(std::max(12, px), py);
             m_pageCapsule->show();

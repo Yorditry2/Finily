@@ -255,7 +255,7 @@ EditorSettingsModal::EditorSettingsModal(QWidget* parent)
     m_card = new EditorGlassCard(this);
     m_card->setRole(EditorGlassCard::Role::ModalCard);
     m_card->setCornerRadius(18.0);
-    m_card->setFixedSize(480, 408);
+    m_card->setFixedSize(520, 474);
 
     auto* root = new QVBoxLayout(m_card);
     root->setContentsMargins(22, 18, 20, 20);
@@ -356,6 +356,25 @@ EditorSettingsModal::EditorSettingsModal(QWidget* parent)
                 QStringLiteral("Fracción muestra 3/4, √2/2 o 3√10 en vez de decimal cuando es exacto."),
                 m_calcFormatSeg);
 
+    m_dockSeg = new EditorSegControl(m_card);
+    m_dockSeg->setOptions({QStringLiteral("Arriba"), QStringLiteral("Abajo"),
+                           QStringLiteral("Izq."), QStringLiteral("Der.")});
+    m_dockSeg->setFixedWidth(220);
+    connect(m_dockSeg, &EditorSegControl::currentIndexChanged, this, [this](int idx) {
+        ToolbarDockMode mode = ToolbarDockMode::Top;
+        if (idx == 1)
+            mode = ToolbarDockMode::Float;
+        else if (idx == 2)
+            mode = ToolbarDockMode::Left;
+        else if (idx == 3)
+            mode = ToolbarDockMode::Right;
+        m_dockMode = mode;
+        emit dockModeChanged(mode);
+    });
+    addCleanRow(QStringLiteral("Posición de la barra"),
+                QStringLiteral("Mueve las herramientas arriba, abajo, a la izquierda o a la derecha."),
+                m_dockSeg);
+
     root->addStretch(1);
     applyEditorTheme(false);
 }
@@ -385,6 +404,8 @@ void EditorSettingsModal::applyEditorTheme(bool dark) {
         m_calcSwitch->applyEditorTheme(dark);
     if (m_calcFormatSeg)
         m_calcFormatSeg->applyEditorTheme(dark);
+    if (m_dockSeg)
+        m_dockSeg->applyEditorTheme(dark);
     update();
 }
 
@@ -408,8 +429,9 @@ void EditorSettingsModal::openSection(const QString&) {
     setFocus();
 }
 
-void EditorSettingsModal::syncFromCanvas(CanvasWidget* canvas, ToolbarDockMode, int) {
+void EditorSettingsModal::syncFromCanvas(CanvasWidget* canvas, ToolbarDockMode dockMode, int) {
     m_canvas = canvas;
+    m_dockMode = dockMode;
     if (isVisible())
         syncControls();
 }
@@ -446,6 +468,17 @@ void EditorSettingsModal::syncControls() {
         const QSignalBlocker blocker(m_calcFormatSeg);
         m_calcFormatSeg->setCurrentIndex(
             readAppSetting(QStringLiteral("ink/smartCalcFraction"), false).toBool() ? 1 : 0);
+    }
+    if (m_dockSeg) {
+        const QSignalBlocker blocker(m_dockSeg);
+        int dockIdx = 0;
+        if (m_dockMode == ToolbarDockMode::Float)
+            dockIdx = 1;
+        else if (m_dockMode == ToolbarDockMode::Left)
+            dockIdx = 2;
+        else if (m_dockMode == ToolbarDockMode::Right)
+            dockIdx = 3;
+        m_dockSeg->setCurrentIndex(dockIdx);
     }
 }
 

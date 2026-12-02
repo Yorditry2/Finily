@@ -193,10 +193,18 @@ void CanvasWidget::rebuildStaticCache() {
                 drawStroke(target, stroke, lightHlBg);
         }
     };
+    auto isAttachedAngleToSelected = [&](const ShapeItem& sh) {
+        if ((sh.kind != ShapeKind::AngleMarker && sh.kind != ShapeKind::RightAngle)
+            || m_selectedShapeIds.isEmpty() || sh.attachments.isEmpty())
+            return false;
+        return std::any_of(sh.attachments.cbegin(), sh.attachments.cend(),
+                           [&](const ShapeAttachment& att) { return m_selectedShapeIds.contains(att.targetId); });
+    };
     auto drawShapes = [&](QPainter& target, bool shading) {
         for (const auto& shape : shapes) {
             if ((shape.kind == ShapeKind::ShadedRegion) == shading && shape.id != m_selectedShapeId
-                && !m_selectedShapeIds.contains(shape.id) && shape.bounds.intersects(visible))
+                && !m_selectedShapeIds.contains(shape.id) && !isAttachedAngleToSelected(shape)
+                && shape.bounds.intersects(visible))
                 drawShape(target, shape);
         }
     };
@@ -657,7 +665,12 @@ void CanvasWidget::composeFrame(QPainter& p, const QRect& dirty) {
     for (const auto& shape : shapes) {
         if (!anyShapeSel)
             break;
-        if (shape.kind != ShapeKind::ShadedRegion && m_selectedShapeIds.contains(shape.id))
+        const bool attachedAngle = (shape.kind == ShapeKind::AngleMarker || shape.kind == ShapeKind::RightAngle)
+            && !m_selectedShapeIds.isEmpty()
+            && std::any_of(shape.attachments.cbegin(), shape.attachments.cend(),
+                           [&](const ShapeAttachment& att) { return m_selectedShapeIds.contains(att.targetId); });
+        if (shape.kind != ShapeKind::ShadedRegion
+            && (m_selectedShapeIds.contains(shape.id) || attachedAngle))
             drawWithDelta(shape.locked, [&] { drawShape(p, shape); });
     }
     for (const auto& stroke : strokes) {

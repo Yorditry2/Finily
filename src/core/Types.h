@@ -217,7 +217,8 @@ enum class TabletAction : int {
 enum class ToolbarDockMode : int {
     Top = 0,
     Left = 1,
-    Float = 2
+    Float = 2,
+    Right = 3
 };
 
 enum class ShapeFamily : int {

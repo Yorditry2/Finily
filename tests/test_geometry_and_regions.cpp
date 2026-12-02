@@ -856,6 +856,76 @@ private slots:
             QVERIFY(!morphShapeToVariant(rect, ShapeFamily::Solid3D, 10));
         }
     }
+
+    void angleMarkersFollowShapeMoveVertexEditAndSelfHealLegacyAttachments() {
+        ShapeItem quad = test::makeShape(
+            ShapeKind::Polyline,
+            {QPointF(0, 0), QPointF(200, 0), QPointF(200, 160), QPointF(0, 160)});
+        quad.closed = true;
+
+        // 1) Properly bound angle markers (one auto, one custom-labeled) + one legacy 1-attachment marker.
+        ShapeItem autoAng = test::makeShape(
+            ShapeKind::AngleMarker,
+            {QPointF(200, 0), QPointF(165, 0), QPointF(200, 35)},
+            autoVertexAngleLabel());
+        autoAng.closed = false;
+        autoAng.attachments = {
+            ShapeAttachment{0, quad.id, 1, 0.0},
+            ShapeAttachment{1, quad.id, 0, 1.0 - 35.0 / 200.0},
+            ShapeAttachment{2, quad.id, 1, 35.0 / 160.0},
+        };
+        autoAng.attachmentsKnown = true;
+
+        ShapeItem labeledAng = test::makeShape(
+            ShapeKind::AngleMarker,
+            {QPointF(200, 160), QPointF(200, 125), QPointF(165, 160)},
+            QStringLiteral("α"));
+        labeledAng.closed = false;
+
+        // Legacy broken marker (only vertex 0 attached to edge 0, pos 0.0, actually located at vertex 3).
+        ShapeItem legacyAng = test::makeShape(
+            ShapeKind::AngleMarker,
+            {QPointF(0, 160), QPointF(35, 160), QPointF(0, 125)},
+            autoVertexAngleLabel());
+        legacyAng.closed = false;
+        legacyAng.attachments = {ShapeAttachment{0, quad.id, 0, 0.0}};
+
+        QVector<ShapeItem> shapes = {quad, autoAng, labeledAng, legacyAng};
+        // Attach labeledAng via attachNewShape-like binding (move to end briefly):
+        {
+            QVector<ShapeItem> tmp = {quad, labeledAng};
+            attachNewShape(tmp);
+            shapes[2] = tmp[1];
+        }
+
+        // Translate polygon by (120, 80)
+        const QVector<ShapeItem> beforeMove = shapes;
+        translateShape(shapes[0], QPointF(120, 80));
+        QVERIFY(updateShapeLinks(shapes, beforeMove, {quad.id}));
+
+        QVERIFY(pointDistance(shapes[1].vertices[0], QPointF(320, 80)) < 1e-4);
+        QVERIFY(pointDistance(shapes[2].vertices[0], QPointF(320, 240)) < 1e-4);
+        QVERIFY(pointDistance(shapes[3].vertices[0], QPointF(120, 240)) < 1e-4);
+        // Arm lengths preserved (~35)
+        QVERIFY(std::abs(pointDistance(shapes[1].vertices[0], shapes[1].vertices[1]) - 35.0) < 1e-2);
+        QVERIFY(std::abs(pointDistance(shapes[2].vertices[0], shapes[2].vertices[1]) - 35.0) < 1e-2);
+        QVERIFY(std::abs(pointDistance(shapes[3].vertices[0], shapes[3].vertices[1]) - 35.0) < 1e-2);
+
+        // Edit vertex 1 into a bowtie / slanted vertex and verify autoAng follows vertex + edges
+        const QVector<ShapeItem> beforeEdit = shapes;
+        applyHandleDrag(shapes[0], 1, QPointF(260, 280));
+        QVERIFY(updateShapeLinks(shapes, beforeEdit, {quad.id}));
+        QVERIFY(pointDistance(shapes[1].vertices[0], QPointF(260, 280)) < 1e-4);
+        const double expectedArm = std::min({
+            35.0,
+            pointDistance(QPointF(260, 280), QPointF(120, 80)) * 0.45,
+            pointDistance(QPointF(260, 280), QPointF(320, 240)) * 0.45,
+        });
+        QVERIFY(std::abs(pointDistance(shapes[1].vertices[0], shapes[1].vertices[1]) - expectedArm) < 1e-2);
+        QVERIFY(std::abs(pointDistance(shapes[1].vertices[0], shapes[1].vertices[2]) - expectedArm) < 1e-2);
+        // Custom label was preserved (not destroyed/recreated)
+        QCOMPARE(shapes[2].label, QStringLiteral("α"));
+    }
 };
 
 QTEST_MAIN(TestGeometryAndRegions)

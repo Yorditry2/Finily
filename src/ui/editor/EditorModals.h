@@ -81,6 +81,7 @@ private:
     QPointer<CanvasWidget> m_canvas;
     bool m_dark = false;
     EditorPalette m_pal;
+    ToolbarDockMode m_dockMode = ToolbarDockMode::Top;
 
     EditorGlassCard* m_card = nullptr;
     EditorIconButton* m_closeBtn = nullptr;
@@ -92,6 +93,7 @@ private:
     EditorSwitch* m_holdSwitch = nullptr;
     EditorSwitch* m_calcSwitch = nullptr;
     EditorSegControl* m_calcFormatSeg = nullptr;
+    EditorSegControl* m_dockSeg = nullptr;
 };
 
 // Modal de Biblioteca (690x560): Escritura, Figuras, Elementos, Paletas, Atajos 1-5.
