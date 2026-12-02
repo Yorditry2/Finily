@@ -19,3 +19,8 @@ Fuentes integradas (SIL Open Font License 1.1, carpeta Licencias/):
 - Plus Jakarta Sans: Licencias/PlusJakartaSans-OFL.txt
 - Kalam: Licencias/Kalam-OFL.txt
 - STIX Two Text: Licencias/STIXTwoText-OFL.txt
+
+Componentes adicionales integrados:
+- MicroTeX (MIT License): Licencias/MicroTeX-LICENSE.txt
+- Latin Modern Math (GUST Font License): Licencias/LatinModernMath-LICENSE.txt
+- Cabeceras C API de ONNX Runtime (MIT License, carga dinámica opcional)

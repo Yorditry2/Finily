@@ -94,7 +94,9 @@ jobs:
             'build-windows/stage/imageformats/qsvg.dll',
             'build-windows/stage/tls/qschannelbackend.dll',
             'build-windows/stage/Licencias/LICENSE',
-            'build-windows/stage/Licencias/Componentes.txt'
+            'build-windows/stage/Licencias/Componentes.txt',
+            'build-windows/stage/Licencias/MicroTeX-LICENSE.txt',
+            'build-windows/stage/Licencias/LatinModernMath-LICENSE.txt'
           ) + (Get-ChildItem 'resources/fonts/*-OFL.txt' | ForEach-Object { "build-windows/stage/Licencias/$($_.Name)" })
           foreach ($file in $required) {
             if (-not (Test-Path -PathType Leaf $file)) {

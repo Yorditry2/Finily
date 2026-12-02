@@ -966,32 +966,7 @@ void FloatingToolbar::openColorPopover(ToolType tool, const QRect& anchorRect, b
             m_colorPopover->setColor(tool == ToolType::Laser ? m_canvas->laserColor() : m_canvas->inkColor());
         }
     }
-    if (isSelectionColor || isShapeFill) {
-        const int margin = 12;
-        const int x = std::clamp(anchorRect.center().x() - m_colorPopover->width() / 2,
-                                 margin, std::max(margin, width() - m_colorPopover->width() - margin));
-        const int minY = (m_topBar && m_topBar->isVisible()) ? m_topBar->height() + 8 : margin;
-        int anchorTop = anchorRect.top();
-        int anchorBottom = anchorRect.bottom();
-        if (m_contextCapsule && m_contextCapsule->isVisible()) {
-            // Se cuenta también el piso superior de la cápsula para no taparla.
-            anchorTop = std::min(anchorTop, m_contextCapsule->geometry().top());
-            anchorBottom = std::max(anchorBottom, m_contextCapsule->geometry().bottom());
-        }
-        const int ph = m_colorPopover->height();
-        const int aboveY = anchorTop - ph - 10;
-        const int belowY = anchorBottom + 10;
-        int y;
-        if (aboveY >= minY)
-            y = aboveY;                                   // cabe encima: lo normal
-        else if (belowY + ph <= height() - margin)
-            y = belowY;                                   // no cabe encima: va debajo
-        else
-            y = std::clamp(aboveY, minY, std::max(minY, height() - ph - margin));
-        m_colorPopover->move(x, y);
-    } else {
-        positionFloatingCard(m_colorPopover, anchorRect, isSheetBg);
-    }
+    positionFloatingCard(m_colorPopover, anchorRect, isSheetBg);
     m_colorPopover->show();
     m_colorPopover->raise();
     updateOverlayMask();
@@ -1087,6 +1062,30 @@ void FloatingToolbar::positionFloatingCard(QWidget* card, const QRect& anchorRec
     if (!card)
         return;
     const int margin = 12;
+    const int minY = (m_topBar && m_topBar->isVisible()) ? m_topBar->height() + 8 : margin;
+    if (card == m_colorPopover && (m_selectionColorMode || m_shapeFillMode)) {
+        const int x = std::clamp(anchorRect.center().x() - card->width() / 2,
+                                 margin, std::max(margin, width() - card->width() - margin));
+        int anchorTop = anchorRect.top();
+        int anchorBottom = anchorRect.bottom();
+        if (m_contextCapsule && m_contextCapsule->isVisible()) {
+            // Se cuenta también el piso superior de la cápsula para no taparla.
+            anchorTop = m_contextCapsule->geometry().top();
+            anchorBottom = m_contextCapsule->geometry().bottom();
+        }
+        const int ph = card->height();
+        const int aboveY = anchorTop - ph - 10;
+        const int belowY = anchorBottom + 10;
+        int y;
+        if (aboveY >= minY)
+            y = aboveY;                                   // cabe encima: lo normal
+        else if (belowY + ph <= height() - margin)
+            y = belowY;                                   // no cabe encima: va debajo
+        else
+            y = std::clamp(aboveY, minY, std::max(minY, height() - ph - margin));
+        card->move(x, y);
+        return;
+    }
     int x = anchorRect.left();
     int y = anchorRect.bottom() + 8;
 
@@ -1103,7 +1102,6 @@ void FloatingToolbar::positionFloatingCard(QWidget* card, const QRect& anchorRec
         y = anchorRect.top() - card->height() - 10;
     }
 
-    const int minY = (m_topBar && m_topBar->isVisible()) ? m_topBar->height() + 8 : margin;
     x = std::clamp(x, margin, std::max(margin, width() - card->width() - margin));
     y = std::clamp(y, minY, std::max(minY, height() - card->height() - margin));
     card->move(x, y);
@@ -1187,12 +1185,12 @@ void FloatingToolbar::positionAll() {
         }
     }
 
+    positionContextCapsule();
+
     if (m_openPopover && m_openPopover->isVisible())
         positionFloatingCard(m_openPopover, m_openPopoverAnchor,
                              m_openPopover == m_paperPanel
                                  || (m_openPopover == m_colorPopover && m_sheetColorMode));
-
-    positionContextCapsule();
 
     if (m_toast->isVisible()) {
         const int ty = (m_topBar && m_topBar->isVisible()) ? m_topBar->height() + 14 : 14;

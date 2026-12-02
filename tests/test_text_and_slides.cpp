@@ -277,6 +277,51 @@ private slots:
             QVERIFY(w > h); // diapositiva 16:9 apaisada
         }
     }
+
+    void smallWorldFontSizeScalesSmoothlyAndCalcResultRoundTrips() {
+        TextItem a;
+        a.id = QStringLiteral("calc-a");
+        a.text = QStringLiteral("930");
+        a.fontFamilyIndex = 8; // Kalam
+        a.color = QColor(QStringLiteral("#0f766e"));
+        a.fontSize = 4.25;
+        const QRectF ba = computeTextWorldBounds(a);
+
+        TextItem b = a;
+        b.fontSize = 4.75;
+        const QRectF bb = computeTextWorldBounds(b);
+
+        // Sin cuantización a enteros: 4.75 debe ser estrictamente más ancho que 4.25.
+        QVERIFY(bb.width() > ba.width() * 1.08);
+        QVERIFY(bb.height() > ba.height() * 1.08);
+
+        // Serialización y carga de isCalcResult + calcSourceStrokeIds incluso con fontSize < 1 (zoom 20x).
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("calc.finily"));
+        PageData page;
+        TextItem tiny = a;
+        tiny.id = QStringLiteral("calc-tiny");
+        tiny.fontSize = 0.65;
+        tiny.isCalcResult = true;
+        tiny.calcSourceStrokeIds = {QStringLiteral("eq-top"), QStringLiteral("eq-bot"),
+                                    QStringLiteral("expr-1")};
+        tiny.bounds = computeTextWorldBounds(tiny);
+        page.texts.append(tiny);
+
+        const QJsonObject settings = documentSettings(
+            ShapeKind::Triangle, true, true, false, PressureProfile::Light, ThemeId::PaperCream,
+            BackgroundTemplate::Blank, Viewport{}, PageFormat::Infinite);
+        QVERIFY(serializeDocumentToFile(path, {page}, 0, settings));
+        const QJsonObject loaded = loadDocumentFromFile(path);
+        QHash<QString, QVector<ImageItem>> pdfSources;
+        const PageData restored = deserializePage(
+            loaded.value(QStringLiteral("pages")).toArray().at(0).toObject(), pdfSources);
+        QCOMPARE(restored.texts.size(), 1);
+        QVERIFY(restored.texts.first().isCalcResult);
+        QCOMPARE(restored.texts.first().calcSourceStrokeIds, tiny.calcSourceStrokeIds);
+        QVERIFY(std::abs(restored.texts.first().fontSize - 0.65) < 1e-6);
+    }
 };
 
 QTEST_MAIN(TestTextAndSlides)

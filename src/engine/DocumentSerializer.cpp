@@ -219,6 +219,17 @@ QJsonObject serializePage(const PageData& document, bool& valid) {
             obj.insert(QStringLiteral("fx"), int(item.effect));
         if (item.effectColor.isValid())
             obj.insert(QStringLiteral("fxColor"), item.effectColor.name(QColor::HexArgb));
+        if (item.isLatex)
+            obj.insert(QStringLiteral("latex"), true);
+        if (item.isCalcResult) {
+            obj.insert(QStringLiteral("calcResult"), true);
+            if (!item.calcSourceStrokeIds.isEmpty()) {
+                QJsonArray sources;
+                for (const QString& sid : item.calcSourceStrokeIds)
+                    sources.append(sid);
+                obj.insert(QStringLiteral("calcSources"), sources);
+            }
+        }
         texts.append(obj);
     }
     for (const auto& image : document.images) {
@@ -632,8 +643,17 @@ PageData deserializePage(const QJsonObject& root,
         const QColor effectColor(o.value("fxColor").toString());
         if (effectColor.isValid())
             item.effectColor = effectColor;
+        item.isLatex = o.value("latex").toBool(false);
+        item.isCalcResult = o.value("calcResult").toBool(false);
+        if (item.isCalcResult) {
+            for (const auto& sidVal : o.value("calcSources").toArray()) {
+                const QString sid = sidVal.toString();
+                if (!sid.isEmpty())
+                    item.calcSourceStrokeIds.append(sid);
+            }
+        }
         if (item.text.trimmed().isEmpty() || !item.color.isValid() || !isFinite(item.fontSize)
-            || item.fontSize < 1 || item.fontSize > 1000) {
+            || item.fontSize < 0.25 || item.fontSize > 1000) {
             continue;
         }
         item.bounds = textBounds(item);

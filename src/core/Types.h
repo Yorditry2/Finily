@@ -405,11 +405,25 @@ struct ShapeItem {
     int shapeVariant = -1; // Variante explícita (p.ej. Triángulo: 0=Libre, 1=Isósceles, 2=Rectángulo, 3=Equilátero)
 };
 
+enum class SmartGuideKind : uint8_t {
+    Align = 0,        // Alineación de bordes / centros entre objetos
+    PageCenter = 1,   // Centro o margen de hoja/diapositiva
+    PointSnap = 2,    // Absorción a vértice / punto medio / contorno
+    Intersection = 3, // Intersección exacta de dos segmentos (×)
+    Angle = 4,        // Ángulo estándar (0°/45°/90°/135°) o perpendicular (⊥ 90°)
+    Parallel = 5,     // Paralela (∥) a una arista o diagonal existente
+    ReferenceEdge = 6,// Resaltado sutil sobre la arista de referencia (∥ / ⊥ / =)
+    Spacing = 7,      // Cota de espaciado equidistante (↔ / ↕) estilo Canva/Figma
+    Extension = 8,    // Prolongación colineal de una recta o arista existente
+    EqualSize = 9     // Igualdad de longitud (=) o proporción 1:1
+};
+
 struct SmartGuide {
     QPointF a;
     QPointF b;
     QString label;
     bool isAngleGuide = false;
+    SmartGuideKind kind = SmartGuideKind::Align;
 };
 
 struct ImageItem {
@@ -448,6 +462,9 @@ struct TextItem {
     TextListKind listKind = TextListKind::None;
     TextEffect effect = TextEffect::None;
     QColor effectColor;          // Inválido = color calculado con buen contraste
+    bool isLatex = false;        // true = renderizado vectorial TeX (MathRenderEngine)
+    bool isCalcResult = false;   // true = resultado automático de la calculadora inteligente
+    QStringList calcSourceStrokeIds; // Trazos de la expresión y del "=" que generaron este resultado
 };
 
 struct DocumentSnapshot {

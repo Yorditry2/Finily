@@ -6,6 +6,7 @@
 #include "engine/InkEngine.h"
 #include "engine/LassoEngine.h"
 #include "engine/LiveStroke.h"
+#include "engine/MathRenderEngine.h"
 #include "engine/PdfPageCache.h"
 #include "engine/SlideTemplates.h"
 #include "engine/TextEngine.h"
@@ -740,12 +741,14 @@ void CanvasWidget::composeFrame(QPainter& p, const QRect& dirty) {
             // 4 esquinas: escalan fontSize (y wrapWidth) proporcionalmente.
             for (const auto& pt : quad)
                 p.drawEllipse(pt, 5.0 / vp.zoom, 5.0 / vp.zoom);
-            // 2 tiradores laterales: ancho de columna en vivo.
-            const QPointF sideMid[2]{(quad[0] + quad[3]) * 0.5, (quad[1] + quad[2]) * 0.5};
-            for (const QPointF& mid : sideMid) {
-                p.drawRoundedRect(QRectF(mid.x() - 3.0 / vp.zoom, mid.y() - 9.0 / vp.zoom,
-                                         6.0 / vp.zoom, 18.0 / vp.zoom),
-                                  3.0 / vp.zoom, 3.0 / vp.zoom);
+            // 2 tiradores laterales: ancho de columna en vivo (solo texto libre, no fórmulas LaTeX).
+            if (!item.isLatex) {
+                const QPointF sideMid[2]{(quad[0] + quad[3]) * 0.5, (quad[1] + quad[2]) * 0.5};
+                for (const QPointF& mid : sideMid) {
+                    p.drawRoundedRect(QRectF(mid.x() - 3.0 / vp.zoom, mid.y() - 9.0 / vp.zoom,
+                                             6.0 / vp.zoom, 18.0 / vp.zoom),
+                                      3.0 / vp.zoom, 3.0 / vp.zoom);
+                }
             }
             // 1 tirador de rotación a 22 px del borde superior.
             const QPointF edge = quad[1] - quad[0];
@@ -903,6 +906,71 @@ void CanvasWidget::composeFrame(QPainter& p, const QRect& dirty) {
                        : m_color);
         p.drawEllipse(c, 8.0, 8.0);
         p.restore();
+    }
+
+    if (m_textEditor && m_textEditor->isVisible()) {
+        QString raw = m_textEditor->text().trimmed();
+        bool showLatexPreview = m_textEditor->draft.isLatex;
+        if (raw.startsWith(QStringLiteral("$$")) && raw.endsWith(QStringLiteral("$$")) && raw.size() >= 5) {
+            raw = raw.mid(2, raw.size() - 4).trimmed();
+            showLatexPreview = true;
+        } else if (raw.startsWith(QStringLiteral("\\[")) && raw.endsWith(QStringLiteral("\\]")) && raw.size() >= 5) {
+            raw = raw.mid(2, raw.size() - 4).trimmed();
+            showLatexPreview = true;
+        } else if (raw.startsWith(QLatin1Char('$')) && raw.endsWith(QLatin1Char('$')) && raw.size() >= 3) {
+            raw = raw.mid(1, raw.size() - 2).trimmed();
+            showLatexPreview = true;
+        }
+        if (showLatexPreview) {
+            p.save();
+            p.resetTransform();
+            p.setRenderHint(QPainter::Antialiasing, true);
+            const double previewPx = std::clamp(m_textEditor->draft.fontSize * vp.zoom, 20.0, 56.0);
+            const QSizeF formulaSz = raw.isEmpty() ? QSizeF() : measureLatexFormula(raw, previewPx, true);
+            const bool valid = formulaSz.isValid() && formulaSz.width() > 0.0 && formulaSz.height() > 0.0;
+            const double padX = 18.0;
+            const double padY = 14.0;
+            const double cardW = valid ? std::clamp(formulaSz.width() + padX * 2.0, 120.0, double(width()) - 24.0) : 210.0;
+            const double cardH = valid ? std::clamp(formulaSz.height() + padY * 2.0 + 10.0, 48.0, 260.0) : 44.0;
+            const QRect edRect = m_textEditor->geometry();
+            double cx = std::clamp(double(edRect.left()), 12.0, std::max(12.0, double(width()) - cardW - 12.0));
+            double cy = double(edRect.top()) - cardH - 10.0;
+            if (cy < 12.0)
+                cy = double(edRect.bottom()) + 10.0;
+            const QRectF card(cx, cy, cardW, cardH);
+
+            const QColor cardBg = theme.isDark ? QColor(15, 23, 42, 236) : QColor(255, 255, 255, 244);
+            const QColor cardBorder = valid
+                ? QColor(theme.accent.red(), theme.accent.green(), theme.accent.blue(), 170)
+                : QColor(245, 158, 11, 180);
+            p.setPen(Qt::NoPen);
+            p.setBrush(QColor(0, 0, 0, theme.isDark ? 90 : 32));
+            p.drawRoundedRect(card.translated(0.0, 3.0), 12.0, 12.0);
+            p.setPen(QPen(cardBorder, 1.3));
+            p.setBrush(cardBg);
+            p.drawRoundedRect(card, 12.0, 12.0);
+
+            if (valid) {
+                const double scale = std::min(1.0,
+                    std::min((cardW - padX * 2.0) / std::max(1.0, formulaSz.width()),
+                             (cardH - padY * 2.0) / std::max(1.0, formulaSz.height())));
+                const QPointF origin(card.center().x() - (formulaSz.width() * scale) * 0.5,
+                                     card.center().y() - (formulaSz.height() * scale) * 0.5);
+                p.save();
+                p.translate(origin);
+                if (scale < 0.999)
+                    p.scale(scale, scale);
+                drawLatexFormula(p, QPointF(0.0, 0.0), raw, previewPx, m_textEditor->draft.color, true);
+                p.restore();
+            } else {
+                p.setFont(editorFont(11.5, QFont::Medium));
+                p.setPen(raw.isEmpty() ? theme.uiMuted : QColor(245, 158, 11));
+                p.drawText(card.adjusted(12.0, 0.0, -12.0, 0.0), Qt::AlignVCenter | Qt::AlignLeft,
+                           raw.isEmpty() ? QStringLiteral("Vista previa LaTeX en vivo")
+                                         : QStringLiteral("Sintaxis LaTeX incompleta…"));
+            }
+            p.restore();
+        }
     }
 }
 

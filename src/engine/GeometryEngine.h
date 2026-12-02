@@ -30,11 +30,12 @@ SnapResult snapShapeVertex(const ShapeItem& shape, int index, const SnapResult& 
                           const SmartGuideOptions& guideOpts = {});
 SnapResult snapPointWithGuides(const QPointF& rawWorld,const std::optional<QPointF>& anchorWorld,
                               const QVector<ShapeItem>& otherShapes,const QString& excludeShapeId,double zoom,
-                              bool align = true,const SmartGuideOptions& guideOpts = {});
+                              bool align = true,const SmartGuideOptions& guideOpts = {},
+                              bool fineAngleStep = false);
 inline SnapResult snapPointWithGuides(const QPointF& rawWorld,const std::optional<QPointF>& anchorWorld,
                                       const QVector<ShapeItem>& otherShapes,const QString& excludeShapeId,double zoom,
-                                      const SmartGuideOptions& guideOpts) {
-    return snapPointWithGuides(rawWorld, anchorWorld, otherShapes, excludeShapeId, zoom, true, guideOpts);
+                                      const SmartGuideOptions& guideOpts, bool fineAngleStep = false) {
+    return snapPointWithGuides(rawWorld, anchorWorld, otherShapes, excludeShapeId, zoom, true, guideOpts, fineAngleStep);
 }
 std::optional<ShapeItem> shadedRegionAt(const QPointF& point, const QVector<ShapeItem>& shapes,
                                       const QColor& color, ShadePattern pattern);

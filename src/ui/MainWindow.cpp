@@ -1389,10 +1389,6 @@ void MainWindow::installShortcuts() {
         m_canvas->cancelInteraction();
     });
     // Portapapeles, línea auxiliar y PDF
-    addShortcut(QKeySequence("M"), [this] {
-        m_canvas->setMathBeautifyEnabled(!m_canvas->mathBeautifyEnabled());
-        m_toolbar->refreshFromCanvas();
-    });
     addShortcut(QKeySequence("D"), [this] {
         if (m_canvas->linePattern() == LinePattern::Dimension)
             return;
@@ -1416,6 +1412,7 @@ void MainWindow::installShortcuts() {
     addShortcut(QKeySequence("Ctrl+O"), [this] { m_toolbar->importPdfDialog(); });
     addShortcut(QKeySequence("Ctrl+E"), [this] { m_toolbar->exportPdfDialog(); });
     addShortcut(QKeySequence("Ctrl+K"), [this] { m_toolbar->openStickersPopover(); });
+    addShortcut(QKeySequence("Ctrl+Shift+L"), [this] { m_canvas->insertLatexFormulaAtCenter(); });
 
     // Cuaderno .finily y pestañas (Ctrl+T / Ctrl+W / Ctrl+Tab)
     addShortcut(QKeySequence("Ctrl+N"), [this] { m_toolbar->newDocumentAction(); });

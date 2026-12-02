@@ -1,0 +1,2039 @@
+#include "MathOcrEngine.h"
+
+#include "MathRenderEngine.h"
+#include "OnnxRuntimeLoader.h"
+#include "core/Utils.h"
+
+#include <QDir>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonValue>
+#include <QMutex>
+#include <QMutexLocker>
+#include <QPainter>
+#include <QPainterPath>
+#include <QPen>
+#include <QRegularExpression>
+#include <QStandardPaths>
+#include <QThread>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstring>
+#include <limits>
+#include <vector>
+
+namespace finily {
+namespace {
+
+constexpr int kDefaultImageSize = 384;
+constexpr int kMaxGeneratedTokens = 256;
+constexpr int kBeamWidth = 4;
+constexpr int kMaxCandidates = 4;
+constexpr double kLengthPenaltyAlpha = 0.6;
+constexpr int kMaxExtraStepsAfterFirstEos = 10;
+
+// Tabla inversa oficial de bytes_to_unicode() (GPT-2 / RoBERTa / TrOCR ByteLevel BPE).
+const std::array<int16_t, 512>& byteLevelUnicodeToByteTable() {
+    static const std::array<int16_t, 512> table = [] {
+        std::array<int16_t, 512> t;
+        t.fill(-1);
+        std::array<bool, 256> direct{};
+        for (int b = int('!'); b <= int('~'); ++b)
+            direct[size_t(b)] = true;
+        for (int b = 0xA1; b <= 0xAC; ++b)
+            direct[size_t(b)] = true;
+        for (int b = 0xAE; b <= 0xFF; ++b)
+            direct[size_t(b)] = true;
+
+        int n = 0;
+        for (int b = 0; b < 256; ++b) {
+            const int cp = direct[size_t(b)] ? b : (256 + n++);
+            t[size_t(cp)] = static_cast<int16_t>(b);
+        }
+        return t;
+    }();
+    return table;
+}
+
+bool fileNonEmpty(const QString& path) {
+    const QFileInfo fi(path);
+    return fi.exists() && fi.isFile() && fi.size() > 0;
+}
+
+bool readJsonFile(const QString& path, QJsonObject& outObj, QString* errorOut = nullptr) {
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) {
+        if (errorOut)
+            *errorOut = QStringLiteral("No se pudo abrir %1").arg(path);
+        return false;
+    }
+    QJsonParseError pe;
+    const QJsonDocument doc = QJsonDocument::fromJson(f.readAll(), &pe);
+    if (pe.error != QJsonParseError::NoError || !doc.isObject()) {
+        if (errorOut)
+            *errorOut = QStringLiteral("JSON inválido en %1: %2").arg(path, pe.errorString());
+        return false;
+    }
+    outObj = doc.object();
+    return true;
+}
+
+bool isRecognizableInkTool(ToolType tool) {
+    return tool != ToolType::Highlighter && tool != ToolType::Laser;
+}
+
+bool isAsciiAlpha(QChar ch) {
+    const ushort u = ch.unicode();
+    return (u >= u'a' && u <= u'z') || (u >= u'A' && u <= u'Z');
+}
+
+bool isTextOrEnvCommand(const QString& cmd) {
+    return cmd == QLatin1String("\\text") || cmd == QLatin1String("\\mathrm")
+           || cmd == QLatin1String("\\mathbf") || cmd == QLatin1String("\\mathit")
+           || cmd == QLatin1String("\\mathsf") || cmd == QLatin1String("\\mathtt")
+           || cmd == QLatin1String("\\operatorname") || cmd == QLatin1String("\\begin")
+           || cmd == QLatin1String("\\end");
+}
+
+// Elimina `\left.` y `\right.` huérfanos o desbalanceados preservando pares válidos (p.ej. `\left. f \right|`).
+QString cleanOrphanedLeftRight(const QString& s) {
+    if (!s.contains(QLatin1String("\\left")) && !s.contains(QLatin1String("\\right")))
+        return s;
+
+    struct TokenSpan {
+        qsizetype pos = 0;
+        qsizetype len = 0;
+        bool isDot = false;
+    };
+
+    QVector<TokenSpan> leftStack;
+    QVector<std::pair<qsizetype, qsizetype>> removals;
+    const qsizetype n = s.size();
+
+    for (qsizetype i = 0; i < n;) {
+        if (s[i] != u'\\') {
+            ++i;
+            continue;
+        }
+        if (i + 1 >= n)
+            break;
+        if (!isAsciiAlpha(s[i + 1])) {
+            i += 2;
+            continue;
+        }
+        qsizetype j = i + 1;
+        while (j < n && isAsciiAlpha(s[j]))
+            ++j;
+        const QStringView cmd = QStringView(s).sliced(i, j - i);
+        if (cmd == QLatin1String("\\left") || cmd == QLatin1String("\\right")) {
+            qsizetype k = j;
+            while (k < n && s[k].isSpace())
+                ++k;
+            const bool isDot = (k < n && s[k] == u'.');
+            const qsizetype spanLen = isDot ? (k + 1 - i) : (j - i);
+            if (cmd == QLatin1String("\\left")) {
+                leftStack.append({i, spanLen, isDot});
+            } else {
+                if (!leftStack.isEmpty()) {
+                    leftStack.removeLast();
+                } else if (isDot) {
+                    removals.append({i, spanLen});
+                }
+            }
+            i = isDot ? (k + 1) : j;
+        } else {
+            i = j;
+        }
+    }
+
+    for (const TokenSpan& unmatched : leftStack) {
+        if (unmatched.isDot)
+            removals.append({unmatched.pos, unmatched.len});
+    }
+
+    if (removals.isEmpty())
+        return s;
+
+    std::sort(removals.begin(), removals.end(),
+              [](const auto& a, const auto& b) { return a.first > b.first; });
+    QString out = s;
+    for (const auto& [pos, len] : removals)
+        out.replace(pos, len, QStringLiteral(" "));
+    return out;
+}
+
+// Si faltan llaves de cierre `}` al final de una expresión simple, las completa.
+QString balanceClosingBraces(const QString& s) {
+    int depth = 0;
+    const qsizetype n = s.size();
+    for (qsizetype i = 0; i < n; ++i) {
+        const QChar ch = s[i];
+        if (ch == u'\\') {
+            if (i + 1 < n)
+                ++i;
+            continue;
+        }
+        if (ch == u'{') {
+            ++depth;
+        } else if (ch == u'}') {
+            if (depth > 0)
+                --depth;
+        }
+    }
+    if (depth > 0 && depth <= 6)
+        return s + QString(depth, u'}');
+    return s;
+}
+
+bool isOperandEdgeChar(QChar ch) {
+    return ch.isDigit() || isAsciiAlpha(ch) || ch == u')' || ch == u']' || ch == u'}'
+           || ch == u'(' || ch == u'[' || ch == u'{' || ch == u'\\';
+}
+
+QString replaceLatexTokenSafely(const QString& latex,
+                                const QString& from,
+                                bool fromIsCmd,
+                                const QString& to,
+                                bool toIsCmd) {
+    const qsizetype n = latex.size();
+    QString out;
+    out.reserve(n + 16);
+    bool replaced = false;
+
+    for (qsizetype i = 0; i < n;) {
+        const QChar ch = latex[i];
+        if (ch == u'\\') {
+            if (i + 1 < n && isAsciiAlpha(latex[i + 1])) {
+                qsizetype j = i + 1;
+                while (j < n && isAsciiAlpha(latex[j]))
+                    ++j;
+                const QString cmd = latex.mid(i, j - i);
+                if (isTextOrEnvCommand(cmd)) {
+                    out.append(cmd);
+                    qsizetype k = j;
+                    while (k < n && latex[k].isSpace()) {
+                        out.append(latex[k]);
+                        ++k;
+                    }
+                    if (k < n && latex[k] == u'{') {
+                        int depth = 0;
+                        while (k < n) {
+                            const QChar c = latex[k];
+                            out.append(c);
+                            if (c == u'\\' && k + 1 < n) {
+                                out.append(latex[k + 1]);
+                                k += 2;
+                                continue;
+                            }
+                            if (c == u'{')
+                                ++depth;
+                            else if (c == u'}') {
+                                --depth;
+                                if (depth == 0) {
+                                    ++k;
+                                    break;
+                                }
+                            }
+                            ++k;
+                        }
+                    }
+                    i = k;
+                    continue;
+                }
+                if (fromIsCmd && cmd == from) {
+                    out.append(to);
+                    if (j < n && (isAsciiAlpha(latex[j]) || latex[j].isDigit()))
+                        out.append(u' ');
+                    replaced = true;
+                } else {
+                    out.append(cmd);
+                }
+                i = j;
+            } else if (i + 1 < n) {
+                out.append(latex.mid(i, 2));
+                i += 2;
+            } else {
+                out.append(ch);
+                ++i;
+            }
+            continue;
+        }
+
+        if (!fromIsCmd && ch == from[0]) {
+            bool allow = true;
+            if (from == QLatin1String("x") && to == QLatin1String("\\times")) {
+                // Evitar convertir `x^{2}` o `x + 1` en `\times^{2}` o `\times + 1`:
+                // solo proponer `\times` cuando `x` actúa entre operandos o está aislado.
+                qsizetype prev = i - 1;
+                while (prev >= 0 && latex[prev].isSpace())
+                    --prev;
+                qsizetype next = i + 1;
+                while (next < n && latex[next].isSpace())
+                    ++next;
+                const bool standalone = (prev < 0 && next >= n);
+                const bool hasScript = (next < n && (latex[next] == u'^' || latex[next] == u'_'));
+                const bool betweenOperands = (prev >= 0 && next < n
+                                              && isOperandEdgeChar(latex[prev])
+                                              && isOperandEdgeChar(latex[next])
+                                              && latex[next] != u')' && latex[next] != u']'
+                                              && latex[next] != u'}');
+                allow = !hasScript && (standalone || betweenOperands);
+            }
+
+            if (allow) {
+                if (toIsCmd && !out.isEmpty() && out.back() == u'\\') {
+                    out.append(ch);
+                } else {
+                    out.append(to);
+                    if (toIsCmd && i + 1 < n && isAsciiAlpha(latex[i + 1]))
+                        out.append(u' ');
+                    replaced = true;
+                }
+                ++i;
+                continue;
+            }
+        }
+
+        out.append(ch);
+        ++i;
+    }
+
+    if (!replaced)
+        return {};
+    return MathOcrEngine::cleanRecognizedLatex(out);
+}
+
+struct ConfusableRule {
+    const char* from;
+    const char* to;
+    bool fromIsCmd;
+    bool toIsCmd;
+};
+
+// Griego/operador -> Latino primero (mayor prioridad cuando el modelo sobre-predice griego),
+// seguido de Latino -> Griego/operador para ofrecer la alternativa inversa en 1 clic.
+constexpr std::array<ConfusableRule, 20> kConfusableRules = {{
+    {"\\alpha", "a", true, false},
+    {"\\nu", "v", true, false},
+    {"\\rho", "p", true, false},
+    {"\\eta", "n", true, false},
+    {"\\mu", "u", true, false},
+    {"\\omega", "w", true, false},
+    {"\\kappa", "k", true, false},
+    {"\\gamma", "r", true, false},
+    {"\\chi", "x", true, false},
+    {"\\times", "x", true, false},
+    {"a", "\\alpha", false, true},
+    {"v", "\\nu", false, true},
+    {"p", "\\rho", false, true},
+    {"n", "\\eta", false, true},
+    {"u", "\\mu", false, true},
+    {"w", "\\omega", false, true},
+    {"k", "\\kappa", false, true},
+    {"r", "\\gamma", false, true},
+    {"x", "\\times", false, true},
+    {"x", "\\chi", false, true},
+}};
+
+QString sanitizeBiasTokenKey(const QString& tok) {
+    QString k = tok;
+    k.replace(u'\\', QStringLiteral("cmd_"));
+    return k;
+}
+
+QString biasSettingsKey(const QString& fromToken, const QString& toToken) {
+    return QStringLiteral("mathOcr/bias/%1__%2")
+        .arg(sanitizeBiasTokenKey(fromToken), sanitizeBiasTokenKey(toToken));
+}
+
+// Clave de deduplicación visual: ignora espacios, llaves redundantes en scripts/fracciones
+// de 1 carácter (`a^{n}` == `a^n`, `\frac a b` == `\frac{a}{b}`) y wrappers `\mathrm{...}` externos.
+QString visualDedupKey(const QString& latex) {
+    QString s = latex.trimmed();
+    // Desenvolver un `\mathrm{...}` / `\mathit{...}` que envuelva toda la fórmula
+    for (const QString& wrap : {QStringLiteral("\\mathrm{"), QStringLiteral("\\mathit{")}) {
+        if (s.startsWith(wrap) && s.endsWith(u'}')) {
+            int depth = 0;
+            bool wrapsAll = true;
+            for (qsizetype i = wrap.size() - 1; i < s.size(); ++i) {
+                if (s[i] == u'\\' && i + 1 < s.size()) {
+                    ++i;
+                    continue;
+                }
+                if (s[i] == u'{')
+                    ++depth;
+                else if (s[i] == u'}') {
+                    --depth;
+                    if (depth == 0 && i + 1 < s.size()) {
+                        wrapsAll = false;
+                        break;
+                    }
+                }
+            }
+            if (wrapsAll && depth == 0) {
+                s = s.mid(wrap.size(), s.size() - wrap.size() - 1).trimmed();
+            }
+        }
+    }
+    // Desenvolver `\mathrm{x}` / `\mathit{x}` de un solo carácter dentro de la fórmula
+    static const QRegularExpression singleRmRe(
+        QStringLiteral(R"(\\(?:mathrm|mathit)\{([A-Za-z0-9])\})"));
+    s.replace(singleRmRe, QStringLiteral("\\1"));
+    // Normalizar `\frac a b`, `\frac{a} b`, `\frac a {b}` -> `\frac{a}{b}`
+    static const QRegularExpression bareFracRe(
+        QStringLiteral(R"(\\frac\s*(?:\{([A-Za-z0-9])\}|([A-Za-z0-9]))\s*(?:\{([A-Za-z0-9])\}|([A-Za-z0-9]))(?![A-Za-z0-9]))"));
+    s.replace(bareFracRe, QStringLiteral("\\frac{\\1\\2}{\\3\\4}"));
+    // Normalizar `^{a}` / `_{a}` de 1 solo carácter a `^a` / `_a` solo para la clave de comparación
+    static const QRegularExpression singleScriptBraceRe(
+        QStringLiteral(R"(([\^_])\{([A-Za-z0-9])\})"));
+    s.replace(singleScriptBraceRe, QStringLiteral("\\1\\2"));
+    s.remove(u' ');
+    return s;
+}
+
+// Detecta alternativas secundarias "ruido" (símbolos rarísimos ausentes en `primary` o choques de operadores).
+bool isNoisyAlternative(const QString& cand, const QString& primary) {
+    static const QStringList kRareCommands = {
+        QStringLiteral("\\dagger"),   QStringLiteral("\\ddagger"),
+        QStringLiteral("\\bot"),      QStringLiteral("\\top"),
+        QStringLiteral("\\clubsuit"), QStringLiteral("\\spadesuit"),
+        QStringLiteral("\\diamondsuit"), QStringLiteral("\\heartsuit"),
+        QStringLiteral("\\bowtie"),   QStringLiteral("\\amalg"),
+        QStringLiteral("\\wr"),       QStringLiteral("\\propto"),
+    };
+    for (const QString& cmd : kRareCommands) {
+        if (cand.contains(cmd) && !primary.contains(cmd))
+            return true;
+    }
+    // Evitar choques de operador binario sin sentido (`\times +`, `+\times`, `\cdot +`, etc.)
+    static const QRegularExpression badOpClashRe(
+        QStringLiteral(R"((?:\\times|\\cdot)\s*[+\-=]|[+\-=]\s*(?:\\times|\\cdot)(?![A-Za-z]))"));
+    if (badOpClashRe.match(cand).hasMatch() && !badOpClashRe.match(primary).hasMatch())
+        return true;
+    return false;
+}
+
+// Aplica todas las conversiones Griego -> Latino presentes en `latex` (p.ej. `\alpha^{\eta}` -> `a^{n}`).
+QString replaceAllGreekConfusables(const QString& latex) {
+    QString cur = latex;
+    int changes = 0;
+    for (const ConfusableRule& rule : kConfusableRules) {
+        if (!rule.fromIsCmd || rule.toIsCmd)
+            continue;
+        if (std::strcmp(rule.from, "\\times") == 0)
+            continue;
+        const QString next = replaceLatexTokenSafely(cur,
+                                                     QString::fromLatin1(rule.from),
+                                                     true,
+                                                     QString::fromLatin1(rule.to),
+                                                     false);
+        if (!next.isEmpty() && next != cur) {
+            cur = next;
+            ++changes;
+        }
+    }
+    return (changes >= 2) ? cur : QString();
+}
+
+// Calcula el sesgo neto aprendido del usuario a favor de convertir `fromLatex` -> `toLatex`.
+int userPreferenceScoreForTransition(const QString& fromLatex, const QString& toLatex) {
+    const QString targetKey = visualDedupKey(toLatex);
+    if (targetKey.isEmpty() || targetKey == visualDedupKey(fromLatex))
+        return 0;
+
+    int bestBias = 0;
+    for (const ConfusableRule& rule : kConfusableRules) {
+        const QString alt = replaceLatexTokenSafely(fromLatex,
+                                                    QString::fromLatin1(rule.from),
+                                                    rule.fromIsCmd,
+                                                    QString::fromLatin1(rule.to),
+                                                    rule.toIsCmd);
+        if (!alt.isEmpty() && visualDedupKey(alt) == targetKey) {
+            bestBias = std::max(bestBias,
+                                MathOcrEngine::confusableUserBias(QString::fromLatin1(rule.from),
+                                                                  QString::fromLatin1(rule.to)));
+        }
+    }
+
+    // También cubrir corrección combinada (p.ej. `\alpha^{\eta}` -> `a^{n}`)
+    const QString combined = replaceAllGreekConfusables(fromLatex);
+    if (!combined.isEmpty() && visualDedupKey(combined) == targetKey) {
+        int sumBias = 0;
+        for (const ConfusableRule& rule : kConfusableRules) {
+            if (!rule.fromIsCmd || rule.toIsCmd || std::strcmp(rule.from, "\\times") == 0)
+                continue;
+            const QString fromStr = QString::fromLatin1(rule.from);
+            if (fromLatex.contains(fromStr)) {
+                sumBias += std::max(0, MathOcrEngine::confusableUserBias(fromStr, QString::fromLatin1(rule.to)));
+            }
+        }
+        bestBias = std::max(bestBias, sumBias);
+    }
+
+    return bestBias;
+}
+
+// Prepara la imagen RGB para el encoder (targetW x targetH):
+// - Preserva la geometría 1:1 con letterboxing blanco cuando la relación de aspecto no es extrema.
+// - Para fórmulas muy anchas o muy altas, acota la relación de aspecto con padding blanco antes de escalar.
+QImage prepareImageForEncoder(const QImage& rgb, int targetW, int targetH) {
+    if (rgb.width() == targetW && rgb.height() == targetH)
+        return rgb;
+
+    const double srcW = double(rgb.width());
+    const double srcH = double(rgb.height());
+    const double aspect = srcW / std::max(1.0, srcH);
+
+    // Si la relación de aspecto es moderada (hasta ~2.1:1), letterbox puro a cuadrado para no deformar letras.
+    constexpr double kPureLetterboxMaxAspect = 2.1;
+    // Para fórmulas muy largas, añadir margen vertical hasta relación ~2.4:1 para evitar aplastamiento extremo.
+    constexpr double kBoundedMaxAspect = 2.4;
+
+    QImage prepared = rgb;
+    if (aspect >= (1.0 / kPureLetterboxMaxAspect) && aspect <= kPureLetterboxMaxAspect) {
+        const QImage scaled = rgb.scaled(targetW, targetH, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        QImage canvas(targetW, targetH, QImage::Format_RGB888);
+        canvas.fill(Qt::white);
+        QPainter p(&canvas);
+        const int ox = (targetW - scaled.width()) / 2;
+        const int oy = (targetH - scaled.height()) / 2;
+        p.drawImage(ox, oy, scaled);
+        p.end();
+        return canvas;
+    }
+
+    if (aspect > kBoundedMaxAspect) {
+        const int paddedH = int(std::ceil(srcW / kBoundedMaxAspect));
+        QImage padded(rgb.width(), paddedH, QImage::Format_RGB888);
+        padded.fill(Qt::white);
+        QPainter p(&padded);
+        p.drawImage(0, (paddedH - rgb.height()) / 2, rgb);
+        p.end();
+        prepared = padded;
+    } else if (aspect < (1.0 / kBoundedMaxAspect)) {
+        const int paddedW = int(std::ceil(srcH / kBoundedMaxAspect));
+        QImage padded(paddedW, rgb.height(), QImage::Format_RGB888);
+        padded.fill(Qt::white);
+        QPainter p(&padded);
+        p.drawImage((paddedW - rgb.width()) / 2, 0, rgb);
+        p.end();
+        prepared = padded;
+    }
+
+    QImage scaled = prepared.scaled(targetW, targetH, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    if (scaled.format() != QImage::Format_RGB888)
+        scaled = scaled.convertToFormat(QImage::Format_RGB888);
+    return scaled;
+}
+
+} // namespace
+
+// --- MathOcrTokenizer ---
+
+void MathOcrTokenizer::clear() {
+    m_idToToken.clear();
+    m_specialIds.clear();
+    m_isByteLevel = true;
+    m_padId = 0;
+    m_bosId = 1;
+    m_eosId = 2;
+    m_unkId = 3;
+}
+
+bool MathOcrTokenizer::loadFromFile(const QString& filePath, QString* errorOut) {
+    QFile f(filePath);
+    if (!f.open(QIODevice::ReadOnly)) {
+        if (errorOut)
+            *errorOut = QStringLiteral("No se pudo abrir tokenizer.json: %1").arg(filePath);
+        return false;
+    }
+    return loadFromJson(f.readAll(), errorOut);
+}
+
+bool MathOcrTokenizer::loadFromJson(const QByteArray& jsonData, QString* errorOut) {
+    clear();
+
+    QJsonParseError parseError;
+    const QJsonDocument doc = QJsonDocument::fromJson(jsonData, &parseError);
+    if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
+        if (errorOut)
+            *errorOut = QStringLiteral("tokenizer.json inválido: %1").arg(parseError.errorString());
+        return false;
+    }
+
+    const QJsonObject root = doc.object();
+    const QJsonObject modelObj = root.value(QStringLiteral("model")).toObject();
+    const QJsonValue vocabVal = modelObj.value(QStringLiteral("vocab"));
+
+    bool sawByteLevelMarker = false;
+    bool sawSentencePieceMarker = false;
+
+    if (vocabVal.isObject()) {
+        const QJsonObject vocabObj = vocabVal.toObject();
+        m_idToToken.reserve(vocabObj.size());
+        for (auto it = vocabObj.constBegin(); it != vocabObj.constEnd(); ++it) {
+            const int64_t id = static_cast<int64_t>(it.value().toInteger(-1));
+            if (id < 0)
+                continue;
+            const QString tok = it.key();
+            m_idToToken.insert(id, tok);
+            if (tok.contains(QChar(0x0120))) // 'Ġ'
+                sawByteLevelMarker = true;
+            if (tok.contains(QChar(0x2581))) // '▁'
+                sawSentencePieceMarker = true;
+        }
+    } else if (vocabVal.isArray()) {
+        // Formato SentencePiece Unigram: array de [token, score]
+        const QJsonArray arr = vocabVal.toArray();
+        m_idToToken.reserve(arr.size());
+        for (int64_t id = 0; id < arr.size(); ++id) {
+            const QJsonArray pair = arr[qsizetype(id)].toArray();
+            if (pair.isEmpty())
+                continue;
+            const QString tok = pair[0].toString();
+            m_idToToken.insert(id, tok);
+            if (tok.contains(QChar(0x2581)))
+                sawSentencePieceMarker = true;
+        }
+    }
+
+    const QJsonArray addedTokens = root.value(QStringLiteral("added_tokens")).toArray();
+    for (const QJsonValue& val : addedTokens) {
+        const QJsonObject obj = val.toObject();
+        const int64_t id = static_cast<int64_t>(obj.value(QStringLiteral("id")).toInteger(-1));
+        const QString content = obj.value(QStringLiteral("content")).toString();
+        if (id < 0 || content.isEmpty())
+            continue;
+        m_idToToken.insert(id, content);
+        if (obj.value(QStringLiteral("special")).toBool(false))
+            m_specialIds.insert(id);
+
+        if (content == QLatin1String("<pad>")) {
+            m_padId = id;
+            m_specialIds.insert(id);
+        } else if (content == QLatin1String("<s>") || content == QLatin1String("<bos>")) {
+            m_bosId = id;
+            m_specialIds.insert(id);
+        } else if (content == QLatin1String("</s>") || content == QLatin1String("<eos>")) {
+            m_eosId = id;
+            m_specialIds.insert(id);
+        } else if (content == QLatin1String("<unk>")) {
+            m_unkId = id;
+            m_specialIds.insert(id);
+        } else if (content == QLatin1String("<mask>")) {
+            m_specialIds.insert(id);
+        }
+    }
+
+    // Garantizar defaults para los tokens especiales estándar si no estaban en added_tokens
+    for (const int64_t id : {m_padId, m_bosId, m_eosId, m_unkId}) {
+        const QString tok = m_idToToken.value(id);
+        if (tok.startsWith(u'<') && tok.endsWith(u'>'))
+            m_specialIds.insert(id);
+    }
+
+    const QString decoderType = root.value(QStringLiteral("decoder")).toObject().value(QStringLiteral("type")).toString();
+    if (decoderType.compare(QLatin1String("ByteLevel"), Qt::CaseInsensitive) == 0) {
+        m_isByteLevel = true;
+    } else if (decoderType.compare(QLatin1String("Metaspace"), Qt::CaseInsensitive) == 0
+               || decoderType.compare(QLatin1String("SentencePiece"), Qt::CaseInsensitive) == 0) {
+        m_isByteLevel = false;
+    } else {
+        m_isByteLevel = !sawSentencePieceMarker || sawByteLevelMarker;
+    }
+
+    if (m_idToToken.isEmpty()) {
+        if (errorOut)
+            *errorOut = QStringLiteral("El vocabulario de tokenizer.json está vacío.");
+        return false;
+    }
+    return true;
+}
+
+QString MathOcrTokenizer::decode(const QVector<int64_t>& tokenIds, bool skipSpecialTokens) const {
+    if (m_idToToken.isEmpty() || tokenIds.isEmpty())
+        return {};
+
+    if (m_isByteLevel) {
+        const auto& u2b = byteLevelUnicodeToByteTable();
+        QByteArray rawBytes;
+        rawBytes.reserve(tokenIds.size() * 4);
+        for (const int64_t id : tokenIds) {
+            if (skipSpecialTokens && m_specialIds.contains(id))
+                continue;
+            const QString tok = m_idToToken.value(id);
+            if (tok.isEmpty())
+                continue;
+            const QList<uint> codepoints = tok.toUcs4();
+            for (const uint cp : codepoints) {
+                if (cp < u2b.size() && u2b[cp] >= 0) {
+                    rawBytes.append(static_cast<char>(static_cast<uint8_t>(u2b[cp])));
+                } else {
+                    const char32_t c32 = static_cast<char32_t>(cp);
+                    rawBytes.append(QString::fromUcs4(&c32, 1).toUtf8());
+                }
+            }
+        }
+        return QString::fromUtf8(rawBytes).trimmed();
+    }
+
+    QString out;
+    for (const int64_t id : tokenIds) {
+        if (skipSpecialTokens && m_specialIds.contains(id))
+            continue;
+        QString tok = m_idToToken.value(id);
+        if (tok.isEmpty())
+            continue;
+        tok.replace(QChar(0x2581), u' ');
+        out.append(tok);
+    }
+    return out.trimmed();
+}
+
+// --- MathOcrEngine::Impl ---
+
+struct MathOcrEngine::Impl {
+    mutable QMutex mutex;
+    OrtHandle<OrtSession> encoderSession;
+    OrtHandle<OrtSession> decoderSession;
+
+    QByteArray encoderInputName = QByteArrayLiteral("pixel_values");
+    QByteArray encoderOutputName = QByteArrayLiteral("last_hidden_state");
+    QByteArray decoderInputIdsName = QByteArrayLiteral("input_ids");
+    QByteArray decoderEncHiddenName = QByteArrayLiteral("encoder_hidden_states");
+    QByteArray decoderLogitsName = QByteArrayLiteral("logits");
+
+    MathOcrTokenizer tokenizer;
+    QString loadedModelDir;
+    bool modelsLoaded = false;
+
+    int inputWidth = kDefaultImageSize;
+    int inputHeight = kDefaultImageSize;
+    float rescaleFactor = 1.0f / 255.0f;
+    std::array<float, 3> imageMean = {0.5f, 0.5f, 0.5f};
+    std::array<float, 3> imageStd = {0.5f, 0.5f, 0.5f};
+    int64_t decoderStartTokenId = 1;
+    int64_t eosTokenId = 2;
+    int64_t padTokenId = 0;
+    int maxNewTokens = kMaxGeneratedTokens;
+
+    ~Impl() {
+        resetSessions();
+    }
+
+    void resetSessions() {
+        decoderSession.reset();
+        encoderSession.reset();
+        tokenizer.clear();
+        loadedModelDir.clear();
+        modelsLoaded = false;
+    }
+
+    bool inspectSessionNames(const OrtApi* api,
+                             OrtSession* session,
+                             QVector<QByteArray>& inputNames,
+                             QVector<QByteArray>& outputNames,
+                             QString* errorOut) {
+        OrtAllocator* allocator = nullptr;
+        if (!ortCheck(api, api->GetAllocatorWithDefaultOptions(&allocator), errorOut) || !allocator)
+            return false;
+
+        size_t inCount = 0;
+        if (!ortCheck(api, api->SessionGetInputCount(session, &inCount), errorOut))
+            return false;
+        inputNames.clear();
+        inputNames.reserve(qsizetype(inCount));
+        for (size_t i = 0; i < inCount; ++i) {
+            OrtAllocString s{api, allocator, nullptr};
+            if (!ortCheck(api, api->SessionGetInputName(session, i, allocator, &s.ptr), errorOut))
+                return false;
+            inputNames.append(QByteArray(s.ptr));
+        }
+
+        size_t outCount = 0;
+        if (!ortCheck(api, api->SessionGetOutputCount(session, &outCount), errorOut))
+            return false;
+        outputNames.clear();
+        outputNames.reserve(qsizetype(outCount));
+        for (size_t i = 0; i < outCount; ++i) {
+            OrtAllocString s{api, allocator, nullptr};
+            if (!ortCheck(api, api->SessionGetOutputName(session, i, allocator, &s.ptr), errorOut))
+                return false;
+            outputNames.append(QByteArray(s.ptr));
+        }
+        return true;
+    }
+
+    bool loadModelLocked(const QString& requestedDir, QString* errorOut) {
+        const QString dirPath = requestedDir.isEmpty() ? MathOcrEngine::defaultModelDir() : requestedDir;
+        const QString canonical = QFileInfo(dirPath).absoluteFilePath();
+        if (modelsLoaded && loadedModelDir == canonical)
+            return true;
+
+        auto& loader = OnnxRuntimeLoader::instance();
+        if (!loader.ensureLoaded(errorOut))
+            return false;
+
+        const OrtApi* api = loader.api();
+        OrtEnv* env = loader.env();
+        if (!api || !env) {
+            if (errorOut)
+                *errorOut = QStringLiteral("ONNX Runtime no inicializado.");
+            return false;
+        }
+
+        const QDir dir(canonical);
+        const QString encoderPath = dir.filePath(QStringLiteral("encoder_model.onnx"));
+        const QString decoderPath = dir.filePath(QStringLiteral("decoder_model.onnx"));
+        const QString tokenizerPath = dir.filePath(QStringLiteral("tokenizer.json"));
+        const QString configPath = dir.filePath(QStringLiteral("config.json"));
+        const QString preprocPath = dir.filePath(QStringLiteral("preprocessor_config.json"));
+        const QString genConfigPath = dir.filePath(QStringLiteral("generation_config.json"));
+
+        for (const QString& req : {encoderPath, decoderPath, tokenizerPath, configPath}) {
+            if (!fileNonEmpty(req)) {
+                if (errorOut)
+                    *errorOut = QStringLiteral("Falta el archivo requerido del modelo: %1").arg(req);
+                return false;
+            }
+        }
+
+        resetSessions();
+
+        // Valores por defecto de pix2text-mfr-1.5
+        inputWidth = kDefaultImageSize;
+        inputHeight = kDefaultImageSize;
+        rescaleFactor = 1.0f / 255.0f;
+        imageMean = {0.5f, 0.5f, 0.5f};
+        imageStd = {0.5f, 0.5f, 0.5f};
+        decoderStartTokenId = 1;
+        eosTokenId = 2;
+        padTokenId = 0;
+        maxNewTokens = kMaxGeneratedTokens;
+
+        if (!tokenizer.loadFromFile(tokenizerPath, errorOut)) {
+            resetSessions();
+            return false;
+        }
+        decoderStartTokenId = tokenizer.bosTokenId();
+        eosTokenId = tokenizer.eosTokenId();
+        padTokenId = tokenizer.padTokenId();
+
+        QJsonObject cfgObj;
+        if (readJsonFile(configPath, cfgObj)) {
+            if (cfgObj.contains(QStringLiteral("decoder_start_token_id")))
+                decoderStartTokenId = cfgObj.value(QStringLiteral("decoder_start_token_id")).toInteger(decoderStartTokenId);
+            if (cfgObj.contains(QStringLiteral("eos_token_id")))
+                eosTokenId = cfgObj.value(QStringLiteral("eos_token_id")).toInteger(eosTokenId);
+            if (cfgObj.contains(QStringLiteral("pad_token_id")))
+                padTokenId = cfgObj.value(QStringLiteral("pad_token_id")).toInteger(padTokenId);
+            const int encSize = cfgObj.value(QStringLiteral("encoder")).toObject().value(QStringLiteral("image_size")).toInt(0);
+            if (encSize >= 32 && encSize <= 2048) {
+                inputWidth = encSize;
+                inputHeight = encSize;
+            }
+        }
+
+        QJsonObject prepObj;
+        if (QFileInfo::exists(preprocPath) && readJsonFile(preprocPath, prepObj)) {
+            const QJsonObject sizeObj = prepObj.value(QStringLiteral("size")).toObject();
+            const int w = sizeObj.value(QStringLiteral("width")).toInt(0);
+            const int h = sizeObj.value(QStringLiteral("height")).toInt(0);
+            if (w >= 32 && w <= 2048 && h >= 32 && h <= 2048) {
+                inputWidth = w;
+                inputHeight = h;
+            }
+            const bool doRescale = prepObj.value(QStringLiteral("do_rescale")).toBool(true);
+            rescaleFactor = doRescale
+                                ? float(prepObj.value(QStringLiteral("rescale_factor")).toDouble(1.0 / 255.0))
+                                : 1.0f;
+            const bool doNorm = prepObj.value(QStringLiteral("do_normalize")).toBool(true);
+            if (doNorm) {
+                const QJsonArray meanArr = prepObj.value(QStringLiteral("image_mean")).toArray();
+                const QJsonArray stdArr = prepObj.value(QStringLiteral("image_std")).toArray();
+                if (meanArr.size() == 3) {
+                    for (int i = 0; i < 3; ++i)
+                        imageMean[size_t(i)] = float(meanArr[i].toDouble(0.5));
+                }
+                if (stdArr.size() == 3) {
+                    for (int i = 0; i < 3; ++i) {
+                        const float v = float(stdArr[i].toDouble(0.5));
+                        imageStd[size_t(i)] = (std::abs(v) > 1e-6f) ? v : 1.0f;
+                    }
+                }
+            } else {
+                imageMean = {0.0f, 0.0f, 0.0f};
+                imageStd = {1.0f, 1.0f, 1.0f};
+            }
+        }
+
+        QJsonObject genObj;
+        if (QFileInfo::exists(genConfigPath) && readJsonFile(genConfigPath, genObj)) {
+            if (genObj.contains(QStringLiteral("decoder_start_token_id")))
+                decoderStartTokenId = genObj.value(QStringLiteral("decoder_start_token_id")).toInteger(decoderStartTokenId);
+            else if (genObj.contains(QStringLiteral("bos_token_id")))
+                decoderStartTokenId = genObj.value(QStringLiteral("bos_token_id")).toInteger(decoderStartTokenId);
+            if (genObj.contains(QStringLiteral("eos_token_id")))
+                eosTokenId = genObj.value(QStringLiteral("eos_token_id")).toInteger(eosTokenId);
+            if (genObj.contains(QStringLiteral("pad_token_id")))
+                padTokenId = genObj.value(QStringLiteral("pad_token_id")).toInteger(padTokenId);
+            const int cfgMax = genObj.value(QStringLiteral("max_new_tokens")).toInt(kMaxGeneratedTokens);
+            maxNewTokens = std::clamp(cfgMax, 16, kMaxGeneratedTokens);
+        }
+
+        // Opciones de sesión con hilos acotados y optimización completa
+        OrtSessionOptions* rawOpts = nullptr;
+        if (!ortCheck(api, api->CreateSessionOptions(&rawOpts), errorOut) || !rawOpts) {
+            resetSessions();
+            return false;
+        }
+        OrtHandle<OrtSessionOptions> opts(api->ReleaseSessionOptions, rawOpts);
+
+        const int threads = std::clamp(QThread::idealThreadCount() / 2, 1, 4);
+        if (!ortCheck(api, api->SetIntraOpNumThreads(opts.get(), threads), errorOut)
+            || !ortCheck(api, api->SetInterOpNumThreads(opts.get(), 1), errorOut)
+            || !ortCheck(api, api->SetSessionGraphOptimizationLevel(opts.get(), ORT_ENABLE_ALL), errorOut)) {
+            resetSessions();
+            return false;
+        }
+
+#ifdef _WIN32
+        const std::wstring encNative = encoderPath.toStdWString();
+        const std::wstring decNative = decoderPath.toStdWString();
+        const ORTCHAR_T* encPtr = encNative.c_str();
+        const ORTCHAR_T* decPtr = decNative.c_str();
+#else
+        const QByteArray encNative = QFile::encodeName(encoderPath);
+        const QByteArray decNative = QFile::encodeName(decoderPath);
+        const ORTCHAR_T* encPtr = encNative.constData();
+        const ORTCHAR_T* decPtr = decNative.constData();
+#endif
+
+        OrtSession* rawEnc = nullptr;
+        if (!ortCheck(api, api->CreateSession(env, encPtr, opts.get(), &rawEnc), errorOut) || !rawEnc) {
+            resetSessions();
+            return false;
+        }
+        encoderSession = OrtHandle<OrtSession>(api->ReleaseSession, rawEnc);
+
+        OrtSession* rawDec = nullptr;
+        if (!ortCheck(api, api->CreateSession(env, decPtr, opts.get(), &rawDec), errorOut) || !rawDec) {
+            resetSessions();
+            return false;
+        }
+        decoderSession = OrtHandle<OrtSession>(api->ReleaseSession, rawDec);
+
+        QVector<QByteArray> encIns, encOuts, decIns, decOuts;
+        if (!inspectSessionNames(api, encoderSession.get(), encIns, encOuts, errorOut)
+            || !inspectSessionNames(api, decoderSession.get(), decIns, decOuts, errorOut)) {
+            resetSessions();
+            return false;
+        }
+
+        if (encIns.isEmpty() || encOuts.isEmpty() || decIns.size() < 2 || decOuts.isEmpty()) {
+            if (errorOut)
+                *errorOut = QStringLiteral("Las entradas/salidas ONNX no coinciden con encoder-decoder.");
+            resetSessions();
+            return false;
+        }
+
+        encoderInputName = encIns.contains(QByteArrayLiteral("pixel_values"))
+                               ? QByteArrayLiteral("pixel_values")
+                               : encIns[0];
+        encoderOutputName = encOuts.contains(QByteArrayLiteral("last_hidden_state"))
+                                ? QByteArrayLiteral("last_hidden_state")
+                                : encOuts[0];
+        decoderInputIdsName = decIns.contains(QByteArrayLiteral("input_ids"))
+                                  ? QByteArrayLiteral("input_ids")
+                                  : decIns[0];
+        decoderEncHiddenName = decIns.contains(QByteArrayLiteral("encoder_hidden_states"))
+                                   ? QByteArrayLiteral("encoder_hidden_states")
+                                   : decIns[1];
+        decoderLogitsName = decOuts.contains(QByteArrayLiteral("logits"))
+                                ? QByteArrayLiteral("logits")
+                                : decOuts[0];
+
+        loadedModelDir = canonical;
+        modelsLoaded = true;
+        return true;
+    }
+};
+
+// --- MathOcrEngine ---
+
+MathOcrEngine& MathOcrEngine::instance() {
+    static MathOcrEngine engine;
+    return engine;
+}
+
+MathOcrEngine::MathOcrEngine() {
+    // Garantiza que OnnxRuntimeLoader se construya antes y se destruya después que este singleton.
+    (void)OnnxRuntimeLoader::instance();
+    m_impl = std::make_unique<Impl>();
+}
+
+MathOcrEngine::~MathOcrEngine() = default;
+
+QString MathOcrEngine::defaultModelDir() {
+    const QString envOverride = qEnvironmentVariable("FINILY_MATH_MODEL_DIR").trimmed();
+    if (!envOverride.isEmpty())
+        return envOverride;
+
+    QString genericData = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+    if (genericData.isEmpty())
+        genericData = QDir::homePath() + QStringLiteral("/.local/share");
+    return genericData + QStringLiteral("/Finily/models/pix2text-mfr-1.5");
+}
+
+bool MathOcrEngine::isRuntimeAvailable(QString* errorOut) const {
+    return OnnxRuntimeLoader::instance().isAvailable(errorOut);
+}
+
+bool MathOcrEngine::isModelReady(const QString& modelDir) const {
+    const QString dirPath = modelDir.isEmpty() ? defaultModelDir() : modelDir;
+    const QDir dir(dirPath);
+    if (!dir.exists())
+        return false;
+    return fileNonEmpty(dir.filePath(QStringLiteral("encoder_model.onnx")))
+           && fileNonEmpty(dir.filePath(QStringLiteral("decoder_model.onnx")))
+           && fileNonEmpty(dir.filePath(QStringLiteral("tokenizer.json")))
+           && fileNonEmpty(dir.filePath(QStringLiteral("config.json")));
+}
+
+bool MathOcrEngine::loadModel(const QString& modelDir, QString* errorOut) {
+    QMutexLocker locker(&m_impl->mutex);
+    return m_impl->loadModelLocked(modelDir, errorOut);
+}
+
+void MathOcrEngine::unloadModel() {
+    QMutexLocker locker(&m_impl->mutex);
+    m_impl->resetSessions();
+}
+
+namespace {
+
+QImage rasterizeStrokesImpl(const QVector<Stroke>& strokes,
+                            const QSet<QString>& selectedIds,
+                            double strokeToGlyphRatio,
+                            bool tightCrop) {
+    if (selectedIds.isEmpty())
+        return {};
+
+    QVector<const Stroke*> selected;
+    selected.reserve(strokes.size());
+
+    double minX = std::numeric_limits<double>::infinity();
+    double minY = std::numeric_limits<double>::infinity();
+    double maxX = -std::numeric_limits<double>::infinity();
+    double maxY = -std::numeric_limits<double>::infinity();
+    bool hasPoint = false;
+
+    QVector<double> sizes;
+    QVector<double> glyphHeights;
+    QVector<double> strokeSpans;
+    for (const Stroke& stroke : strokes) {
+        if (!selectedIds.contains(stroke.id) || !isRecognizableInkTool(stroke.tool)
+            || stroke.points.isEmpty()) {
+            continue;
+        }
+        double sMinX = std::numeric_limits<double>::infinity();
+        double sMinY = std::numeric_limits<double>::infinity();
+        double sMaxX = -std::numeric_limits<double>::infinity();
+        double sMaxY = -std::numeric_limits<double>::infinity();
+        bool strokeHasValidPoint = false;
+        for (const StrokePoint& pt : stroke.points) {
+            if (!isFinite(pt.x) || !isFinite(pt.y))
+                continue;
+            minX = std::min(minX, pt.x);
+            minY = std::min(minY, pt.y);
+            maxX = std::max(maxX, pt.x);
+            maxY = std::max(maxY, pt.y);
+            sMinX = std::min(sMinX, pt.x);
+            sMinY = std::min(sMinY, pt.y);
+            sMaxX = std::max(sMaxX, pt.x);
+            sMaxY = std::max(sMaxY, pt.y);
+            hasPoint = true;
+            strokeHasValidPoint = true;
+        }
+        if (strokeHasValidPoint) {
+            selected.append(&stroke);
+            if (isFinite(stroke.size) && stroke.size > 0.1)
+                sizes.append(std::clamp(stroke.size, 1.2, 12.0));
+            const double sW = std::max(0.0, sMaxX - sMinX);
+            const double sH = std::max(0.0, sMaxY - sMinY);
+            const double sSpan = std::max(sW, sH);
+            if (sSpan >= 4.0) {
+                strokeSpans.append(sSpan);
+                // Excluir barras casi horizontales (signo '-', '=', raya de fracción) del alto típico de glifo
+                if (sH >= sW * 0.25 && sH >= 4.0)
+                    glyphHeights.append(sH);
+            }
+        }
+    }
+
+    if (!hasPoint || selected.isEmpty())
+        return {};
+
+    double refSize = 2.6;
+    if (!sizes.isEmpty()) {
+        std::sort(sizes.begin(), sizes.end());
+        refSize = sizes[sizes.size() / 2];
+    }
+
+    const double w = std::max(maxX - minX, 1.0);
+    const double h = std::max(maxY - minY, 1.0);
+
+    // Estimar el tamaño característico de los símbolos en coordenadas del mundo (mediana de trazos no-barra)
+    double charSymbolWorld = std::min(w, h);
+    if (!glyphHeights.isEmpty()) {
+        std::sort(glyphHeights.begin(), glyphHeights.end());
+        charSymbolWorld = glyphHeights[glyphHeights.size() / 2];
+    } else if (!strokeSpans.isEmpty()) {
+        std::sort(strokeSpans.begin(), strokeSpans.end());
+        charSymbolWorld = strokeSpans[strokeSpans.size() / 2];
+    }
+    charSymbolWorld = std::max(charSymbolWorld, std::max(10.0, refSize * 4.0));
+
+    // Calibración empírica para pix2text-mfr-1.5 (DeiT 384x384, parches 16x16):
+    // - Limitar la altura típica de glifo a ~84 px evita que fórmulas cortas (p.ej. `a^n`) se inflen
+    //   y pierdan proporción de trazos o margen blanco.
+    // - Mantener relación 1:1 centrada en 384x384 para relaciones de aspecto normales (<= 5.5:1)
+    //   evita deformación geométrica y reescalado extra en recognizeImage().
+    constexpr double kTargetGlyphPx = 84.0;
+    constexpr double kUsableCanvasFrac = 0.84;
+
+    const double usablePx = double(kDefaultImageSize) * kUsableCanvasFrac;
+    const double scaleFit = usablePx / std::max(w, h);
+    const double scaleGlyph = kTargetGlyphPx / charSymbolWorld;
+    const double scale = std::min(scaleFit, scaleGlyph);
+
+    const double contentAspect = w / std::max(1.0, h);
+    int rw = kDefaultImageSize;
+    int rh = kDefaultImageSize;
+    if (tightCrop) {
+        const double padPx = std::max(14.0, charSymbolWorld * scale * 0.35);
+        rw = std::clamp(int(std::lround(w * scale + 2.0 * padPx)), 64, kDefaultImageSize);
+        rh = std::clamp(int(std::lround(h * scale + 2.0 * padPx)), 64, kDefaultImageSize);
+    } else if (contentAspect > 5.5) {
+        const double padPx = std::max(16.0, charSymbolWorld * scale * 0.45);
+        rh = std::clamp(int(std::lround(h * scale + 2.0 * padPx)), 64, kDefaultImageSize);
+    }
+
+    // Grosor de trazo adaptativo proporcional al tamaño de símbolo en píxeles de destino
+    const double symbolPx = charSymbolWorld * scale;
+    const double strokePx = std::clamp(symbolPx * strokeToGlyphRatio, 2.2, 8.0);
+
+    const double offsetX = (double(rw) - w * scale) * 0.5 - minX * scale;
+    const double offsetY = (double(rh) - h * scale) * 0.5 - minY * scale;
+    auto mapPt = [&](const StrokePoint& pt) -> QPointF {
+        return {pt.x * scale + offsetX, pt.y * scale + offsetY};
+    };
+
+    QImage img(rw, rh, QImage::Format_RGB888);
+    img.fill(Qt::white);
+
+    QPainter painter(&img);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+
+    const QPen inkPen(Qt::black, strokePx, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+
+    for (const Stroke* stroke : selected) {
+        QVector<QPointF> pts;
+        pts.reserve(stroke->points.size());
+        for (const StrokePoint& p : stroke->points) {
+            if (isFinite(p.x) && isFinite(p.y))
+                pts.append(mapPt(p));
+        }
+        if (pts.isEmpty())
+            continue;
+
+        if (pts.size() == 1) {
+            const double r = std::max(1.6, strokePx * 0.55);
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(Qt::black);
+            painter.drawEllipse(pts.front(), r, r);
+            continue;
+        }
+
+        painter.setBrush(Qt::NoBrush);
+        painter.setPen(inkPen);
+        QPainterPath path;
+        path.moveTo(pts.front());
+        if (pts.size() == 2) {
+            path.lineTo(pts[1]);
+        } else {
+            // Suavizado cuadrático por puntos medios: suave en curvas orgánicas y sin sobrepaso en vértices agudos
+            for (qsizetype i = 1; i + 1 < pts.size(); ++i) {
+                const QPointF mid = 0.5 * (pts[i] + pts[i + 1]);
+                path.quadTo(pts[i], mid);
+            }
+            path.lineTo(pts.back());
+        }
+        painter.drawPath(path);
+    }
+
+    painter.end();
+    return img;
+}
+
+} // namespace
+
+QImage MathOcrEngine::rasterizeStrokesForOcr(const QVector<Stroke>& strokes,
+                                             const QSet<QString>& selectedIds) {
+    return rasterizeStrokesImpl(strokes, selectedIds, 0.048, false);
+}
+
+QImage MathOcrEngine::rasterizeStrokesForOcrTight(const QVector<Stroke>& strokes,
+                                                  const QSet<QString>& selectedIds) {
+    return rasterizeStrokesImpl(strokes, selectedIds, 0.065, true);
+}
+
+MathOcrResult MathOcrEngine::recognizeImage(const QImage& image) {
+    if (image.isNull() || image.width() <= 0 || image.height() <= 0)
+        return {false, {}, QStringLiteral("Imagen vacía o inválida para OCR."), 0, {}};
+
+    QElapsedTimer timer;
+    timer.start();
+
+    QMutexLocker locker(&m_impl->mutex);
+    QString err;
+    if (!m_impl->modelsLoaded && !m_impl->loadModelLocked({}, &err))
+        return {false, {}, err, int(timer.elapsed()), {}};
+
+    const int targetW = m_impl->inputWidth;
+    const int targetH = m_impl->inputHeight;
+
+    // Aplanar transparencia sobre blanco puro antes de normalizar
+    QImage rgb;
+    if (image.hasAlphaChannel()) {
+        rgb = QImage(image.size(), QImage::Format_RGB888);
+        rgb.fill(Qt::white);
+        QPainter p(&rgb);
+        p.drawImage(0, 0, image);
+        p.end();
+    } else {
+        rgb = (image.format() == QImage::Format_RGB888)
+                  ? image
+                  : image.convertToFormat(QImage::Format_RGB888);
+    }
+
+    rgb = prepareImageForEncoder(rgb, targetW, targetH);
+
+    // Convertir RGB888 HWC -> tensor NCHW float32 [1, 3, H, W]
+    const size_t planeSize = size_t(targetW) * size_t(targetH);
+    std::vector<float> inputData(3 * planeSize);
+    float* chR = inputData.data();
+    float* chG = inputData.data() + planeSize;
+    float* chB = inputData.data() + 2 * planeSize;
+
+    const float scale = m_impl->rescaleFactor;
+    const float invStdR = 1.0f / m_impl->imageStd[0];
+    const float invStdG = 1.0f / m_impl->imageStd[1];
+    const float invStdB = 1.0f / m_impl->imageStd[2];
+    const float meanR = m_impl->imageMean[0];
+    const float meanG = m_impl->imageMean[1];
+    const float meanB = m_impl->imageMean[2];
+
+    for (int y = 0; y < targetH; ++y) {
+        const uint8_t* row = rgb.constScanLine(y);
+        const size_t rowOffset = size_t(y) * size_t(targetW);
+        for (int x = 0; x < targetW; ++x) {
+            const size_t idx = rowOffset + size_t(x);
+            chR[idx] = (float(row[3 * x + 0]) * scale - meanR) * invStdR;
+            chG[idx] = (float(row[3 * x + 1]) * scale - meanG) * invStdG;
+            chB[idx] = (float(row[3 * x + 2]) * scale - meanB) * invStdB;
+        }
+    }
+
+    auto& loader = OnnxRuntimeLoader::instance();
+    const OrtApi* api = loader.api();
+    OrtMemoryInfo* memInfo = loader.cpuMemoryInfo();
+    if (!api || !memInfo)
+        return {false, {}, QStringLiteral("ONNX Runtime no disponible."), int(timer.elapsed()), {}};
+
+    const std::array<int64_t, 4> encShape = {1, 3, int64_t(targetH), int64_t(targetW)};
+    OrtValue* rawPixelTensor = nullptr;
+    if (!ortCheck(api,
+                  api->CreateTensorWithDataAsOrtValue(memInfo,
+                                                       inputData.data(),
+                                                       inputData.size() * sizeof(float),
+                                                       encShape.data(),
+                                                       encShape.size(),
+                                                       ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT,
+                                                       &rawPixelTensor),
+                  &err)
+        || !rawPixelTensor) {
+        return {false, {}, err, int(timer.elapsed()), {}};
+    }
+    OrtHandle<OrtValue> pixelTensor(api->ReleaseValue, rawPixelTensor);
+
+    const char* encInputNames[] = {m_impl->encoderInputName.constData()};
+    const char* encOutputNames[] = {m_impl->encoderOutputName.constData()};
+    const OrtValue* encInputs[] = {pixelTensor.get()};
+    OrtValue* rawEncHidden = nullptr;
+
+    if (!ortCheck(api,
+                  api->Run(m_impl->encoderSession.get(),
+                           nullptr,
+                           encInputNames,
+                           encInputs,
+                           1,
+                           encOutputNames,
+                           1,
+                           &rawEncHidden),
+                  &err)
+        || !rawEncHidden) {
+        return {false, {}, err, int(timer.elapsed()), {}};
+    }
+    OrtHandle<OrtValue> encoderHidden(api->ReleaseValue, rawEncHidden);
+
+    // Inspeccionar forma y buffer de encoder_hidden_states para replicarlo en batch durante Beam Search
+    OrtTensorTypeAndShapeInfo* rawEncInfo = nullptr;
+    if (!ortCheck(api, api->GetTensorTypeAndShape(encoderHidden.get(), &rawEncInfo), &err)
+        || !rawEncInfo) {
+        return {false, {}, err, int(timer.elapsed()), {}};
+    }
+    OrtHandle<OrtTensorTypeAndShapeInfo> encInfo(api->ReleaseTensorTypeAndShapeInfo, rawEncInfo);
+
+    size_t encDimCount = 0;
+    if (!ortCheck(api, api->GetDimensionsCount(encInfo.get(), &encDimCount), &err) || encDimCount < 2) {
+        return {false, {}, QStringLiteral("Forma inválida de salida del encoder."), int(timer.elapsed()), {}};
+    }
+    std::vector<int64_t> encDims(encDimCount, 0);
+    if (!ortCheck(api, api->GetDimensions(encInfo.get(), encDims.data(), encDimCount), &err))
+        return {false, {}, err, int(timer.elapsed()), {}};
+
+    size_t encSingleElems = 1;
+    for (size_t d = 1; d < encDimCount; ++d) {
+        if (encDims[d] <= 0)
+            return {false, {}, QStringLiteral("Dimensiones vacías en encoder_hidden_states."), int(timer.elapsed()), {}};
+        encSingleElems *= size_t(encDims[d]);
+    }
+
+    void* rawEncData = nullptr;
+    if (!ortCheck(api, api->GetTensorMutableData(encoderHidden.get(), &rawEncData), &err) || !rawEncData)
+        return {false, {}, err, int(timer.elapsed()), {}};
+    const float* encHiddenSinglePtr = static_cast<const float*>(rawEncData);
+
+    // Pre-replicar encoder_hidden_states hasta kBeamWidth en el eje batch
+    std::vector<float> encHiddenBatchBuf(size_t(kBeamWidth) * encSingleElems);
+    for (int b = 0; b < kBeamWidth; ++b) {
+        std::copy_n(encHiddenSinglePtr, encSingleElems, encHiddenBatchBuf.data() + size_t(b) * encSingleElems);
+    }
+
+    const char* decInputNames[] = {
+        m_impl->decoderInputIdsName.constData(),
+        m_impl->decoderEncHiddenName.constData(),
+    };
+    const char* decOutputNames[] = {m_impl->decoderLogitsName.constData()};
+
+    bool decoderSupportsBatch = true;
+
+    // Ejecuta un paso del decoder para `batchSize` secuencias de igual longitud `seqLen`
+    // y llena `outLastLogits` con [batchSize * vocabSize] floats (último paso de cada beam).
+    auto runDecoderStep = [&](const QVector<QVector<int64_t>>& seqs,
+                              std::vector<float>& outLastLogits,
+                              int64_t& outVocabSize,
+                              QString* stepErr) -> bool {
+        const int batchSize = int(seqs.size());
+        const int64_t seqLen = int64_t(seqs[0].size());
+
+        auto runSingle = [&](const QVector<int64_t>& seq,
+                             std::vector<float>& dstBuf,
+                             size_t dstOffset,
+                             int64_t& vocabOut,
+                             QString* singleErr) -> bool {
+            const std::array<int64_t, 2> idsShape = {1, int64_t(seq.size())};
+            OrtValue* rawIdsTensor = nullptr;
+            if (!ortCheck(api,
+                          api->CreateTensorWithDataAsOrtValue(memInfo,
+                                                               const_cast<int64_t*>(seq.data()),
+                                                               size_t(seq.size()) * sizeof(int64_t),
+                                                               idsShape.data(),
+                                                               idsShape.size(),
+                                                               ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64,
+                                                               &rawIdsTensor),
+                          singleErr)
+                || !rawIdsTensor) {
+                return false;
+            }
+            OrtHandle<OrtValue> idsTensor(api->ReleaseValue, rawIdsTensor);
+
+            const OrtValue* decInputs[] = {idsTensor.get(), encoderHidden.get()};
+            OrtValue* rawLogits = nullptr;
+            if (!ortCheck(api,
+                          api->Run(m_impl->decoderSession.get(),
+                                   nullptr,
+                                   decInputNames,
+                                   decInputs,
+                                   2,
+                                   decOutputNames,
+                                   1,
+                                   &rawLogits),
+                          singleErr)
+                || !rawLogits) {
+                return false;
+            }
+            OrtHandle<OrtValue> logitsTensor(api->ReleaseValue, rawLogits);
+
+            OrtTensorTypeAndShapeInfo* rawShapeInfo = nullptr;
+            if (!ortCheck(api, api->GetTensorTypeAndShape(logitsTensor.get(), &rawShapeInfo), singleErr)
+                || !rawShapeInfo) {
+                return false;
+            }
+            OrtHandle<OrtTensorTypeAndShapeInfo> shapeInfo(api->ReleaseTensorTypeAndShapeInfo, rawShapeInfo);
+
+            size_t dimCount = 0;
+            if (!ortCheck(api, api->GetDimensionsCount(shapeInfo.get(), &dimCount), singleErr) || dimCount < 2) {
+                if (singleErr)
+                    *singleErr = QStringLiteral("Forma de logits inválida del decoder.");
+                return false;
+            }
+            std::vector<int64_t> dims(dimCount, 0);
+            if (!ortCheck(api, api->GetDimensions(shapeInfo.get(), dims.data(), dimCount), singleErr))
+                return false;
+
+            const int64_t outSeqLen = dims[dimCount - 2];
+            const int64_t vocabSize = dims[dimCount - 1];
+            if (outSeqLen <= 0 || vocabSize <= 0) {
+                if (singleErr)
+                    *singleErr = QStringLiteral("Dimensiones vacías en logits del decoder.");
+                return false;
+            }
+
+            void* rawData = nullptr;
+            if (!ortCheck(api, api->GetTensorMutableData(logitsTensor.get(), &rawData), singleErr) || !rawData)
+                return false;
+
+            vocabOut = vocabSize;
+            if (dstBuf.size() < dstOffset + size_t(vocabSize))
+                dstBuf.resize(dstOffset + size_t(vocabSize));
+            const float* logitsPtr = static_cast<const float*>(rawData);
+            const float* lastStepPtr = logitsPtr + size_t(outSeqLen - 1) * size_t(vocabSize);
+            std::copy_n(lastStepPtr, size_t(vocabSize), dstBuf.data() + dstOffset);
+            return true;
+        };
+
+        if (batchSize == 1 || !decoderSupportsBatch) {
+            outLastLogits.clear();
+            outVocabSize = 0;
+            for (int b = 0; b < batchSize; ++b) {
+                int64_t v = 0;
+                const size_t offset = (outVocabSize > 0) ? (size_t(b) * size_t(outVocabSize)) : 0;
+                if (!runSingle(seqs[b], outLastLogits, offset, v, stepErr))
+                    return false;
+                if (b == 0) {
+                    outVocabSize = v;
+                    outLastLogits.resize(size_t(batchSize) * size_t(outVocabSize));
+                }
+            }
+            return true;
+        }
+
+        // Intento batched [batchSize, seqLen] con encoder_hidden_states [batchSize, ...]
+        std::vector<int64_t> idsFlat(size_t(batchSize) * size_t(seqLen));
+        for (int b = 0; b < batchSize; ++b) {
+            std::copy_n(seqs[b].data(), size_t(seqLen), idsFlat.data() + size_t(b) * size_t(seqLen));
+        }
+        const std::array<int64_t, 2> idsShape = {int64_t(batchSize), seqLen};
+        OrtValue* rawIdsTensor = nullptr;
+        if (!ortCheck(api,
+                      api->CreateTensorWithDataAsOrtValue(memInfo,
+                                                           idsFlat.data(),
+                                                           idsFlat.size() * sizeof(int64_t),
+                                                           idsShape.data(),
+                                                           idsShape.size(),
+                                                           ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64,
+                                                           &rawIdsTensor),
+                      stepErr)
+            || !rawIdsTensor) {
+            return false;
+        }
+        OrtHandle<OrtValue> idsTensor(api->ReleaseValue, rawIdsTensor);
+
+        std::vector<int64_t> encBatchShape = encDims;
+        encBatchShape[0] = int64_t(batchSize);
+        OrtValue* rawEncBatchTensor = nullptr;
+        if (!ortCheck(api,
+                      api->CreateTensorWithDataAsOrtValue(memInfo,
+                                                           encHiddenBatchBuf.data(),
+                                                           size_t(batchSize) * encSingleElems * sizeof(float),
+                                                           encBatchShape.data(),
+                                                           encBatchShape.size(),
+                                                           ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT,
+                                                           &rawEncBatchTensor),
+                      stepErr)
+            || !rawEncBatchTensor) {
+            return false;
+        }
+        OrtHandle<OrtValue> encBatchTensor(api->ReleaseValue, rawEncBatchTensor);
+
+        const OrtValue* decInputs[] = {idsTensor.get(), encBatchTensor.get()};
+        OrtValue* rawLogits = nullptr;
+        QString batchErr;
+        if (!ortCheck(api,
+                      api->Run(m_impl->decoderSession.get(),
+                               nullptr,
+                               decInputNames,
+                               decInputs,
+                               2,
+                               decOutputNames,
+                               1,
+                               &rawLogits),
+                      &batchErr)
+            || !rawLogits) {
+            // Fallback limpio si el ONNX del decoder no soporta batch > 1
+            decoderSupportsBatch = false;
+            outLastLogits.clear();
+            outVocabSize = 0;
+            for (int b = 0; b < batchSize; ++b) {
+                int64_t v = 0;
+                const size_t offset = (outVocabSize > 0) ? (size_t(b) * size_t(outVocabSize)) : 0;
+                if (!runSingle(seqs[b], outLastLogits, offset, v, stepErr))
+                    return false;
+                if (b == 0) {
+                    outVocabSize = v;
+                    outLastLogits.resize(size_t(batchSize) * size_t(outVocabSize));
+                }
+            }
+            return true;
+        }
+        OrtHandle<OrtValue> logitsTensor(api->ReleaseValue, rawLogits);
+
+        OrtTensorTypeAndShapeInfo* rawShapeInfo = nullptr;
+        if (!ortCheck(api, api->GetTensorTypeAndShape(logitsTensor.get(), &rawShapeInfo), stepErr)
+            || !rawShapeInfo) {
+            return false;
+        }
+        OrtHandle<OrtTensorTypeAndShapeInfo> shapeInfo(api->ReleaseTensorTypeAndShapeInfo, rawShapeInfo);
+
+        size_t dimCount = 0;
+        if (!ortCheck(api, api->GetDimensionsCount(shapeInfo.get(), &dimCount), stepErr) || dimCount < 3) {
+            if (stepErr)
+                *stepErr = QStringLiteral("Forma de logits batched inválida del decoder.");
+            return false;
+        }
+        std::vector<int64_t> dims(dimCount, 0);
+        if (!ortCheck(api, api->GetDimensions(shapeInfo.get(), dims.data(), dimCount), stepErr))
+            return false;
+
+        const int64_t outBatch = dims[0];
+        const int64_t outSeqLen = dims[dimCount - 2];
+        const int64_t vocabSize = dims[dimCount - 1];
+        if (outBatch != batchSize || outSeqLen <= 0 || vocabSize <= 0) {
+            if (stepErr)
+                *stepErr = QStringLiteral("Dimensiones inconsistentes en logits batched del decoder.");
+            return false;
+        }
+
+        void* rawData = nullptr;
+        if (!ortCheck(api, api->GetTensorMutableData(logitsTensor.get(), &rawData), stepErr) || !rawData)
+            return false;
+
+        outVocabSize = vocabSize;
+        outLastLogits.resize(size_t(batchSize) * size_t(vocabSize));
+        const float* logitsPtr = static_cast<const float*>(rawData);
+        const size_t batchStride = size_t(outSeqLen) * size_t(vocabSize);
+        const size_t lastOffset = size_t(outSeqLen - 1) * size_t(vocabSize);
+        for (int b = 0; b < batchSize; ++b) {
+            const float* src = logitsPtr + size_t(b) * batchStride + lastOffset;
+            std::copy_n(src, size_t(vocabSize), outLastLogits.data() + size_t(b) * size_t(vocabSize));
+        }
+        return true;
+    };
+
+    // Beam Search (beamWidth = 4) con penalización de longitud
+    struct BeamState {
+        QVector<int64_t> tokens;
+        double logProbSum = 0.0;
+    };
+    auto normalizedScore = [](const BeamState& b) -> double {
+        const int genLen = std::max(1, int(b.tokens.size()) - 1);
+        return b.logProbSum / std::pow((5.0 + double(genLen)) / 6.0, kLengthPenaltyAlpha);
+    };
+
+    QVector<BeamState> activeBeams;
+    activeBeams.append(BeamState{{m_impl->decoderStartTokenId}, 0.0});
+    QVector<BeamState> finishedBeams;
+
+    std::vector<float> stepLogits;
+    int firstEosStep = -1;
+
+    for (int step = 0; step < m_impl->maxNewTokens; ++step) {
+        if (activeBeams.isEmpty())
+            break;
+        if (firstEosStep >= 0 && step >= firstEosStep + kMaxExtraStepsAfterFirstEos)
+            break;
+
+        QVector<QVector<int64_t>> batchSeqs;
+        batchSeqs.reserve(activeBeams.size());
+        for (const BeamState& b : activeBeams)
+            batchSeqs.append(b.tokens);
+
+        int64_t vocabSize = 0;
+        if (!runDecoderStep(batchSeqs, stepLogits, vocabSize, &err))
+            return {false, {}, err, int(timer.elapsed()), {}};
+
+        const int topKPerBeam = int(std::min<int64_t>(vocabSize, kBeamWidth * 2));
+        QVector<BeamState> expanded;
+        expanded.reserve(activeBeams.size() * topKPerBeam);
+
+        for (int b = 0; b < activeBeams.size(); ++b) {
+            const float* logits = stepLogits.data() + size_t(b) * size_t(vocabSize);
+
+            float maxLogit = -std::numeric_limits<float>::infinity();
+            for (int64_t v = 0; v < vocabSize; ++v) {
+                const float val = logits[v];
+                if (std::isfinite(val) && val > maxLogit)
+                    maxLogit = val;
+            }
+            if (!std::isfinite(maxLogit))
+                continue;
+
+            double sumExp = 0.0;
+            for (int64_t v = 0; v < vocabSize; ++v) {
+                const float val = logits[v];
+                if (std::isfinite(val))
+                    sumExp += std::exp(double(val - maxLogit));
+            }
+            const double logZ = double(maxLogit) + std::log(std::max(sumExp, 1e-30));
+
+            // Selección de top-K tokens sin ordenar todo el vocabulario
+            struct TokScore {
+                int64_t id = 0;
+                float logit = -std::numeric_limits<float>::infinity();
+            };
+            QVector<TokScore> topToks;
+            topToks.reserve(topKPerBeam + 1);
+            for (int64_t v = 0; v < vocabSize; ++v) {
+                const float val = logits[v];
+                if (!std::isfinite(val))
+                    continue;
+                if (topToks.size() < topKPerBeam || val > topToks.back().logit) {
+                    auto it = topToks.begin();
+                    while (it != topToks.end() && it->logit >= val)
+                        ++it;
+                    topToks.insert(it, TokScore{v, val});
+                    if (topToks.size() > topKPerBeam)
+                        topToks.removeLast();
+                }
+            }
+
+            for (const TokScore& ts : topToks) {
+                // Evitar terminar vacío en el paso 0 si hay alternativas reales
+                if (step == 0 && (ts.id == m_impl->eosTokenId || ts.id == m_impl->padTokenId))
+                    continue;
+                BeamState next;
+                next.tokens = activeBeams[b].tokens;
+                next.tokens.append(ts.id);
+                next.logProbSum = activeBeams[b].logProbSum + (double(ts.logit) - logZ);
+                expanded.append(std::move(next));
+            }
+        }
+
+        if (expanded.isEmpty())
+            break;
+
+        std::sort(expanded.begin(), expanded.end(),
+                  [&](const BeamState& a, const BeamState& b) {
+                      return normalizedScore(a) > normalizedScore(b);
+                  });
+
+        QVector<BeamState> nextActive;
+        nextActive.reserve(kBeamWidth);
+        const int considerLimit = std::min(int(expanded.size()), kBeamWidth * 2);
+        for (int i = 0; i < considerLimit; ++i) {
+            const BeamState& cand = expanded[i];
+            const int64_t lastTok = cand.tokens.back();
+            if (lastTok == m_impl->eosTokenId || lastTok == m_impl->padTokenId) {
+                if (i < kBeamWidth || finishedBeams.size() < kBeamWidth) {
+                    finishedBeams.append(cand);
+                    if (firstEosStep < 0)
+                        firstEosStep = step;
+                }
+            } else if (nextActive.size() < kBeamWidth) {
+                nextActive.append(cand);
+            }
+        }
+
+        activeBeams = std::move(nextActive);
+
+        if (finishedBeams.size() >= kBeamWidth) {
+            std::sort(finishedBeams.begin(), finishedBeams.end(),
+                      [&](const BeamState& a, const BeamState& b) {
+                          return normalizedScore(a) > normalizedScore(b);
+                      });
+            if (activeBeams.isEmpty())
+                break;
+            // Corte temprano cuando ya tenemos kBeamWidth hipótesis terminadas y las activas
+            // llevan una penalización acumulada claramente peor que la k-ésima terminada.
+            const double worstFinishedRaw = finishedBeams[kBeamWidth - 1].logProbSum;
+            if (activeBeams.front().logProbSum < worstFinishedRaw - 1.5)
+                break;
+        }
+    }
+
+    if (finishedBeams.isEmpty())
+        finishedBeams = activeBeams;
+
+    std::sort(finishedBeams.begin(), finishedBeams.end(),
+              [&](const BeamState& a, const BeamState& b) {
+                  return normalizedScore(a) > normalizedScore(b);
+              });
+
+    struct ScoredCand {
+        QString latex;
+        double score = -1e9;
+    };
+
+    QVector<ScoredCand> rawBeamCandidates;
+    QSet<QString> seenBeamKeys;
+    rawBeamCandidates.reserve(finishedBeams.size());
+    for (const BeamState& beam : finishedBeams) {
+        const QString cleaned = cleanRecognizedLatex(m_impl->tokenizer.decode(beam.tokens, true));
+        if (cleaned.isEmpty())
+            continue;
+        const QString key = visualDedupKey(cleaned);
+        if (!seenBeamKeys.contains(key)) {
+            seenBeamKeys.insert(key);
+            rawBeamCandidates.append(ScoredCand{cleaned, normalizedScore(beam)});
+        }
+    }
+
+    if (rawBeamCandidates.isEmpty()) {
+        return {false, {}, QStringLiteral("No se pudo extraer ninguna fórmula válida."), int(timer.elapsed()), {}};
+    }
+
+    // Validar contra MicroTeX: promover el primer candidato válido si el top-1 fallase el parser
+    QVector<ScoredCand> validBeamCandidates;
+    QVector<ScoredCand> invalidBeamCandidates;
+    for (const ScoredCand& cand : rawBeamCandidates) {
+        if (validateLatexFormula(cand.latex))
+            validBeamCandidates.append(cand);
+        else
+            invalidBeamCandidates.append(cand);
+    }
+
+    QVector<ScoredCand> preferredScored = validBeamCandidates.isEmpty() ? invalidBeamCandidates : validBeamCandidates;
+
+    // Promoción suave basada en correcciones previas del usuario:
+    // si una alternativa real del beam está muy cerca en score del top-1 (`<= 1.25`) y el usuario
+    // ha corregido ese par confusable al menos 2 veces (p. ej. `\alpha -> a`), se promueve a top-1
+    // dejando el original inmediatamente disponible como candidato #2 en la barra.
+    if (preferredScored.size() >= 2) {
+        const QString& topLatex = preferredScored.front().latex;
+        const double topScore = preferredScored.front().score;
+        int bestPromoteIdx = -1;
+        int bestBias = 1;
+        for (int i = 1; i < preferredScored.size(); ++i) {
+            if (topScore - preferredScored[i].score > 1.25)
+                continue;
+            const int bias = userPreferenceScoreForTransition(topLatex, preferredScored[i].latex);
+            if (bias > bestBias) {
+                bestBias = bias;
+                bestPromoteIdx = i;
+            }
+        }
+        if (bestPromoteIdx > 0) {
+            const ScoredCand promoted = preferredScored.takeAt(bestPromoteIdx);
+            preferredScored.prepend(promoted);
+        }
+    }
+
+    QStringList preferredBeam;
+    preferredBeam.reserve(preferredScored.size());
+    for (const ScoredCand& sc : preferredScored)
+        preferredBeam.append(sc.latex);
+
+    const QString primaryLatex = preferredBeam.front();
+    QStringList candidates = buildConfusableAlternatives(primaryLatex, preferredBeam);
+
+    // Filtrar alternativas sintéticas que no validen en MicroTeX (manteniendo siempre candidates[0])
+    if (candidates.size() > 1) {
+        QStringList filtered;
+        filtered.append(candidates.front());
+        for (int i = 1; i < candidates.size(); ++i) {
+            if (validateLatexFormula(candidates[i]))
+                filtered.append(candidates[i]);
+        }
+        candidates = std::move(filtered);
+    }
+
+    return {true, candidates.front(), {}, int(timer.elapsed()), candidates};
+}
+
+MathOcrResult MathOcrEngine::recognizeStrokes(const QVector<Stroke>& strokes,
+                                              const QSet<QString>& selectedIds) {
+    const QImage img = rasterizeStrokesForOcr(strokes, selectedIds);
+    if (img.isNull())
+        return {false, {}, QStringLiteral("No hay trazos de tinta seleccionados para reconocer."), 0, {}};
+    return recognizeImage(img);
+}
+
+QString MathOcrEngine::cleanRecognizedLatex(const QString& raw) {
+    QString s = raw.trimmed();
+    if (s.isEmpty())
+        return {};
+
+    // Quitar delimitadores exteriores ($$...$$, \[...\], \(...\), $...$)
+    for (int pass = 0; pass < 3; ++pass) {
+        if (s.startsWith(QLatin1String("$$")) && s.endsWith(QLatin1String("$$")) && s.size() >= 4) {
+            s = s.mid(2, s.size() - 4).trimmed();
+        } else if (s.startsWith(QLatin1String("\\[")) && s.endsWith(QLatin1String("\\]")) && s.size() >= 4) {
+            s = s.mid(2, s.size() - 4).trimmed();
+        } else if (s.startsWith(QLatin1String("\\(")) && s.endsWith(QLatin1String("\\)")) && s.size() >= 4) {
+            s = s.mid(2, s.size() - 4).trimmed();
+        } else if (s.startsWith(u'$') && s.endsWith(u'$') && s.size() >= 2) {
+            s = s.mid(1, s.size() - 2).trimmed();
+        } else {
+            break;
+        }
+    }
+
+    // Quitar comandos de estilo redundantes (\displaystyle, \textstyle, \scriptstyle, \scriptscriptstyle)
+    static const QRegularExpression styleCmdRe(
+        QStringLiteral(R"(\\(?:display|text|script|scriptscript)style(?![A-Za-z])\s*)"));
+    s.replace(styleCmdRe, QString());
+
+    // Limpiar \left. / \right. huérfanos o desbalanceados simples
+    s = cleanOrphanedLeftRight(s);
+
+    // Eliminar artefactos de kerning negativo `\!` que emite pix2text-mfr-1.5
+    static const QRegularExpression negSpaceRe(QStringLiteral(R"(\s*\\!\s*)"));
+    s.replace(negSpaceRe, QStringLiteral(" "));
+
+    // Quitar scripts redundantes al inicio si el modelo generó ^{expr} sin base
+    static const QRegularExpression leadingScriptRe(QStringLiteral(R"(^[\^_]\s*\{\s*([^{}]*?)\s*\})"));
+    s.replace(leadingScriptRe, QStringLiteral("\\1"));
+
+    // Eliminar bloques vacíos (^{}, _{}, \text{}, \hat{}, etc.)
+    static const QRegularExpression emptyWrapperRe(
+        QStringLiteral(R"((?:[\^_]|\\(?:text|mathrm|hat|tilde|bar|vec|acute|grave|breve|overline|dot|ddot|widehat|widetilde))\s*\{\s*\})"));
+    for (int i = 0; i < 6; ++i) {
+        const QString next = QString(s).replace(emptyWrapperRe, QString());
+        if (next == s)
+            break;
+        s = next;
+    }
+
+    // Quitar comandos de espacio al inicio y al final
+    static const QRegularExpression leadingSpaceCmdRe(
+        QStringLiteral(R"(^(?:\s|\\(?:quad|qquad|,|:|;|enspace|thinspace|!|\s))+)"));
+    s.replace(leadingSpaceCmdRe, QString());
+
+    static const QRegularExpression trailingSpaceCmdRe(
+        QStringLiteral(R"((?:\s|\\(?:quad|qquad|,|:|;|enspace|thinspace|!|\s))+$)"));
+    s.replace(trailingSpaceCmdRe, QString());
+
+    // Normalizar espacios alrededor de ^, _ y llaves {}
+    static const QRegularExpression scriptSpaceRe(QStringLiteral(R"(\s*([\^_])\s*)"));
+    s.replace(scriptSpaceRe, QStringLiteral("\\1"));
+
+    static const QRegularExpression openBraceSpaceRe(QStringLiteral(R"(\{\s+)"));
+    s.replace(openBraceSpaceRe, QStringLiteral("{"));
+
+    static const QRegularExpression closeBraceSpaceRe(QStringLiteral(R"(\s+\})"));
+    s.replace(closeBraceSpaceRe, QStringLiteral("}"));
+
+    static const QRegularExpression adjacentBracesRe(QStringLiteral(R"(\}\s+\{)"));
+    s.replace(adjacentBracesRe, QStringLiteral("}{"));
+
+    // Quitar espacios tras \comando cuando NO le sigue una letra ni dígito (mantiene `\alpha x` y `2 \times 3`, limpia `\frac {a}{b}` -> `\frac{a}{b}`)
+    static const QRegularExpression cmdSpaceRe(QStringLiteral(R"((\\[a-zA-Z]+)\s+(?![a-zA-Z0-9]))"));
+    s.replace(cmdSpaceRe, QStringLiteral("\\1"));
+
+    // Balancear llaves `{` abiertas simples que quedaron sin cerrar al final
+    s = balanceClosingBraces(s);
+
+    // Colapsar espacios múltiples
+    static const QRegularExpression multiSpaceRe(QStringLiteral(R"(\s+)"));
+    s.replace(multiSpaceRe, QStringLiteral(" "));
+
+    return s.trimmed();
+}
+
+QStringList MathOcrEngine::buildConfusableAlternatives(const QString& latex,
+                                                       const QStringList& beamCandidates) {
+    const QString primary = cleanRecognizedLatex(latex);
+    if (primary.isEmpty())
+        return {};
+
+    const QString primaryKey = visualDedupKey(primary);
+
+    QStringList beamClean;
+    QStringList beamNoisy;
+    QSet<QString> seenExtraKeys;
+    seenExtraKeys.insert(primaryKey);
+    for (const QString& rawCand : beamCandidates) {
+        const QString c = cleanRecognizedLatex(rawCand);
+        if (c.isEmpty())
+            continue;
+        const QString key = visualDedupKey(c);
+        if (seenExtraKeys.contains(key))
+            continue;
+        seenExtraKeys.insert(key);
+        if (isNoisyAlternative(c, primary))
+            beamNoisy.append(c);
+        else
+            beamClean.append(c);
+    }
+
+    // Generar alternativas confusables (incluyendo corrección combinada de múltiples griegos)
+    // y puntuarlas usando prioridad natural + sesgo aprendido del usuario.
+    struct ConfCand {
+        QString latex;
+        int priority = 0; // mayor es mejor
+        int order = 0;
+    };
+    QVector<ConfCand> confList;
+    QSet<QString> seenConfKeys;
+    seenConfKeys.insert(primaryKey);
+    int orderIdx = 0;
+
+    // 1) Corrección combinada si hay >= 2 griegos confusables (p. ej. `\alpha^{\eta}` -> `a^{n}`)
+    const QString combined = replaceAllGreekConfusables(primary);
+    if (!combined.isEmpty()) {
+        const QString key = visualDedupKey(combined);
+        if (!seenConfKeys.contains(key)) {
+            seenConfKeys.insert(key);
+            const int userBias = userPreferenceScoreForTransition(primary, combined);
+            confList.append(ConfCand{combined, 30 + userBias * 10, orderIdx++});
+        }
+    }
+
+    // 2) Reglas individuales
+    for (const ConfusableRule& rule : kConfusableRules) {
+        const QString alt = replaceLatexTokenSafely(primary,
+                                                    QString::fromLatin1(rule.from),
+                                                    rule.fromIsCmd,
+                                                    QString::fromLatin1(rule.to),
+                                                    rule.toIsCmd);
+        if (alt.isEmpty())
+            continue;
+        const QString key = visualDedupKey(alt);
+        if (seenConfKeys.contains(key))
+            continue;
+        seenConfKeys.insert(key);
+        const int basePri = (rule.fromIsCmd && !rule.toIsCmd) ? 20 : 10;
+        const int userBias = confusableUserBias(QString::fromLatin1(rule.from), QString::fromLatin1(rule.to));
+        confList.append(ConfCand{alt, basePri + userBias * 10, orderIdx++});
+    }
+
+    std::stable_sort(confList.begin(), confList.end(),
+                     [](const ConfCand& a, const ConfCand& b) {
+                         if (a.priority != b.priority)
+                             return a.priority > b.priority;
+                         return a.order < b.order;
+                     });
+
+    QStringList confusables;
+    confusables.reserve(confList.size());
+    for (const ConfCand& cc : confList)
+        confusables.append(cc.latex);
+
+    QStringList out;
+    QSet<QString> seenOutKeys;
+    out.reserve(kMaxCandidates);
+    out.append(primary);
+    seenOutKeys.insert(primaryKey);
+
+    auto tryAdd = [&](const QString& cand) {
+        if (out.size() >= kMaxCandidates || cand.isEmpty())
+            return;
+        const QString key = visualDedupKey(cand);
+        if (!seenOutKeys.contains(key)) {
+            seenOutKeys.insert(key);
+            out.append(cand);
+        }
+    };
+
+    // Si hay una alternativa confusable respaldada por preferencia aprendida del usuario
+    // o por corrección combinada/griego->latino de alta prioridad, mostrarla enseguida.
+    const bool hasStrongConfusable = !confList.isEmpty() && confList.front().priority >= 25;
+    if (hasStrongConfusable)
+        tryAdd(confusables.front());
+
+    // 1) Mejor candidato #2 limpio del beam search
+    if (!beamClean.isEmpty())
+        tryAdd(beamClean.front());
+
+    // 2) Alternativa confusable principal (p. ej. `\alpha^{n}` <-> `a^{n}`)
+    if (!confusables.isEmpty())
+        tryAdd(confusables.front());
+
+    // 3) Resto de candidatos limpios del beam search
+    for (int i = 1; i < beamClean.size() && out.size() < kMaxCandidates; ++i)
+        tryAdd(beamClean[i]);
+
+    // 4) Resto de alternativas confusables
+    for (int i = 1; i < confusables.size() && out.size() < kMaxCandidates; ++i)
+        tryAdd(confusables[i]);
+
+    // 5) Solo como último recurso si aún sobran huecos, no incluir ruido como `\dagger`/`\bot`
+    //    salvo que no haya ninguna otra alternativa en absoluto.
+    if (out.size() == 1 && !beamNoisy.isEmpty())
+        tryAdd(beamNoisy.front());
+
+    return out;
+}
+
+void MathOcrEngine::recordUserCorrection(const QString& fromLatex, const QString& toLatex) {
+    const QString fromClean = cleanRecognizedLatex(fromLatex);
+    const QString toClean = cleanRecognizedLatex(toLatex);
+    const QString fromKey = visualDedupKey(fromClean);
+    const QString toKey = visualDedupKey(toClean);
+    if (fromKey.isEmpty() || toKey.isEmpty() || fromKey == toKey)
+        return;
+
+    auto bumpRule = [](const QString& fromTok, const QString& toTok) {
+        auto s = appSettings();
+        const QString fwdKey = biasSettingsKey(fromTok, toTok);
+        const QString revKey = biasSettingsKey(toTok, fromTok);
+        const int fwd = std::clamp(s->value(fwdKey, 0).toInt() + 1, -4, 4);
+        const int rev = std::clamp(s->value(revKey, 0).toInt() - 1, -4, 4);
+        s->setValue(fwdKey, fwd);
+        s->setValue(revKey, rev);
+    };
+
+    bool matchedSingle = false;
+    for (const ConfusableRule& rule : kConfusableRules) {
+        const QString fromTok = QString::fromLatin1(rule.from);
+        const QString toTok = QString::fromLatin1(rule.to);
+        const QString alt = replaceLatexTokenSafely(fromClean, fromTok, rule.fromIsCmd, toTok, rule.toIsCmd);
+        if (!alt.isEmpty() && visualDedupKey(alt) == toKey) {
+            bumpRule(fromTok, toTok);
+            matchedSingle = true;
+            break;
+        }
+    }
+
+    // También aprender correcciones combinadas (p. ej. `\alpha^{\eta}` -> `a^{n}`)
+    if (!matchedSingle) {
+        const QString combined = replaceAllGreekConfusables(fromClean);
+        if (!combined.isEmpty() && visualDedupKey(combined) == toKey) {
+            for (const ConfusableRule& rule : kConfusableRules) {
+                if (!rule.fromIsCmd || rule.toIsCmd || std::strcmp(rule.from, "\\times") == 0)
+                    continue;
+                const QString fromTok = QString::fromLatin1(rule.from);
+                const QString toTok = QString::fromLatin1(rule.to);
+                if (fromClean.contains(fromTok))
+                    bumpRule(fromTok, toTok);
+            }
+        }
+    }
+}
+
+int MathOcrEngine::confusableUserBias(const QString& fromToken, const QString& toToken) {
+    if (fromToken.isEmpty() || toToken.isEmpty())
+        return 0;
+    auto s = appSettings();
+    return std::clamp(s->value(biasSettingsKey(fromToken, toToken), 0).toInt(), -4, 4);
+}
+
+} // namespace finily

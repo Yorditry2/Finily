@@ -1,6 +1,7 @@
 #include "engine/TextEngine.h"
 
 #include "core/FontCatalog.h"
+#include "engine/MathRenderEngine.h"
 
 #include <QPainter>
 #include <QFontMetricsF>
@@ -15,7 +16,7 @@ namespace finily {
 namespace {
 
 double safeSize(double size) {
-    return std::isfinite(size) ? std::clamp(size, 1.0, 1000.0) : 22.0;
+    return std::isfinite(size) ? std::clamp(size, 0.25, 1000.0) : 22.0;
 }
 
 double safeLineHeight(double value) {
@@ -26,8 +27,19 @@ double safeLetterSpacing(double value) {
     return std::isfinite(value) ? std::clamp(value, -50.0, 100.0) : 0.0;
 }
 
-QFont richFont(const TextItem& item) {
-    QFont font = makeCatalogFont(item.fontFamilyIndex, safeSize(item.fontSize),
+// QFont::setPixelSize() cuantiza a enteros; para tamaños de mundo pequeños
+// (p. ej. al escribir con zoom alto), medimos y extraemos contornos a 64 px
+// y escalamos en coma flotante para evitar saltos de tamaño y glifos gruesos.
+constexpr double kSmallFontThresholdPx = 32.0;
+constexpr double kSmallFontRefPx = 64.0;
+
+QFont richFont(const TextItem& item, double* scaleOut = nullptr) {
+    const double size = safeSize(item.fontSize);
+    const bool useRef = size < kSmallFontThresholdPx;
+    const double fontPx = useRef ? kSmallFontRefPx : size;
+    if (scaleOut)
+        *scaleOut = useRef ? (size / kSmallFontRefPx) : 1.0;
+    QFont font = makeCatalogFont(item.fontFamilyIndex, fontPx,
                                  item.bold, item.italic);
     font.setLetterSpacing(QFont::PercentageSpacing, 100.0 + safeLetterSpacing(item.letterSpacing));
     // QPainterPath::addText usa contornos vectoriales sin hinting: medir sin hinting
@@ -60,16 +72,32 @@ struct RawSegment {
 TextLayoutResult layoutTextItem(const TextItem& item) {
     TextLayoutResult result;
     const double fontSize = safeSize(item.fontSize);
-    const QFont font = richFont(item);
+    if (item.isLatex) {
+        const QSizeF sz = measureLatexFormula(item.text, fontSize, true);
+        if (sz.isValid() && sz.width() > 0.0 && sz.height() > 0.0) {
+            result.localBox = QRectF(0.0, 0.0, sz.width(), sz.height());
+            result.localCenter = result.localBox.center();
+            PositionedTextLine line;
+            line.rawText = item.text;
+            line.displayText = item.text;
+            line.lineRect = result.localBox;
+            line.baselinePos = QPointF(0.0, sz.height() * 0.78);
+            line.lineIndex = 0;
+            result.lines.append(line);
+            return result;
+        }
+    }
+    double fontScale = 1.0;
+    const QFont font = richFont(item, &fontScale);
     const QFontMetricsF metrics(font);
     const double lineStep = fontSize * safeLineHeight(item.lineHeight);
 
     const bool hasList = item.listKind != TextListKind::None;
     double prefixIndent = 0.0;
     if (item.listKind == TextListKind::Bullet)
-        prefixIndent = metrics.horizontalAdvance(QStringLiteral("•   "));
+        prefixIndent = metrics.horizontalAdvance(QStringLiteral("•   ")) * fontScale;
     else if (item.listKind == TextListKind::Numbered)
-        prefixIndent = metrics.horizontalAdvance(QStringLiteral("00.   "));
+        prefixIndent = metrics.horizontalAdvance(QStringLiteral("00.   ")) * fontScale;
 
     const bool wrap = std::isfinite(item.wrapWidth) && item.wrapWidth > 1.0;
     const double outerWidth = wrap ? std::max(20.0, item.wrapWidth) : 0.0;
@@ -92,7 +120,7 @@ TextLayoutResult layoutTextItem(const TextItem& item) {
             QTextLine line = layout.createLine();
             if (!line.isValid())
                 break;
-            line.setLineWidth(contentWidth);
+            line.setLineWidth(contentWidth / fontScale);
             const int start = int(line.textStart());
             const int length = int(line.textLength());
             const bool startsParagraph = start == 0
@@ -135,8 +163,8 @@ TextLayoutResult layoutTextItem(const TextItem& item) {
         line.lineIndex = int(result.lines.size());
         const double x = continuation ? prefixIndent : 0.0;
         const double top = double(line.lineIndex) * lineStep;
-        line.baselinePos = QPointF(x, top + metrics.ascent());
-        line.lineRect = QRectF(x, top, metrics.horizontalAdvance(line.displayText), lineStep);
+        line.baselinePos = QPointF(x, top + metrics.ascent() * fontScale);
+        line.lineRect = QRectF(x, top, metrics.horizontalAdvance(line.displayText) * fontScale, lineStep);
         result.lines.append(line);
     }
 
@@ -156,7 +184,7 @@ TextLayoutResult layoutTextItem(const TextItem& item) {
         }
     }
 
-    const double boxWidth = std::max(1.0, wrap ? std::max(referenceWidth, maxRight) : maxRight);
+    const double boxWidth = std::max(0.25, wrap ? std::max(referenceWidth, maxRight) : maxRight);
     const double boxHeight = std::max(lineStep, double(result.lines.size()) * lineStep);
     result.localBox = QRectF(0.0, 0.0, boxWidth, boxHeight);
     result.localCenter = result.localBox.center();
@@ -193,22 +221,42 @@ QColor effectiveTextEffectColor(const TextItem& item, bool isDarkCanvas) {
 }
 
 void drawRichTextItem(QPainter& painter, const TextItem& item, bool isDarkCanvas) {
+    const double fontSize = safeSize(item.fontSize);
+    const QColor fill = item.color.isValid() ? item.color : QColor(QStringLiteral("#f8fafc"));
+    if (item.isLatex) {
+        const QSizeF sz = measureLatexFormula(item.text, fontSize, true);
+        if (sz.isValid() && sz.width() > 0.0 && sz.height() > 0.0) {
+            const QPointF center(sz.width() * 0.5, sz.height() * 0.5);
+            painter.save();
+            painter.setRenderHint(QPainter::Antialiasing, true);
+            painter.translate(item.pos + center);
+            if (std::abs(item.rotationDeg) > 1e-9)
+                painter.rotate(item.rotationDeg);
+            painter.translate(-center);
+            const bool ok = drawLatexFormula(painter, QPointF(0.0, 0.0), item.text, fontSize, fill, true);
+            painter.restore();
+            if (ok)
+                return;
+        }
+    }
     const TextLayoutResult layout = layoutTextItem(item);
     if (layout.lines.isEmpty())
         return;
-    const double fontSize = safeSize(item.fontSize);
     const double lineStep = fontSize * safeLineHeight(item.lineHeight);
-    const QFont font = richFont(item);
-    const QColor fill = item.color.isValid() ? item.color : QColor(QStringLiteral("#f8fafc"));
+    double fontScale = 1.0;
+    const QFont font = richFont(item, &fontScale);
     const QColor effect = effectiveTextEffectColor(item, isDarkCanvas);
 
     QPainterPath glyphs;
     for (const auto& line : layout.lines) {
         if (!line.displayText.isEmpty())
-            glyphs.addText(line.baselinePos, font, line.displayText);
+            glyphs.addText(line.baselinePos / fontScale, font, line.displayText);
     }
+    if (std::abs(fontScale - 1.0) > 1e-6)
+        glyphs = QTransform::fromScale(fontScale, fontScale).map(glyphs);
 
     painter.save();
+    painter.setRenderHint(QPainter::Antialiasing, true);
     painter.setRenderHint(QPainter::TextAntialiasing, true);
     painter.translate(item.pos + layout.localCenter);
     if (std::abs(item.rotationDeg) > 1e-9)

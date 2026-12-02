@@ -1,0 +1,6 @@
+<RCC>
+    <qresource prefix="/microtex">
+        <file>res/lm-math/latinmodern-math.clm2</file>
+        <file>res/lm-math/latinmodern-math.otf</file>
+    </qresource>
+</RCC>

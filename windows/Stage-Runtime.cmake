@@ -41,6 +41,10 @@ endforeach()
 file(COPY "${UCRT}/share/licenses/" DESTINATION "${STAGE}/Licencias")
 file(COPY "${CMAKE_CURRENT_LIST_DIR}/Componentes.txt" DESTINATION "${STAGE}/Licencias")
 file(COPY "${CMAKE_CURRENT_LIST_DIR}/../LICENSE" DESTINATION "${STAGE}/Licencias")
+configure_file("${CMAKE_CURRENT_LIST_DIR}/../third_party/MicroTeX/LICENSE"
+               "${STAGE}/Licencias/MicroTeX-LICENSE.txt" COPYONLY)
+configure_file("${CMAKE_CURRENT_LIST_DIR}/../third_party/MicroTeX/res/lm-math/README"
+               "${STAGE}/Licencias/LatinModernMath-LICENSE.txt" COPYONLY)
 file(GLOB font_licenses "${CMAKE_CURRENT_LIST_DIR}/../resources/fonts/*-OFL.txt")
 if(NOT font_licenses)
     message(FATAL_ERROR "Missing font license files (*-OFL.txt) in resources/fonts")
@@ -63,6 +67,8 @@ set(required_stage_files
     "${STAGE}/tls/qschannelbackend.dll"
     "${STAGE}/Licencias/LICENSE"
     "${STAGE}/Licencias/Componentes.txt"
+    "${STAGE}/Licencias/MicroTeX-LICENSE.txt"
+    "${STAGE}/Licencias/LatinModernMath-LICENSE.txt"
 )
 foreach(font_license IN LISTS font_licenses)
     get_filename_component(font_license_name "${font_license}" NAME)

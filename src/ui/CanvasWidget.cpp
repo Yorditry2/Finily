@@ -256,11 +256,6 @@ CanvasWidget::CanvasWidget(QWidget* parent)
         writeAutosaveNow();
     });
 
-    m_beautifyTimer = new QTimer(this);
-    m_beautifyTimer->setSingleShot(true);
-    m_beautifyTimer->setInterval(650);
-    connect(m_beautifyTimer, &QTimer::timeout, this, &CanvasWidget::flushPendingBeautify);
-
     {
         auto settings = appSettings();
         const double startupScale =
@@ -362,34 +357,6 @@ void CanvasWidget::setSmartGuidesEnabled(bool enabled) {
     if (!enabled)
         m_activeGuides.clear();
     update();
-    emit stateChanged();
-}
-
-void CanvasWidget::setMathBeautifyEnabled(bool enabled) {
-    if (m_mathBeautifyEnabled == enabled)
-        return;
-    if (!enabled)
-        flushPendingBeautify();
-    m_mathBeautifyEnabled = enabled;
-    writeAppSetting(QStringLiteral("ink/mathBeautify"), enabled);
-    emit toastRequested(enabled ? QStringLiteral("Auto-embellecer escritura activado (M)")
-                                : QStringLiteral("Modo Escritura libre (M)"));
-    emit stateChanged();
-}
-
-void CanvasWidget::setAutoColorOperators(bool enabled) {
-    if (m_autoColorOperators == enabled)
-        return;
-    m_autoColorOperators = enabled;
-    writeAppSetting(QStringLiteral("ink/autoColorOperators"), enabled);
-    emit stateChanged();
-}
-
-void CanvasWidget::setOperatorColor(const QColor& color) {
-    if (!color.isValid() || m_operatorColor == color)
-        return;
-    m_operatorColor = color;
-    writeAppSetting(QStringLiteral("ink/operatorColor"), color.name(QColor::HexRgb));
     emit stateChanged();
 }
 
@@ -772,12 +739,6 @@ void CanvasWidget::loadToolBanksAndSettings() {
     m_eraserBank = loadBankFromSettings(*settings, BankKey::Eraser);
     m_laserBank = loadBankFromSettings(*settings, BankKey::Laser);
 
-    m_mathBeautifyEnabled = settings->value(QStringLiteral("ink/mathBeautify"), false).toBool();
-    m_beautifyPauseMs = std::clamp(settings->value(QStringLiteral("ink/beautifyPauseMs"), 650).toInt(), 200, 2500);
-    m_autoColorOperators = settings->value(QStringLiteral("ink/autoColorOperators"), true).toBool();
-    const QColor savedOp(settings->value(QStringLiteral("ink/operatorColor"), QStringLiteral("#ef4444")).toString());
-    if (savedOp.isValid())
-        m_operatorColor = savedOp;
     m_showAutoMeasurements = settings->value(QStringLiteral("ink/showAutoMeasurements"), false).toBool();
     m_cursorStyle = std::clamp(settings->value(QStringLiteral("ink/cursorStyle"), 0).toInt(), 0, 2);
     m_penTip = std::clamp(settings->value(QStringLiteral("ink/penTip"), 1).toInt(), 0, int(PenTip::Count) - 1);
@@ -792,6 +753,7 @@ void CanvasWidget::loadToolBanksAndSettings() {
     m_lastTextFontSize = std::clamp(settings->value(QStringLiteral("text/fontSize"), 22.0).toDouble(), 10.0, 96.0);
     m_tipPredictionEnabled = true;
     m_fountainFlickEnabled = true;
+    m_smartCalcEnabled = settings->value(QStringLiteral("ink/smartCalc"), false).toBool();
     m_highlighterTip = 0;
     m_hlDrawBehindInk = true;
     m_hlStraightenOnRelease = false;
@@ -878,7 +840,6 @@ void CanvasWidget::loadToolBanksAndSettings() {
     m_palmRejectionEnabled = palmDef;
 
     m_holdTimer->setInterval(m_holdToShapeDelayMs);
-    m_beautifyTimer->setInterval(m_beautifyPauseMs);
     m_eraserSize = m_eraserBank.widths[std::clamp(m_eraserBank.activeSlot, 0, 2)];
     syncActiveToolFromBank();
     refreshActiveColorFromTheme();
@@ -1104,6 +1065,14 @@ void CanvasWidget::setFountainFlickEnabled(bool enabled) {
     emit stateChanged();
 }
 
+void CanvasWidget::setSmartCalcEnabled(bool enabled) {
+    if (m_smartCalcEnabled == enabled)
+        return;
+    m_smartCalcEnabled = enabled;
+    writeAppSetting(QStringLiteral("ink/smartCalc"), enabled);
+    emit stateChanged();
+}
+
 void CanvasWidget::setHighlighterDrawBehindInk(bool behind) {
     if (m_hlDrawBehindInk == behind)
         return;
@@ -1126,16 +1095,6 @@ void CanvasWidget::setHighlighterRoundTip(bool roundTip) {
         return;
     m_hlRoundTip = roundTip;
     writeAppSetting(QStringLiteral("highlighter/roundTip"), roundTip);
-    emit stateChanged();
-}
-
-void CanvasWidget::setBeautifyPauseMs(int ms) {
-    const int clamped = std::clamp(ms, 200, 2500);
-    if (m_beautifyPauseMs == clamped)
-        return;
-    m_beautifyPauseMs = clamped;
-    m_beautifyTimer->setInterval(clamped);
-    writeAppSetting(QStringLiteral("ink/beautifyPauseMs"), clamped);
     emit stateChanged();
 }
 

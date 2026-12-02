@@ -62,13 +62,6 @@ void CanvasWidget::commitActiveInput() {
         finishActivePolyline(false);
 }
 
-void CanvasWidget::cancelPendingBeautify() {
-    if (m_beautifyTimer)
-        m_beautifyTimer->stop();
-    m_pendingBeautifyBox = QRectF();
-    m_pendingBeautifyIds.clear();
-}
-
 NotebookDocument::DocumentToolSettings CanvasWidget::toolSettingsForDocument() const {
     NotebookDocument::DocumentToolSettings settings;
     settings.shapeKind = m_shapeKind;
@@ -111,7 +104,6 @@ bool CanvasWidget::preparePageChange() {
     finishTextEditor(true);
     if (m_polylineActive)
         finishActivePolyline();
-    flushPendingBeautify();
     m_zoomAnimation->stop();
     return true;
 }
@@ -280,7 +272,6 @@ void CanvasWidget::undo() {
         cancelActivePolyline();
         return;
     }
-    cancelPendingBeautify();
     const auto res = m_doc.undo();
     if (res.applied)
         afterPageLoaded(res.structureChanged);
@@ -290,7 +281,6 @@ void CanvasWidget::redo() {
     if (m_mode != InteractionMode::None || m_polylineActive)
         return;
     finishTextEditor(true);
-    cancelPendingBeautify();
     const auto res = m_doc.redo();
     if (res.applied)
         afterPageLoaded(res.structureChanged);
@@ -302,7 +292,6 @@ void CanvasWidget::clearBoard() {
     finishTextEditor(true);
     if (m_polylineActive)
         cancelActivePolyline();
-    flushPendingBeautify();
     const DocumentSnapshot before = currentSnapshot();
     const bool hasAnnotations = !before.strokes.isEmpty()
         || std::any_of(before.shapes.cbegin(), before.shapes.cend(),
@@ -338,7 +327,6 @@ void CanvasWidget::newDocument() {
     m_autosaveTimer->stop();
     waitForAutosave();
     finishTextEditor(false);
-    cancelPendingBeautify();
     if (m_polylineActive)
         cancelActivePolyline();
     m_doc.resetNew(fittedSheetViewport(m_doc.pageFormat(), size()));
@@ -362,7 +350,6 @@ bool CanvasWidget::createNotebook(const QString& path, ThemeId theme, Background
         return false;
     }
     finishTextEditor(false);
-    cancelPendingBeautify();
     if (m_polylineActive)
         cancelActivePolyline();
     refreshActiveColorFromTheme();
@@ -376,7 +363,6 @@ void CanvasWidget::startEphemeralDocument(ThemeId theme, BackgroundTemplate back
     m_autosaveTimer->stop();
     waitForAutosave();
     finishTextEditor(false);
-    cancelPendingBeautify();
     if (m_polylineActive)
         cancelActivePolyline();
     m_doc.configureBlank(theme, background, format, templateScale, cover,
@@ -408,7 +394,6 @@ bool CanvasWidget::createDocumentFromSpec(const QString& path, const NewDocument
         page.viewport = fittedSheetViewport(format, size());
     replaceBlankWithSlides(m_doc, slides);
     finishTextEditor(false);
-    cancelPendingBeautify();
     if (m_polylineActive)
         cancelActivePolyline();
     refreshActiveColorFromTheme();
@@ -424,7 +409,6 @@ void CanvasWidget::startEphemeralDocumentFromSpec(const NewDocumentSpec& spec) {
     m_autosaveTimer->stop();
     waitForAutosave();
     finishTextEditor(false);
-    cancelPendingBeautify();
     if (m_polylineActive)
         cancelActivePolyline();
     m_doc.configureBlank(spec.theme, spec.tpl, format, spec.templateScale, spec.cover,
@@ -568,7 +552,6 @@ void CanvasWidget::loadAutosave() {
         return;
     }
     finishTextEditor(false);
-    cancelPendingBeautify();
     if (m_polylineActive)
         cancelActivePolyline();
     applyDocumentToolSettings(ts);
@@ -590,7 +573,6 @@ bool CanvasWidget::loadFromFile(const QString& path) {
         return false;
     }
     finishTextEditor(false);
-    cancelPendingBeautify();
     if (m_polylineActive)
         cancelActivePolyline();
     applyDocumentToolSettings(ts);
@@ -608,7 +590,6 @@ void CanvasWidget::importSession(const NotebookSession& session) {
     m_autosaveTimer->stop();
     waitForAutosave();
     finishTextEditor(false);
-    cancelPendingBeautify();
     if (m_polylineActive)
         cancelActivePolyline();
     m_doc.importSession(session);

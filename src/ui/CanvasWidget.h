@@ -4,6 +4,8 @@
 #include "engine/InkEngine.h"
 #include "engine/LiveStroke.h"
 #include "engine/NotebookDocument.h"
+#include "engine/SmartGuides.h"
+#include "engine/SpellChecker.h"
 #include "engine/StickerLibrary.h"
 
 #include <QElapsedTimer>
@@ -12,12 +14,14 @@
 #include <QPointer>
 #include <QPolygonF>
 #include <QSet>
+#include <QStringList>
 #include <QTimer>
 #include <QVariantAnimation>
 #include <QWidget>
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <future>
 #include <memory>
 
@@ -48,6 +52,7 @@ struct InlineTextState {
     TextEffect effect = TextEffect::None;
     QColor effectColor;
     bool baseLayer = false;
+    bool isLatex = false;
 };
 
 struct SelectionStyle {
@@ -102,9 +107,6 @@ public:
     void setSelectionStyle(const SelectionStyle& style);
     bool holdToShapeEnabled() const { return m_holdToShapeEnabled; }
     bool smartGuidesEnabled() const { return m_smartGuidesEnabled; }
-    bool mathBeautifyEnabled() const { return m_mathBeautifyEnabled; }
-    bool autoColorOperators() const { return m_autoColorOperators; }
-    QColor operatorColor() const { return m_operatorColor; }
     int cursorStyle() const { return m_cursorStyle; } // 0 = Lapicito, 1 = Aro, 2 = Cruz
     bool swapPenButtons() const { return m_swapPenButtons; }
     bool hasSelectedShape() const { return !m_selectedShapeId.isEmpty(); }
@@ -196,14 +198,14 @@ public:
     void setTipPredictionEnabled(bool enabled);
     bool fountainFlickEnabled() const { return m_fountainFlickEnabled; }
     void setFountainFlickEnabled(bool enabled);
+    bool smartCalcEnabled() const { return m_smartCalcEnabled; }
+    void setSmartCalcEnabled(bool enabled);
     bool highlighterDrawBehindInk() const { return m_hlDrawBehindInk; }
     void setHighlighterDrawBehindInk(bool behind);
     bool highlighterStraightenOnRelease() const { return m_hlStraightenOnRelease; }
     void setHighlighterStraightenOnRelease(bool straighten);
     bool highlighterRoundTip() const { return m_hlRoundTip; }
     void setHighlighterRoundTip(bool roundTip);
-    int beautifyPauseMs() const { return m_beautifyPauseMs; }
-    void setBeautifyPauseMs(int ms);
     bool showAutoMeasurements() const { return m_showAutoMeasurements; }
     void setShowAutoMeasurements(bool show);
     bool palmRejectionEnabled() const { return m_palmRejectionEnabled; }
@@ -286,9 +288,6 @@ public:
     void setFillSegmentMode(bool segmentMode);
     void setHoldToShapeEnabled(bool enabled);
     void setSmartGuidesEnabled(bool enabled);
-    void setMathBeautifyEnabled(bool enabled);
-    void setAutoColorOperators(bool enabled);
-    void setOperatorColor(const QColor& color);
     void setCursorStyle(int style);
     void setPenTip(int tip);
     void setHighlighterTip(int tip);
@@ -332,7 +331,23 @@ public:
     void insertVerticalSpaceAtSelection(double deltaY = 140.0);
     void cropSelectionToNewPage();
     void straightenSelection();
-    void convertSelectionToText();
+    void convertSelectionToLatex();
+    QStringList selectedLatexAlternatives() const;
+    QString selectedLatexText() const;
+    void applySelectedLatexAlternative(const QString& newLatex);
+    Q_INVOKABLE void convertSelectionToText();
+    QStringList selectedTextOcrAlternatives() const;
+    QString selectedPlainText() const;
+    void applySelectedTextOcrAlternative(const QString& newText);
+    QVector<SpellIssue> selectedTextSpellIssues() const;
+    Q_INVOKABLE void autocorrectSelectedText();
+    void applySpellFixToSelectedText(int start, int length, const QString& replacement);
+    void ignoreSpellWordOnSelectedText(const QString& word);
+    void runSmartCalcIfEquals();
+    void startNextPendingSmartCalc();
+    void insertLatexFormulaAtCenter();
+    void editSelectedLatexFormula();
+    void copySelectedLatex();
     void clearSelection();
     void cancelInteraction();
     bool pasteFromClipboard();
@@ -439,7 +454,6 @@ private:
     void rebuildStaticCache();
     void invalidateStaticCache();
     void finishTextEditor(bool accept);
-    void cancelPendingBeautify();
     NotebookDocument::DocumentToolSettings toolSettingsForDocument() const;
     void applyDocumentToolSettings(const NotebookDocument::DocumentToolSettings& settings);
     void waitForAutosave();
@@ -460,8 +474,7 @@ private:
     void changeSelectionGroup(bool group);
     void flipSelectionAxis(bool horizontal);
     void openInlineTextEditor(const TextItem& draft, const QPointF& anchorScreen,
-                              const QString& existingTextId,
-                              const QSet<QString>& strokesToReplace);
+                              const QString& existingTextId);
 
     // Input state machine helpers (CanvasInput.cpp)
     void beginInput(const QPointF& screenPos, double pressure, double tiltX, double tiltY,
@@ -489,24 +502,27 @@ private:
     void beginShapeInput(const QPointF& world);
     void beginFreehandStroke(const QPointF& world, double pressure, double tiltX, double tiltY,
                              bool hardware, Qt::KeyboardModifiers mods);
-    void moveText(const QPointF& world);
+    BoxSnapContext buildBoxSnapContext(const QSet<QString>& excludeShapeIds,
+                                       const QSet<QString>& excludeTextIds,
+                                       const QSet<QString>& excludeImageIds,
+                                       bool bypassSnap) const;
+    void moveText(const QPointF& world, Qt::KeyboardModifiers mods = Qt::NoModifier);
     void movePan(const QPointF& screen);
     void moveErase(const QPointF& world, Qt::KeyboardModifiers mods);
     void moveLassoDraw(const QPointF& world);
     void moveLassoTransform(const QPointF& world);
-    void moveImageTransform(const QPointF& world);
-    void moveShapeEdit(const QPointF& world);
+    void moveImageTransform(const QPointF& world, Qt::KeyboardModifiers mods = Qt::NoModifier);
+    void moveShapeEdit(const QPointF& world, Qt::KeyboardModifiers mods = Qt::NoModifier);
     void moveShapeCreate(const QPointF& world, Qt::KeyboardModifiers mods);
     void moveFreehandStroke(const QPointF& world, double pressure, double tiltX, double tiltY,
                             Qt::KeyboardModifiers mods);
-    void updateHoverCursors(const QPointF& world, bool eraser);
+    void updateHoverCursors(const QPointF& world, bool eraser, Qt::KeyboardModifiers mods = Qt::NoModifier);
     StrokePoint makeInputPoint(const QPointF& p, double pressure, double tiltX = 0.0, double tiltY = 0.0);
     bool tryCommitFreehandGeometry(Qt::KeyboardModifiers mods);
     void finishAutoGeometry(const ShapeItem& pulseShape);
     void applyEraseAt(const QPointF& worldPos, bool trimToIntersections = false);
     void updateLinkedPreview(const QVector<ShapeItem>& original, const QSet<QString>& edited);
     void triggerHoldToShape();
-    void flushPendingBeautify();
     ShapeItem* findShapeById(const QString& id);
     const ShapeItem* findShapeById(const QString& id) const;
 
@@ -566,6 +582,29 @@ private:
     QTimer* m_autosaveTimer = nullptr;
     std::future<void> m_autosaveFuture;
     QPointer<InlineTextEditor> m_textEditor;
+    struct PendingSmartCalc {
+        QVector<Stroke> exprStrokes;
+        QSet<QString> groupIds;
+        QString topId;
+        QString bottomId;
+        QRectF eqBounds;
+        double lineHeight = 0.0;
+        QColor inkColor;
+        double worldPerPx = 1.0;
+        uint64_t expectedEpoch = 0;
+        int expectedPage = 0;
+    };
+    bool m_mathOcrBusy = false;
+    bool m_smartCalcOcrWarningShown = false; // aviso «falta el modelo» una sola vez por sesión
+    QVector<PendingSmartCalc> m_pendingSmartCalcs;
+    uint64_t m_latexOcrAltEpoch = 0;
+    QHash<QString, QStringList> m_latexOcrAlternatives;
+    QStringList m_latexOcrAltOrder;
+    bool m_textOcrBusy = false;
+    uint64_t m_textOcrAltEpoch = 0;
+    QHash<QString, QStringList> m_textOcrAlternatives;
+    QHash<QString, QString> m_textOcrOriginals;
+    QStringList m_textOcrAltOrder;
 
     // Active tool & styling
     ToolType m_tool = ToolType::Pen;
@@ -587,10 +626,6 @@ private:
     GeometryGestureOptions m_gestureOptions;
     SmartGuideOptions m_smartGuideOptions;
     bool m_smartGuidesEnabled = true;
-    bool m_mathBeautifyEnabled = false;
-    int m_beautifyPauseMs = 650;
-    bool m_autoColorOperators = true;
-    QColor m_operatorColor = QColor("#ef4444");
     bool m_showAutoMeasurements = false;
     int m_cursorStyle = 0;      // 0 = Lapicito, 1 = Aro, 2 = Cruz
     int m_penTip = 1;           // 0 = Bolígrafo, 1 = Pluma, 2 = Lápiz, 3 = Tiza, 4 = Plumilla
@@ -606,6 +641,7 @@ private:
     double m_textStartAngle = 0.0;
     bool m_tipPredictionEnabled = true;
     bool m_fountainFlickEnabled = true;
+    bool m_smartCalcEnabled = false; // calculadora inteligente ("ink/smartCalc")
     int m_highlighterTip = 0;   // 0 = Biselado, 1 = Redondo, 2 = Recto
     bool m_hlDrawBehindInk = true;
     bool m_hlStraightenOnRelease = false;
@@ -702,11 +738,6 @@ private:
     QPointF m_holdAnchorWorld;
     QPointF m_holdLastWorld;
     bool m_holdSnappedToShape = false;
-
-    // Deferred smart handwriting beautification
-    QTimer* m_beautifyTimer = nullptr;
-    QRectF m_pendingBeautifyBox;
-    QSet<QString> m_pendingBeautifyIds;
 
     // Shape creation / editing / polyline / smart guides state
     bool m_hasActiveShape = false;

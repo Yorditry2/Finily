@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(finily VERSION 0.3.1 LANGUAGES CXX)
+project(finily VERSION 0.4.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -9,6 +9,8 @@ option(FINILY_BUILD_TESTS "Build automated unit tests" ON)
 option(FINILY_DEV_SNAPSHOTS "Enable developer FINILY_SNAPSHOT* capture hooks" OFF)
 
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Network Widgets Pdf Svg)
+
+add_subdirectory(third_party/MicroTeX)
 
 add_library(finily_engine STATIC
     src/core/Types.h
@@ -33,10 +35,10 @@ add_library(finily_engine STATIC
     src/engine/GeometryInternal.h
     src/engine/GeometryEngine.cpp
     src/engine/GeometryEditing.cpp
+    src/engine/SmartGuides.h
+    src/engine/SmartGuides.cpp
     src/engine/RegionGeometry.h
     src/engine/RegionGeometry.cpp
-    src/engine/HandwritingEngine.h
-    src/engine/HandwritingEngine.cpp
     src/engine/LassoEngine.h
     src/engine/LassoEngine.cpp
     src/engine/PdfEngine.h
@@ -54,18 +56,31 @@ add_library(finily_engine STATIC
     src/engine/UpdateManager.cpp
     src/engine/ImageVectorizer.h
     src/engine/ImageVectorizer.cpp
-    src/engine/LatexToMathMl.h
-    src/engine/LatexToMathMl.cpp
     src/engine/TextEngine.h
     src/engine/TextEngine.cpp
     src/engine/SlideTemplates.h
     src/engine/SlideTemplates.cpp
     src/engine/SlideBlocks.h
     src/engine/SlideBlocks.cpp
+    src/engine/OnnxRuntimeLoader.h
+    src/engine/OnnxRuntimeLoader.cpp
+    src/engine/MathRenderEngine.h
+    src/engine/MathRenderEngine.cpp
+    src/engine/MathOcrEngine.h
+    src/engine/MathOcrEngine.cpp
+    src/engine/HandwritingOcrEngine.h
+    src/engine/HandwritingOcrEngine.cpp
+    src/engine/SpellChecker.h
+    src/engine/SpellChecker.cpp
+    src/engine/MathEvaluator.h
+    src/engine/MathEvaluator.cpp
+    src/engine/SmartCalc.h
+    src/engine/SmartCalc.cpp
 )
 
 target_include_directories(finily_engine PUBLIC src)
 target_link_libraries(finily_engine PUBLIC Qt6::Core Qt6::Gui Qt6::Network Qt6::Pdf Qt6::Svg)
+target_link_libraries(finily_engine PRIVATE finily_microtex)
 
 set(FINILY_APP_SOURCES
     src/main.cpp
@@ -176,6 +191,11 @@ qt_add_resources(finily_engine "finily_fonts"
         resources/fonts/Kalam.ttf
         resources/fonts/STIXTwoText.ttf
 )
+qt_add_resources(finily_engine "finily_dict"
+    PREFIX "/"
+    FILES
+        resources/dict/es_freq.txt
+)
 file(GLOB FINILY_ICON_FILES RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/*/*.svg")
 qt_add_resources(finily "finily_icons"
@@ -202,6 +222,8 @@ elseif(UNIX AND NOT APPLE)
     file(GLOB FINILY_FONT_LICENSES RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}"
          "${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts/*-OFL.txt")
     install(FILES LICENSE ${FINILY_FONT_LICENSES} DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/finily)
+    install(FILES third_party/MicroTeX/LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/finily RENAME MicroTeX-LICENSE.txt)
+    install(FILES third_party/MicroTeX/res/lm-math/README DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/finily RENAME LatinModernMath-LICENSE.txt)
 endif()
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
@@ -229,13 +251,18 @@ if(FINILY_BUILD_TESTS)
     finily_add_test(test_ink_and_live tests/test_ink_and_live.cpp)
     finily_add_test(test_ink_replay tests/test_ink_replay.cpp)
     finily_add_test(test_geometry_and_regions tests/test_geometry_and_regions.cpp)
+    finily_add_test(test_smart_guides tests/test_smart_guides.cpp)
     finily_add_test(test_lasso tests/test_lasso.cpp)
-    finily_add_test(test_handwriting tests/test_handwriting.cpp)
     finily_add_test(test_document_and_pdf tests/test_document_and_pdf.cpp)
     finily_add_test(test_text_and_slides tests/test_text_and_slides.cpp)
+    finily_add_test(test_math_render tests/test_math_render.cpp)
+    finily_add_test(test_math_ocr tests/test_math_ocr.cpp)
+    finily_add_test(test_handwriting_ocr tests/test_handwriting_ocr.cpp)
+    finily_add_test(test_spell_checker tests/test_spell_checker.cpp)
+    finily_add_test(test_math_eval tests/test_math_eval.cpp)
+    finily_add_test(test_smart_calc tests/test_smart_calc.cpp)
     finily_add_test(test_library_store tests/test_library_store.cpp)
     finily_add_test(test_updates tests/test_updates.cpp)
-    finily_add_test(test_latex_mathml tests/test_latex_mathml.cpp)
     finily_add_test(test_gpu_canvas tests/test_gpu_canvas.cpp)
     target_sources(test_gpu_canvas PRIVATE src/ui/GpuCanvasSurface.cpp)
     target_link_libraries(test_gpu_canvas PRIVATE Qt6::Widgets Qt6::OpenGL Qt6::OpenGLWidgets)

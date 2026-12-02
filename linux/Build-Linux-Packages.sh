@@ -34,7 +34,9 @@ cp -a "$ROOT_DIR/linux/finily.desktop" "$BUNDLE_DIR/share/finily.desktop"
 cp -a "$ROOT_DIR/linux/finily-mime.xml" "$BUNDLE_DIR/share/finily.xml"
 cp -a "$ROOT_DIR/resources/icons/app/finily-app.svg" "$BUNDLE_DIR/share/finily.svg"
 cp -a "$ROOT_DIR/LICENSE" "$BUNDLE_DIR/Licencias/LICENSE"
-cp -a "$ROOT_DIR/resources/fonts/Inter-OFL.txt" "$BUNDLE_DIR/Licencias/Inter-OFL.txt"
+cp -a "$ROOT_DIR/resources/fonts/"*-OFL.txt "$BUNDLE_DIR/Licencias/"
+cp -a "$ROOT_DIR/third_party/MicroTeX/LICENSE" "$BUNDLE_DIR/Licencias/MicroTeX-LICENSE.txt"
+cp -a "$ROOT_DIR/third_party/MicroTeX/res/lm-math/README" "$BUNDLE_DIR/Licencias/LatinModernMath-LICENSE.txt"
 
 if command -v qtpaths6 >/dev/null 2>&1; then
   QT_PLUGINS_DIR="$(qtpaths6 --plugin-dir)"

@@ -1,0 +1,90 @@
+#pragma once
+
+#include "core/Types.h"
+
+#include <QByteArray>
+#include <QHash>
+#include <QImage>
+#include <QSet>
+#include <QString>
+#include <QStringList>
+#include <QVector>
+
+#include <cstdint>
+#include <memory>
+
+namespace finily {
+
+struct MathOcrResult {
+    bool ok = false;
+    QString latex;
+    QString error;
+    int elapsedMs = 0;
+    QStringList candidates; // Candidatos únicos limpios ordenados por confianza (candidates[0] == latex si ok)
+};
+
+// Decodificador puro C++ para `tokenizer.json` (HuggingFace ByteLevel BPE / SentencePiece).
+class MathOcrTokenizer {
+public:
+    bool loadFromFile(const QString& filePath, QString* errorOut = nullptr);
+    bool loadFromJson(const QByteArray& jsonData, QString* errorOut = nullptr);
+    void clear();
+
+    bool isValid() const { return !m_idToToken.isEmpty(); }
+    QString decode(const QVector<int64_t>& tokenIds, bool skipSpecialTokens = true) const;
+
+    int64_t padTokenId() const { return m_padId; }
+    int64_t bosTokenId() const { return m_bosId; }
+    int64_t eosTokenId() const { return m_eosId; }
+    int64_t unkTokenId() const { return m_unkId; }
+
+private:
+    QHash<int64_t, QString> m_idToToken;
+    QSet<int64_t> m_specialIds;
+    bool m_isByteLevel = true;
+    int64_t m_padId = 0;
+    int64_t m_bosId = 1;
+    int64_t m_eosId = 2;
+    int64_t m_unkId = 3;
+};
+
+// Motor neuronal offline de reconocimiento de fórmulas manuscritas a LaTeX
+// (ONNX Runtime cargado dinámicamente con QLibrary + breezedeus/pix2text-mfr-1.5).
+class MathOcrEngine {
+public:
+    static MathOcrEngine& instance();
+
+    static QString defaultModelDir();
+
+    bool isRuntimeAvailable(QString* errorOut = nullptr) const;
+    bool isModelReady(const QString& modelDir = {}) const;
+    bool loadModel(const QString& modelDir = {}, QString* errorOut = nullptr);
+    void unloadModel();
+
+    static QImage rasterizeStrokesForOcr(const QVector<Stroke>& strokes,
+                                         const QSet<QString>& selectedIds);
+    // Variante con trazo ligeramente más lleno y encuadre ajustado (reintento SmartCalc).
+    static QImage rasterizeStrokesForOcrTight(const QVector<Stroke>& strokes,
+                                              const QSet<QString>& selectedIds);
+
+    MathOcrResult recognizeImage(const QImage& image);
+    MathOcrResult recognizeStrokes(const QVector<Stroke>& strokes,
+                                   const QSet<QString>& selectedIds);
+
+    static QString cleanRecognizedLatex(const QString& raw);
+    static QStringList buildConfusableAlternatives(const QString& latex,
+                                                   const QStringList& beamCandidates = {});
+    static void recordUserCorrection(const QString& fromLatex, const QString& toLatex);
+    static int confusableUserBias(const QString& fromToken, const QString& toToken);
+
+private:
+    MathOcrEngine();
+    ~MathOcrEngine();
+    MathOcrEngine(const MathOcrEngine&) = delete;
+    MathOcrEngine& operator=(const MathOcrEngine&) = delete;
+
+    struct Impl;
+    std::unique_ptr<Impl> m_impl;
+};
+
+} // namespace finily

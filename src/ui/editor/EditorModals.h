@@ -47,7 +47,7 @@ private:
     EditorPalette m_pal;
 };
 
-// Modal compacto de ⚙ Ajustes avanzados del editor (480x278, 3 controles esenciales).
+// Modal compacto de ⚙ Ajustes avanzados del editor (480x408, 5 controles esenciales).
 class EditorSettingsModal : public QWidget {
     Q_OBJECT
 
@@ -90,6 +90,8 @@ private:
     EditorSegControl* m_stabSeg = nullptr;
     EditorSegControl* m_pressSeg = nullptr;
     EditorSwitch* m_holdSwitch = nullptr;
+    EditorSwitch* m_calcSwitch = nullptr;
+    EditorSegControl* m_calcFormatSeg = nullptr;
 };
 
 // Modal de Biblioteca (690x560): Escritura, Figuras, Elementos, Paletas, Atajos 1-5.

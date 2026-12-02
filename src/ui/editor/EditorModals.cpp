@@ -255,7 +255,7 @@ EditorSettingsModal::EditorSettingsModal(QWidget* parent)
     m_card = new EditorGlassCard(this);
     m_card->setRole(EditorGlassCard::Role::ModalCard);
     m_card->setCornerRadius(18.0);
-    m_card->setFixedSize(480, 278);
+    m_card->setFixedSize(480, 408);
 
     auto* root = new QVBoxLayout(m_card);
     root->setContentsMargins(22, 18, 20, 20);
@@ -335,6 +335,27 @@ EditorSettingsModal::EditorSettingsModal(QWidget* parent)
                 QStringLiteral("Convierte un trazo en recta, círculo o polígono al pausar."),
                 m_holdSwitch);
 
+    m_calcSwitch = new EditorSwitch(m_card);
+    connect(m_calcSwitch, &EditorSwitch::toggled, this, [this](bool on) {
+        if (m_canvas)
+            m_canvas->setSmartCalcEnabled(on);
+        else
+            writeAppSetting(QStringLiteral("ink/smartCalc"), on);
+    });
+    addCleanRow(QStringLiteral("Calculadora inteligente"),
+                QStringLiteral("Escribe una operación y un «=»: el resultado aparece solo."),
+                m_calcSwitch);
+
+    m_calcFormatSeg = new EditorSegControl(m_card);
+    m_calcFormatSeg->setOptions({QStringLiteral("Decimal"), QStringLiteral("Fracción")});
+    m_calcFormatSeg->setFixedWidth(186);
+    connect(m_calcFormatSeg, &EditorSegControl::currentIndexChanged, this, [](int idx) {
+        writeAppSetting(QStringLiteral("ink/smartCalcFraction"), idx == 1);
+    });
+    addCleanRow(QStringLiteral("Resultado de la calculadora"),
+                QStringLiteral("Fracción muestra 3/4, √2/2 o 3√10 en vez de decimal cuando es exacto."),
+                m_calcFormatSeg);
+
     root->addStretch(1);
     applyEditorTheme(false);
 }
@@ -360,6 +381,10 @@ void EditorSettingsModal::applyEditorTheme(bool dark) {
         m_pressSeg->applyEditorTheme(dark);
     if (m_holdSwitch)
         m_holdSwitch->applyEditorTheme(dark);
+    if (m_calcSwitch)
+        m_calcSwitch->applyEditorTheme(dark);
+    if (m_calcFormatSeg)
+        m_calcFormatSeg->applyEditorTheme(dark);
     update();
 }
 
@@ -411,6 +436,16 @@ void EditorSettingsModal::syncControls() {
     if (m_holdSwitch) {
         const QSignalBlocker blocker(m_holdSwitch);
         m_holdSwitch->setChecked(hold);
+    }
+    if (m_calcSwitch) {
+        const QSignalBlocker blocker(m_calcSwitch);
+        m_calcSwitch->setChecked(m_canvas ? m_canvas->smartCalcEnabled()
+                                          : readAppSetting(QStringLiteral("ink/smartCalc"), false).toBool());
+    }
+    if (m_calcFormatSeg) {
+        const QSignalBlocker blocker(m_calcFormatSeg);
+        m_calcFormatSeg->setCurrentIndex(
+            readAppSetting(QStringLiteral("ink/smartCalcFraction"), false).toBool() ? 1 : 0);
     }
 }
 

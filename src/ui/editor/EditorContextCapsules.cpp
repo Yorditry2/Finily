@@ -2,6 +2,8 @@
 
 #include "core/FontCatalog.h"
 #include "core/ShapeProtocols.h"
+#include "engine/MathRenderEngine.h"
+#include "engine/SpellChecker.h"
 #include "engine/StickerLibrary.h"
 #include "ui/CanvasWidget.h"
 #include "ui/UiIcons.h"
@@ -12,6 +14,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QStringList>
 #include <QTabletEvent>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -95,8 +98,13 @@ public:
             return;
         }
         const QFontMetricsF fm(editorFont(12.5, active ? QFont::DemiBold : QFont::Medium));
-        const int w = int(std::ceil(7.0 + 20.0 + 6.0 + fm.horizontalAdvance(label) + 10.0));
-        setFixedSize(std::max(54, w), 34);
+        if (m_paintGlyph) {
+            const int w = int(std::ceil(7.0 + 20.0 + 6.0 + fm.horizontalAdvance(label) + 10.0));
+            setFixedSize(std::max(54, w), 34);
+        } else {
+            const int w = int(std::ceil(10.0 + fm.horizontalAdvance(label) + 10.0));
+            setFixedSize(std::clamp(w, 44, 210), 34);
+        }
     }
     std::function<void()> onClicked;
 
@@ -118,11 +126,19 @@ protected:
         }
 
         const QColor fg = (m_active || m_hovered) ? m_pal.text : (m_dark ? QColor("#A1A1AA") : m_pal.muted);
+        if (!m_paintGlyph) {
+            p.setFont(editorFont(12.5, m_active ? QFont::DemiBold : QFont::Medium));
+            p.setPen(fg);
+            const QRectF inner = r.adjusted(9.0, 0.0, -9.0, 0.0);
+            const QString elided = QFontMetricsF(p.font()).elidedText(
+                m_label, Qt::ElideRight, std::max(10, int(std::floor(inner.width()))));
+            p.drawText(inner, Qt::AlignCenter, elided);
+            return;
+        }
         const qreal gs = m_label.isEmpty() ? 24.0 : 20.0;
         const qreal glyphX = m_label.isEmpty() ? (width() - gs) * 0.5 : 7.0;
         const QRectF glyphR(glyphX, (height() - gs) * 0.5, gs, gs);
-        if (m_paintGlyph)
-            m_paintGlyph(p, glyphR, fg);
+        m_paintGlyph(p, glyphR, fg);
         if (m_label.isEmpty())
             return;
 
@@ -145,6 +161,116 @@ private:
     bool m_dark = false;
     EditorPalette m_pal;
     std::function<void(QPainter&, const QRectF&, const QColor&)> m_paintGlyph;
+    bool m_hovered = false;
+};
+
+// Chip vectorial de alternativa LaTeX en el piso superior (alto 30 px, render real con MicroTeX).
+class CapsuleLatexAltChip : public QWidget {
+public:
+    CapsuleLatexAltChip(const QString& latex, bool active, bool dark, QWidget* parent = nullptr)
+        : QWidget(parent),
+          m_latex(latex),
+          m_active(active),
+          m_dark(dark),
+          m_pal(editorPaletteFor(dark)) {
+        setCursor(active ? Qt::ArrowCursor : Qt::PointingHandCursor);
+        setFocusPolicy(Qt::NoFocus);
+        setToolTip(active ? QStringLiteral("Fórmula actual: %1").arg(latex)
+                          : QStringLiteral("Aplicar: %1").arg(latex));
+
+        m_measuredSize = measureLatexFormula(m_latex, kBaseFontPx, false);
+        if (m_measuredSize.isValid() && m_measuredSize.width() > 0.0 && m_measuredSize.height() > 0.0) {
+            const double maxInnerW = kMaxWidth - 2.0 * kPadX;
+            const double maxInnerH = kChipHeight - 2.0 * kPadY;
+            const double scaleH = (m_measuredSize.height() > maxInnerH)
+                ? (maxInnerH / m_measuredSize.height()) : 1.0;
+            const double scaleW = (m_measuredSize.width() * scaleH > maxInnerW)
+                ? (maxInnerW / m_measuredSize.width()) : scaleH;
+            m_scale = std::clamp(std::min(scaleH, scaleW), 0.25, 1.0);
+            const double contentW = m_measuredSize.width() * m_scale;
+            const int chipW = int(std::ceil(std::clamp(contentW + 2.0 * kPadX, kMinWidth, kMaxWidth)));
+            setFixedSize(chipW, int(kChipHeight));
+        } else {
+            m_useFallbackText = true;
+            const QFontMetricsF fm(editorFont(12.0, active ? QFont::DemiBold : QFont::Medium));
+            const int chipW = int(std::ceil(
+                std::clamp(fm.horizontalAdvance(m_latex) + 2.0 * kPadX, kMinWidth, kMaxWidth)));
+            setFixedSize(chipW, int(kChipHeight));
+        }
+    }
+    std::function<void()> onClicked;
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        const QRectF r(rect());
+        if (m_active) {
+            QColor bg = m_pal.accent;
+            bg.setAlphaF(0.18);
+            p.setPen(QPen(m_pal.accent, 1.5));
+            p.setBrush(bg);
+            p.drawRoundedRect(r.adjusted(0.75, 0.75, -0.75, -0.75), 9.5, 9.5);
+        } else if (m_hovered) {
+            p.setPen(QPen(m_dark ? QColor(255, 255, 255, 34) : QColor(15, 23, 42, 26), 1.0));
+            p.setBrush(m_dark ? QColor(255, 255, 255, 20) : m_pal.hover);
+            p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), 9.5, 9.5);
+        } else {
+            p.setPen(Qt::NoPen);
+            p.setBrush(m_dark ? QColor(255, 255, 255, 9) : QColor(15, 23, 42, 8));
+            p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), 9.5, 9.5);
+        }
+
+        QColor fg = m_pal.text;
+        if (!m_active && !m_hovered)
+            fg.setAlpha(238);
+
+        const QRectF inner = r.adjusted(kPadX, kPadY, -kPadX, -kPadY);
+        if (!m_useFallbackText && m_measuredSize.isValid() && m_measuredSize.width() > 0.0
+            && m_measuredSize.height() > 0.0) {
+            const qreal drawW = m_measuredSize.width() * m_scale;
+            const qreal drawH = m_measuredSize.height() * m_scale;
+            const qreal ox = inner.left() + (inner.width() - drawW) * 0.5;
+            const qreal oy = inner.top() + (inner.height() - drawH) * 0.5;
+            p.save();
+            p.setClipRect(r.adjusted(2.0, 1.0, -2.0, -1.0));
+            p.translate(ox, oy);
+            p.scale(m_scale, m_scale);
+            const bool drawn = drawLatexFormula(p, QPointF(0.0, 0.0), m_latex, kBaseFontPx, fg, false);
+            p.restore();
+            if (drawn)
+                return;
+        }
+
+        p.setFont(editorFont(12.0, m_active ? QFont::DemiBold : QFont::Medium));
+        p.setPen(fg);
+        const QString elided = QFontMetricsF(p.font()).elidedText(
+            m_latex, Qt::ElideRight, std::max(10, int(std::floor(inner.width()))));
+        p.drawText(inner, Qt::AlignCenter, elided);
+    }
+    void enterEvent(QEnterEvent*) override { m_hovered = true; update(); }
+    void leaveEvent(QEvent*) override { m_hovered = false; update(); }
+    void mouseReleaseEvent(QMouseEvent* e) override {
+        if (e->button() == Qt::LeftButton && rect().contains(e->pos()) && onClicked)
+            onClicked();
+    }
+    void tabletEvent(QTabletEvent* e) override { e->ignore(); }
+
+private:
+    static constexpr double kChipHeight = 34.0;
+    static constexpr double kPadX = 11.0;
+    static constexpr double kPadY = 4.0;
+    static constexpr double kMinWidth = 46.0;
+    static constexpr double kMaxWidth = 168.0;
+    static constexpr double kBaseFontPx = 17.5;
+
+    QString m_latex;
+    bool m_active = false;
+    bool m_dark = false;
+    EditorPalette m_pal;
+    QSizeF m_measuredSize;
+    double m_scale = 1.0;
+    bool m_useFallbackText = false;
     bool m_hovered = false;
 };
 
@@ -261,51 +387,6 @@ QFont textFamilyPreviewFont(int idx, qreal px) {
 
 QString textFamilyLabel(int idx) {
     return QString::fromLatin1(bundledFontAt(idx).displayName);
-}
-
-void paintTextEffectGlyph(QPainter& p, const QRectF& r, TextEffect effect, const QColor& fg) {
-    p.save();
-    p.setRenderHint(QPainter::Antialiasing, true);
-    const QFont font = makeCatalogFont(0, 14.0, true, false);
-    const QFontMetricsF fm(font);
-    const QPointF baseline(r.left() + 1.0, r.center().y() + (fm.ascent() - fm.descent()) * 0.5);
-    const auto textPath = [&]() {
-        QPainterPath path;
-        path.addText(baseline, font, QStringLiteral("A"));
-        return path;
-    };
-    const QPainterPath path = textPath();
-
-    if (effect == TextEffect::Pill) {
-        p.setPen(Qt::NoPen);
-        p.setBrush(QColor(250, 204, 21, 75));
-        p.drawRoundedRect(r.adjusted(0, 2, -0.5, -2), 6.0, 6.0);
-    } else if (effect == TextEffect::Shadow) {
-        p.setPen(Qt::NoPen);
-        p.setBrush(QColor(15, 23, 42, 75));
-        p.drawPath(path.translated(1.4, 1.4));
-    } else if (effect == TextEffect::Outline) {
-        p.setPen(QPen(QColor("#7FC4A0"), 2.2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-        p.setBrush(Qt::NoBrush);
-        p.drawPath(path);
-    } else if (effect == TextEffect::Retro3D) {
-        p.setPen(Qt::NoPen);
-        p.setBrush(QColor("#F59E0B"));
-        p.drawPath(path.translated(1.5, 1.5));
-    } else if (effect == TextEffect::Neon) {
-        p.setBrush(Qt::NoBrush);
-        for (const auto& halo : {QPair<qreal, int>{4.0, 35}, QPair<qreal, int>{2.4, 70}}) {
-            QColor neon("#67E8F9");
-            neon.setAlpha(halo.second);
-            p.setPen(QPen(neon, halo.first, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-            p.drawPath(path);
-        }
-    }
-
-    p.setPen(Qt::NoPen);
-    p.setBrush(effect == TextEffect::Neon ? QColor("#ECFEFF") : fg);
-    p.drawPath(path);
-    p.restore();
 }
 
 // Botón «Fuente ▾» de T1 (nombre escrito en su propia fuente).
@@ -1108,6 +1189,12 @@ void EditorContextCapsule::syncFromCanvas() {
     const bool isText = isEditingText || (m_canvas->hasSelectedText() && !isShape && !isStrokes && !isImage);
     const bool editableField = isAxes || isAngle;
     const InlineTextState tst = isText ? m_canvas->inlineTextState() : InlineTextState{};
+    const QStringList latexAlts = (isText && tst.isLatex && !isEditingText)
+        ? m_canvas->selectedLatexAlternatives() : QStringList{};
+    const QString activeLatex = (isText && tst.isLatex && !isEditingText)
+        ? m_canvas->selectedLatexText().trimmed() : QString{};
+    const QVector<SpellIssue> spellIssues = (isText && !tst.isLatex && !isEditingText)
+        ? m_canvas->selectedTextSpellIssues() : QVector<SpellIssue>{};
     const bool hasAngles = (isShape && !editableField) ? m_canvas->selectedShapeHasAngles() : false;
     const int sweepRounded = (isShape && fam == ShapeFamily::Circle && famVal != 3)
         ? (qRound(m_canvas->selectedCircleSweepDegrees() / 15.0) * 15) : 360;
@@ -1126,10 +1213,20 @@ void EditorContextCapsule::syncFromCanvas() {
                       .arg(isEditingText)
                       .arg(elemCount);
     if (isText) {
-        sig += QStringLiteral("|T:%1:%2:%3:%4:%5:%6:%7:%8:%9")
+        sig += QStringLiteral("|T:%1:%2:%3:%4:%5:%6:%7:%8:%9:%10")
                    .arg(tst.fontFamilyIndex).arg(qRound(tst.fontSize)).arg(tst.bold).arg(tst.italic)
                    .arg(int(tst.align)).arg(int(tst.listKind)).arg(int(tst.effect))
-                   .arg(tst.effectColor.rgba()).arg(tst.baseLayer);
+                   .arg(tst.effectColor.rgba()).arg(tst.baseLayer).arg(tst.isLatex);
+        if (tst.isLatex && !isEditingText && latexAlts.size() > 1) {
+            sig += QStringLiteral("|LA:") + activeLatex + QChar(0x1E) + latexAlts.join(QChar(0x1F));
+        } else if (!tst.isLatex && !isEditingText && !spellIssues.isEmpty()) {
+            const SpellIssue& first = spellIssues.first();
+            const QString firstSugg = first.suggestions.isEmpty() ? QString() : first.suggestions.first();
+            sig += QStringLiteral("|SP:%1:%2:%3:%4")
+                       .arg(spellIssues.size())
+                       .arg(first.start)
+                       .arg(first.original, firstSugg);
+        }
     }
     if (!editableField && isShape) {
         const int sigFamVal = (fam == ShapeFamily::Circle) ? (famVal == 3 ? 3 : 0) : famVal;
@@ -1564,45 +1661,134 @@ void EditorContextCapsule::syncFromCanvas() {
                 m_topLayout->addWidget(chip);
             }
         }
-    } else if (isText) {
-        // Super-Texto C3: efectos en un clic arriba; controles tipográficos directos abajo.
-        hasTopFloor = true;
-        struct EffectChip { const char* label; TextEffect effect; };
-        const EffectChip effects[6] = {
-            {"Limpio", TextEffect::None}, {"Sombra", TextEffect::Shadow},
-            {"Contorno", TextEffect::Outline}, {"Retro 3D", TextEffect::Retro3D},
-            {"Neón", TextEffect::Neon}, {"Pastilla", TextEffect::Pill},
+    } else if (isText && tst.isLatex) {
+        // Piso superior: alternativas OCR en 1 clic renderizadas con MicroTeX (visual antes que texto).
+        if (!isEditingText && latexAlts.size() > 1) {
+            hasTopFloor = true;
+            for (const QString& alt : latexAlts) {
+                const bool isActive = (alt == activeLatex);
+                auto* chip = new CapsuleLatexAltChip(alt, isActive, m_dark, m_topCard);
+                if (!isActive) {
+                    chip->onClicked = [this, alt] {
+                        if (!m_canvas)
+                            return;
+                        m_canvas->applySelectedLatexAlternative(alt);
+                        m_lastSignature.clear();
+                        syncFromCanvas();
+                    };
+                }
+                m_topLayout->addWidget(chip);
+            }
+        }
+
+        // Cápsula dedicada para Fórmula LaTeX vectorial: color, tamaño, editar, copiar, duplicar/borrar.
+        addColorAndWedge(m_bottomLayout, m_bottomCard, false);
+        makeSep(m_bottomLayout, m_bottomCard);
+
+        auto* minusBtn = new CapsuleRepeatIconBtn(QStringLiteral("minus"), m_dark, m_bottomCard);
+        minusBtn->setToolTip(QStringLiteral("Reducir fórmula"));
+        minusBtn->onStep = [this] {
+            if (!m_canvas) return;
+            const InlineTextState cur = m_canvas->inlineTextState();
+            m_canvas->setInlineTextStyle(cur.fontFamilyIndex, std::max(14.0, cur.fontSize - 3.0), cur.bold, cur.italic);
         };
-        for (const auto& effect : effects) {
-            auto* chip = new CapsuleVariantChip(
-                QString::fromUtf8(effect.label), tst.effect == effect.effect, m_dark,
-                [fx = effect.effect](QPainter& p, const QRectF& r, const QColor& c) {
-                    paintTextEffectGlyph(p, r, fx, c);
+        m_bottomLayout->addWidget(minusBtn);
+
+        auto* szLbl = new QLabel(QString::number(qRound(tst.fontSize)), m_bottomCard);
+        szLbl->setFont(editorTabularFont(13.0, QFont::DemiBold));
+        szLbl->setAlignment(Qt::AlignCenter);
+        szLbl->setFixedWidth(28);
+        szLbl->setStyleSheet(QStringLiteral("color: %1;").arg(m_pal.text.name()));
+        m_bottomLayout->addWidget(szLbl);
+
+        auto* plusBtn = new CapsuleRepeatIconBtn(QStringLiteral("plus"), m_dark, m_bottomCard);
+        plusBtn->setToolTip(QStringLiteral("Aumentar fórmula"));
+        plusBtn->onStep = [this] {
+            if (!m_canvas) return;
+            const InlineTextState cur = m_canvas->inlineTextState();
+            m_canvas->setInlineTextStyle(cur.fontFamilyIndex, std::min(140.0, cur.fontSize + 3.0), cur.bold, cur.italic);
+        };
+        m_bottomLayout->addWidget(plusBtn);
+        makeSep(m_bottomLayout, m_bottomCard);
+
+        if (!isEditingText) {
+            auto* editBtn = new CapsuleVariantChip(
+                QStringLiteral("Editar LaTeX"), false, m_dark,
+                [](QPainter& p, const QRectF& r, const QColor& c) {
+                    paintUiIcon(&p, r, QStringLiteral("shp-radical"), c, QStringLiteral("editor"));
+                },
+                m_bottomCard);
+            editBtn->onClicked = [this] {
+                if (m_canvas) m_canvas->editSelectedLatexFormula();
+            };
+            m_bottomLayout->addWidget(editBtn);
+
+            auto* copyBtn = new CapsuleVariantChip(
+                QStringLiteral("Copiar LaTeX"), false, m_dark,
+                [](QPainter& p, const QRectF& r, const QColor& c) {
+                    paintUiIcon(&p, r, QStringLiteral("paste"), c, QStringLiteral("editor"));
+                },
+                m_bottomCard);
+            copyBtn->onClicked = [this] {
+                if (m_canvas) m_canvas->copySelectedLatex();
+            };
+            m_bottomLayout->addWidget(copyBtn);
+
+            makeSep(m_bottomLayout, m_bottomCard);
+            addDupAndDel(m_bottomLayout, m_bottomCard);
+            addMoreButton(m_bottomLayout, m_bottomCard);
+        }
+    } else if (isText) {
+        // Piso superior exclusivo para el autocorrector español (si no hay errores, desaparece por completo).
+        if (!spellIssues.isEmpty()) {
+            hasTopFloor = true;
+            auto* fixAllChip = new CapsuleVariantChip(
+                QStringLiteral("Autocorregir"), true, m_dark,
+                [](QPainter& p, const QRectF& r, const QColor& c) {
+                    paintUiIcon(&p, r, QStringLiteral("wand"), c, QStringLiteral("tools"));
                 },
                 m_topCard);
-            chip->onClicked = [this, tst, fx = effect.effect] {
+            fixAllChip->setToolTip(QStringLiteral("Corregir ortografía y acentos automáticamente"));
+            fixAllChip->onClicked = [this] {
                 if (m_canvas)
-                    m_canvas->setInlineTextExtendedStyle(tst.align, tst.listKind, fx, tst.effectColor);
+                    m_canvas->autocorrectSelectedText();
                 m_lastSignature.clear();
                 syncFromCanvas();
             };
-            m_topLayout->addWidget(chip);
+            m_topLayout->addWidget(fixAllChip);
+
+            makeSep(m_topLayout, m_topCard);
+
+            const SpellIssue& first = spellIssues.first();
+            const int maxSugg = std::min<int>(2, first.suggestions.size());
+            for (int i = 0; i < maxSugg; ++i) {
+                const QString& sugg = first.suggestions.at(i);
+                const QString fullLabel = first.original + QStringLiteral(" \u2192 ") + sugg;
+                const QString label = (fullLabel.size() <= 24) ? fullLabel : sugg;
+                auto* suggChip = new CapsuleVariantChip(label, false, m_dark, nullptr, m_topCard);
+                suggChip->setToolTip(QStringLiteral("Reemplazar «%1» por «%2»").arg(first.original, sugg));
+                suggChip->onClicked = [this, start = first.start, len = first.length, sugg] {
+                    if (m_canvas)
+                        m_canvas->applySpellFixToSelectedText(start, len, sugg);
+                    m_lastSignature.clear();
+                    syncFromCanvas();
+                };
+                m_topLayout->addWidget(suggChip);
+            }
+
+            auto* ignoreChip = new CapsuleVariantChip(
+                QStringLiteral("Ignorar"), false, m_dark, nullptr, m_topCard);
+            ignoreChip->setToolTip(QStringLiteral("No marcar «%1» como error").arg(first.original));
+            ignoreChip->onClicked = [this, word = first.original] {
+                if (m_canvas)
+                    m_canvas->ignoreSpellWordOnSelectedText(word);
+                m_lastSignature.clear();
+                syncFromCanvas();
+            };
+            m_topLayout->addWidget(ignoreChip);
+        } else {
+            hasTopFloor = false;
         }
-        makeSep(m_topLayout, m_topCard);
-        auto* baseChip = new CapsuleVariantChip(
-            QStringLiteral("Fijar base"), tst.baseLayer, m_dark,
-            [](QPainter& p, const QRectF& r, const QColor& c) {
-                paintUiIcon(&p, r, QStringLiteral("lock"), c, QStringLiteral("editor"));
-            },
-            m_topCard);
-        baseChip->setToolTip(QStringLiteral("Fijar como base de diapo"));
-        baseChip->onClicked = [this] {
-            if (m_canvas)
-                m_canvas->toggleSelectionBaseLayer();
-            m_lastSignature.clear();
-            syncFromCanvas();
-        };
-        m_topLayout->addWidget(baseChip);
 
         addColorAndWedge(m_bottomLayout, m_bottomCard, false);
         makeSep(m_bottomLayout, m_bottomCard);
@@ -1712,6 +1898,30 @@ void EditorContextCapsule::syncFromCanvas() {
             makeSep(m_bottomLayout, m_bottomCard);
         }
         if (isStrokes) {
+            auto* textBtn = new CapsuleVariantChip(
+                QStringLiteral("Pasar a texto"), false, m_dark,
+                [](QPainter& p, const QRectF& r, const QColor& c) {
+                    paintUiIcon(&p, r, QStringLiteral("text"), c, QStringLiteral("tools"));
+                },
+                m_bottomCard);
+            textBtn->setToolTip(QStringLiteral("Reconocer letra manuscrita y convertir a texto editable"));
+            textBtn->onClicked = [this] {
+                if (m_canvas) m_canvas->convertSelectionToText();
+            };
+            m_bottomLayout->addWidget(textBtn);
+
+            auto* latexBtn = new CapsuleVariantChip(
+                QStringLiteral("Pasar a LaTeX"), false, m_dark,
+                [](QPainter& p, const QRectF& r, const QColor& c) {
+                    paintUiIcon(&p, r, QStringLiteral("shp-radical"), c, QStringLiteral("editor"));
+                },
+                m_bottomCard);
+            latexBtn->setToolTip(QStringLiteral("Reconocer fórmula manuscrita y convertir a LaTeX vectorial"));
+            latexBtn->onClicked = [this] {
+                if (m_canvas) m_canvas->convertSelectionToLatex();
+            };
+            m_bottomLayout->addWidget(latexBtn);
+
             auto* bBtn = new CapsuleVariantChip(
                 QStringLiteral("Embellecer y ordenar"), false, m_dark,
                 [](QPainter& p, const QRectF& r, const QColor& c) {
