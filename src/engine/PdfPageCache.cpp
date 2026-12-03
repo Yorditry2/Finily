@@ -12,7 +12,12 @@
 #include <QPdfBookmarkModel>
 #include <QPdfDocument>
 #include <QPdfDocumentRenderOptions>
+#if __has_include(<QPdfLinkModel>)
 #include <QPdfLinkModel>
+#define FINILY_HAS_PDF_LINK_MODEL 1
+#else
+#define FINILY_HAS_PDF_LINK_MODEL 0
+#endif
 #include <QPdfSelection>
 #include <QSet>
 #include <algorithm>
@@ -440,6 +445,7 @@ QVector<PdfLinkItem> PdfPageCache::linksForPage(const QString& path, int page) {
         return it.value();
 
     QVector<PdfLinkItem> out;
+#if FINILY_HAS_PDF_LINK_MODEL
     if (QPdfDocument* doc = pool.acquireLocked(path); doc && page < doc->pageCount()) {
         const QSizeF ptSize = doc->pagePointSize(page);
         if (ptSize.width() > 0.0 && ptSize.height() > 0.0) {
@@ -475,6 +481,7 @@ QVector<PdfLinkItem> PdfPageCache::linksForPage(const QString& path, int page) {
             }
         }
     }
+#endif
     if (pool.linksCache.size() >= 256)
         pool.linksCache.clear();
     pool.linksCache.insert(key, out);
@@ -508,6 +515,7 @@ QVector<PdfBookmarkItem> PdfPageCache::bookmarksFor(const QString& path) {
         };
         walk(QModelIndex(), 0);
 
+#if FINILY_HAS_PDF_LINK_MODEL
         // 2. Fallback inteligente: muchos PDFs educativos (Canva, GoodNotes, PPT, apuntes)
         // no traen Outlines, sino un índice armado con links internos en las primeras páginas.
         // Extraemos esos links y su texto visible para poblar el Índice automáticamente.
@@ -654,6 +662,7 @@ QVector<PdfBookmarkItem> PdfPageCache::bookmarksFor(const QString& path) {
             for (int dst : order)
                 out.append(PdfBookmarkItem{byTargetPage.value(dst), dst, 0});
         }
+#endif
     }
     if (pool.bookmarksCache.size() >= 16)
         pool.bookmarksCache.clear();
