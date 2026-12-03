@@ -4,6 +4,7 @@
 #include "engine/InkEngine.h"
 #include "engine/LiveStroke.h"
 #include "engine/NotebookDocument.h"
+#include "engine/PdfPageCache.h"
 #include "engine/SmartGuides.h"
 #include "engine/SpellChecker.h"
 #include "engine/StickerLibrary.h"
@@ -128,12 +129,33 @@ public:
                                 const QVector<TextItem>& texts,
                                 bool selectAsGroup = true);
     bool hasSelectedText() const { return !m_selectedTextId.isEmpty(); }
+    bool hasPdfRegionSelection() const { return !m_pdfRegionSelection.isEmpty(); }
+    bool currentPageHasPdf() const;
+    void createNoteFromPdfRegion();
+    void copyPdfRegionCrop();
+    void clearPdfRegionSelection();
     bool hasSelection() const;
     bool hasLockableSelection() const;
     bool isDrawingPolyline() const { return m_polylineActive; }
     int pdfPageCount() const { return m_doc.pdfPageCount(); }
     int documentPdfPageCount() const { return m_doc.documentPdfPageCount(); }
+    bool hasPdfPages() const { return m_doc.documentPdfPageCount() > 0; }
     int currentPageIndex() const { return m_doc.currentPageIndex(); }
+    QString pageTitle(int index) const { return m_doc.pageTitle(index); }
+    void setPageTitle(int index, const QString& title);
+    void insertBlankPages(int index, int count);
+    QVector<PdfBookmarkItem> pdfBookmarks() const;
+    int notebookPageIndexForPdfPage(const QString& pdfPath, int pdfPageIndex) const;
+    void jumpToPageFromLink(int notebookPageIndex, std::optional<QPointF> targetLocNorm = std::nullopt);
+    struct PdfPageRef {
+        QString path;
+        int pdfPageIndex = -1;
+        double aspectRatio = 0.0; // ancho / alto real de la página (> 1.0 = horizontal)
+        bool valid() const { return !path.isEmpty() && pdfPageIndex >= 0; }
+    };
+    PdfPageRef pdfPageRef(int notebookPageIndex) const;
+    const PageData* pageDataAt(int index) const;
+    int notesPageIndexForPage(int sourceIndex) const;
     QImage pageThumbnail(int index, const QSize& size) const;
     int pageCount() const { return m_doc.pageCount(); }
     QString currentFilePath() const { return m_doc.filePath(); }
@@ -141,6 +163,7 @@ public:
 
     bool isRadialMenuOpen() const { return m_radialOpen; }
     bool isInlineTextEditing() const;
+    void focusInlineTextEditor();
     void commitActiveInput();
     QPointF lastHoverScreenPos() const {
         return m_hasHoverScreenPos ? m_lastHoverScreenPos : QPointF(rect().center());
@@ -206,6 +229,8 @@ public:
     void setHighlighterStraightenOnRelease(bool straighten);
     bool highlighterRoundTip() const { return m_hlRoundTip; }
     void setHighlighterRoundTip(bool roundTip);
+    bool highlighterSnapToText() const { return m_highlighterSnapToText; }
+    void setHighlighterSnapToText(bool snap);
     bool showAutoMeasurements() const { return m_showAutoMeasurements; }
     void setShowAutoMeasurements(bool show);
     bool palmRejectionEnabled() const { return m_palmRejectionEnabled; }
@@ -354,6 +379,7 @@ public:
     bool importImageFile(const QString& filePath);
     bool importPdfFile(const QString& filePath, bool newNotebook = false);
     bool exportToPdf(const QString& filePath);
+    void exportToPdfAsync(const QString& filePath, std::function<void(bool)> done = {});
     QImage renderCurrentPageImage(const QSize& targetSize = {}) const;
     bool exportCurrentPageToPng(const QString& filePath, const QSize& targetSize = {}) const;
 
@@ -362,6 +388,9 @@ public:
     void zoomIn();
     void zoomOut();
     void resetViewport();
+    Viewport currentViewport() const { return m_doc.viewport(); }
+    void setViewport(const Viewport& vp);
+    void setRightPanelInset(int px);
 
     // Multi-page notebook navigation
     void addPage();
@@ -411,6 +440,7 @@ signals:
     void edgeMarkMenuRequested(const QPointF& screenPos, const QPointF& worldPos);
     void viewportChanged(double zoom);
     void toastRequested(const QString& message);
+    void pdfLinkJumped(int fromPageIndex, int toPageIndex);
     void tabletActionTriggered(TabletAction action, const QPointF& screenPos);
     void inlineTextEditorChanged(bool active, const QRect& screenRect);
 
@@ -426,6 +456,7 @@ protected:
     void keyPressEvent(QKeyEvent* event) override;
     void keyReleaseEvent(QKeyEvent* event) override;
     void focusOutEvent(QFocusEvent* event) override;
+    void enterEvent(QEnterEvent* event) override;
     void leaveEvent(QEvent* event) override;
     void dragEnterEvent(QDragEnterEvent* event) override;
     void dropEvent(QDropEvent* event) override;
@@ -451,6 +482,9 @@ private:
     };
 
     QPointF screenToWorld(const QPointF& screen) const;
+    QSize availableViewportSize() const {
+        return QSize(std::max(240, width() - m_rightPanelInset), height());
+    }
     void rebuildStaticCache();
     void invalidateStaticCache();
     void finishTextEditor(bool accept);
@@ -465,6 +499,19 @@ private:
     DocumentSnapshot currentSnapshot() const { return m_doc.currentSnapshot(); }
 
     // Selection helpers (CanvasSelection.cpp)
+    struct HoveredPdfLink {
+        QRectF worldRect;
+        int notebookPageIndex = -1;
+        QPointF targetLocationNorm;
+        QUrl url;
+        bool valid() const { return !worldRect.isEmpty() && (notebookPageIndex >= 0 || url.isValid()); }
+        bool operator==(const HoveredPdfLink& o) const {
+            return worldRect == o.worldRect && notebookPageIndex == o.notebookPageIndex && url == o.url;
+        }
+    };
+    HoveredPdfLink pdfLinkAtWorld(const QPointF& world) const;
+    void updateHoveredPdfLink(const QPointF& world, Qt::KeyboardModifiers mods);
+    bool activatePdfLink(const HoveredPdfLink& link);
     void updateCursorShape();
     QSet<QString> selectedItemIds() const;
     void cloneObjects(const DocumentSnapshot& source, const QSet<QString>& selection,
@@ -566,6 +613,11 @@ private:
     double m_shapePulseAlpha = 0.0;
     ShapeItem m_shapePulseShape;
     QPointF m_hoverWorldPos;
+    int m_rightPanelInset = 0;
+    HoveredPdfLink m_hoveredPdfLink;
+    mutable QString m_cachedLinksPath;
+    mutable int m_cachedLinksPdfPage = -1;
+    mutable QVector<PdfLinkItem> m_cachedLinks;
     bool m_showPenCursor = false;
     QRect m_penCursorRect;
     // Menú radial rápido (doble toque rápido de P o botón del lápiz al aire)
@@ -582,6 +634,7 @@ private:
     QTimer* m_autosaveTimer = nullptr;
     std::future<void> m_autosaveFuture;
     QPointer<InlineTextEditor> m_textEditor;
+    qint64 m_textEditorClosedMs = 0;
     struct PendingSmartCalc {
         QVector<Stroke> exprStrokes;
         QSet<QString> groupIds;
@@ -602,6 +655,8 @@ private:
     QHash<QString, QStringList> m_latexOcrAlternatives;
     QStringList m_latexOcrAltOrder;
     bool m_textOcrBusy = false;
+    QTimer* m_ocrIdleUnloadTimer = nullptr;
+    void touchOcrIdleTimer();
     bool m_pendingTextOcrAfterDownload = false;
     uint64_t m_textOcrAltEpoch = 0;
     QHash<QString, QStringList> m_textOcrAlternatives;
@@ -645,6 +700,10 @@ private:
     bool m_fountainFlickEnabled = true;
     bool m_smartCalcEnabled = false; // calculadora inteligente ("ink/smartCalc")
     int m_highlighterTip = 0;   // 0 = Biselado, 1 = Redondo, 2 = Recto
+    bool m_highlighterSnapToText = true;
+    QVector<QRectF> m_activePdfHighlightRects;
+    qint64 m_lastPdfHlQueryMs = 0;
+    void updatePdfHighlightSnap(const QPointF& world, bool force);
     bool m_hlDrawBehindInk = true;
     bool m_hlStraightenOnRelease = false;
     bool m_hlRoundTip = false;
@@ -765,6 +824,10 @@ private:
     bool m_lassoRectMode = false;
     QPointF m_lassoRectOrigin;
     QPolygonF m_lassoPolygon;
+    QRectF m_pdfRegionSelection;
+    QString m_hoveredNoteAnchorId;
+    int noteAnchorIndexAtWorld(const QPointF& world) const;
+    bool activateNoteAnchor(const NoteAnchor& anchor);
     QSet<QString> m_selectedStrokeIds;
     QSet<QString> m_selectedShapeIds;
     QSet<QString> m_selectedTextIds;

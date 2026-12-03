@@ -68,6 +68,8 @@ public:
     explicit EditorToast(QWidget* parent = nullptr);
 
     void showToast(const QString& msg, bool withUndo = false, int durationMs = 6000);
+    void showActionToast(const QString& msg, const QString& actionLabel,
+                         std::function<void()> onAction, int durationMs = 6500);
     void applyEditorTheme(bool dark) override;
 
 signals:
@@ -83,6 +85,9 @@ private:
     QRectF undoRect() const;
 
     QString m_msg;
+    QString m_actionLabel;
+    std::function<void()> m_onAction;
+    int m_actionWidth = 74;
     bool m_withUndo = false;
     bool m_hoverUndo = false;
     qreal m_countdown = 1.0;
@@ -134,6 +139,7 @@ public:
 
     void setTabs(const QVector<EditorTabItem>& tabs);
     void setElementsPanelOpen(bool open);
+    void setSplitViewOpen(bool open);
     void syncFromCanvas(CanvasWidget* canvas);
     void applyEditorTheme(bool dark) override;
 
@@ -165,6 +171,7 @@ signals:
     void tabMenuRequested(int index, const QPoint& globalPos);
     void pagesRequested();
     void paperRequested(const QRect& anchorRect);
+    void splitViewToggled();
     void exportRequested(const QRect& anchorRect);
     void gearRequested();
     void presentationRequested();
@@ -189,7 +196,7 @@ private:
         WinMinimize, WinMaximize, WinClose,
         Undo, Redo, Tool, Elements,
         WidthSlot, ColorSwatch, ColorWheel,
-        Pages, Paper, ZoomOut, ZoomReset, ZoomIn, Export, Gear
+        Pages, Paper, Split, ZoomOut, ZoomReset, ZoomIn, Export, Gear
     };
     struct HitItem {
         QRectF rect;
@@ -214,6 +221,7 @@ private:
 
     ToolType m_activeTool = ToolType::Pen;
     bool m_elementsOpen = false;
+    bool m_splitViewOpen = false;
     bool m_canUndo = false;
     bool m_canRedo = false;
     int m_zoomPercent = 100;
@@ -308,7 +316,7 @@ private:
     QColor m_fillBarColor;
 };
 
-// Cápsula inferior de páginas (oculta en pizarra infinita).
+// Cápsula inferior de páginas (único punto de acceso, sin redundancia en barra superior).
 class EditorPageCapsule : public EditorGlassCard {
     Q_OBJECT
 
@@ -317,10 +325,14 @@ public:
 
     void setPageInfo(int current, int count);
     void setPagesPanelOpen(bool open);
+    void setReturnPage(int pageIndex);
+    void applyEditorTheme(bool dark) override;
 
 signals:
     void prevPageRequested();
     void nextPageRequested();
+    void jumpToPageRequested(int pageIndex);
+    void returnPageRequested(int pageIndex);
     void pagesPanelRequested();
     void addPageRequested();
 
@@ -331,10 +343,16 @@ protected:
     void mouseReleaseEvent(QMouseEvent* event) override;
 
 private:
+    void beginInlineJump();
+    void commitInlineJump();
+    void updateCapsuleGeometry();
+
     int m_current = 1;
     int m_count = 1;
+    int m_returnPage = -1; // >= 0: botón discreto "←" tras seguir un link
     bool m_panelOpen = false;
-    int m_hoverPart = -1; // 0=prev, 1=label, 2=next, 3=add
+    int m_hoverPart = -1; // -1=none, 0=back, 1=prev, 2=jump, 3=next, 4=add, 5=panel
+    QLineEdit* m_jumpEdit = nullptr;
 };
 
 } // namespace finily

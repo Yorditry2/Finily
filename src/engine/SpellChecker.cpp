@@ -757,7 +757,7 @@ QString SpellChecker::autocorrectOcrText(const QString& rawText) const {
             while (j < text.size() && text[j].isLetter())
                 ++j;
             const QString next = text.mid(i + 2, j - i - 2);
-            if (next.size() < 3 || isKnownWord(next) && next.size() < 3)
+            if (next.size() < 3)
                 continue;
             const QString joined = text[i] + next;
             QString target;

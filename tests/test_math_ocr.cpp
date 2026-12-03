@@ -560,12 +560,107 @@ private slots:
             QVERIFY(res.latex.contains(QStringLiteral("\\sqrt")));
         }
 
-        // 10) Descarga y recarga segura de sesiones
+        // 10) Modo rápido greedy (SmartCalc)
+        {
+            QVector<Stroke> strokes;
+            strokes += shiftedGlyph(hw2(), 0, 10);
+            strokes += shiftedGlyph(hwPlus(), 38, 10);
+            strokes += shiftedGlyph(hw3(), 78, 10);
+            const MathOcrResult fastRes = engine.recognizeStrokesFast(strokes, allStrokeIds(strokes));
+            qInfo() << "[OCR FAST 2 + 3]" << fastRes.latex << "elapsedMs=" << fastRes.elapsedMs;
+            QVERIFY2(fastRes.ok, qPrintable(fastRes.error));
+            QVERIFY(fastRes.latex.contains(u'2'));
+            QVERIFY(fastRes.latex.contains(u'+'));
+            QVERIFY(fastRes.latex.contains(u'3'));
+        }
+
+        // 11) Selección grande multilínea (2 ecuaciones apiladas -> \begin{aligned}...\end{aligned})
+        {
+            QVector<Stroke> strokes;
+            // Línea 1: x + 1
+            strokes += shiftedGlyph(hwX(), 0, 0);
+            strokes += shiftedGlyph(hwPlus(), 42, 0);
+            strokes += shiftedGlyph(hw1(), 84, 0);
+            // Línea 2 separada verticalmente: 2 + 3
+            strokes += shiftedGlyph(hw2(), 0, 120);
+            strokes += shiftedGlyph(hwPlus(), 42, 120);
+            strokes += shiftedGlyph(hw3(), 84, 120);
+
+            const MathOcrResult multiRes = engine.recognizeStrokes(strokes, allStrokeIds(strokes));
+            qInfo() << "[OCR MULTI-LINE]" << multiRes.latex << "elapsedMs=" << multiRes.elapsedMs;
+            verifyCommonResult(multiRes);
+            QVERIFY(multiRes.latex.contains(QStringLiteral("\\begin{aligned}")));
+            QVERIFY(multiRes.latex.contains(QStringLiteral("\\\\")));
+        }
+
+        // 12) Descarga y recarga segura de sesiones
         engine.unloadModel();
         QString badErr;
         QVERIFY(!engine.loadModel(QStringLiteral("/tmp/nonexistent_finily_math_model_dir_xyz"), &badErr));
         QVERIFY(!badErr.isEmpty());
         QVERIFY2(engine.loadModel({}, &loadErr), qPrintable(loadErr));
+    }
+
+    void phiThetaConfusablesAndLargeMathSegmentation() {
+        finily::test::ScopedTestPaths paths;
+        QVERIFY(paths.isValid());
+
+        // \theta -> debe ofrecer \phi inmediatamente como alternativa #2 (y viceversa)
+        const QStringList fromTheta = MathOcrEngine::buildConfusableAlternatives(QStringLiteral("\\theta = 30"));
+        QVERIFY(fromTheta.size() >= 2);
+        QCOMPARE(fromTheta[0], QStringLiteral("\\theta= 30"));
+        QCOMPARE(fromTheta[1], QStringLiteral("\\phi= 30"));
+
+        const QStringList fromPhi = MathOcrEngine::buildConfusableAlternatives(QStringLiteral("\\phi = 30"));
+        QVERIFY(fromPhi.size() >= 2);
+        QCOMPARE(fromPhi[0], QStringLiteral("\\phi= 30"));
+        QCOMPARE(fromPhi[1], QStringLiteral("\\theta= 30"));
+
+        // Tras corregir `\theta -> \phi`, el sesgo aprendido sube y mantiene `\phi` como sugerencia principal
+        MathOcrEngine::recordUserCorrection(QStringLiteral("\\theta"), QStringLiteral("\\phi"));
+        MathOcrEngine::recordUserCorrection(QStringLiteral("\\theta"), QStringLiteral("\\phi"));
+        QVERIFY(MathOcrEngine::confusableUserBias(QStringLiteral("\\theta"), QStringLiteral("\\phi")) >= 2);
+        const QStringList learned = MathOcrEngine::buildConfusableAlternatives(QStringLiteral("\\theta = 30"));
+        QVERIFY(learned.size() >= 2);
+        QCOMPARE(learned[0], QStringLiteral("\\theta= 30"));
+        QCOMPARE(learned[1], QStringLiteral("\\phi= 30"));
+
+        // Segmentación: fracción vertical a/b debe quedarse como 1 solo bloque
+        {
+            QVector<Stroke> frac;
+            frac += shiftedGlyph(hwA(), 10, 0);
+            frac.append(makePolylineStroke({{0, 44}, {70, 44}}));
+            frac += shiftedGlyph(hwB(), 12, 54);
+            const auto seg = MathOcrEngine::segmentStrokesForLargeMath(frac, allStrokeIds(frac));
+            QCOMPARE(seg.size(), 1);
+            QCOMPARE(seg[0].size(), 1);
+        }
+
+        // Segmentación: 2 líneas apiladas con separación clara -> 2 renglones
+        {
+            QVector<Stroke> twoLines;
+            twoLines += shiftedGlyph(hwX(), 0, 0);
+            twoLines += shiftedGlyph(hwPlus(), 40, 0);
+            twoLines += shiftedGlyph(hw1(), 80, 0);
+            twoLines += shiftedGlyph(hw2(), 0, 120);
+            twoLines += shiftedGlyph(hwPlus(), 40, 120);
+            twoLines += shiftedGlyph(hw3(), 80, 120);
+            const auto seg = MathOcrEngine::segmentStrokesForLargeMath(twoLines, allStrokeIds(twoLines));
+            QCOMPARE(seg.size(), 2);
+            QCOMPARE(seg[0].size(), 1);
+            QCOMPARE(seg[1].size(), 1);
+        }
+
+        // Segmentación: ecuación muy ancha (aspect > 4.2, ancho > 420) -> >= 2 trozos horizontales
+        {
+            QVector<Stroke> wide;
+            for (int i = 0; i < 10; ++i) {
+                wide += shiftedGlyph((i % 2 == 0) ? hwX() : hwPlus(), i * 65.0, 0.0);
+            }
+            const auto seg = MathOcrEngine::segmentStrokesForLargeMath(wide, allStrokeIds(wide));
+            QCOMPARE(seg.size(), 1);
+            QVERIFY2(seg[0].size() >= 2, qPrintable(QStringLiteral("chunks=%1").arg(seg[0].size())));
+        }
     }
 };
 

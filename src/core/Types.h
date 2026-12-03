@@ -468,11 +468,24 @@ struct TextItem {
     QStringList calcSourceStrokeIds; // Trazos de la expresión y del "=" que generaron este resultado
 };
 
+// Marcador de apunte enlazado (① en la lámina origen ↔ ① · ↩ Volver en la hoja de apuntes).
+struct NoteAnchor {
+    QString id;
+    int number = 1;
+    QRectF rect;
+    QString targetPageId;
+    QString targetAnchorId;
+    QColor color{"#3B82F6"};
+    bool isReturn = false;
+    QString label;
+};
+
 struct DocumentSnapshot {
     QVector<Stroke> strokes;
     QVector<ShapeItem> shapes;
     QVector<ImageItem> images;
     QVector<TextItem> texts;
+    QVector<NoteAnchor> noteAnchors;
 };
 
 struct Viewport {
@@ -489,6 +502,11 @@ struct PageData {
     Viewport viewport;
     std::optional<BackgroundTemplate> background;
     std::optional<PageBackdrop> backdrop; // Fondo sólido/degradado de la diapositiva
+    QString title;                        // Nombre / etiqueta opcional para el Índice
+    QString id;                           // ID estable para enlazar hojas de apuntes
+    QVector<NoteAnchor> noteAnchors;      // Pines ① y enlaces de retorno ↩
+    QString notesSourcePageId;            // Si esta página es hoja de apuntes de otra, su PageData::id
+    QRectF notesSheetRect;                // Tamaño fijo de hoja (igual al PDF origen) para que no sea pizarra infinita
 };
 
 struct NotebookSession {

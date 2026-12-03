@@ -953,6 +953,178 @@ private slots:
             QVERIFY2(sharpDiff < 0.5, qPrintable(QString::number(sharpDiff)));
         }
     }
+
+    void largePdfImportAndSerializationStayLightweight() {
+        ScopedTestPaths paths;
+        QVERIFY(paths.isValid());
+        const QString pdfPath = paths.path(QStringLiteral("libro_12p.pdf"));
+        {
+            QPdfWriter writer(pdfPath);
+            writer.setPageSize(QPageSize(QPageSize::A4));
+            writer.setResolution(72);
+            QPainter painter(&writer);
+            painter.setPen(Qt::black);
+            QFont f(QStringLiteral("Sans"));
+            f.setPixelSize(28);
+            painter.setFont(f);
+            for (int p = 0; p < 12; ++p) {
+                if (p > 0)
+                    writer.newPage();
+                painter.drawText(QPointF(60, 120), QStringLiteral("Capítulo %1").arg(p + 1));
+                painter.fillRect(QRectF(60, 180, 220, 60), QColor("#1d4ed8"));
+            }
+        }
+
+        const auto imported = importPdfPages(pdfPath, 0.0);
+        QCOMPARE(imported.size(), 12);
+        // Primeras páginas tienen vista previa liviana; el resto queda diferido (cero RAM inicial).
+        QVERIFY(!imported[0].image.isNull());
+        QVERIFY(imported[0].image.width() <= 720);
+        QVERIFY(imported[10].image.isNull());
+
+        const QString nbPath = paths.path(QStringLiteral("libro_12p.finily"));
+        NotebookDocument doc;
+        doc.configureBlank(ThemeId::PaperLight, BackgroundTemplate::Blank, PageFormat::Infinite,
+                           1.0, CoverStyle{-1, 0});
+        doc.insertPdfPages(imported, true);
+        QVERIFY(doc.saveToFile(nbPath, NotebookDocument::DocumentToolSettings{}, true));
+
+        // Sin PNGs base64 incrustados: el .finily de 12 páginas PDF debe ocupar unos pocos KB.
+        const qint64 nbBytes = QFileInfo(nbPath).size();
+        QVERIFY2(nbBytes > 200 && nbBytes < 32 * 1024, qPrintable(QString::number(nbBytes)));
+
+        // Reabrir mantiene las 12 páginas sin rasterizarlas todas en RAM.
+        NotebookDocument reopened;
+        QVERIFY(reopened.loadFromFile(nbPath, nullptr, false));
+        QCOMPARE(reopened.pageCount(), 12);
+        QCOMPARE(reopened.pages()[10].images.size(), 1);
+        QVERIFY(reopened.pages()[10].images[0].isPdfPage);
+        QVERIFY(reopened.pages()[10].images[0].image.isNull());
+
+        // Miniatura y exportación siguen renderizando páginas diferidas desde el PDF origen.
+        const QImage thumb = renderPageThumbnail(reopened.pages()[10], ThemeId::PaperLight,
+                                                 BackgroundTemplate::Blank, PageFormat::Infinite,
+                                                 QSize(184, 236));
+        QVERIFY(!thumb.isNull());
+        bool hasBlueInk = false;
+        for (int y = 0; y < thumb.height() && !hasBlueInk; y += 2) {
+            for (int x = 0; x < thumb.width(); x += 2) {
+                const QColor c = thumb.pixelColor(x, y);
+                if (c.blue() > c.red() + 40) {
+                    hasBlueInk = true;
+                    break;
+                }
+            }
+        }
+        QVERIFY(hasBlueInk);
+
+        const QString exportedPdf = paths.path(QStringLiteral("libro_exportado.pdf"));
+        QVERIFY(exportPagesToPdf(exportedPdf, {reopened.pages()[10]}, getThemeConfig(ThemeId::PaperLight),
+                                 BackgroundTemplate::Blank, PageFormat::Infinite));
+        QVERIFY(QFileInfo(exportedPdf).size() > 1000);
+
+        // Etiquetas/marcadores personalizados por página sobreviven a guardar/reabrir
+        QVERIFY(reopened.setPageTitle(0, QStringLiteral("Triángulos notables")));
+        QVERIFY(reopened.setPageTitle(4, QStringLiteral("Teorema de Poncelet")));
+        QVERIFY(reopened.saveToFile(nbPath, NotebookDocument::DocumentToolSettings{}, false));
+
+        NotebookDocument reloadedTitles;
+        QVERIFY(reloadedTitles.loadFromFile(nbPath, nullptr, false));
+        QCOMPARE(reloadedTitles.pageTitle(0), QStringLiteral("Triángulos notables"));
+        QCOMPARE(reloadedTitles.pageTitle(4), QStringLiteral("Teorema de Poncelet"));
+        QVERIFY(reloadedTitles.pageTitle(1).isEmpty());
+
+        // Consultas de enlaces y marcadores PDF son seguras incluso en PDFs sin ellos
+        QVERIFY(PdfPageCache::linksForPage(pdfPath, 0).isEmpty());
+        QVERIFY(PdfPageCache::bookmarksFor(pdfPath).isEmpty());
+    }
+
+    void noteAnchorsSerializeAndExportClickablePdfLinksAndTextSnap() {
+        ScopedTestPaths paths;
+        QVERIFY(paths.isValid());
+
+        // 1. Verificar detección de líneas de texto PDF para resaltador inteligente
+        const QString textPdfPath = paths.path(QStringLiteral("texto_biologia.pdf"));
+        {
+            QPdfWriter writer(textPdfPath);
+            writer.setPageLayout(QPageLayout(QPageSize(QPageSize::A4), QPageLayout::Portrait,
+                                             QMarginsF(0, 0, 0, 0), QPageLayout::Point));
+            writer.setResolution(72);
+            QPainter painter(&writer);
+            painter.setPen(Qt::black);
+            QFont f(QStringLiteral("Sans"));
+            f.setPixelSize(22);
+            painter.setFont(f);
+            painter.drawText(QPointF(72, 120), QStringLiteral("La mitocondria produce ATP celular"));
+        }
+        const QVector<QRectF> hlRects =
+            PdfPageCache::textSelectionRects(textPdfPath, 0, QPointF(0.12, 0.135), QPointF(0.65, 0.135));
+        QVERIFY2(!hlRects.isEmpty(), "textSelectionRects debe devolver al menos una línea sobre texto PDF");
+        QVERIFY(hlRects.first().width() > 0.15);
+        QVERIFY(hlRects.first().height() > 0.008 && hlRects.first().height() < 0.15);
+
+        // Verificar recorte HD directo sobre el texto PDF (sin pixelación)
+        const QImage hdCrop = PdfPageCache::renderCropSync(
+            textPdfPath, 0, QRectF(0.10, 0.10, 0.30, 0.10), 1200);
+        QVERIFY(!hdCrop.isNull());
+        QVERIFY2(hdCrop.width() >= 900, qPrintable(QString::number(hdCrop.width())));
+
+        // 2. Verificar serialización y exportación de NoteAnchors con enlaces internos reales en el PDF
+        PageData slide;
+        slide.id = QStringLiteral("page-slide-1");
+        slide.title = QStringLiteral("1. Biología");
+        NoteAnchor fwd;
+        fwd.id = QStringLiteral("anchor-fwd-1");
+        fwd.number = 1;
+        fwd.rect = QRectF(120.0, 140.0, 260.0, 120.0);
+        fwd.targetPageId = QStringLiteral("page-notes-1");
+        fwd.targetAnchorId = QStringLiteral("anchor-ret-1");
+        fwd.color = QColor("#2563EB");
+        fwd.isReturn = false;
+        slide.noteAnchors.append(fwd);
+
+        PageData notes;
+        notes.id = QStringLiteral("page-notes-1");
+        notes.notesSourcePageId = slide.id;
+        notes.notesSheetRect = QRectF(0.0, 0.0, 1280.0, 720.0);
+        notes.title = QStringLiteral("Apuntes · Pág. 1");
+        NoteAnchor ret;
+        ret.id = QStringLiteral("anchor-ret-1");
+        ret.number = 1;
+        ret.rect = QRectF(48.0, 48.0, 196.0, 28.0);
+        ret.targetPageId = slide.id;
+        ret.targetAnchorId = fwd.id;
+        ret.color = QColor("#2563EB");
+        ret.isReturn = true;
+        ret.label = QStringLiteral("↩ Volver a pág. 1");
+        notes.noteAnchors.append(ret);
+
+        const QString nbPath = paths.path(QStringLiteral("apuntes_enlazados.finily"));
+        QVERIFY(serializeDocumentToFile(nbPath, {slide, notes}, 0, QJsonObject{}, true));
+
+        NotebookDocument reopened;
+        QVERIFY(reopened.loadFromFile(nbPath, nullptr, false));
+        QCOMPARE(reopened.pageCount(), 2);
+        QCOMPARE(reopened.page(0).id, slide.id);
+        QCOMPARE(reopened.page(1).notesSourcePageId, slide.id);
+        QCOMPARE(reopened.page(1).notesSheetRect, QRectF(0.0, 0.0, 1280.0, 720.0));
+        QCOMPARE(reopened.page(0).noteAnchors.size(), 1);
+        QCOMPARE(reopened.page(1).noteAnchors.size(), 1);
+        QCOMPARE(reopened.page(0).noteAnchors[0].targetPageId, notes.id);
+        QCOMPARE(reopened.page(1).noteAnchors[0].isReturn, true);
+
+        const QString exportedPdf = paths.path(QStringLiteral("apuntes_enlazados.pdf"));
+        QVERIFY(exportPagesToPdf(exportedPdf, reopened.pages(), getThemeConfig(ThemeId::PaperLight),
+                                 BackgroundTemplate::Blank, PageFormat::A4));
+
+        // Comprobar con QtPdf (PDFium) que el PDF exportado contiene los 2 links internos clicables
+        const auto linksP0 = PdfPageCache::linksForPage(exportedPdf, 0);
+        const auto linksP1 = PdfPageCache::linksForPage(exportedPdf, 1);
+        QCOMPARE(linksP0.size(), 1);
+        QCOMPARE(linksP0[0].targetPage, 1);
+        QCOMPARE(linksP1.size(), 1);
+        QCOMPARE(linksP1[0].targetPage, 0);
+    }
 };
 
 QTEST_MAIN(TestDocumentAndPdf)

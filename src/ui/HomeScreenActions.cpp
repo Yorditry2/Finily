@@ -1059,6 +1059,9 @@ void HomeScreen::startPdfImport(const QString& pdfPath, const QString& folderRel
         }
 
         const int total = doc.pageCount();
+        const QString absPdfPath = QFileInfo(pdfPath).absoluteFilePath();
+        constexpr int kEagerPreviewPages = 4;
+        const int progressStep = std::max(1, total / 30);
         QVector<ImageItem> pages;
         pages.reserve(total);
         for (int i = 0; i < total; ++i) {
@@ -1069,48 +1072,48 @@ void HomeScreen::startPdfImport(const QString& pdfPath, const QString& folderRel
                 && isFinite(points.width()) && isFinite(points.height())) {
                 const double worldScale = 1000.0 / points.width();
                 const QSizeF world = points * worldScale;
-                const double pixelBudget = 256.0 * 1024.0 * 1024.0 / (4.0 * std::max(1, total));
-                const double rasterScale = std::min({
-                    1.2 * worldScale,
-                    1300.0 / std::max(points.width(), points.height()),
-                    std::sqrt(pixelBudget / (points.width() * points.height())),
-                });
-                if (isFinite(rasterScale) && rasterScale > 0.0) {
-                    const QSize raster(std::max(1, int(std::ceil(points.width() * rasterScale))),
-                                       std::max(1, int(std::ceil(points.height() * rasterScale))));
-                    QImage rendered = doc.render(i, raster);
-                    if (!rendered.isNull()) {
-                        QImage image(rendered.size(), QImage::Format_ARGB32_Premultiplied);
-                        image.fill(Qt::white);
-                        {
+                QImage image;
+                if (i < kEagerPreviewPages) {
+                    const double rasterScale = std::min(
+                        0.75 * worldScale,
+                        700.0 / std::max(points.width(), points.height()));
+                    if (isFinite(rasterScale) && rasterScale > 0.0) {
+                        const QSize raster(std::max(1, int(std::ceil(points.width() * rasterScale))),
+                                           std::max(1, int(std::ceil(points.height() * rasterScale))));
+                        QImage rendered = doc.render(i, raster);
+                        if (!rendered.isNull()) {
+                            image = QImage(rendered.size(), QImage::Format_ARGB32_Premultiplied);
+                            image.fill(Qt::white);
                             QPainter bg(&image);
                             bg.drawImage(0, 0, rendered);
                         }
-                        ImageItem page;
-                        page.id = freshId();
-                        page.rect = QRectF(-world.width() / 2.0, -world.height() / 2.0,
-                                           world.width(), world.height());
-                        page.image = image;
-                        page.isPdfPage = true;
-                        page.pdfPageIndex = i;
-                        page.pdfSourcePath = QFileInfo(pdfPath).absoluteFilePath();
-                        pages.append(page);
                     }
                 }
+                ImageItem page;
+                page.id = freshId();
+                page.rect = QRectF(-world.width() / 2.0, -world.height() / 2.0,
+                                   world.width(), world.height());
+                page.image = image;
+                page.isPdfPage = true;
+                page.pdfPageIndex = i;
+                page.pdfSourcePath = absPdfPath;
+                pages.append(page);
             }
             const int done = i + 1;
-            QMetaObject::invokeMethod(qApp, [selfGuard, phGuard, cancelToken, fileLabel, done, total] {
-                if (!selfGuard || cancelToken->load())
-                    return;
-                if (phGuard)
-                    phGuard->setStatus(QStringLiteral("%1 de %2").arg(done).arg(total));
-                if (selfGuard->m_toast) {
-                    selfGuard->m_toast->showProgress(
-                        QStringLiteral("pdf"),
-                        QStringLiteral("Importando «%1»").arg(fileLabel),
-                        done, total, [cancelToken] { cancelToken->store(true); });
-                }
-            }, Qt::QueuedConnection);
+            if (done == total || (done % progressStep) == 0) {
+                QMetaObject::invokeMethod(qApp, [selfGuard, phGuard, cancelToken, fileLabel, done, total] {
+                    if (!selfGuard || cancelToken->load())
+                        return;
+                    if (phGuard)
+                        phGuard->setStatus(QStringLiteral("%1 de %2").arg(done).arg(total));
+                    if (selfGuard->m_toast) {
+                        selfGuard->m_toast->showProgress(
+                            QStringLiteral("pdf"),
+                            QStringLiteral("Importando «%1»").arg(fileLabel),
+                            done, total, [cancelToken] { cancelToken->store(true); });
+                    }
+                }, Qt::QueuedConnection);
+            }
         }
 
         if (cancelToken->load() || pages.isEmpty()) {

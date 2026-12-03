@@ -40,7 +40,8 @@ const QVector<ToolSpec>& canonicalTools() {
         {ToolType::Fill, "fill", true, false},
         {ToolType::Lasso, "lasso", true, true},
         {ToolType::Shape, "shapes", true, true},
-        // Texto y "Elementos e inserción" ocultos por ahora (simplificación 2026-11-30).
+        {ToolType::Text, "text", false, false},
+        // "Elementos e inserción" oculto por ahora (simplificación 2026-11-30).
         {ToolType::Laser, "laser", false, false},
     };
     return list;
@@ -270,6 +271,9 @@ void EditorToast::applyEditorTheme(bool dark) {
 void EditorToast::showToast(const QString& msg, bool withUndo, int durationMs) {
     m_msg = msg;
     m_withUndo = withUndo;
+    m_actionLabel = withUndo ? QStringLiteral("Deshacer") : QString();
+    m_onAction = nullptr;
+    m_actionWidth = 74;
     m_hoverUndo = false;
     m_countdown = 1.0;
     const QFontMetricsF fm(editorFont(12.5, QFont::Medium));
@@ -294,8 +298,40 @@ void EditorToast::showToast(const QString& msg, bool withUndo, int durationMs) {
     }
 }
 
+void EditorToast::showActionToast(const QString& msg, const QString& actionLabel,
+                                  std::function<void()> onAction, int durationMs) {
+    m_msg = msg;
+    m_withUndo = !actionLabel.isEmpty();
+    m_actionLabel = actionLabel;
+    m_onAction = std::move(onAction);
+    m_hoverUndo = false;
+    m_countdown = 1.0;
+    const QFontMetricsF fm(editorFont(12.5, QFont::Medium));
+    const QFontMetricsF afm(editorFont(12.5, QFont::DemiBold));
+    const int textW = int(std::ceil(fm.horizontalAdvance(msg)));
+    m_actionWidth = std::clamp(int(std::ceil(afm.horizontalAdvance(actionLabel))) + 20, 74, 180);
+    const int w = std::clamp(textW + (m_withUndo ? (m_actionWidth + 44) : 36), 160, 560);
+    setFixedSize(w, m_withUndo ? 40 : 36);
+    setCornerRadius(m_withUndo ? 12.0 : 18.0);
+    show();
+    raise();
+    emit visibilityChanged();
+    update();
+    if (m_barAnim)
+        m_barAnim->stop();
+    if (durationMs > 0) {
+        m_timer->start(durationMs);
+        if (m_withUndo && m_barAnim && !tokens::reducedMotion()) {
+            m_barAnim->setDuration(durationMs);
+            m_barAnim->setStartValue(1.0);
+            m_barAnim->setEndValue(0.0);
+            m_barAnim->start();
+        }
+    }
+}
+
 QRectF EditorToast::undoRect() const {
-    return QRectF(width() - 84.0, 6.0, 74.0, height() - 14.0);
+    return QRectF(width() - m_actionWidth - 10.0, 6.0, double(m_actionWidth), height() - 14.0);
 }
 
 void EditorToast::paintEvent(QPaintEvent* event) {
@@ -305,7 +341,7 @@ void EditorToast::paintEvent(QPaintEvent* event) {
 
     p.setFont(editorFont(12.5, QFont::Medium));
     p.setPen(m_pal.text);
-    const QRectF textR(14.0, 0.0, width() - (m_withUndo ? 104.0 : 28.0), height() - (m_withUndo ? 4.0 : 0.0));
+    const QRectF textR(14.0, 0.0, width() - (m_withUndo ? (m_actionWidth + 28.0) : 28.0), height() - (m_withUndo ? 4.0 : 0.0));
     p.drawText(textR, (m_withUndo ? Qt::AlignLeft : Qt::AlignCenter) | Qt::AlignVCenter, m_msg);
 
     if (m_withUndo) {
@@ -317,7 +353,7 @@ void EditorToast::paintEvent(QPaintEvent* event) {
         }
         p.setFont(editorFont(12.5, QFont::DemiBold));
         p.setPen(m_pal.accent);
-        p.drawText(ur, Qt::AlignCenter, QStringLiteral("Deshacer"));
+        p.drawText(ur, Qt::AlignCenter, m_actionLabel.isEmpty() ? QStringLiteral("Deshacer") : m_actionLabel);
 
         // Barra de cuenta regresiva de 2 px en el borde inferior
         const QRectF barTrack(10.0, height() - 6.0, width() - 20.0, 2.0);
@@ -344,9 +380,14 @@ void EditorToast::mouseMoveEvent(QMouseEvent* event) {
 void EditorToast::mouseReleaseEvent(QMouseEvent* event) {
     if (event->button() == Qt::LeftButton && m_withUndo && undoRect().contains(event->position())) {
         m_timer->stop();
+        auto action = std::move(m_onAction);
+        m_onAction = nullptr;
         hide();
         emit visibilityChanged();
-        emit undoRequested();
+        if (action)
+            action();
+        else
+            emit undoRequested();
     }
 }
 
@@ -575,6 +616,13 @@ void EditorTopBar::setElementsPanelOpen(bool open) {
     update();
 }
 
+void EditorTopBar::setSplitViewOpen(bool open) {
+    if (m_splitViewOpen == open)
+        return;
+    m_splitViewOpen = open;
+    update();
+}
+
 void EditorTopBar::syncFromCanvas(CanvasWidget* canvas) {
     if (!canvas)
         return;
@@ -736,6 +784,7 @@ void EditorTopBar::rebuildHits() {
         rx -= 30; m_hits.append({QRectF(rx, 4, 30, 34), HitKind::ZoomOut, 0, ToolType::Pen, false, QStringLiteral("minus"), {}});
         rx -= 8;
         rx -= 34; m_hits.append({QRectF(rx, 4, 34, 34), HitKind::Paper, 0, ToolType::Pen, false, QStringLiteral("paper"), {}});
+        rx -= 36; m_hits.append({QRectF(rx, 4, 34, 34), HitKind::Split, 0, ToolType::Pen, false, {}, {}});
         rx -= 10;
         rx -= 34; m_hits.append({QRectF(rx, 4, 34, 34), HitKind::Redo, 0, ToolType::Pen, false, QStringLiteral("redo"), {}});
         rx -= 36; m_hits.append({QRectF(rx, 4, 34, 34), HitKind::Undo, 0, ToolType::Pen, false, QStringLiteral("undo"), {}});
@@ -766,6 +815,7 @@ void EditorTopBar::rebuildHits() {
     m_row2Dividers.append(r2x - 9.5);
     r2x -= 19; // vdiv
     r2x -= 40; m_hits.append({QRectF(r2x, y2, 40, 40), HitKind::Paper, 0, ToolType::Pen, false, QStringLiteral("paper"), {}});
+    r2x -= 42; m_hits.append({QRectF(r2x, y2, 40, 40), HitKind::Split, 0, ToolType::Pen, false, {}, {}});
 
     // Reservar ancho fijo (herramientas + slider-cuña + 5 colores + arcoíris) para que los iconos
     // de herramientas no salten horizontalmente al cambiar entre herramientas.
@@ -1057,6 +1107,26 @@ void EditorTopBar::paintEvent(QPaintEvent* event) {
         const qreal icSz = (h.rect.height() >= 38.0) ? 22.0 : ((h.rect.height() <= 30.0) ? 16.0 : 19.0);
         const bool hasColorBar = (h.kind == HitKind::Tool
             && (h.tool == ToolType::Pen || h.tool == ToolType::Highlighter || h.tool == ToolType::Fill));
+        if (h.kind == HitKind::Split) {
+            if (m_splitViewOpen) {
+                QColor abg = m_pal.accent;
+                abg.setAlphaF(0.16);
+                p.setPen(QPen(m_pal.accent, 1.2));
+                p.setBrush(abg);
+                p.drawRoundedRect(h.rect.adjusted(2.0, 2.0, -2.0, -2.0), 9.0, 9.0);
+            } else if (hovered) {
+                p.setPen(Qt::NoPen);
+                p.setBrush(m_pal.hover);
+                p.drawRoundedRect(h.rect.adjusted(2.0, 2.0, -2.0, -2.0), 9.0, 9.0);
+            }
+            const QColor col = m_splitViewOpen ? m_pal.accent : (hovered ? m_pal.text : m_pal.icon);
+            const QRectF ir(h.rect.center().x() - 8.5, h.rect.center().y() - 7.0, 17.0, 14.0);
+            p.setPen(QPen(col, 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            p.setBrush(Qt::NoBrush);
+            p.drawRoundedRect(ir, 2.8, 2.8);
+            p.drawLine(QPointF(ir.center().x(), ir.top()), QPointF(ir.center().x(), ir.bottom()));
+            continue;
+        }
         const qreal icYOff = hasColorBar ? -1.5 : 0.0;
         const QRectF ir(h.rect.center().x() - icSz * 0.5, h.rect.center().y() - icSz * 0.5 + icYOff, icSz, icSz);
         paintUiIcon(&p, ir, h.iconName, fg,
@@ -1082,7 +1152,10 @@ void EditorTopBar::mouseMoveEvent(QMouseEvent* event) {
         m_hoverHit = idx;
         setCursor(idx >= 0 ? Qt::PointingHandCursor : Qt::ArrowCursor);
         setToolTip(idx >= 0 && m_hits.at(idx).kind == HitKind::Present
-                   ? QStringLiteral("Presentar (F5)") : QString());
+                   ? QStringLiteral("Presentar (F5)")
+                   : (idx >= 0 && m_hits.at(idx).kind == HitKind::Split
+                          ? QStringLiteral("Vista dividida · Comparar 2 páginas o 2 PDFs")
+                          : QString()));
         update();
     }
 }
@@ -1211,6 +1284,7 @@ void EditorTopBar::mouseReleaseEvent(QMouseEvent* event) {
     case HitKind::Elements: emit elementsPanelToggled(); break;
     case HitKind::Pages: emit pagesRequested(); break;
     case HitKind::Paper: emit paperRequested(anchorInParent); break;
+    case HitKind::Split: emit splitViewToggled(); break;
     case HitKind::ZoomOut: emit zoomOutRequested(); break;
     case HitKind::ZoomReset: emit zoomResetRequested(); break;
     case HitKind::ZoomIn: emit zoomInRequested(); break;
@@ -1594,15 +1668,55 @@ QRect EditorDetachedDock::activeWidthSlotRect() const {
 EditorPageCapsule::EditorPageCapsule(QWidget* parent)
     : EditorGlassCard(parent) {
     setRole(Role::ContextCapsule);
-    setCornerRadius(12.0);
-    setFixedSize(142, 34);
+    setCornerRadius(19.0);
     setMouseTracking(true);
     hide();
+
+    m_jumpEdit = new QLineEdit(this);
+    m_jumpEdit->setAlignment(Qt::AlignCenter);
+    m_jumpEdit->setFrame(false);
+    m_jumpEdit->hide();
+    connect(m_jumpEdit, &QLineEdit::returnPressed, this, &EditorPageCapsule::commitInlineJump);
+    connect(m_jumpEdit, &QLineEdit::editingFinished, this, [this] {
+        if (m_jumpEdit->isVisible())
+            m_jumpEdit->hide();
+        update();
+    });
+    updateCapsuleGeometry();
+}
+
+void EditorPageCapsule::updateCapsuleGeometry() {
+    const int off = (m_returnPage >= 0) ? 34 : 0;
+    setFixedSize(188 + off, 38);
+    if (m_jumpEdit)
+        m_jumpEdit->setGeometry(38 + off, 7, 38, 24);
+}
+
+void EditorPageCapsule::setReturnPage(int pageIndex) {
+    if (m_returnPage == pageIndex)
+        return;
+    m_returnPage = pageIndex;
+    updateCapsuleGeometry();
+    update();
+}
+
+void EditorPageCapsule::applyEditorTheme(bool dark) {
+    EditorGlassCard::applyEditorTheme(dark);
+    if (m_jumpEdit) {
+        m_jumpEdit->setStyleSheet(QStringLiteral(
+            "QLineEdit { background: %1; color: %2; border: 1px solid %3; border-radius: 6px; "
+            "font-size: 12px; font-weight: 600; padding: 0 2px; }")
+                                      .arg(m_pal.subtle.name(QColor::HexArgb),
+                                           m_pal.text.name(),
+                                           m_pal.accent.name()));
+    }
 }
 
 void EditorPageCapsule::setPageInfo(int current, int count) {
     m_current = std::max(1, current);
     m_count = std::max(1, count);
+    if (m_jumpEdit && !m_jumpEdit->hasFocus())
+        m_jumpEdit->setText(QString::number(m_current));
     update();
 }
 
@@ -1610,6 +1724,29 @@ void EditorPageCapsule::setPagesPanelOpen(bool open) {
     if (m_panelOpen == open)
         return;
     m_panelOpen = open;
+    if (open && m_jumpEdit)
+        m_jumpEdit->hide();
+    update();
+}
+
+void EditorPageCapsule::beginInlineJump() {
+    if (!m_jumpEdit)
+        return;
+    m_jumpEdit->setText(QString::number(m_current));
+    m_jumpEdit->show();
+    m_jumpEdit->setFocus();
+    m_jumpEdit->selectAll();
+    update();
+}
+
+void EditorPageCapsule::commitInlineJump() {
+    if (!m_jumpEdit)
+        return;
+    bool ok = false;
+    const int pageNum = m_jumpEdit->text().trimmed().toInt(&ok);
+    m_jumpEdit->hide();
+    if (ok && pageNum >= 1 && pageNum <= m_count && pageNum != m_current)
+        emit jumpToPageRequested(pageNum - 1);
     update();
 }
 
@@ -1618,23 +1755,34 @@ void EditorPageCapsule::paintEvent(QPaintEvent* event) {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
 
-    const QRectF rPrev(4, 4, 26, 26);
-    const QRectF rLbl(32, 4, 50, 26);
-    const QRectF rNext(84, 4, 26, 26);
-    const QRectF rAdd(112, 4, 26, 26);
-    const QRectF zones[4] = {rPrev, rLbl, rNext, rAdd};
-    const bool enabledZone[4] = {m_current > 1, true, m_current < m_count, true};
+    const bool hasBack = (m_returnPage >= 0);
+    const qreal off = hasBack ? 34.0 : 0.0;
+    const QRectF rBack(6, 5, 28, 28);
+    const QRectF rPrev(6 + off, 5, 28, 28);
+    const QRectF rJump(37 + off, 6, 76, 26);
+    const QRectF rNext(115 + off, 5, 28, 28);
+    const QRectF rPanel(153 + off, 5, 28, 28);
+    const QRectF zones[5] = {rBack, rPrev, rJump, rNext, rPanel};
+    const bool enabledZone[5] = {hasBack, m_current > 1, true, m_current < m_count, true};
 
-    for (int i = 0; i < 4; ++i) {
-        if (i == 1 && m_panelOpen) {
+    for (int i = 0; i < 5; ++i) {
+        if (!enabledZone[i])
+            continue;
+        if (i == 4 && m_panelOpen) {
             p.setPen(Qt::NoPen);
             p.setBrush(m_pal.accent);
-            p.drawRoundedRect(zones[i], 7.0, 7.0);
-        } else if (m_hoverPart == i && enabledZone[i]) {
+            p.drawRoundedRect(zones[i], 14.0, 14.0);
+        } else if (m_hoverPart == i) {
             p.setPen(Qt::NoPen);
             p.setBrush(m_pal.hover);
-            p.drawRoundedRect(zones[i], 7.0, 7.0);
+            p.drawRoundedRect(zones[i], i == 2 ? 8.0 : 14.0, i == 2 ? 8.0 : 14.0);
         }
+    }
+
+    if (hasBack) {
+        paintUiIcon(&p, rBack.adjusted(7, 7, -7, -7), QStringLiteral("undo"), m_pal.accent);
+        p.setPen(QPen(m_pal.border, 1.0));
+        p.drawLine(QPointF(36.5, 11.0), QPointF(36.5, 27.0));
     }
 
     QColor prevCol = m_pal.icon;
@@ -1642,27 +1790,59 @@ void EditorPageCapsule::paintEvent(QPaintEvent* event) {
         prevCol.setAlphaF(0.32);
     paintUiIcon(&p, rPrev.adjusted(7, 7, -7, -7), QStringLiteral("chevL"), prevCol);
 
-    p.setFont(editorFont(11.5, QFont::DemiBold));
-    p.setPen(m_panelOpen ? m_pal.accentFg : m_pal.text);
-    p.drawText(rLbl, Qt::AlignCenter, QStringLiteral("%1 / %2").arg(m_current).arg(m_count));
+    if (!m_jumpEdit || !m_jumpEdit->isVisible()) {
+        const QRectF numBox(38 + off, 7, 36, 24);
+        p.setPen(QPen(m_pal.border, 1.0));
+        p.setBrush(m_pal.subtle);
+        p.drawRoundedRect(numBox, 6.0, 6.0);
+        p.setFont(editorFont(11.5, QFont::DemiBold));
+        p.setPen(m_pal.text);
+        p.drawText(numBox, Qt::AlignCenter, QString::number(m_current));
+    }
+    p.setFont(editorFont(11.5, QFont::Medium));
+    p.setPen(m_pal.muted);
+    p.drawText(QRectF(77 + off, 6, 36, 26), Qt::AlignLeft | Qt::AlignVCenter, QStringLiteral("/ %1").arg(m_count));
 
     QColor nextCol = m_pal.icon;
     if (m_current >= m_count)
         nextCol.setAlphaF(0.32);
     paintUiIcon(&p, rNext.adjusted(7, 7, -7, -7), QStringLiteral("chevR"), nextCol);
 
-    paintUiIcon(&p, rAdd.adjusted(7, 7, -7, -7), QStringLiteral("plus"), m_pal.icon);
+    p.setPen(QPen(m_pal.border, 1.0));
+    p.drawLine(QPointF(147.5 + off, 11.0), QPointF(147.5 + off, 27.0));
+
+    paintUiIcon(&p, rPanel.adjusted(7, 7, -7, -7), QStringLiteral("pages"),
+                m_panelOpen ? m_pal.accentFg : m_pal.icon);
 }
 
 void EditorPageCapsule::mouseMoveEvent(QMouseEvent* event) {
+    const bool hasBack = (m_returnPage >= 0);
+    const qreal off = hasBack ? 34.0 : 0.0;
     const qreal x = event->position().x();
-    int part = (x < 31) ? 0 : (x < 83 ? 1 : (x < 111 ? 2 : 3));
-    const bool enabled = (part == 0) ? (m_current > 1) : ((part == 2) ? (m_current < m_count) : true);
+    int part = -1;
+    if (hasBack && x < 36.0) part = 0;
+    else if (x < 36.0 + off) part = 1;
+    else if (x < 114.0 + off) part = 2;
+    else if (x < 147.0 + off) part = 3;
+    else part = 4;
+
+    const bool enabled = (part == 0) ? hasBack
+                       : (part == 1) ? (m_current > 1)
+                       : (part == 3) ? (m_current < m_count)
+                                     : true;
     if (!enabled)
         part = -1;
     if (part != m_hoverPart) {
         m_hoverPart = part;
         setCursor(part >= 0 ? Qt::PointingHandCursor : Qt::ArrowCursor);
+        if (part == 0 && hasBack)
+            setToolTip(QStringLiteral("Volver a pág. %1").arg(m_returnPage + 1));
+        else if (part == 2)
+            setToolTip(QStringLiteral("Escribir número de página"));
+        else if (part == 4)
+            setToolTip(QStringLiteral("Abrir páginas e índice"));
+        else
+            setToolTip({});
         update();
     }
 }
@@ -1678,15 +1858,21 @@ void EditorPageCapsule::leaveEvent(QEvent*) {
 void EditorPageCapsule::mouseReleaseEvent(QMouseEvent* event) {
     if (event->button() != Qt::LeftButton)
         return;
+    const bool hasBack = (m_returnPage >= 0);
+    const qreal off = hasBack ? 34.0 : 0.0;
     const qreal x = event->position().x();
-    if (x < 31) {
+    if (hasBack && x < 36.0) {
+        const int target = m_returnPage;
+        setReturnPage(-1);
+        emit returnPageRequested(target);
+    } else if (x < 36.0 + off) {
         if (m_current > 1) emit prevPageRequested();
-    } else if (x < 83) {
-        emit pagesPanelRequested();
-    } else if (x < 111) {
+    } else if (x < 114.0 + off) {
+        beginInlineJump();
+    } else if (x < 147.0 + off) {
         if (m_current < m_count) emit nextPageRequested();
     } else {
-        emit addPageRequested();
+        emit pagesPanelRequested();
     }
 }
 

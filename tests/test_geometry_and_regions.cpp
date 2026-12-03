@@ -926,6 +926,68 @@ private slots:
         // Custom label was preserved (not destroyed/recreated)
         QCOMPARE(shapes[2].label, QStringLiteral("α"));
     }
+
+    void smallRightAngleSnapAndTriangleMarkStayInsideShortEdges() {
+        // 1. Triángulo rectángulo pequeño (catetos de 32 u) + marca de 90° pequeña (~6 u)
+        ShapeItem tri = test::makeShape(
+            ShapeKind::Triangle,
+            {QPointF(0, 0), QPointF(32, 0), QPointF(0, 32)});
+        tri.closed = true;
+
+        Stroke smallSquare;
+        smallSquare.id = freshId();
+        smallSquare.tool = ToolType::Pen;
+        smallSquare.color = Qt::red;
+        smallSquare.size = 2.0;
+        // Esquina cuadrada pequeña "┐" de 6x6 en el vértice (0, 0)
+        smallSquare.points = {
+            {6.0, 0.2, 0.5, 0, 0.0, 0.0},
+            {6.0, 3.0, 0.5, 10, 0.0, 0.0},
+            {6.0, 6.0, 0.5, 20, 0.0, 0.0},
+            {3.0, 6.0, 0.5, 30, 0.0, 0.0},
+            {0.2, 6.0, 0.5, 40, 0.0, 0.0},
+        };
+        smallSquare.bounds = QRectF(0.0, 0.0, 6.0, 6.0);
+
+        const auto snapped = trySnapAngleArcAtVertex(smallSquare, {tri}, 1.0, true, true);
+        QVERIFY(snapped.has_value());
+        QCOMPARE(snapped->kind, ShapeKind::RightAngle);
+        QCOMPARE(snapped->vertices.size(), 3);
+        const double armA = pointDistance(snapped->vertices[0], snapped->vertices[1]);
+        const double armB = pointDistance(snapped->vertices[2], snapped->vertices[1]);
+        // Los brazos deben quedar estrictamente dentro de las aristas cortas (<= 0.90 * 32)
+        QVERIFY2(armA > 5.0 && armA <= 32.0 * 0.90, qPrintable(QString::number(armA)));
+        QVERIFY2(armB > 5.0 && armB <= 32.0 * 0.90, qPrintable(QString::number(armB)));
+        // Y el lado dibujado (0.35 * arm) debe respetar la marca pequeña (~6 u, sin saltar a 10 u)
+        QVERIFY2(0.35 * armA < 7.5, qPrintable(QString::number(0.35 * armA)));
+
+        // Debe enlazar los 3 vértices al triángulo y seguirlo al moverlo
+        QVector<ShapeItem> shapes = {tri, *snapped};
+        attachNewShape(shapes);
+        QVERIFY(shapes[1].attachments.size() >= 3);
+        const QVector<ShapeItem> beforeMove = shapes;
+        translateShape(shapes[0], QPointF(40, 25));
+        QVERIFY(updateShapeLinks(shapes, beforeMove, {tri.id}));
+        QVERIFY(pointDistance(shapes[1].vertices[1], QPointF(40, 25)) < 1e-4);
+
+        // 2. Cuadradito automático de 90° en un triángulo rectángulo muy pequeño (18x18):
+        // no debe salirse por fuera de la hipotenusa.
+        ShapeItem tinyRight = test::makeShape(
+            ShapeKind::Triangle,
+            {QPointF(20, 20), QPointF(38, 20), QPointF(20, 38)},
+            QString(), 1.5, Qt::black);
+        tinyRight.closed = true;
+        QImage canvas(80, 80, QImage::Format_ARGB32_Premultiplied);
+        canvas.fill(Qt::white);
+        {
+            QPainter p(&canvas);
+            drawShape(p, tinyRight);
+        }
+        // Punto (31, 31) está estrictamente fuera de la hipotenusa (x+y = 58, 31+31 = 62 > 58).
+        // Antes, sq=10 ponía la esquina del cuadradito en (30, 30) tocando/saliendo de la hipotenusa.
+        QCOMPARE(canvas.pixelColor(32, 32), QColor(Qt::white));
+        QCOMPARE(canvas.pixelColor(30, 30), QColor(Qt::white));
+    }
 };
 
 QTEST_MAIN(TestGeometryAndRegions)

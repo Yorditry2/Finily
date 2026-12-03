@@ -7,6 +7,7 @@
 #include "ui/CanvasWidget.h"
 #include "ui/FloatingToolbar.h"
 #include "ui/HomeScreen.h"
+#include "ui/SplitReferencePane.h"
 
 #include <QApplication>
 #include <QCloseEvent>
@@ -101,8 +102,35 @@ void MainWindow::setupEditorPage() {
     m_stack->addWidget(m_container); // página 1
 
     m_canvas = new CanvasWidget(m_container);
+    m_splitHandle = new SplitDividerHandle(m_container);
+    m_splitHandle->hide();
+    m_splitPane = new SplitReferencePane(m_canvas, m_container);
+    m_splitPane->hide();
     m_toolbar = new FloatingToolbar(m_canvas, m_container);
     m_container->installEventFilter(this);
+
+    connect(m_splitHandle, &SplitDividerHandle::draggedToParentX, this, [this](int px) {
+        if (!m_container || m_container->width() <= 60)
+            return;
+        m_splitRatio = std::clamp(double(px) / double(m_container->width()), 0.25, 0.78);
+        layoutChildren();
+    });
+    connect(m_splitHandle, &SplitDividerHandle::resetRatioRequested, this, [this] {
+        m_splitRatio = 0.50;
+        layoutChildren();
+        if (m_splitPane && m_splitActive)
+            m_splitPane->fitPageToView();
+    });
+    connect(m_splitPane, &SplitReferencePane::closeRequested, this, [this] {
+        if (m_splitActive)
+            toggleSplitView();
+    });
+    connect(m_splitPane, &SplitReferencePane::swapRequested, this, &MainWindow::swapSplitSides);
+    connect(m_splitPane, &SplitReferencePane::activateEditHereRequested,
+            this, &MainWindow::activateSplitPaneForEditing);
+    connect(m_splitPane, &SplitReferencePane::openExternalPdfRequested,
+            this, &MainWindow::openExternalPdfInSplit);
+
     layoutChildren();
     m_toolbar->raise();
     m_toolbar->refreshFromCanvas();
@@ -112,6 +140,15 @@ void MainWindow::setupEditorPage() {
         materializeEphemeralTabIfNeeded();
         updateWindowTitle();
         syncTabBarUi();
+        if (m_splitActive && m_splitPane) {
+            const ThemeConfig th = effectiveThemeConfig(m_canvas->themeId(), m_canvas->customBackground());
+            m_splitPane->applyEditorTheme(th.isDark);
+            if (m_splitHandle) {
+                m_splitHandle->applyEditorTheme(th.isDark);
+                m_splitHandle->setDeskColor(th.isDark ? th.background.darker(135) : QColor("#e4e7ee"));
+            }
+            m_splitPane->syncFromCanvas();
+        }
     });
     updateWindowTitle();
 }
@@ -303,6 +340,8 @@ void MainWindow::setupToolbarConnections() {
     connect(m_toolbar, &FloatingToolbar::closeTabRequested, this, &MainWindow::closeTab);
     connect(m_toolbar, &FloatingToolbar::duplicateTabRequested, this, &MainWindow::duplicateTab);
     connect(m_toolbar, &FloatingToolbar::revealInLibraryRequested, this, &MainWindow::revealTabInLibrary);
+    connect(m_toolbar, &FloatingToolbar::splitViewToggled, this, &MainWindow::toggleSplitView);
+    connect(m_toolbar, &FloatingToolbar::openPageInSplitRequested, this, &MainWindow::openPageInSplitView);
     connect(m_toolbar, &FloatingToolbar::exportPageImageRequested, this, &MainWindow::exportCurrentPageImage);
     connect(m_toolbar, &FloatingToolbar::fullscreenToggled, this, [this] {
         if (isFullScreen())
@@ -1198,14 +1237,227 @@ void MainWindow::executeTabletAction(TabletAction action, const QPointF& screenP
     }
 }
 
+void MainWindow::openPageInSplitView(int pageIndex) {
+    if (!m_canvas || !m_splitPane || !m_splitHandle)
+        return;
+    const ThemeConfig th = effectiveThemeConfig(m_canvas->themeId(), m_canvas->customBackground());
+    m_splitPane->applyEditorTheme(th.isDark);
+    m_splitHandle->applyEditorTheme(th.isDark);
+    m_splitHandle->setDeskColor(th.isDark ? th.background.darker(135) : QColor("#e4e7ee"));
+    if (!m_splitActive) {
+        m_splitActive = true;
+        if (m_toolbar)
+            m_toolbar->setSplitViewOpen(true);
+        m_splitHandle->show();
+        m_splitPane->show();
+        layoutChildren();
+        if (m_toolbar)
+            m_toolbar->raise();
+    }
+    m_splitPane->showSameDocumentPage(pageIndex);
+}
+
+void MainWindow::toggleSplitView() {
+    if (!m_canvas || !m_splitPane || !m_splitHandle)
+        return;
+    m_splitActive = !m_splitActive;
+    if (m_toolbar)
+        m_toolbar->setSplitViewOpen(m_splitActive);
+    if (m_splitActive) {
+        const ThemeConfig th = effectiveThemeConfig(m_canvas->themeId(), m_canvas->customBackground());
+        m_splitPane->applyEditorTheme(th.isDark);
+        m_splitHandle->applyEditorTheme(th.isDark);
+        m_splitHandle->setDeskColor(th.isDark ? th.background.darker(135) : QColor("#e4e7ee"));
+        // Si la página actual tiene hoja de apuntes anexa, ofrecerla de entrada; si no, la página siguiente.
+        int targetPage = m_canvas->notesPageIndexForPage(m_canvas->currentPageIndex());
+        if (targetPage < 0) {
+            targetPage = (m_canvas->currentPageIndex() + 1 < m_canvas->pageCount())
+                             ? (m_canvas->currentPageIndex() + 1)
+                             : m_canvas->currentPageIndex();
+        }
+        m_splitPane->showSameDocumentPage(targetPage);
+        m_splitHandle->show();
+        m_splitPane->show();
+        layoutChildren();
+        m_splitPane->fitPageToView();
+        if (m_toolbar)
+            m_toolbar->raise();
+    } else {
+        m_splitCanvasOnRight = false;
+        m_splitHandle->hide();
+        m_splitPane->hide();
+        layoutChildren();
+    }
+}
+
+void MainWindow::activateSplitPaneForEditing() {
+    if (!m_canvas || !m_splitPane || !m_splitActive)
+        return;
+    const Viewport prevCanvasVp = m_canvas->currentViewport();
+    const Viewport prevSplitVp = m_splitPane->currentViewport();
+    const bool sameDoc = (m_splitPane->sourceKind() == SplitReferencePane::SourceKind::SameDocument);
+
+    if (sameDoc) {
+        const int prevCanvasPage = m_canvas->currentPageIndex();
+        const int prevSplitPage = m_splitPane->pageIndex();
+        m_splitCanvasOnRight = !m_splitCanvasOnRight;
+        layoutChildren();
+        m_canvas->goToPage(prevSplitPage);
+        m_canvas->setViewport(prevSplitVp);
+        m_splitPane->showSameDocumentPage(prevCanvasPage);
+        m_splitPane->setViewport(prevCanvasVp);
+        if (m_toolbar)
+            m_toolbar->refreshFromCanvas();
+        m_canvas->setFocus();
+        return;
+    }
+
+    // Dos documentos distintos: reutilizar pestaña ya abierta si existe (0 duplicados, 0 RAM extra).
+    const QString extPath = m_splitPane->externalPdfPath();
+    const int extPage = m_splitPane->pageIndex();
+    const NotebookSession prevSession = m_canvas->exportSession();
+    QString prevLabel = prevSession.filePath;
+    if (prevLabel.isEmpty() && !prevSession.pages.isEmpty()) {
+        for (const auto& img : prevSession.pages.first().images) {
+            if (img.isPdfPage && !img.pdfSourcePath.isEmpty()) {
+                prevLabel = img.pdfSourcePath;
+                break;
+            }
+        }
+    }
+
+    int existingTab = -1;
+    if (!extPath.isEmpty()) {
+        const QString normTarget = QFileInfo(extPath).canonicalFilePath();
+        for (int i = 0; i < m_tabs.size(); ++i) {
+            if (i == m_activeTab)
+                continue;
+            const auto& tab = m_tabs.at(i);
+            if (!tab.filePath.isEmpty() && QFileInfo(tab.filePath).canonicalFilePath() == normTarget) {
+                existingTab = i;
+                break;
+            }
+            if (!tab.pages.isEmpty()) {
+                for (const auto& img : tab.pages.first().images) {
+                    if (img.isPdfPage && !img.pdfSourcePath.isEmpty()
+                        && QFileInfo(img.pdfSourcePath).canonicalFilePath() == normTarget) {
+                        existingTab = i;
+                        break;
+                    }
+                }
+            }
+            if (existingTab >= 0)
+                break;
+        }
+    }
+
+    bool switched = false;
+    if (existingTab >= 0) {
+        switchToTab(existingTab);
+        switched = true;
+    } else if (!extPath.isEmpty()) {
+        switched = openInReusableOrNewTab([this, &extPath] {
+            return m_canvas->importPdfFile(extPath, true);
+        });
+    }
+    if (switched) {
+        m_splitCanvasOnRight = !m_splitCanvasOnRight;
+        layoutChildren();
+        m_canvas->goToPage(std::clamp(extPage, 0, std::max(0, m_canvas->pageCount() - 1)));
+        m_canvas->setViewport(prevSplitVp);
+        m_splitPane->setExternalPages(prevLabel, prevSession.pages, prevSession.currentPageIndex);
+        m_splitPane->setViewport(prevCanvasVp);
+        if (m_toolbar)
+            m_toolbar->refreshFromCanvas();
+        m_canvas->setFocus();
+    }
+}
+
+void MainWindow::openExternalPdfInSplit() {
+    if (!m_splitPane)
+        return;
+    const QString pdfPath = QFileDialog::getOpenFileName(
+        this, tr("Abrir PDF para comparar"), QString(), tr("Archivos PDF (*.pdf)"));
+    if (pdfPath.isEmpty())
+        return;
+    if (!m_splitPane->openExternalPdf(pdfPath)) {
+        if (m_toolbar)
+            m_toolbar->showToast(tr("No se pudo abrir el PDF para comparar"));
+        return;
+    }
+    if (m_toolbar)
+        m_toolbar->showToast(tr("Comparando con %1").arg(QFileInfo(pdfPath).fileName()));
+}
+
+void MainWindow::swapSplitSides() {
+    if (!m_canvas || !m_splitPane || !m_splitActive)
+        return;
+    if (m_splitPane->sourceKind() == SplitReferencePane::SourceKind::SameDocument) {
+        const int leftPage = m_canvas->currentPageIndex();
+        const int rightPage = m_splitPane->pageIndex();
+        m_canvas->goToPage(rightPage);
+        m_splitPane->showSameDocumentPage(leftPage);
+        if (m_toolbar)
+            m_toolbar->refreshFromCanvas();
+        return;
+    }
+    // Intercambiar dos documentos distintos: guardar el izquierdo en el derecho y abrir el PDF derecho a la izquierda.
+    const QString rightPath = m_splitPane->externalPdfPath();
+    const int rightPage = m_splitPane->pageIndex();
+    const NotebookSession leftSession = m_canvas->exportSession();
+    const QString leftPath = leftSession.filePath;
+    const int leftPage = leftSession.currentPageIndex;
+
+    if (!rightPath.isEmpty() && openInReusableOrNewTab([this, &rightPath] {
+            return m_canvas->importPdfFile(rightPath, true);
+        })) {
+        m_canvas->goToPage(std::clamp(rightPage, 0, std::max(0, m_canvas->pageCount() - 1)));
+        m_splitPane->setExternalPages(leftPath, leftSession.pages, leftPage);
+        if (m_toolbar)
+            m_toolbar->refreshFromCanvas();
+    }
+}
+
 void MainWindow::layoutChildren() {
     if (!m_container)
         return;
     const QRect area = m_container->rect();
-    if (m_canvas)
-        m_canvas->setGeometry(area);
-    if (m_toolbar)
-        m_toolbar->setGeometry(area);
+    if (m_splitActive && m_splitPane && m_splitHandle) {
+        const int handleW = 8;
+        const int availW = std::max(1, area.width() - handleW);
+        const int minSide = std::min(280, availW / 2);
+        const int leftW = std::clamp(int(std::lround(availW * m_splitRatio)),
+                                     minSide, std::max(minSide, availW - minSide));
+        const int rightW = std::max(0, area.width() - leftW - handleW);
+        if (m_splitCanvasOnRight) {
+            m_splitPane->setGeometry(0, 0, leftW, area.height());
+            m_splitHandle->setGeometry(leftW, 0, handleW, area.height());
+            if (m_canvas)
+                m_canvas->setGeometry(leftW + handleW, 0, rightW, area.height());
+            if (m_toolbar) {
+                m_toolbar->setGeometry(area);
+                m_toolbar->setSplitBounds(leftW + handleW, 0);
+                m_splitPane->setTopBarInset(m_toolbar->topBarHeight());
+            }
+        } else {
+            if (m_canvas)
+                m_canvas->setGeometry(0, 0, leftW, area.height());
+            m_splitHandle->setGeometry(leftW, 0, handleW, area.height());
+            m_splitPane->setGeometry(leftW + handleW, 0, rightW, area.height());
+            if (m_toolbar) {
+                m_toolbar->setGeometry(area);
+                m_toolbar->setSplitBounds(0, rightW + handleW);
+                m_splitPane->setTopBarInset(m_toolbar->topBarHeight());
+            }
+        }
+    } else {
+        if (m_canvas)
+            m_canvas->setGeometry(area);
+        if (m_toolbar) {
+            m_toolbar->setGeometry(area);
+            m_toolbar->setSplitBounds(0, 0);
+        }
+    }
 }
 
 void MainWindow::updateWindowTitle() {
@@ -1364,8 +1616,9 @@ void MainWindow::installShortcuts() {
     addShortcut(QKeySequence("F"), [this] { m_toolbar->selectTool(ToolType::Fill); });
     addShortcut(QKeySequence("V"), [this] { m_toolbar->selectTool(ToolType::Select); });
 
-    // Figuras y renombrar pestaña
+    // Figuras, texto y renombrar pestaña
     addShortcut(QKeySequence("S"), [this] { m_toolbar->selectTool(ToolType::Shape); });
+    addShortcut(QKeySequence("T"), [this] { m_toolbar->selectTool(ToolType::Text); });
     addShortcut(QKeySequence("L"), [this] { m_toolbar->selectTool(ToolType::Lasso); });
     addShortcut(QKeySequence("F2"), [this] {
         if (m_toolbar)

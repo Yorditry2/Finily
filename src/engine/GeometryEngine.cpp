@@ -1543,8 +1543,9 @@ void drawShape(QPainter& painter,const ShapeItem& shape) {
             const QPointF u=shape.vertices[(i+1)%3]-c;
             const QPointF v=shape.vertices[(i+2)%3]-c;
             const double lu=length(u), lv=length(v);
-            if(lu>18.0&&lv>18.0&&std::abs(dot(u,v)/(lu*lv))<=0.016) {
-                const double sq=std::clamp(std::min(lu,lv)*0.14,10.0,22.0);
+            if(lu>8.0&&lv>8.0&&std::abs(dot(u,v)/(lu*lv))<=0.016) {
+                const double maxInside=(lu*lv)/(lu+lv)*0.55;
+                const double sq=std::min({std::max(3.0,std::min(lu,lv)*0.14),22.0,maxInside});
                 const QPointF eu=u/lu*sq, ev=v/lv*sq;
                 QPen sqPen(shape.color,std::max(1.1,shape.size*0.65),Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin);
                 painter.setPen(sqPen);
@@ -2119,6 +2120,7 @@ bool updateShapeLinks(QVector<ShapeItem>& shapes, const QVector<ShapeItem>& orig
 
                     std::optional<QPointF> resolved[3];
                     double edgeLenLimit = std::numeric_limits<double>::infinity();
+                    const double edgeRatioLimit = (shape.kind == ShapeKind::RightAngle) ? 0.85 : 0.45;
                     auto resolveArmFallbackDir = [&](const ShapeItem& tgt, const ShapeAttachment& link, const QPointF& apexPt) -> std::optional<QPointF> {
                         if (link.edge < 0)
                             return std::nullopt;
@@ -2128,7 +2130,7 @@ bool updateShapeLinks(QVector<ShapeItem>& shapes, const QVector<ShapeItem>& orig
                             return std::nullopt;
                         const double eLen = length(*p1 - *p0);
                         if (eLen > 1e-3)
-                            edgeLenLimit = std::min(edgeLenLimit, eLen * 0.45);
+                            edgeLenLimit = std::min(edgeLenLimit, eLen * edgeRatioLimit);
                         const QPointF cand = (length(*p0 - apexPt) >= length(*p1 - apexPt)) ? *p0 : *p1;
                         return (length(cand - apexPt) > 1e-4) ? std::optional<QPointF>(cand) : std::nullopt;
                     };
@@ -2148,7 +2150,7 @@ bool updateShapeLinks(QVector<ShapeItem>& shapes, const QVector<ShapeItem>& orig
                             if (p0 && p1) {
                                 const double eLen = length(*p1 - *p0);
                                 if (eLen > 1e-3)
-                                    edgeLenLimit = std::min(edgeLenLimit, eLen * 0.45);
+                                    edgeLenLimit = std::min(edgeLenLimit, eLen * edgeRatioLimit);
                             }
                         }
                     }

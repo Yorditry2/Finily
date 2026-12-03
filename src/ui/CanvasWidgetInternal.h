@@ -2,6 +2,8 @@
 
 #include "core/Utils.h"
 
+#include <QAbstractTextDocumentLayout>
+#include <QApplication>
 #include <QElapsedTimer>
 #include <QFocusEvent>
 #include <QFontMetricsF>
@@ -44,6 +46,8 @@ public:
     int origFamilyIndex = 0;
     bool origBold = false;
     bool origItalic = false;
+    QColor origColor;
+    double origWrapWidth = 0.0;
     QString origText;
     std::function<void(const QString&)> commit;
     std::function<void()> onClosed;
@@ -78,17 +82,25 @@ public:
 
     void adjustSizeToText(int minW = 180) {
         const QFontMetricsF fm(font());
+        if (draft.wrapWidth > 0.0) {
+            setFixedWidth(wrapWidthPx());
+            document()->setTextWidth(std::max(24.0, double(viewport()->width())));
+            int visualLines = 0;
+            for (QTextBlock blk = document()->begin(); blk.isValid(); blk = blk.next()) {
+                const QTextLayout* lay = blk.layout();
+                visualLines += (lay && lay->lineCount() > 0) ? lay->lineCount() : 1;
+            }
+            const int lineCount = std::max(1, visualLines);
+            const int targetH = std::max(32, int(std::ceil(fm.lineSpacing() * lineCount)) + 16);
+            resize(width(), targetH);
+            return;
+        }
         const QStringList lines = toPlainText().split(QLatin1Char('\n'));
         qreal maxW = 0.0;
         for (const QString& ln : lines)
             maxW = std::max(maxW, fm.horizontalAdvance(ln));
         const int lineCount = std::max(1, int(lines.size()));
         const int targetH = std::max(32, int(std::ceil(fm.lineSpacing() * lineCount)) + 16);
-        if (draft.wrapWidth > 0.0) {
-            setFixedWidth(wrapWidthPx());
-            resize(width(), targetH);
-            return;
-        }
         const int targetW = std::max(minW, int(std::ceil(maxW)) + 30);
         resize(targetW, targetH);
     }
@@ -124,11 +136,12 @@ public:
 protected:
     void paintEvent(QPaintEvent* event) override {
         QPlainTextEdit::paintEvent(event);
-        if (draft.wrapWidth > 0.0) {
+        if (!draft.isLatex) {
             const QRect handle = wrapHandleRect();
             QPainter p(this);
             p.setRenderHint(QPainter::Antialiasing, true);
-            QColor pill(148, 163, 184, 205);
+            QColor pill = draft.wrapWidth > 0.0 ? QColor(148, 163, 184, 205)
+                                                : QColor(148, 163, 184, 125);
             if (wrapHandleActive || wrapHandleHovered)
                 pill = QColor(96, 165, 250, 235);
             p.setPen(Qt::NoPen);
@@ -138,10 +151,14 @@ protected:
     }
 
     void mousePressEvent(QMouseEvent* event) override {
-        if (draft.wrapWidth > 0.0 && wrapHandleRect().contains(event->position().toPoint())) {
+        if (!draft.isLatex && wrapHandleRect().contains(event->position().toPoint())) {
             wrapHandleActive = true;
             wrapHandleStartX = event->position().x();
-            wrapStartWidth = draft.wrapWidth;
+            wrapStartWidth = draft.wrapWidth > 0.0
+                ? draft.wrapWidth
+                : std::max(40.0, (width() - 16.0) / std::max(0.1, zoomFactor));
+            draft.wrapWidth = wrapStartWidth;
+            applyWrapMode();
             event->accept();
             return;
         }
@@ -153,14 +170,13 @@ protected:
             const double delta = (event->position().x() - wrapHandleStartX)
                 / std::max(0.1, zoomFactor);
             draft.wrapWidth = std::clamp(wrapStartWidth + delta, 40.0, 20000.0);
-            setFixedWidth(wrapWidthPx());
-            resize(width(), height());
+            adjustSizeToText(180);
             if (onStyleChanged)
                 onStyleChanged();
             event->accept();
             return;
         }
-        wrapHandleHovered = draft.wrapWidth > 0.0
+        wrapHandleHovered = !draft.isLatex
             && wrapHandleRect().contains(event->position().toPoint());
         if (wrapHandleHovered)
             setCursor(Qt::SizeHorCursor);
@@ -216,6 +232,11 @@ protected:
 
     void focusOutEvent(QFocusEvent* event) override {
         QPlainTextEdit::focusOutEvent(event);
+        // No cerrar el editor si el foco pasa a un campo de la barra/popover (ej. #HEX de color).
+        if (QWidget* next = QApplication::focusWidget()) {
+            if (next != this && next != parentWidget() && next->window() == window())
+                return;
+        }
         finish(true);
     }
 

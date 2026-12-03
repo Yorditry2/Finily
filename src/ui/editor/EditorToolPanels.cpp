@@ -757,16 +757,25 @@ EditorHighlighterPanel::EditorHighlighterPanel(CanvasWidget* canvas, QWidget* pa
       m_canvas(canvas) {
     setRole(Role::PopoverSolid);
     setCornerRadius(18.0);
-    setFixedSize(300, 134);
+    setFixedSize(300, 226);
+    setMouseTracking(true);
     hide();
 
     m_opacitySlider = new EditorOpacitySlider(this);
     m_opacitySlider->setRange(0.15, 0.90, 0.01);
-    m_opacitySlider->setGeometry(86, 96, 198, 28);
+    m_opacitySlider->setGeometry(86, 148, 198, 28);
     connect(m_opacitySlider, &EditorOpacitySlider::valueChanged, this, [this](double op) {
         m_opacity = op;
         if (m_canvas)
             m_canvas->setHighlighterOpacity(op);
+        update();
+    });
+
+    m_snapAnim = new QVariantAnimation(this);
+    m_snapAnim->setDuration(200);
+    m_snapAnim->setEasingCurve(editorEasingSpring());
+    connect(m_snapAnim, &QVariantAnimation::valueChanged, this, [this](const QVariant& v) {
+        m_snapAnimPos = v.toReal();
         update();
     });
 
@@ -786,6 +795,17 @@ EditorHighlighterPanel::EditorHighlighterPanel(CanvasWidget* canvas, QWidget* pa
     });
 
     syncFromCanvas();
+}
+
+QRectF EditorHighlighterPanel::tipButtonRect(int idx) const {
+    const qreal margin = 10.0;
+    const qreal gap = 6.0;
+    const qreal w = (width() - 2.0 * margin - 2.0 * gap) / 3.0;
+    return QRectF(margin + idx * (w + gap), 92.0, w, 44.0);
+}
+
+QRectF EditorHighlighterPanel::snapTextRowRect() const {
+    return QRectF(10.0, 184.0, width() - 20.0, 32.0);
 }
 
 void EditorHighlighterPanel::applyEditorTheme(bool dark) {
@@ -823,6 +843,10 @@ void EditorHighlighterPanel::syncFromCanvas() {
     const int idx = std::clamp(m_canvas->activeColorIndex(ToolType::Highlighter), 0, std::max(0, int(pal.size()) - 1));
     m_activeColor = pal.isEmpty() ? QColor("#FACC15") : pal.at(idx);
     m_opacity = std::clamp(m_canvas->highlighterOpacity(), 0.15, 0.90);
+    m_activeTip = std::clamp(m_canvas->highlighterTip(), 0, 2);
+    m_snapToText = m_canvas->highlighterSnapToText();
+    m_snapAnim->stop();
+    m_snapAnimPos = m_snapToText ? 1.0 : 0.0;
     m_opacitySlider->setColor(m_activeColor);
     m_opacitySlider->setValue(m_opacity);
     update();
@@ -865,24 +889,191 @@ void EditorHighlighterPanel::paintEvent(QPaintEvent* event) {
     p.drawText(QPointF(tx, y1), pre + word + post);
     p.drawText(QPointF(tx, y2), line2);
 
-    // Resaltado sobre "fotosíntesis" en modo multiply
+    // Resaltado sobre "fotosíntesis" en modo multiply reflejando el tipo de punta activo
     const qreal hlH = std::clamp(m_activeMm * 1.05, 6.0, 24.0);
     const qreal hlCenterY = y1 - fm.ascent() * 0.36;
     const QRectF hlRect(tx + preW - 3.0, hlCenterY - hlH * 0.5, wordW + 6.0, hlH);
     p.save();
-    p.setClipRect(QRectF(hlRect.left(), paper.top(), hlRect.width() * m_sweepProgress, paper.height()));
+    p.setClipRect(QRectF(hlRect.left() - hlH, paper.top(), (hlRect.width() + hlH * 2.0) * m_sweepProgress, paper.height()));
     p.setCompositionMode(QPainter::CompositionMode_Multiply);
     QColor hlCol = m_activeColor;
     hlCol.setAlphaF(std::clamp(m_opacity, 0.15, 0.90));
-    p.setPen(Qt::NoPen);
-    p.setBrush(hlCol);
-    p.drawRoundedRect(hlRect, 2.0, 2.0);
+    if (m_activeTip == 1) {
+        // Redondo: cápsula con extremos semicirculares
+        p.setPen(Qt::NoPen);
+        p.setBrush(hlCol);
+        p.drawRoundedRect(hlRect, hlH * 0.5, hlH * 0.5);
+    } else if (m_activeTip == 2) {
+        // Recto: banda perfectamente alineada con extremos planos
+        p.setPen(Qt::NoPen);
+        p.setBrush(hlCol);
+        p.drawRect(hlRect);
+    } else {
+        // Biselado: trazo libre con puntas planas levemente inclinadas
+        QPainterPath bevel;
+        const qreal slant = std::min(4.0, hlH * 0.22);
+        bevel.moveTo(hlRect.left() + slant, hlRect.top());
+        bevel.lineTo(hlRect.right() + slant * 0.5, hlRect.top());
+        bevel.lineTo(hlRect.right() - slant * 0.5, hlRect.bottom());
+        bevel.lineTo(hlRect.left() - slant, hlRect.bottom());
+        bevel.closeSubpath();
+        p.setPen(Qt::NoPen);
+        p.setBrush(hlCol);
+        p.drawPath(bevel);
+    }
     p.restore();
 
-    // 2. Etiqueta «Opacidad» (sin números ni %)
+    // 2. Selector de los 3 tipos de punta: Biselado (0), Redondo (1), Recto (2)
+    static constexpr const char* kTipNames[3] = {"Biselado", "Redondo", "Recto"};
+    for (int i = 0; i < 3; ++i) {
+        const QRectF r = tipButtonRect(i);
+        const bool active = (m_activeTip == i);
+        const bool hovered = (m_hoverTip == i);
+
+        QColor bg = m_dark ? QColor(255, 255, 255, 10) : m_pal.subtle;
+        if (active) {
+            bg = m_pal.accent;
+            bg.setAlphaF(0.15);
+        } else if (hovered) {
+            bg = m_dark ? QColor(255, 255, 255, 18) : m_pal.hover;
+        }
+        p.setPen(active ? QPen(m_pal.accent, 1.4) : Qt::NoPen);
+        p.setBrush(bg);
+        p.drawRoundedRect(r, 11.0, 11.0);
+
+        // Mini muestra gráfica de la punta
+        const QPointF c(r.center().x(), r.top() + 15.0);
+        QColor strokeCol = active ? m_activeColor : (m_dark ? QColor("#D4D4D8") : QColor("#52525B"));
+        if (active)
+            strokeCol.setAlphaF(0.88);
+        if (i == 0) {
+            // Biselado: trazo oblicuo con extremos planos inclinados
+            QPainterPath g;
+            g.moveTo(c.x() - 13.0, c.y() + 3.5);
+            g.lineTo(c.x() + 11.0, c.y() - 3.5);
+            g.lineTo(c.x() + 14.0, c.y() + 1.5);
+            g.lineTo(c.x() - 10.0, c.y() + 8.5);
+            g.closeSubpath();
+            p.setPen(Qt::NoPen);
+            p.setBrush(strokeCol);
+            p.drawPath(g);
+        } else if (i == 1) {
+            // Redondo: cápsula con puntas redondeadas
+            p.setPen(QPen(strokeCol, 6.2, Qt::SolidLine, Qt::RoundCap));
+            p.drawLine(QPointF(c.x() - 12.0, c.y() + 2.0), QPointF(c.x() + 12.0, c.y() + 2.0));
+        } else {
+            // Recto: regla/banda recta con marcas de alineación en los extremos
+            p.setPen(QPen(strokeCol, 6.2, Qt::SolidLine, Qt::FlatCap));
+            p.drawLine(QPointF(c.x() - 13.0, c.y() + 2.0), QPointF(c.x() + 13.0, c.y() + 2.0));
+            QColor tickCol = active ? m_pal.accent : (m_dark ? QColor("#A1A1AA") : m_pal.muted);
+            p.setPen(QPen(tickCol, 1.2));
+            p.drawLine(QPointF(c.x() - 13.0, c.y() - 3.0), QPointF(c.x() - 13.0, c.y() + 7.0));
+            p.drawLine(QPointF(c.x() + 13.0, c.y() - 3.0), QPointF(c.x() + 13.0, c.y() + 7.0));
+        }
+
+        p.setFont(editorFont(11.0, active ? QFont::DemiBold : QFont::Medium));
+        p.setPen(active ? m_pal.text : (m_dark ? QColor("#A1A1AA") : m_pal.muted));
+        p.drawText(QRectF(r.left() + 2.0, r.top() + 24.0, r.width() - 4.0, 18.0),
+                   Qt::AlignCenter, QString::fromUtf8(kTipNames[i]));
+    }
+
+    // 3. Etiqueta «Opacidad» (sin números ni %)
     p.setFont(editorFont(12.0, QFont::Medium));
     p.setPen(m_dark ? QColor("#A1A1AA") : m_pal.muted);
-    p.drawText(QRectF(16.0, 96.0, 58.0, 28.0), Qt::AlignLeft | Qt::AlignVCenter, QStringLiteral("Opacidad"));
+    p.drawText(QRectF(16.0, 148.0, 58.0, 28.0), Qt::AlignLeft | Qt::AlignVCenter, QStringLiteral("Opacidad"));
+
+    // 4. Interruptor «Ajustar al texto (PDF)»
+    p.setPen(QPen(m_dark ? QColor(255, 255, 255, 14) : m_pal.borderSoft, 1.0));
+    p.drawLine(QPointF(12.0, 180.5), QPointF(width() - 12.0, 180.5));
+
+    const QRectF sr = snapTextRowRect();
+    if (m_hoverSnapRow) {
+        p.setPen(Qt::NoPen);
+        p.setBrush(m_dark ? QColor(255, 255, 255, 10) : m_pal.hover);
+        p.drawRoundedRect(sr, 9.0, 9.0);
+    }
+    p.setFont(editorFont(12.5, QFont::Medium));
+    p.setPen(m_dark ? QColor("#D4D4D8") : m_pal.text);
+    p.drawText(QRectF(sr.left() + 6.0, sr.top(), sr.width() - 48.0, sr.height()),
+               Qt::AlignLeft | Qt::AlignVCenter, QStringLiteral("Ajustar al texto (PDF)"));
+
+    const QRectF sw(sr.right() - 36.0, sr.center().y() - 9.0, 30.0, 18.0);
+    const qreal pos = std::clamp(m_snapAnimPos, 0.0, 1.0);
+    const QColor offBg = m_dark ? QColor("#3A3D48") : QColor("#D4D4D8");
+    const QColor onBg = m_pal.accent;
+    const QColor trackCol(
+        int(std::round(offBg.red() + (onBg.red() - offBg.red()) * pos)),
+        int(std::round(offBg.green() + (onBg.green() - offBg.green()) * pos)),
+        int(std::round(offBg.blue() + (onBg.blue() - offBg.blue()) * pos)));
+    p.setPen(Qt::NoPen);
+    p.setBrush(trackCol);
+    p.drawRoundedRect(sw, 9.0, 9.0);
+    p.setBrush(QColor("#FFFFFF"));
+    p.drawEllipse(QRectF(sw.left() + 2.0 + pos * 12.0, sw.top() + 2.0, 14.0, 14.0));
+}
+
+void EditorHighlighterPanel::mouseMoveEvent(QMouseEvent* e) {
+    int hit = -1;
+    for (int i = 0; i < 3; ++i) {
+        if (tipButtonRect(i).contains(e->position())) {
+            hit = i;
+            break;
+        }
+    }
+    const bool hitSnap = (hit < 0) && snapTextRowRect().contains(e->position());
+    if (hit != m_hoverTip || hitSnap != m_hoverSnapRow) {
+        m_hoverTip = hit;
+        m_hoverSnapRow = hitSnap;
+        setCursor((hit >= 0 || hitSnap) ? Qt::PointingHandCursor : Qt::ArrowCursor);
+        update();
+    }
+}
+
+void EditorHighlighterPanel::leaveEvent(QEvent*) {
+    if (m_hoverTip != -1 || m_hoverSnapRow) {
+        m_hoverTip = -1;
+        m_hoverSnapRow = false;
+        setCursor(Qt::ArrowCursor);
+        update();
+    }
+}
+
+void EditorHighlighterPanel::mouseReleaseEvent(QMouseEvent* e) {
+    if (e->button() != Qt::LeftButton)
+        return;
+    if (snapTextRowRect().contains(e->position())) {
+        m_snapToText = !m_snapToText;
+        if (m_canvas)
+            m_canvas->setHighlighterSnapToText(m_snapToText);
+        if (tokens::reducedMotion()) {
+            m_snapAnimPos = m_snapToText ? 1.0 : 0.0;
+            update();
+        } else {
+            m_snapAnim->stop();
+            m_snapAnim->setStartValue(m_snapAnimPos);
+            m_snapAnim->setEndValue(m_snapToText ? 1.0 : 0.0);
+            m_snapAnim->start();
+        }
+        return;
+    }
+    for (int i = 0; i < 3; ++i) {
+        if (tipButtonRect(i).contains(e->position())) {
+            const bool changed = (m_activeTip != i);
+            if (m_canvas) {
+                m_canvas->setTool(ToolType::Highlighter);
+                m_canvas->setHighlighterTip(i);
+            }
+            syncFromCanvas();
+            if (changed && !tokens::reducedMotion()) {
+                m_sweepAnim->stop();
+                m_sweepProgress = 0.0;
+                m_sweepAnim->setStartValue(0.0);
+                m_sweepAnim->setEndValue(1.0);
+                m_sweepAnim->start();
+            }
+            return;
+        }
+    }
 }
 
 // ---------------- 3. EditorEraserPanel (B3) ----------------

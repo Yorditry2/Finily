@@ -10,7 +10,10 @@
 
 #include <QFontMetricsF>
 #include <QHBoxLayout>
+#include <QIntValidator>
+#include <QKeyEvent>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
@@ -27,6 +30,133 @@
 namespace finily {
 
 namespace {
+
+// Campo compacto editable de tamaño de letra (clic o doble clic para escribir un valor exacto).
+class CapsuleFontSizeField : public QWidget {
+public:
+    CapsuleFontSizeField(int value, int minVal, int maxVal, bool dark, QWidget* parent = nullptr)
+        : QWidget(parent),
+          m_value(std::clamp(value, minVal, maxVal)),
+          m_minVal(minVal),
+          m_maxVal(maxVal),
+          m_dark(dark),
+          m_pal(editorPaletteFor(dark)) {
+        setFixedSize(36, 30);
+        setCursor(Qt::IBeamCursor);
+        setFocusPolicy(Qt::NoFocus);
+        setToolTip(QStringLiteral("Clic o doble clic para escribir el tamaño"));
+
+        m_edit = new QLineEdit(this);
+        m_edit->setGeometry(0, 2, 36, 26);
+        m_edit->setAlignment(Qt::AlignCenter);
+        m_edit->setFont(editorTabularFont(13.0, QFont::DemiBold));
+        m_edit->setValidator(new QIntValidator(m_minVal, m_maxVal, m_edit));
+        m_edit->setFrame(false);
+        m_edit->setStyleSheet(QStringLiteral(
+            "QLineEdit { background: %1; color: %2; border: 1.5px solid %3; "
+            "border-radius: 7px; padding: 0 2px; selection-background-color: %3; }")
+            .arg(m_dark ? QStringLiteral("rgba(255,255,255,0.08)") : QStringLiteral("rgba(15,23,42,0.06)"),
+                 m_pal.text.name(),
+                 m_pal.accent.name()));
+        m_edit->hide();
+        m_edit->installEventFilter(this);
+
+        QObject::connect(m_edit, &QLineEdit::returnPressed, this, [this] { commitEdit(true); });
+        QObject::connect(m_edit, &QLineEdit::editingFinished, this, [this] {
+            if (m_editing)
+                commitEdit(true);
+        });
+    }
+
+    std::function<void(int)> onCommitted;
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        if (m_editing)
+            return;
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        if (m_hovered) {
+            p.setPen(Qt::NoPen);
+            p.setBrush(m_dark ? QColor(255, 255, 255, 16) : m_pal.hover);
+            p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 2.0, -0.5, -2.0), 7.0, 7.0);
+        }
+        p.setFont(editorTabularFont(13.0, QFont::DemiBold));
+        p.setPen(m_pal.text);
+        p.drawText(rect(), Qt::AlignCenter, QString::number(m_value));
+    }
+
+    void enterEvent(QEnterEvent*) override { m_hovered = true; update(); }
+    void leaveEvent(QEvent*) override { m_hovered = false; update(); }
+
+    void mousePressEvent(QMouseEvent* e) override {
+        if (e->button() == Qt::LeftButton) {
+            beginEdit();
+            e->accept();
+        }
+    }
+
+    void mouseDoubleClickEvent(QMouseEvent* e) override {
+        if (e->button() == Qt::LeftButton) {
+            beginEdit();
+            e->accept();
+        }
+    }
+
+    void tabletEvent(QTabletEvent* e) override { e->ignore(); }
+
+    bool eventFilter(QObject* watched, QEvent* event) override {
+        if (watched == m_edit && event->type() == QEvent::KeyPress) {
+            auto* ke = static_cast<QKeyEvent*>(event);
+            if (ke->key() == Qt::Key_Escape) {
+                commitEdit(false);
+                return true;
+            }
+        }
+        return QWidget::eventFilter(watched, event);
+    }
+
+private:
+    void beginEdit() {
+        if (m_editing)
+            return;
+        m_editing = true;
+        m_edit->setText(QString::number(m_value));
+        m_edit->show();
+        m_edit->setFocus(Qt::MouseFocusReason);
+        m_edit->selectAll();
+        update();
+    }
+
+    void commitEdit(bool accept) {
+        if (!m_editing)
+            return;
+        m_editing = false;
+        const QString raw = m_edit->text().trimmed();
+        m_edit->hide();
+        bool ok = false;
+        const int parsed = raw.toInt(&ok);
+        auto cb = onCommitted;
+        if (accept && ok) {
+            const int clamped = std::clamp(parsed, m_minVal, m_maxVal);
+            m_value = clamped;
+            update();
+            if (cb)
+                cb(clamped);
+            return;
+        }
+        update();
+    }
+
+    int m_value = 24;
+    int m_minVal = 10;
+    int m_maxVal = 180;
+    bool m_dark = false;
+    EditorPalette m_pal;
+    bool m_hovered = false;
+    bool m_editing = false;
+    QLineEdit* m_edit = nullptr;
+};
 
 // Botón circular de color 34x34 con círculo de 20 px + doble anillo (DESIGN §7.5.2).
 class CapsuleColorSwatchBtn : public QWidget {
@@ -1181,12 +1311,14 @@ void EditorContextCapsule::syncFromCanvas() {
     const ShapeFamily fam = m_canvas->hasSelectedShape() ? m_canvas->selectedShapeFamily(&famVal) : ShapeFamily::None;
     const SelectionStyle st = m_canvas->selectionStyle();
     const bool isPolyline = m_canvas->isDrawingPolyline();
+    const bool isPdfRegion = m_canvas->hasPdfRegionSelection();
     const bool isAxes = m_canvas->hasSelectedAxes();
     const bool isImage = m_canvas->hasExtractableImage();
     const bool isShape = m_canvas->hasSelectedShape();
     const bool isAngle = isShape && st.label.has_value();
     const bool isStrokes = m_canvas->hasLassoSelection() && m_canvas->hasSelectedStrokes();
     const bool isText = isEditingText || (m_canvas->hasSelectedText() && !isShape && !isStrokes && !isImage);
+    const bool onPdfPage = m_canvas->currentPageHasPdf();
     const bool editableField = isAxes || isAngle;
     const InlineTextState tst = isText ? m_canvas->inlineTextState() : InlineTextState{};
     const QStringList latexAlts = (isText && tst.isLatex && !isEditingText)
@@ -1200,9 +1332,10 @@ void EditorContextCapsule::syncFromCanvas() {
         ? (qRound(m_canvas->selectedCircleSweepDegrees() / 15.0) * 15) : 360;
     const int elemCount = m_canvas->hasLassoSelection() ? m_canvas->selectedElementCount() : 0;
 
-    QString sig = QStringLiteral("%1|%2|%3|%4|%5|%6|%7|%8|%9|%10|%11")
+    QString sig = QStringLiteral("%1|%2|%3|%4|%5|%6|%7|%8|%9|%10|%11|%12|%13")
                       .arg(m_dark)
                       .arg(isPolyline)
+                      .arg(isPdfRegion)
                       .arg(isAxes)
                       .arg(isImage)
                       .arg(isShape)
@@ -1211,7 +1344,8 @@ void EditorContextCapsule::syncFromCanvas() {
                       .arg(isStrokes)
                       .arg(isText)
                       .arg(isEditingText)
-                      .arg(elemCount);
+                      .arg(elemCount)
+                      .arg(onPdfPage);
     if (isText) {
         sig += QStringLiteral("|T:%1:%2:%3:%4:%5:%6:%7:%8:%9:%10")
                    .arg(tst.fontFamilyIndex).arg(qRound(tst.fontSize)).arg(tst.bold).arg(tst.italic)
@@ -1363,6 +1497,30 @@ void EditorContextCapsule::syncFromCanvas() {
         });
         m_bottomLayout->addWidget(finishBtn);
         m_bottomLayout->addWidget(closeBtn);
+    } else if (isPdfRegion) {
+        auto* noteBtn = new EditorChipButton(QStringLiteral("Crear apunte"), m_bottomCard);
+        noteBtn->setChecked(true);
+        noteBtn->setToolTip(QStringLiteral("Crear marcador numerado y hoja de apuntes con este recorte"));
+        noteBtn->applyEditorTheme(m_dark);
+        connect(noteBtn, &EditorChipButton::clicked, this, [this] {
+            if (m_canvas) m_canvas->createNoteFromPdfRegion();
+        });
+        auto* copyBtn = new EditorChipButton(QStringLiteral("Copiar recorte"), m_bottomCard);
+        copyBtn->setToolTip(QStringLiteral("Copiar esta zona del PDF como imagen"));
+        copyBtn->applyEditorTheme(m_dark);
+        connect(copyBtn, &EditorChipButton::clicked, this, [this] {
+            if (m_canvas) m_canvas->copyPdfRegionCrop();
+        });
+        auto* dismissBtn = new EditorIconButton(QStringLiteral("close"), QStringLiteral("ui"), m_bottomCard);
+        dismissBtn->setFixedSize(30, 30);
+        dismissBtn->setIconSizePx(14.0);
+        dismissBtn->applyEditorTheme(m_dark);
+        connect(dismissBtn, &EditorIconButton::clicked, this, [this] {
+            if (m_canvas) m_canvas->clearPdfRegionSelection();
+        });
+        m_bottomLayout->addWidget(noteBtn);
+        m_bottomLayout->addWidget(copyBtn);
+        m_bottomLayout->addWidget(dismissBtn);
     } else if (isAxes) {
         auto* lbl = new QLabel(QStringLiteral("f(x) ="), m_bottomCard);
         lbl->setFont(editorFont(12.0, QFont::DemiBold));
@@ -1694,19 +1852,24 @@ void EditorContextCapsule::syncFromCanvas() {
         };
         m_bottomLayout->addWidget(minusBtn);
 
-        auto* szLbl = new QLabel(QString::number(qRound(tst.fontSize)), m_bottomCard);
-        szLbl->setFont(editorTabularFont(13.0, QFont::DemiBold));
-        szLbl->setAlignment(Qt::AlignCenter);
-        szLbl->setFixedWidth(28);
-        szLbl->setStyleSheet(QStringLiteral("color: %1;").arg(m_pal.text.name()));
-        m_bottomLayout->addWidget(szLbl);
+        auto* szField = new CapsuleFontSizeField(qRound(tst.fontSize), 14, 180, m_dark, m_bottomCard);
+        szField->onCommitted = [this](int sz) {
+            if (!m_canvas) return;
+            const InlineTextState cur = m_canvas->inlineTextState();
+            m_canvas->setInlineTextStyle(cur.fontFamilyIndex, double(sz), cur.bold, cur.italic);
+            QPointer<CanvasWidget> c(m_canvas);
+            QTimer::singleShot(0, this, [c] {
+                if (c) c->focusInlineTextEditor();
+            });
+        };
+        m_bottomLayout->addWidget(szField);
 
         auto* plusBtn = new CapsuleRepeatIconBtn(QStringLiteral("plus"), m_dark, m_bottomCard);
         plusBtn->setToolTip(QStringLiteral("Aumentar fórmula"));
         plusBtn->onStep = [this] {
             if (!m_canvas) return;
             const InlineTextState cur = m_canvas->inlineTextState();
-            m_canvas->setInlineTextStyle(cur.fontFamilyIndex, std::min(140.0, cur.fontSize + 3.0), cur.bold, cur.italic);
+            m_canvas->setInlineTextStyle(cur.fontFamilyIndex, std::min(180.0, cur.fontSize + 3.0), cur.bold, cur.italic);
         };
         m_bottomLayout->addWidget(plusBtn);
         makeSep(m_bottomLayout, m_bottomCard);
@@ -1819,19 +1982,24 @@ void EditorContextCapsule::syncFromCanvas() {
         };
         m_bottomLayout->addWidget(minusBtn);
 
-        auto* szLbl = new QLabel(QString::number(qRound(tst.fontSize)), m_bottomCard);
-        szLbl->setFont(editorTabularFont(13.0, QFont::DemiBold));
-        szLbl->setAlignment(Qt::AlignCenter);
-        szLbl->setFixedWidth(28);
-        szLbl->setStyleSheet(QStringLiteral("color: %1;").arg(m_pal.text.name()));
-        m_bottomLayout->addWidget(szLbl);
+        auto* szField = new CapsuleFontSizeField(qRound(tst.fontSize), 10, 180, m_dark, m_bottomCard);
+        szField->onCommitted = [this](int sz) {
+            if (!m_canvas) return;
+            const InlineTextState cur = m_canvas->inlineTextState();
+            m_canvas->setInlineTextStyle(cur.fontFamilyIndex, double(sz), cur.bold, cur.italic);
+            QPointer<CanvasWidget> c(m_canvas);
+            QTimer::singleShot(0, this, [c] {
+                if (c) c->focusInlineTextEditor();
+            });
+        };
+        m_bottomLayout->addWidget(szField);
 
         auto* plusBtn = new CapsuleRepeatIconBtn(QStringLiteral("plus"), m_dark, m_bottomCard);
         plusBtn->setToolTip(QStringLiteral("Aumentar tamaño"));
         plusBtn->onStep = [this] {
             if (!m_canvas) return;
             const InlineTextState cur = m_canvas->inlineTextState();
-            m_canvas->setInlineTextStyle(cur.fontFamilyIndex, std::min(96.0, cur.fontSize + 2.0), cur.bold, cur.italic);
+            m_canvas->setInlineTextStyle(cur.fontFamilyIndex, std::min(180.0, cur.fontSize + 2.0), cur.bold, cur.italic);
         };
         m_bottomLayout->addWidget(plusBtn);
         makeSep(m_bottomLayout, m_bottomCard);
@@ -1852,38 +2020,9 @@ void EditorContextCapsule::syncFromCanvas() {
         };
         m_bottomLayout->addWidget(italicBtn);
 
-        makeSep(m_bottomLayout, m_bottomCard);
-        const char* alignIcons[3] = {"align-left", "align-center", "align-right"};
-        const int alignIdx = std::clamp(int(tst.align), 0, 2);
-        auto* alignBtn = new CapsuleToggleIconBtn(QString::fromLatin1(alignIcons[alignIdx]), false, m_dark,
-                                                  QStringLiteral("Alineación"), m_bottomCard);
-        alignBtn->onClicked = [this, tst] {
-            if (!m_canvas) return;
-            const auto next = static_cast<TextAlign>((int(tst.align) + 1) % 3);
-            m_canvas->setInlineTextExtendedStyle(next, tst.listKind, tst.effect, tst.effectColor);
-            m_lastSignature.clear();
-            syncFromCanvas();
-        };
-        m_bottomLayout->addWidget(alignBtn);
-
-        const bool numbered = tst.listKind == TextListKind::Numbered;
-        auto* listBtn = new CapsuleToggleIconBtn(numbered ? QStringLiteral("list-numbers")
-                                                         : QStringLiteral("list-bullet"),
-                                                 tst.listKind != TextListKind::None, m_dark,
-                                                 QStringLiteral("Lista"), m_bottomCard);
-        listBtn->onClicked = [this, tst] {
-            if (!m_canvas) return;
-            const auto next = static_cast<TextListKind>((int(tst.listKind) + 1) % 3);
-            m_canvas->setInlineTextExtendedStyle(tst.align, next, tst.effect, tst.effectColor);
-            m_lastSignature.clear();
-            syncFromCanvas();
-        };
-        m_bottomLayout->addWidget(listBtn);
-
         if (!isEditingText) {
             makeSep(m_bottomLayout, m_bottomCard);
             addDupAndDel(m_bottomLayout, m_bottomCard);
-            addMoreButton(m_bottomLayout, m_bottomCard);
         }
     } else {
         // Selección de lazo / trazos / múltiple
@@ -1932,6 +2071,15 @@ void EditorContextCapsule::syncFromCanvas() {
                 if (m_canvas) m_canvas->straightenSelection();
             };
             m_bottomLayout->addWidget(bBtn);
+            if (onPdfPage) {
+                auto* noteBtn = new EditorChipButton(QStringLiteral("Crear apunte"), m_bottomCard);
+                noteBtn->setToolTip(QStringLiteral("Crear marcador numerado y hoja de apuntes con esta zona del PDF"));
+                noteBtn->applyEditorTheme(m_dark);
+                connect(noteBtn, &EditorChipButton::clicked, this, [this] {
+                    if (m_canvas) m_canvas->createNoteFromPdfRegion();
+                });
+                m_bottomLayout->addWidget(noteBtn);
+            }
             makeSep(m_bottomLayout, m_bottomCard);
         }
         addDupAndDel(m_bottomLayout, m_bottomCard);

@@ -20,6 +20,8 @@ namespace finily {
 class CanvasWidget;
 class FloatingToolbar;
 class HomeScreen;
+class SplitDividerHandle;
+class SplitReferencePane;
 
 // Ventana principal nativa de Finily con dos páginas en un QStackedWidget:
 // página 0 = HomeScreen (biblioteca de cuadernos), página 1 = contenedor del
@@ -60,6 +62,11 @@ private:
 
     void installShortcuts();
     void togglePresentationMode();
+    void toggleSplitView();
+    void openPageInSplitView(int pageIndex);
+    void activateSplitPaneForEditing();
+    void swapSplitSides();
+    void openExternalPdfInSplit();
     void reloadPadActions();
     void executeTabletAction(TabletAction action, const QPointF& screenPos = {});
 #ifdef Q_OS_LINUX
@@ -87,7 +94,12 @@ private:
     QWidget* m_container = nullptr; // página 1: contenedor plano del editor
     HomeScreen* m_homeScreen = nullptr;
     CanvasWidget* m_canvas = nullptr;
+    SplitDividerHandle* m_splitHandle = nullptr;
+    SplitReferencePane* m_splitPane = nullptr;
     FloatingToolbar* m_toolbar = nullptr;
+    bool m_splitActive = false;
+    bool m_splitCanvasOnRight = false;
+    double m_splitRatio = 0.50;
     QVector<NotebookSession> m_tabs;
     int m_activeTab = 0;
     QString m_lastTabBarSig;

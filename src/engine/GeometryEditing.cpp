@@ -200,13 +200,13 @@ std::optional<ShapeItem> trySnapAngleArcAtVertex(const Stroke& stroke,
     }
     const QRectF b = vertexBounds(pts);
     const double dim = std::max(b.width(), b.height());
-    if (dim * zoom < 8.0 || dim * zoom > 155.0 || pathLen < dim * 0.78 || pathLen > dim * 2.65)
+    if (dim * zoom < 5.0 || dim * zoom > 155.0 || pathLen < dim * 0.78 || pathLen > dim * 2.65)
         return std::nullopt;
 
     const QPointF pStart = pts.front();
     const QPointF pEnd = pts.back();
     const double chord = length(pEnd - pStart);
-    if (chord < std::max(5.0 / zoom, dim * 0.36) || pathLen > chord * 2.35)
+    if (chord < std::max(3.0 / zoom, dim * 0.36) || pathLen > chord * 2.35)
         return std::nullopt;
 
     for (qsizetype i = 0; i + 2 < pts.size(); ++i) {
@@ -241,7 +241,7 @@ std::optional<ShapeItem> trySnapAngleArcAtVertex(const Stroke& stroke,
     // Detectar si el trazo tiene forma de esquina cuadrada ("┐", "└", etc.) en vez de arco curvo
     const QPointF pPeak = pts[peakIdx];
     bool looksLikeSquareCorner = false;
-    if (peakIdx > 0 && peakIdx + 1 < pts.size() && mainBulge / chord >= 0.30) {
+    if (peakIdx > 0 && peakIdx + 1 < pts.size() && mainBulge / chord >= 0.26) {
         const double l1 = length(pPeak - pStart);
         const double l2 = length(pEnd - pPeak);
         if (l1 >= chord * 0.28 && l2 >= chord * 0.28) {
@@ -258,7 +258,7 @@ std::optional<ShapeItem> trySnapAngleArcAtVertex(const Stroke& stroke,
         }
     }
 
-    const auto edges = collectGeometryEdges(shapes, 22.0 / zoom);
+    const auto edges = collectGeometryEdges(shapes, 10.0 / zoom);
     if (edges.size() < 2)
         return std::nullopt;
 
@@ -268,6 +268,7 @@ std::optional<ShapeItem> trySnapAngleArcAtVertex(const Stroke& stroke,
 
     double bestScore = 1e9;
     QPointF bestV, bestArm1, bestArm2;
+    double bestLen1 = 0.0, bestLen2 = 0.0;
     bool found = false;
 
     auto evaluateCorner = [&](const QPointF& V, const QPointF& dir1, double len1, const QPointF& dir2, double len2) {
@@ -284,7 +285,7 @@ std::optional<ShapeItem> trySnapAngleArcAtVertex(const Stroke& stroke,
 
         const QPointF vMid = pMid - V;
         const double rMid = length(vMid);
-        if (rMid < 8.0 / zoom || rMid > std::min({len1 * 0.85, len2 * 0.85, 130.0 / zoom}))
+        if (rMid < 3.5 / zoom || rMid > std::min({len1 * 0.85, len2 * 0.85, 130.0 / zoom}))
             return;
         const double midAngleToBis = std::acos(std::clamp(dot(vMid / rMid, bisector), -1.0, 1.0));
         if (midAngleToBis > halfCornerAngle + 0.22)
@@ -303,12 +304,13 @@ std::optional<ShapeItem> trySnapAngleArcAtVertex(const Stroke& stroke,
         double minStrokeDist1 = 1e9, minStrokeDist2 = 1e9;
         double rSum = 0.0;
         int insideCount = 0;
+        const double minPtR = 1.5 / zoom;
         for (const QPointF& pt : pts) {
             minStrokeDist1 = std::min(minStrokeDist1, segmentDistance(pt, V, rayEnd1));
             minStrokeDist2 = std::min(minStrokeDist2, segmentDistance(pt, V, rayEnd2));
             const QPointF vPt = pt - V;
             const double rPt = length(vPt);
-            if (rPt > 2.0) {
+            if (rPt > minPtR) {
                 const double ang = std::acos(std::clamp(dot(vPt / rPt, bisector), -1.0, 1.0));
                 if (ang <= halfCornerAngle + 0.15) {
                     rSum += rPt;
@@ -337,13 +339,17 @@ std::optional<ShapeItem> trySnapAngleArcAtVertex(const Stroke& stroke,
         if (score < bestScore) {
             bestScore = score;
             bestV = V;
-            const double armSpan = rClean / 0.32;
+            const double armSpan = std::min(rClean / 0.32, std::min(len1, len2) * 0.85);
             if (match12) {
                 bestArm1 = V + dir1 * armSpan;
                 bestArm2 = V + dir2 * armSpan;
+                bestLen1 = len1;
+                bestLen2 = len2;
             } else {
                 bestArm1 = V + dir2 * armSpan;
                 bestArm2 = V + dir1 * armSpan;
+                bestLen1 = len2;
+                bestLen2 = len1;
             }
             found = true;
         }
@@ -363,7 +369,7 @@ std::optional<ShapeItem> trySnapAngleArcAtVertex(const Stroke& stroke,
                         const QPointF otherJ = endsJ[1 - ej];
                         const double lenI = length(otherI - V);
                         const double lenJ = length(otherJ - V);
-                        if (lenI >= 20.0 / zoom && lenJ >= 20.0 / zoom)
+                        if (lenI >= 10.0 / zoom && lenJ >= 10.0 / zoom)
                             evaluateCorner(V, (otherI - V) / lenI, lenI, (otherJ - V) / lenJ, lenJ);
                     }
                 }
@@ -375,7 +381,7 @@ std::optional<ShapeItem> trySnapAngleArcAtVertex(const Stroke& stroke,
                         for (int ej = 0; ej < 2; ++ej) {
                             const double lenI = length(endsI[ei] - V);
                             const double lenJ = length(endsJ[ej] - V);
-                            if (lenI >= 18.0 / zoom && lenJ >= 18.0 / zoom)
+                            if (lenI >= 10.0 / zoom && lenJ >= 10.0 / zoom)
                                 evaluateCorner(V, (endsI[ei] - V) / lenI, lenI, (endsJ[ej] - V) / lenJ, lenJ);
                         }
                     }
@@ -409,7 +415,11 @@ std::optional<ShapeItem> trySnapAngleArcAtVertex(const Stroke& stroke,
         const QPointF d2 = bestArm2 - bestV;
         const double l1 = std::max(1e-6, length(d1));
         const double l2 = std::max(1e-6, length(d2));
-        const double sideDesired = std::clamp(meanEndDist, 10.0, 22.0);
+        // Escala proporcional a aristas cortas y zoom: evita que ángulos de 90° pequeños se desborden
+        // más allá del vértice vecino o salten a un tamaño gigante.
+        const double maxSideByEdges = std::max(1.0, std::min(bestLen1, bestLen2) * 0.28);
+        const double minSide = std::min(3.5 / zoom, maxSideByEdges);
+        const double sideDesired = std::clamp(meanEndDist, minSide, std::min(22.0, maxSideByEdges));
         const double armSpan = sideDesired / 0.35;
         marker.vertices = {bestV + (d1 / l1) * armSpan, bestV, bestV + (d2 / l2) * armSpan};
     } else {

@@ -31,6 +31,7 @@ class EditorLassoPanel;
 class EditorLibraryModal;
 class EditorLibraryPickerModal;
 class EditorPageCapsule;
+class EditorPagesGridOverlay;
 class EditorPagesPanel;
 class EditorPaperPanel;
 class EditorPenPanel;
@@ -99,6 +100,9 @@ public:
 
     void showToast(const QString& message, bool withUndo = false);
     void setUpdateAvailable(const QString& version);
+    void setSplitViewOpen(bool open);
+    void setSplitBounds(int leftOffsetPx, int rightWidthPx);
+    int topBarHeight() const;
 
 #ifdef FINILY_DEV_SNAPSHOTS
     void applySnapshotScene(const QString& scene);
@@ -117,6 +121,8 @@ signals:
     void closeTabRequested(int index);
     void duplicateTabRequested(int index);
     void revealInLibraryRequested(int index);
+    void splitViewToggled();
+    void openPageInSplitRequested(int pageIndex);
     void exportPageImageRequested();
     void fullscreenToggled();
     void padActionsChanged();
@@ -129,6 +135,7 @@ public slots:
 protected:
     void paintEvent(QPaintEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
     void tabletEvent(QTabletEvent* event) override;
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -200,6 +207,7 @@ private:
 
     EditorElementsPanel* m_elementsPanel = nullptr;
     EditorPagesPanel* m_pagesPanel = nullptr;
+    EditorPagesGridOverlay* m_pagesGridOverlay = nullptr;
 
     EditorContextCapsule* m_contextCapsule = nullptr;
     EditorEdgeMarkCapsule* m_edgeMarkCapsule = nullptr;
@@ -217,6 +225,8 @@ private:
     QRect m_openPopoverAnchor;
     QRegion m_lastOverlayMask;
     bool m_updatingMask = false;
+    int m_splitLeftOffset = 0;
+    int m_splitRightWidth = 0;
 };
 
 } // namespace finily

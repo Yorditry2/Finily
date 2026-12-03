@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 520" width="800" height="520">
+<title>Célula procariota (bacteria)</title>
+
+<defs>
+ <radialGradient id="gMito" cx="35%" cy="30%" r="80%"><stop offset="0" stop-color="#ffd2a8"/><stop offset="1" stop-color="#f08a4b"/></radialGradient>
+ <radialGradient id="gNuc" cx="40%" cy="35%" r="75%"><stop offset="0" stop-color="#c9b6f2"/><stop offset="1" stop-color="#8a6fd1"/></radialGradient>
+ <radialGradient id="gLyso" cx="35%" cy="30%" r="80%"><stop offset="0" stop-color="#ffe08a"/><stop offset="1" stop-color="#e0a919"/></radialGradient>
+ <linearGradient id="gGolgi" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffb3c7"/><stop offset="1" stop-color="#e5668c"/></linearGradient>
+ <g id="mito">
+  <ellipse rx="36" ry="18" fill="url(#gMito)" stroke="#b5521a" stroke-width="2.5"/>
+  <path d="M-26,0 C-23,-12 -17,-12 -15,0 C-13,12 -7,12 -5,0 C-3,-12 3,-12 5,0 C7,12 13,12 15,0 C17,-10 22,-10 25,0" fill="none" stroke="#b5521a" stroke-width="2" stroke-linecap="round"/>
+ </g>
+ <g id="ribo"><circle r="3" fill="#2f4858"/></g>
+ <g id="lyso"><circle r="13" fill="url(#gLyso)" stroke="#a87600" stroke-width="2"/><circle cx="-4" cy="-3" r="2" fill="#a87600"/><circle cx="4" cy="3" r="2" fill="#a87600"/><circle cx="4" cy="-5" r="1.6" fill="#a87600"/></g>
+ <g id="golgi" fill="none" stroke-linecap="round">
+  <path d="M-48,-30 Q0,-52 48,-30" stroke="#c94a73" stroke-width="13"/><path d="M-48,-30 Q0,-52 48,-30" stroke="url(#gGolgi)" stroke-width="9"/>
+  <path d="M-52,-10 Q0,-34 52,-10" stroke="#c94a73" stroke-width="13"/><path d="M-52,-10 Q0,-34 52,-10" stroke="url(#gGolgi)" stroke-width="9"/>
+  <path d="M-52,10 Q0,-14 52,10" stroke="#c94a73" stroke-width="13"/><path d="M-52,10 Q0,-14 52,10" stroke="url(#gGolgi)" stroke-width="9"/>
+  <path d="M-48,30 Q0,6 48,30" stroke="#c94a73" stroke-width="13"/><path d="M-48,30 Q0,6 48,30" stroke="url(#gGolgi)" stroke-width="9"/>
+  <circle cx="-62" cy="38" r="6" fill="#ffb3c7" stroke="#c94a73" stroke-width="2"/><circle cx="64" cy="-34" r="7" fill="#ffb3c7" stroke="#c94a73" stroke-width="2"/><circle cx="72" cy="-18" r="5" fill="#ffb3c7" stroke="#c94a73" stroke-width="2"/>
+ </g>
+ <g id="nucleo">
+  <circle r="88" fill="#6f55b8" opacity=".35"/>
+  <circle r="82" fill="url(#gNuc)" stroke="#5a3fa3" stroke-width="4"/>
+  <circle r="72" fill="none" stroke="#5a3fa3" stroke-width="1.5" stroke-dasharray="2 9" stroke-linecap="round"/>
+  <path d="M-45,-20 C-30,-45 -10,-10 5,-35 S40,-30 45,-10 M-50,10 C-30,30 -15,0 5,25 S40,35 48,15 M-20,-5 C-10,10 10,-8 22,8" fill="none" stroke="#4a3290" stroke-width="2.5" stroke-linecap="round" opacity=".7"/>
+  <circle cx="-8" cy="4" r="20" fill="#3d2a7a"/><circle cx="-12" cy="0" r="6" fill="#6a52b0" opacity=".7"/>
+ </g>
+ <path id="rer" d="M0,0 C46,10 54,70 6,100" fill="none"/>
+</defs>
+<defs>
+ <radialGradient id="gCyto" cx="45%" cy="40%" r="75%"><stop offset="0" stop-color="#fffbe0"/><stop offset="1" stop-color="#fae9a0"/></radialGradient>
+</defs>
+<g id="flagelo" fill="none" stroke="#6b4a8c" stroke-linecap="round">
+ <path d="M650,260 C690,225 700,300 735,262 S775,280 780,240" stroke-width="7"/>
+ <circle cx="652" cy="260" r="9" fill="#6b4a8c" stroke="none"/>
+</g>
+<g id="pilis" stroke="#7a5a3a" stroke-width="3" stroke-linecap="round">
+ <path d="M200,135 l-8,-34 M260,118 l-3,-38 M330,110 l0,-38 M400,106 l2,-38 M470,108 l4,-38 M540,116 l8,-36 M600,135 l14,-30 M200,385 l-8,34 M270,402 l-4,38 M340,408 l0,38 M410,410 l1,38 M480,408 l3,38 M550,400 l8,36 M600,382 l14,30 M115,215 l-36,-8 M110,260 l-38,0 M115,305 l-36,8"/>
+</g>
+<g id="capsula"><rect x="95" y="95" width="610" height="330" rx="165" fill="#d9ecff" stroke="#8fb7de" stroke-width="3" stroke-dasharray="3 6" stroke-linecap="round"/></g>
+<g id="pared-celular"><rect x="115" y="115" width="570" height="290" rx="145" fill="#a86a35" stroke="#7a4a1f" stroke-width="2"/></g>
+<g id="membrana-plasmatica"><rect x="128" y="128" width="544" height="264" rx="132" fill="url(#gCyto)" stroke="#e08a2c" stroke-width="6"/></g>
+<g id="nucleoide">
+ <ellipse cx="330" cy="260" rx="120" ry="80" fill="#b9a4ec" opacity=".35"/>
+ <path d="M240,250 C260,200 290,300 310,235 S350,200 345,255 S400,300 410,235 M250,285 C280,320 305,265 330,300 S380,320 395,285 M265,225 C290,205 330,215 360,225 S400,255 395,270 M280,262 C300,275 320,250 345,268" fill="none" stroke="#5a3fa3" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<g id="plasmidos" fill="none" stroke="#2e9c7a" stroke-width="5"><ellipse cx="505" cy="205" rx="22" ry="16"/><ellipse cx="540" cy="300" rx="20" ry="15"/><ellipse cx="190" cy="325" rx="16" ry="12"/></g>
+<g id="ribosomas">
+ <use href="#ribo" x="200" y="190"/><use href="#ribo" x="215" y="215"/><use href="#ribo" x="455" y="170"/><use href="#ribo" x="470" y="250"/><use href="#ribo" x="440" y="310"/><use href="#ribo" x="480" y="345"/><use href="#ribo" x="400" y="350"/><use href="#ribo" x="300" y="355"/><use href="#ribo" x="240" y="340"/><use href="#ribo" x="520" y="250"/><use href="#ribo" x="580" y="215"/><use href="#ribo" x="590" y="300"/><use href="#ribo" x="610" y="260"/><use href="#ribo" x="560" y="350"/><use href="#ribo" x="400" y="165"/><use href="#ribo" x="300" y="160"/>
+</g>
+<g id="granulos"><circle cx="595" cy="165" r="12" fill="#f3d7ea" stroke="#b0558a" stroke-width="2"/><circle cx="195" cy="260" r="9" fill="#f3d7ea" stroke="#b0558a" stroke-width="2"/></g>
+</svg>

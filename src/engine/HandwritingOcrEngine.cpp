@@ -44,11 +44,13 @@ constexpr int kTrOcrDefaultSize = 384;
 constexpr int kTrOcrLineRasterHeight = 128;
 constexpr int kTrOcrMinRasterWidth = 128;
 constexpr int kTrOcrMaxRasterWidth = 4096;
-constexpr int kTrOcrBeamWidth = 3;
+constexpr int kTrOcrBeamWidth = 2;
 constexpr int kTrOcrMaxTokens = 64;
 constexpr int kTrOcrMaxCandidates = 4;
 constexpr double kTrOcrLengthPenaltyAlpha = 0.6;
-constexpr int kTrOcrExtraStepsAfterFirstEos = 8;
+constexpr int kTrOcrExtraStepsAfterFirstEos = 2;
+constexpr float kTrOcrAdaptiveSplitMargin = 1.35f;
+constexpr float kTrOcrLogitExpCutoff = 18.0f;
 constexpr double kNegInf = -std::numeric_limits<double>::infinity();
 
 bool fileNonEmpty(const QString& path) {
@@ -487,9 +489,10 @@ struct HandwritingOcrEngine::Impl {
             return false;
         OrtHandle<OrtSessionOptions> opts(api->ReleaseSessionOptions, rawOpts);
 
-        const int threads = std::clamp(QThread::idealThreadCount() / 2, 1, 4);
+        const int threads = std::clamp(QThread::idealThreadCount() / 2, 2, 6);
         if (!ortCheck(api, api->SetIntraOpNumThreads(opts.get(), threads), errorOut)
             || !ortCheck(api, api->SetInterOpNumThreads(opts.get(), 1), errorOut)
+            || !ortCheck(api, api->SetSessionExecutionMode(opts.get(), ORT_SEQUENTIAL), errorOut)
             || !ortCheck(api, api->SetSessionGraphOptimizationLevel(opts.get(), ORT_ENABLE_ALL), errorOut)) {
             return false;
         }
@@ -727,9 +730,10 @@ struct HandwritingOcrEngine::Impl {
         }
         OrtHandle<OrtSessionOptions> opts(api->ReleaseSessionOptions, rawOpts);
 
-        const int threads = std::clamp(QThread::idealThreadCount() / 2, 1, 4);
+        const int threads = std::clamp(QThread::idealThreadCount() / 2, 2, 6);
         if (!ortCheck(api, api->SetIntraOpNumThreads(opts.get(), threads), errorOut)
             || !ortCheck(api, api->SetInterOpNumThreads(opts.get(), 1), errorOut)
+            || !ortCheck(api, api->SetSessionExecutionMode(opts.get(), ORT_SEQUENTIAL), errorOut)
             || !ortCheck(api, api->SetSessionGraphOptimizationLevel(opts.get(), ORT_ENABLE_ALL), errorOut)) {
             resetSession();
             return false;
@@ -1367,6 +1371,7 @@ struct HandwritingOcrEngine::Impl {
             const int topKPerBeam = int(std::min<int64_t>(vocabSize, kTrOcrBeamWidth * 2));
             QVector<BeamState> expanded;
             expanded.reserve(activeBeams.size() * topKPerBeam);
+            bool stepIsAmbiguous = (activeBeams.size() > 1);
 
             for (int b = 0; b < activeBeams.size(); ++b) {
                 const float* logits = stepLogits.data() + size_t(b) * size_t(vocabSize);
@@ -1380,14 +1385,8 @@ struct HandwritingOcrEngine::Impl {
                 if (!std::isfinite(maxLogit))
                     continue;
 
+                const float cutoff = maxLogit - kTrOcrLogitExpCutoff;
                 double sumExp = 0.0;
-                for (int64_t v = 0; v < vocabSize; ++v) {
-                    const float val = logits[v];
-                    if (std::isfinite(val))
-                        sumExp += std::exp(double(val - maxLogit));
-                }
-                const double logZ = double(maxLogit) + std::log(std::max(sumExp, 1e-30));
-
                 struct TokScore {
                     int64_t id = 0;
                     float logit = -std::numeric_limits<float>::infinity();
@@ -1398,6 +1397,8 @@ struct HandwritingOcrEngine::Impl {
                     const float val = logits[v];
                     if (!std::isfinite(val))
                         continue;
+                    if (val >= cutoff)
+                        sumExp += std::exp(double(val - maxLogit));
                     if (topToks.size() < topKPerBeam || val > topToks.back().logit) {
                         auto it = topToks.begin();
                         while (it != topToks.end() && it->logit >= val)
@@ -1407,7 +1408,15 @@ struct HandwritingOcrEngine::Impl {
                             topToks.removeLast();
                     }
                 }
+                const double logZ = double(maxLogit) + std::log(std::max(sumExp, 1e-30));
 
+                if (!stepIsAmbiguous && topToks.size() >= 2
+                    && (topToks[0].logit - topToks[1].logit) < kTrOcrAdaptiveSplitMargin) {
+                    stepIsAmbiguous = true;
+                }
+
+                const int emitCount = stepIsAmbiguous ? int(topToks.size()) : 1;
+                int emitted = 0;
                 for (const TokScore& ts : topToks) {
                     if (step == 0 && (ts.id == eosTokenId || ts.id == padTokenId))
                         continue;
@@ -1420,6 +1429,8 @@ struct HandwritingOcrEngine::Impl {
                     next.tokens.append(ts.id);
                     next.logProbSum = activeBeams[b].logProbSum + (double(ts.logit) - logZ);
                     expanded.append(std::move(next));
+                    if (++emitted >= emitCount)
+                        break;
                 }
             }
 
@@ -1431,8 +1442,9 @@ struct HandwritingOcrEngine::Impl {
                           return normalizedScore(a) > normalizedScore(b);
                       });
 
+            const int targetActiveCap = stepIsAmbiguous ? kTrOcrBeamWidth : 1;
             QVector<BeamState> nextActive;
-            nextActive.reserve(kTrOcrBeamWidth);
+            nextActive.reserve(targetActiveCap);
             const int considerLimit = std::min(int(expanded.size()), kTrOcrBeamWidth * 2);
             for (int i = 0; i < considerLimit; ++i) {
                 const BeamState& cand = expanded[i];
@@ -1443,23 +1455,27 @@ struct HandwritingOcrEngine::Impl {
                         if (firstEosStep < 0)
                             firstEosStep = step;
                     }
-                } else if (nextActive.size() < kTrOcrBeamWidth) {
+                } else if (nextActive.size() < targetActiveCap) {
                     nextActive.append(cand);
                 }
             }
 
             activeBeams = std::move(nextActive);
 
-            if (finishedBeams.size() >= kTrOcrBeamWidth) {
+            if (!finishedBeams.isEmpty()) {
                 std::sort(finishedBeams.begin(), finishedBeams.end(),
                           [&](const BeamState& a, const BeamState& b) {
                               return normalizedScore(a) > normalizedScore(b);
                           });
                 if (activeBeams.isEmpty())
                     break;
-                const double worstFinishedRaw = finishedBeams[kTrOcrBeamWidth - 1].logProbSum;
-                if (activeBeams.front().logProbSum < worstFinishedRaw - 1.5)
+                if (finishedBeams.size() >= kTrOcrBeamWidth) {
+                    const double worstFinishedRaw = finishedBeams[kTrOcrBeamWidth - 1].logProbSum;
+                    if (activeBeams.front().logProbSum < worstFinishedRaw - 1.0)
+                        break;
+                } else if (activeBeams.front().logProbSum < finishedBeams.front().logProbSum - 1.35) {
                     break;
+                }
             }
         }
 
@@ -2483,7 +2499,8 @@ HandwritingOcrResult HandwritingOcrEngine::recognizeStrokes(const QVector<Stroke
         const QImage imgNormal = rasterizeForBackend(group, 1.0);
         HandwritingOcrResult best = m_impl->recognizeLineImageLocked(imgNormal);
 
-        if (!best.ok || best.text.trimmed().isEmpty() || best.averageConfidence < 0.65) {
+        const double retryThreshold = (m_impl->backend == HandwritingModelBackend::TrOcrSeq2Seq) ? 0.50 : 0.65;
+        if (!best.ok || best.text.trimmed().isEmpty() || best.averageConfidence < retryThreshold) {
             const QImage imgThicker = rasterizeForBackend(group, 1.35);
             const HandwritingOcrResult retry = m_impl->recognizeLineImageLocked(imgThicker);
             if (retry.ok && (!best.ok || retry.averageConfidence > best.averageConfidence))

@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-300 20 1500 900" width="1500" height="900">
+<rect x="-300" y="20" width="1500" height="900" fill="#fff"/>
+<defs>
+<linearGradient id="azul" x1="0" x2="1"><stop offset="0" stop-color="#2a5f9e"/><stop offset=".4" stop-color="#4f93d6"/><stop offset="1" stop-color="#2a5f9e"/></linearGradient>
+<linearGradient id="azulh" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2a5f9e"/><stop offset=".4" stop-color="#4f93d6"/><stop offset="1" stop-color="#2a5f9e"/></linearGradient>
+<linearGradient id="rojo" x1="0" x2="1"><stop offset="0" stop-color="#b8352c"/><stop offset=".4" stop-color="#e8574a"/><stop offset="1" stop-color="#b8352c"/></linearGradient>
+<linearGradient id="rojoh" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#b8352c"/><stop offset=".4" stop-color="#e8574a"/><stop offset="1" stop-color="#b8352c"/></linearGradient>
+<radialGradient id="pared" cx=".42" cy=".35" r=".75"><stop offset="0" stop-color="#f7a98a"/><stop offset=".7" stop-color="#ec8466"/><stop offset="1" stop-color="#d0634a"/></radialGradient>
+<radialGradient id="cavd" cx=".4" cy=".3" r=".9"><stop offset="0" stop-color="#e2eefa"/><stop offset="1" stop-color="#9fc5ea"/></radialGradient>
+<radialGradient id="cavi" cx=".4" cy=".3" r=".9"><stop offset="0" stop-color="#ffe3d8"/><stop offset="1" stop-color="#f5aa92"/></radialGradient>
+<radialGradient id="sombra" cx=".5" cy=".5" r=".5"><stop offset="0" stop-color="#000" stop-opacity=".16"/><stop offset="1" stop-color="#000" stop-opacity="0"/></radialGradient>
+</defs>
+<ellipse cx="460" cy="890" rx="260" ry="14" fill="url(#sombra)"/>
+<path d="M640,240 L640,470" fill="none" stroke="#7a2420" stroke-width="62" stroke-linecap="butt"/>
+<path d="M640,240 L640,470" fill="none" stroke="#d8463a" stroke-width="56" stroke-linecap="butt"/>
+<path d="M640,240 L640,470" fill="none" stroke="#f6907f" stroke-width="16" stroke-linecap="butt" opacity=".55" transform="translate(-10,0)"/>
+<path d="M250,540 L250,880" fill="none" stroke="#1f3f6a" stroke-width="64" stroke-linecap="butt"/>
+<path d="M250,540 L250,880" fill="none" stroke="#3f7fc4" stroke-width="58" stroke-linecap="butt"/>
+<path d="M250,540 L250,880" fill="none" stroke="#8fc0ee" stroke-width="16" stroke-linecap="butt" opacity=".55" transform="translate(-10,0)"/>
+<path d="M470,300 C380,300 260,290 150,300" fill="none" stroke="#1f3f6a" stroke-width="42" stroke-linecap="butt"/>
+<path d="M470,300 C380,300 260,290 150,300" fill="none" stroke="#3f7fc4" stroke-width="36" stroke-linecap="butt"/>
+<path d="M470,300 C380,300 260,290 150,300" fill="none" stroke="#8fc0ee" stroke-width="10" stroke-linecap="butt" opacity=".55" transform="translate(-6,0)"/>
+<path d="M262,90 L262,450" fill="none" stroke="#1f3f6a" stroke-width="68" stroke-linecap="butt"/>
+<path d="M262,90 L262,450" fill="none" stroke="#3f7fc4" stroke-width="62" stroke-linecap="butt"/>
+<path d="M262,90 L262,450" fill="none" stroke="#8fc0ee" stroke-width="17" stroke-linecap="butt" opacity=".55" transform="translate(-11,0)"/>
+<path d="M505,185 L478,55" fill="none" stroke="#7a2420" stroke-width="32" stroke-linecap="butt"/>
+<path d="M505,185 L478,55" fill="none" stroke="#d8463a" stroke-width="26" stroke-linecap="butt"/>
+<path d="M505,185 L478,55" fill="none" stroke="#f6907f" stroke-width="7" stroke-linecap="butt" opacity=".55" transform="translate(-5,0)"/>
+<path d="M558,160 L556,55" fill="none" stroke="#7a2420" stroke-width="32" stroke-linecap="butt"/>
+<path d="M558,160 L556,55" fill="none" stroke="#d8463a" stroke-width="26" stroke-linecap="butt"/>
+<path d="M558,160 L556,55" fill="none" stroke="#f6907f" stroke-width="7" stroke-linecap="butt" opacity=".55" transform="translate(-5,0)"/>
+<path d="M608,172 L632,55" fill="none" stroke="#7a2420" stroke-width="32" stroke-linecap="butt"/>
+<path d="M608,172 L632,55" fill="none" stroke="#d8463a" stroke-width="26" stroke-linecap="butt"/>
+<path d="M608,172 L632,55" fill="none" stroke="#f6907f" stroke-width="7" stroke-linecap="butt" opacity=".55" transform="translate(-5,0)"/>
+<path d="M490,470 C490,330 470,200 540,165 C600,140 645,170 640,250" fill="none" stroke="#7a2420" stroke-width="70" stroke-linecap="butt"/>
+<path d="M490,470 C490,330 470,200 540,165 C600,140 645,170 640,250" fill="none" stroke="#d8463a" stroke-width="64" stroke-linecap="butt"/>
+<path d="M490,470 C490,330 470,200 540,165 C600,140 645,170 640,250" fill="none" stroke="#f6907f" stroke-width="18" stroke-linecap="butt" opacity=".55" transform="translate(-12,0)"/>
+<path d="M640,430 L790,405" fill="none" stroke="#7a2420" stroke-width="36" stroke-linecap="butt"/>
+<path d="M640,430 L790,405" fill="none" stroke="#d8463a" stroke-width="30" stroke-linecap="butt"/>
+<path d="M640,430 L790,405" fill="none" stroke="#f6907f" stroke-width="8" stroke-linecap="butt" opacity=".55" transform="translate(-5,0)"/>
+<path d="M645,490 L795,505" fill="none" stroke="#7a2420" stroke-width="36" stroke-linecap="butt"/>
+<path d="M645,490 L795,505" fill="none" stroke="#d8463a" stroke-width="30" stroke-linecap="butt"/>
+<path d="M645,490 L795,505" fill="none" stroke="#f6907f" stroke-width="8" stroke-linecap="butt" opacity=".55" transform="translate(-5,0)"/>
+<path d="M200,430 C170,560 220,680 330,760 C400,810 460,840 510,850 C580,810 660,720 690,600 C715,490 690,420 620,390 C520,345 290,350 200,430 Z" fill="url(#pared)" stroke="#7a2e22" stroke-width="3" stroke-linejoin="round"/>
+<path d="M225,440 C210,500 222,560 285,585 C270,598 262,610 262,620 C280,700 345,770 462,805 C468,760 468,700 466,620 C466,580 456,520 452,452 L394,452 C392,500 385,550 365,585 C385,540 385,450 360,425 C320,400 255,410 225,440 Z" fill="url(#cavd)" stroke="#a24a38" stroke-width="2" stroke-linejoin="round"/>
+<path d="M472,445 L512,445 C514,490 525,535 548,560 C525,520 515,455 528,415 C552,392 600,385 645,405 C668,425 672,500 628,560 C640,572 648,588 648,600 C635,690 585,770 522,812 C515,760 500,690 494,600 C488,540 474,490 472,445 Z" fill="url(#cavi)" stroke="#a24a38" stroke-width="2" stroke-linejoin="round"/>
+<path d="M285,585 C292.6,618.0 307.8,640 323,640 C311.6,618.0 304.0,596.0 302.1,585 Z" fill="#fffaf2" stroke="#9a6a50" stroke-width="2"/>
+<path d="M323,640 L320,700" stroke="#fffaf2" stroke-width="1.6"/><path d="M317,634 L320,700" stroke="#fffaf2" stroke-width="1.2"/>
+<path d="M365,585 C357.8,615.0 343.4,635 329,635 C339.8,615.0 347.0,595.0 348.8,585 Z" fill="#fffaf2" stroke="#9a6a50" stroke-width="2"/>
+<path d="M329,635 L360,690" stroke="#fffaf2" stroke-width="1.6"/><path d="M323,629 L360,690" stroke="#fffaf2" stroke-width="1.2"/>
+<path d="M548,560 C556.0,594.8 572.0,618 588,618 C576.0,594.8 568.0,571.6 566.0,560 Z" fill="#fffaf2" stroke="#9a6a50" stroke-width="2"/>
+<path d="M588,618 L575,720" stroke="#fffaf2" stroke-width="1.6"/><path d="M582,612 L575,720" stroke="#fffaf2" stroke-width="1.2"/>
+<path d="M628,560 C620.4,593.0 605.2,615 590,615 C601.4,593.0 609.0,571.0 610.9,560 Z" fill="#fffaf2" stroke="#9a6a50" stroke-width="2"/>
+<path d="M590,615 L610,705" stroke="#fffaf2" stroke-width="1.6"/><path d="M584,609 L610,705" stroke="#fffaf2" stroke-width="1.2"/>
+<path d="M306,730 Q320,686 334,730 Z" fill="#e07658" stroke="#a24a38" stroke-width="2"/>
+<path d="M346,720 Q360,676 374,720 Z" fill="#e07658" stroke="#a24a38" stroke-width="2"/>
+<path d="M561,750 Q575,706 589,750 Z" fill="#e07658" stroke="#a24a38" stroke-width="2"/>
+<path d="M596,735 Q610,691 624,735 Z" fill="#e07658" stroke="#a24a38" stroke-width="2"/>
+<path d="M423,470 L423,360 C423,300 470,280 530,280 C600,280 680,260 760,255" fill="none" stroke="#1f3f6a" stroke-width="64" stroke-linecap="butt"/>
+<path d="M423,470 L423,360 C423,300 470,280 530,280 C600,280 680,260 760,255" fill="none" stroke="#3f7fc4" stroke-width="58" stroke-linecap="butt"/>
+<path d="M423,470 L423,360 C423,300 470,280 530,280 C600,280 680,260 760,255" fill="none" stroke="#8fc0ee" stroke-width="16" stroke-linecap="butt" opacity=".55" transform="translate(-10,0)"/>
+<path d="M396,456 Q409.5,478 423.0,456 Q436.5,478 450,456" fill="#fffaf2" stroke="#9a6a50" stroke-width="2"/>
+<path d="M474,450 Q483.0,472 492.0,450 Q501.0,472 510,450" fill="#fffaf2" stroke="#9a6a50" stroke-width="2"/>
+<path d="M235,470 C230,560 260,650 330,720" fill="none" stroke="#fff" stroke-width="10" stroke-linecap="round" opacity=".18"/>
+<g font-family="Inter, Noto Sans, DejaVu Sans, sans-serif" font-size="24" font-weight="600" fill="#2b2140">
+<path d="M262,200 L60,110" stroke="#2b2140" stroke-width="1.8" fill="none"/><circle cx="262" cy="200" r="5" fill="#fff" stroke="#2b2140" stroke-width="2.2"/>
+<text x="50" y="118" text-anchor="end">Vena cava superior</text>
+<path d="M423,460 L60,258" stroke="#2b2140" stroke-width="1.8" fill="none"/><circle cx="423" cy="460" r="5" fill="#fff" stroke="#2b2140" stroke-width="2.2"/>
+<text x="50" y="266" text-anchor="end">Válvula pulmonar</text>
+<path d="M300,490 L60,406" stroke="#2b2140" stroke-width="1.8" fill="none"/><circle cx="300" cy="490" r="5" fill="#fff" stroke="#2b2140" stroke-width="2.2"/>
+<text x="50" y="414" text-anchor="end">Aurícula derecha</text>
+<path d="M310,615 L60,554" stroke="#2b2140" stroke-width="1.8" fill="none"/><circle cx="310" cy="615" r="5" fill="#fff" stroke="#2b2140" stroke-width="2.2"/>
+<text x="50" y="562" text-anchor="end">Válvula tricúspide</text>
+<path d="M330,670 L60,702" stroke="#2b2140" stroke-width="1.8" fill="none"/><circle cx="330" cy="670" r="5" fill="#fff" stroke="#2b2140" stroke-width="2.2"/>
+<text x="50" y="710" text-anchor="end">Ventrículo derecho</text>
+<path d="M250,840 L60,850" stroke="#2b2140" stroke-width="1.8" fill="none"/><circle cx="250" cy="840" r="5" fill="#fff" stroke="#2b2140" stroke-width="2.2"/>
+<text x="50" y="858" text-anchor="end">Vena cava inferior</text>
+<path d="M530,170 L860,110" stroke="#2b2140" stroke-width="1.8" fill="none"/><circle cx="530" cy="170" r="5" fill="#fff" stroke="#2b2140" stroke-width="2.2"/>
+<text x="870" y="118" text-anchor="start">Aorta</text>
+<path d="M600,276 L860,216" stroke="#2b2140" stroke-width="1.8" fill="none"/><circle cx="600" cy="276" r="5" fill="#fff" stroke="#2b2140" stroke-width="2.2"/>
+<text x="870" y="224" text-anchor="start">Arteria pulmonar</text>
+<path d="M730,420 L860,321" stroke="#2b2140" stroke-width="1.8" fill="none"/><circle cx="730" cy="420" r="5" fill="#fff" stroke="#2b2140" stroke-width="2.2"/>
+<text x="870" y="329" text-anchor="start">Venas pulmonares</text>
+<path d="M590,450 L860,427" stroke="#2b2140" stroke-width="1.8" fill="none"/><circle cx="590" cy="450" r="5" fill="#fff" stroke="#2b2140" stroke-width="2.2"/>
+<text x="870" y="435" text-anchor="start">Aurícula izquierda</text>
+<path d="M492,455 L860,533" stroke="#2b2140" stroke-width="1.8" fill="none"/><circle cx="492" cy="455" r="5" fill="#fff" stroke="#2b2140" stroke-width="2.2"/>
+<text x="870" y="541" text-anchor="start">Válvula aórtica</text>
+<path d="M600,600 L860,639" stroke="#2b2140" stroke-width="1.8" fill="none"/><circle cx="600" cy="600" r="5" fill="#fff" stroke="#2b2140" stroke-width="2.2"/>
+<text x="870" y="647" text-anchor="start">Válvula mitral</text>
+<path d="M570,650 L860,744" stroke="#2b2140" stroke-width="1.8" fill="none"/><circle cx="570" cy="650" r="5" fill="#fff" stroke="#2b2140" stroke-width="2.2"/>
+<text x="870" y="752" text-anchor="start">Ventrículo izquierdo</text>
+<path d="M484,720 L860,850" stroke="#2b2140" stroke-width="1.8" fill="none"/><circle cx="484" cy="720" r="5" fill="#fff" stroke="#2b2140" stroke-width="2.2"/>
+<text x="870" y="858" text-anchor="start">Tabique interventricular</text>
+</g>
+</svg>

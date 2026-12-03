@@ -40,7 +40,7 @@ void NotebookDocument::ensureValidState() {
 
 DocumentSnapshot NotebookDocument::currentSnapshot() const {
     const auto& page = currentPage();
-    return {page.strokes, page.shapes, page.images, page.texts};
+    return {page.strokes, page.shapes, page.images, page.texts, page.noteAnchors};
 }
 
 void NotebookDocument::restoreSnapshot(const DocumentSnapshot& snapshot) {
@@ -49,6 +49,7 @@ void NotebookDocument::restoreSnapshot(const DocumentSnapshot& snapshot) {
     page.shapes = snapshot.shapes;
     page.images = snapshot.images;
     page.texts = snapshot.texts;
+    page.noteAnchors = snapshot.noteAnchors;
     if (m_currentPageIndex == 0)
         m_coverThumbDirty = true;
 }
@@ -170,6 +171,23 @@ bool NotebookDocument::insertPages(int index, const QVector<PageData>& pages) {
         m_pages.insert(position++, page);
     m_currentPageIndex = index;
     ensureValidState();
+    return true;
+}
+
+QString NotebookDocument::pageTitle(int index) const {
+    if (index < 0 || index >= m_pages.size())
+        return {};
+    return m_pages.at(index).title;
+}
+
+bool NotebookDocument::setPageTitle(int index, const QString& title) {
+    if (index < 0 || index >= m_pages.size())
+        return false;
+    const QString cleaned = title.trimmed().left(120);
+    if (m_pages.at(index).title == cleaned)
+        return false;
+    m_pages[index].title = cleaned;
+    ++m_revision;
     return true;
 }
 
@@ -353,11 +371,12 @@ NotebookDocument::HistoryRestoreResult NotebookDocument::restoreHistoryEntry(
     } else {
         const int targetIndex = std::clamp(entry.pageIndex, 0, int(m_pages.size()) - 1);
         auto& page = m_pages[targetIndex];
-        destination.append({targetIndex, {page.strokes, page.shapes, page.images, page.texts}, {}});
+        destination.append({targetIndex, {page.strokes, page.shapes, page.images, page.texts, page.noteAnchors}, {}});
         page.strokes = std::move(entry.content.strokes);
         page.shapes = std::move(entry.content.shapes);
         page.images = std::move(entry.content.images);
         page.texts = std::move(entry.content.texts);
+        page.noteAnchors = std::move(entry.content.noteAnchors);
         if (targetIndex == 0)
             m_coverThumbDirty = true;
     }

@@ -52,7 +52,16 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
         connect(m_canvas, &CanvasWidget::pageStructureChanged, this, [this] {
             if (m_pagesPanel && m_pagesPanel->isVisible())
                 m_pagesPanel->syncFromCanvas();
+            if (m_pagesGridOverlay && m_pagesGridOverlay->isVisible())
+                m_pagesGridOverlay->syncFromCanvas();
             refreshFromCanvas();
+        });
+        connect(m_canvas, &CanvasWidget::pdfLinkJumped, this, [this](int fromIdx, int) {
+            if (!m_pageCapsule)
+                return;
+            // Botón discreto "←" integrado dentro de la cápsula inferior (sin tapar el documento).
+            m_pageCapsule->setReturnPage(fromIdx);
+            positionAll();
         });
         connect(m_canvas, &CanvasWidget::viewportChanged, this, [this](double) {
             if (m_topBar)
@@ -125,10 +134,13 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
         connect(m_canvas, &CanvasWidget::edgeMarkMenuRequested, this, &FloatingToolbar::showEdgeMarkCapsule);
         connect(m_canvas, &CanvasWidget::inlineTextEditorChanged, this, [this](bool, const QRect&) {
             if (m_contextCapsule) {
+                const bool wasVis = m_contextCapsule->isVisible();
+                const QRect prevGeo = m_contextCapsule->geometry();
                 m_contextCapsule->syncFromCanvas();
                 positionContextCapsule();
+                if (wasVis != m_contextCapsule->isVisible() || prevGeo != m_contextCapsule->geometry())
+                    updateOverlayMask();
             }
-            updateOverlayMask();
         });
     }
 
@@ -199,6 +211,7 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
         if (m_canvas) m_canvas->zoomIn();
     });
     connect(m_topBar, &EditorTopBar::exportRequested, this, &FloatingToolbar::showExportMenu);
+    connect(m_topBar, &EditorTopBar::splitViewToggled, this, &FloatingToolbar::splitViewToggled);
     connect(m_topBar, &EditorTopBar::gearRequested, this, [this] {
         openSettingsModal(QStringLiteral("escritura"));
     });
@@ -220,13 +233,19 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
 
     m_pageCapsule = new EditorPageCapsule(this);
     connect(m_pageCapsule, &EditorPageCapsule::prevPageRequested, this, [this] {
+        if (m_pageCapsule) m_pageCapsule->setReturnPage(-1);
         if (m_canvas) m_canvas->prevPage();
     });
     connect(m_pageCapsule, &EditorPageCapsule::nextPageRequested, this, [this] {
+        if (m_pageCapsule) m_pageCapsule->setReturnPage(-1);
         if (m_canvas) m_canvas->nextPage();
     });
-    connect(m_pageCapsule, &EditorPageCapsule::addPageRequested, this, [this] {
-        if (m_canvas) m_canvas->addPage();
+    connect(m_pageCapsule, &EditorPageCapsule::jumpToPageRequested, this, [this](int idx) {
+        if (m_pageCapsule) m_pageCapsule->setReturnPage(-1);
+        if (m_canvas) m_canvas->goToPage(idx);
+    });
+    connect(m_pageCapsule, &EditorPageCapsule::returnPageRequested, this, [this](int idx) {
+        if (m_canvas) m_canvas->goToPage(idx);
     });
     connect(m_pageCapsule, &EditorPageCapsule::pagesPanelRequested, this, [this] {
         if (!m_pagesPanel) return;
@@ -234,6 +253,8 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
         if (m_pagesPanel->isVisible()) {
             if (m_pagesPanel->layoutPopoverCard())
                 m_pagesPanel->layoutPopoverCard()->hide();
+            if (m_pagesPanel->addPagesPopoverCard())
+                m_pagesPanel->addPagesPopoverCard()->hide();
             m_pagesPanel->hide();
         } else {
             m_pagesPanel->syncFromCanvas();
@@ -360,11 +381,67 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
     connect(m_pagesPanel, &EditorPagesPanel::closeRequested, this, [this] {
         if (m_pagesPanel->layoutPopoverCard())
             m_pagesPanel->layoutPopoverCard()->hide();
+        if (m_pagesPanel->addPagesPopoverCard())
+            m_pagesPanel->addPagesPopoverCard()->hide();
         m_pagesPanel->hide();
         positionAll();
     });
     connect(m_pagesPanel, &EditorPagesPanel::pageDeletedToastRequested, this, [this] {
         showToast(QStringLiteral("Página eliminada"), true);
+    });
+    connect(m_pagesPanel, &EditorPagesPanel::openPageInSplitRequested, this, [this](int idx) {
+        if (m_pagesPanel)
+            m_pagesPanel->hide();
+        positionAll();
+        emit openPageInSplitRequested(idx);
+    });
+    connect(m_pagesPanel, &EditorPagesPanel::transientDismissRequested, this, [this] {
+        if (m_dropdownMenu && m_dropdownMenu->isVisible())
+            m_dropdownMenu->hide();
+        if (m_pagesPanel->addPagesPopoverCard() && m_pagesPanel->addPagesPopoverCard()->isVisible())
+            m_pagesPanel->addPagesPopoverCard()->hide();
+        if (m_pagesPanel->layoutPopoverCard() && m_pagesPanel->layoutPopoverCard()->isVisible())
+            m_pagesPanel->layoutPopoverCard()->hide();
+        updateOverlayMask();
+    });
+    if (auto* addPop = qobject_cast<EditorAddPagesPopover*>(m_pagesPanel->addPagesPopoverCard())) {
+        connect(addPop, &EditorAddPagesPopover::visibilityChanged, this, [this] { updateOverlayMask(); });
+    }
+
+    m_pagesGridOverlay = new EditorPagesGridOverlay(m_canvas, this);
+    m_pagesGridOverlay->setDropdownOpener(dropdownFn);
+    connect(m_pagesGridOverlay, &EditorPagesGridOverlay::transientDismissRequested, this, [this] {
+        if (m_dropdownMenu && m_dropdownMenu->isVisible()) {
+            m_dropdownMenu->hide();
+            updateOverlayMask();
+        }
+    });
+    connect(m_pagesPanel, &EditorPagesPanel::gridOrganizerRequested, this, [this] {
+        closeTransientPopovers();
+        if (m_pagesPanel->layoutPopoverCard())
+            m_pagesPanel->layoutPopoverCard()->hide();
+        if (m_pagesPanel->addPagesPopoverCard())
+            m_pagesPanel->addPagesPopoverCard()->hide();
+        m_pagesGridOverlay->syncFromCanvas();
+        m_pagesGridOverlay->show();
+        m_pagesGridOverlay->raise();
+        positionAll();
+    });
+    connect(m_pagesGridOverlay, &EditorPagesGridOverlay::closeRequested, this, [this] {
+        m_pagesGridOverlay->hide();
+        positionAll();
+    });
+    connect(m_pagesGridOverlay, &EditorPagesGridOverlay::pageDeletedToastRequested, this, [this] {
+        showToast(QStringLiteral("Página eliminada"), true);
+    });
+    connect(m_pagesGridOverlay, &EditorPagesGridOverlay::renamePageRequested, this, [this](int idx) {
+        if (!m_pagesPanel)
+            return;
+        m_pagesPanel->syncFromCanvas();
+        m_pagesPanel->show();
+        m_pagesPanel->raise();
+        m_pagesPanel->startRenamePage(idx);
+        positionAll();
     });
 
     m_contextCapsule = new EditorContextCapsule(m_canvas, this);
@@ -717,6 +794,7 @@ bool FloatingToolbar::hasModalOpen() const {
     return (m_settingsModal && m_settingsModal->isVisible())
         || (m_libraryModal && m_libraryModal->isVisible())
         || (m_libraryPickerModal && m_libraryPickerModal->isVisible())
+        || (m_pagesGridOverlay && m_pagesGridOverlay->isVisible())
         || (m_confirmCard && m_confirmCard->isVisible())
         || (m_boardSheet && m_boardSheet->isVisible())
         || (m_notebookSheet && m_notebookSheet->isVisible());
@@ -726,6 +804,11 @@ void FloatingToolbar::closeOpenModal() {
     if (m_dropdownMenu && m_dropdownMenu->isVisible()) {
         m_dropdownMenu->hide();
         updateOverlayMask();
+        return;
+    }
+    if (m_pagesGridOverlay && m_pagesGridOverlay->isVisible()) {
+        m_pagesGridOverlay->hide();
+        positionAll();
         return;
     }
     if (m_confirmCard && m_confirmCard->isVisible()) {
@@ -830,6 +913,8 @@ void FloatingToolbar::applyThemeToAll(bool dark) {
     m_paperPanel->applyEditorTheme(dark);
     m_elementsPanel->applyEditorTheme(dark);
     m_pagesPanel->applyEditorTheme(dark);
+    if (m_pagesGridOverlay)
+        m_pagesGridOverlay->applyEditorTheme(dark);
     m_contextCapsule->applyEditorTheme(dark);
     m_edgeMarkCapsule->applyEditorTheme(dark);
     m_dropdownMenu->applyEditorTheme(dark);
@@ -858,15 +943,22 @@ void FloatingToolbar::refreshFromCanvas() {
     m_topBar->syncFromCanvas(m_canvas);
     m_detachedDock->syncFromCanvas(m_canvas, m_dockMode);
 
-    const bool infinite = (m_canvas->pageFormat() == PageFormat::Infinite);
-    if (infinite && m_pagesPanel->isVisible()) {
+    const bool supportsPages = (m_canvas->pageFormat() != PageFormat::Infinite)
+        || m_canvas->hasPdfPages()
+        || m_canvas->pageCount() > 1;
+    if (!supportsPages && m_pagesPanel->isVisible()) {
         if (m_pagesPanel->layoutPopoverCard())
             m_pagesPanel->layoutPopoverCard()->hide();
+        if (m_pagesPanel->addPagesPopoverCard())
+            m_pagesPanel->addPagesPopoverCard()->hide();
         m_pagesPanel->hide();
     }
+    if (!supportsPages && m_pagesGridOverlay && m_pagesGridOverlay->isVisible())
+        m_pagesGridOverlay->hide();
 
     m_pageCapsule->setPageInfo(m_canvas->currentPageIndex() + 1, std::max(1, m_canvas->pageCount()));
-    m_pageCapsule->setPagesPanelOpen(m_pagesPanel && m_pagesPanel->isVisible());
+    m_pageCapsule->setPagesPanelOpen((m_pagesPanel && m_pagesPanel->isVisible())
+                                     || (m_pagesGridOverlay && m_pagesGridOverlay->isVisible()));
     if (m_openPopover == m_penPanel) m_penPanel->syncFromCanvas();
     else if (m_openPopover == m_hlPanel) m_hlPanel->syncFromCanvas();
     else if (m_openPopover == m_eraserPanel) m_eraserPanel->syncFromCanvas();
@@ -876,7 +968,7 @@ void FloatingToolbar::refreshFromCanvas() {
     else if (m_openPopover == m_paperPanel) m_paperPanel->syncFromCanvas();
 
     if (m_pagesPanel->isVisible())
-        m_pagesPanel->syncFromCanvas();
+        m_pagesPanel->syncActivePageOnly();
     if (m_cleanUi || m_canvas->isActivelyDragging()) {
         m_contextCapsule->hide();
     } else {
@@ -902,6 +994,10 @@ void FloatingToolbar::openToolPanel(ToolType tool, const QRect& anchorRect) {
         return;
     }
     closeTransientPopovers();
+    if (m_pagesPanel && m_pagesPanel->isVisible()) {
+        m_pagesPanel->hide();
+        positionAll();
+    }
     m_openPopover = target;
     m_openPopoverAnchor = anchorRect;
 
@@ -924,6 +1020,10 @@ void FloatingToolbar::openPaperPanel(const QRect& anchorRect) {
         return;
     }
     closeTransientPopovers();
+    if (m_pagesPanel && m_pagesPanel->isVisible()) {
+        m_pagesPanel->hide();
+        positionAll();
+    }
     m_openPopover = m_paperPanel;
     m_openPopoverAnchor = anchorRect;
     m_paperPanel->syncFromCanvas();
@@ -941,6 +1041,10 @@ void FloatingToolbar::openColorPopover(ToolType tool, const QRect& anchorRect, b
         return;
     }
     closeTransientPopovers();
+    if (m_pagesPanel && m_pagesPanel->isVisible()) {
+        m_pagesPanel->hide();
+        positionAll();
+    }
     m_shapeFillMode = isShapeFill;
     m_sheetColorMode = isSheetBg;
     m_selectionColorMode = isSelectionColor;
@@ -978,6 +1082,10 @@ void FloatingToolbar::openFineWidthPopover(ToolType tool, const QRect& anchorRec
         return;
     }
     closeTransientPopovers();
+    if (m_pagesPanel && m_pagesPanel->isVisible()) {
+        m_pagesPanel->hide();
+        positionAll();
+    }
     m_widthTargetTool = tool;
     m_lastWidthAnchor = anchorRect;
     m_openPopover = m_fineWidthPopover;
@@ -1033,6 +1141,7 @@ void FloatingToolbar::closeTransientPopovers() {
         m_contextCapsule ? m_contextCapsule->moreMenuCard() : nullptr,
         m_contextCapsule ? m_contextCapsule->fontPopoverCard() : nullptr,
         m_pagesPanel ? m_pagesPanel->layoutPopoverCard() : nullptr,
+        m_pagesPanel ? m_pagesPanel->addPagesPopoverCard() : nullptr,
         m_colorPopover, m_fineWidthPopover, m_edgeMarkCapsule, m_dropdownMenu
     };
     for (QWidget* w : pops) {
@@ -1141,6 +1250,10 @@ void FloatingToolbar::positionAll() {
         m_pageCapsule->hide();
         m_elementsPanel->hide();
         m_pagesPanel->hide();
+        if (m_pagesGridOverlay)
+            m_pagesGridOverlay->hide();
+        if (m_canvas)
+            m_canvas->setRightPanelInset(0);
         m_restoreBtn->move(W - 46, 12);
         m_restoreBtn->show();
         m_restoreBtn->raise();
@@ -1164,15 +1277,25 @@ void FloatingToolbar::positionAll() {
             m_detachedDock->hide();
         }
 
+        const int activeLeft = m_splitLeftOffset;
+        const int activeRight = std::max(activeLeft + 260, W - m_splitRightWidth);
         const int sideTop = m_topBar->height() + 8;
         const int sideBottom = (m_dockMode == ToolbarDockMode::Float && m_detachedDock->isVisible())
             ? m_detachedDock->geometry().top() - 12 : H - 12;
         const int sideH = std::max(180, sideBottom - sideTop);
         const int rightEdge = (m_dockMode == ToolbarDockMode::Right && m_detachedDock->isVisible())
-            ? m_detachedDock->geometry().left() - 10 : W - 12;
+            ? m_detachedDock->geometry().left() - 10 : activeRight - 12;
 
         if (m_pagesPanel->isVisible()) {
-            m_pagesPanel->setGeometry(std::max(12, rightEdge - m_pagesPanel->width()), sideTop, m_pagesPanel->width(), sideH);
+            // Tarjeta flotante redondeada con aire alrededor (igual que el resto de paneles de Finily).
+            m_pagesPanel->setCornerRadius(16.0);
+            m_pagesPanel->setGeometry(std::max(12, rightEdge - m_pagesPanel->width()), sideTop + 4,
+                                      m_pagesPanel->width(), std::max(200, sideH - 4));
+        }
+        if (m_canvas)
+            m_canvas->setRightPanelInset(0);
+        if (m_pagesGridOverlay && m_pagesGridOverlay->isVisible()) {
+            m_pagesGridOverlay->setGeometry(16, sideTop + 4, std::max(320, W - 32), std::max(240, H - sideTop - 20));
         }
         if (m_elementsPanel->isVisible()) {
             const int ex = m_elementsRight
@@ -1180,14 +1303,19 @@ void FloatingToolbar::positionAll() {
                 : (m_dockMode == ToolbarDockMode::Left ? m_detachedDock->geometry().right() + 10 : 12);
             m_elementsPanel->setGeometry(ex, sideTop, m_elementsPanel->width(), sideH);
         }
-        const bool showPgCap = m_canvas && m_canvas->pageFormat() != PageFormat::Infinite
-            && !m_pagesPanel->isVisible();
+        const bool supportsPages = m_canvas
+            && (m_canvas->pageFormat() != PageFormat::Infinite
+                || m_canvas->hasPdfPages()
+                || m_canvas->pageCount() > 1);
+        const bool showPgCap = supportsPages
+            && !m_pagesPanel->isVisible()
+            && !(m_pagesGridOverlay && m_pagesGridOverlay->isVisible());
         if (showPgCap) {
             const int px = (m_dockMode == ToolbarDockMode::Right && m_detachedDock->isVisible())
-                ? std::max(12, m_detachedDock->geometry().left() - m_pageCapsule->width() - 12)
-                : W - m_pageCapsule->width() - 16;
+                ? std::max(activeLeft + 12, m_detachedDock->geometry().left() - m_pageCapsule->width() - 12)
+                : activeRight - m_pageCapsule->width() - 16;
             const int py = H - m_pageCapsule->height() - 16;
-            m_pageCapsule->move(std::max(12, px), py);
+            m_pageCapsule->move(std::max(activeLeft + 12, px), py);
             m_pageCapsule->show();
             if (m_dockMode == ToolbarDockMode::Float && m_detachedDock->isVisible()
                 && m_detachedDock->geometry().right() + 12 > m_pageCapsule->x()) {
@@ -1208,7 +1336,9 @@ void FloatingToolbar::positionAll() {
 
     if (m_toast->isVisible()) {
         const int ty = (m_topBar && m_topBar->isVisible()) ? m_topBar->height() + 14 : 14;
-        m_toast->move(std::max(12, (W - m_toast->width()) / 2), ty);
+        const int activeRight = std::max(m_splitLeftOffset + 260, W - m_splitRightWidth);
+        const int activeCenterX = (m_splitLeftOffset + activeRight) / 2;
+        m_toast->move(std::max(12, activeCenterX - m_toast->width() / 2), ty);
     }
     if (m_settingsModal->isVisible())
         m_settingsModal->setGeometry(rect());
@@ -1231,6 +1361,7 @@ void FloatingToolbar::updateOverlayMask() {
 
     const bool fullCover = m_settingsModal->isVisible() || m_libraryModal->isVisible() ||
         (m_libraryPickerModal && m_libraryPickerModal->isVisible()) ||
+        (m_pagesGridOverlay && m_pagesGridOverlay->isVisible()) ||
         m_confirmCard->isVisible() || m_dropdownMenu->isVisible() ||
         (m_boardSheet && m_boardSheet->isVisible()) ||
         (m_notebookSheet && m_notebookSheet->isVisible());
@@ -1293,12 +1424,13 @@ void FloatingToolbar::paintEvent(QPaintEvent* event) {
     p.setRenderHint(QPainter::Antialiasing, true);
 
     const QList<EditorGlassCard*> cards = {
-        m_detachedDock, m_pageCapsule, m_elementsPanel, m_pagesPanel,
+        m_detachedDock, m_pageCapsule, m_elementsPanel, m_pagesPanel, m_pagesGridOverlay,
         m_contextCapsule ? m_contextCapsule->topCard() : nullptr,
         m_contextCapsule ? m_contextCapsule->bottomCard() : nullptr,
         m_contextCapsule ? m_contextCapsule->moreMenuCard() : nullptr,
         m_contextCapsule ? m_contextCapsule->fontPopoverCard() : nullptr,
         m_pagesPanel ? m_pagesPanel->layoutPopoverCard() : nullptr,
+        m_pagesPanel ? m_pagesPanel->addPagesPopoverCard() : nullptr,
         m_edgeMarkCapsule,
         m_colorPopover, m_fineWidthPopover, m_penPanel, m_hlPanel, m_eraserPanel,
         m_fillPanel, m_lassoPanel, m_shapesPanel, m_shapesPanel ? m_shapesPanel->bubbleWidget() : nullptr, m_paperPanel,
@@ -1327,6 +1459,24 @@ void FloatingToolbar::resizeEvent(QResizeEvent* event) {
     positionAll();
 }
 
+void FloatingToolbar::mousePressEvent(QMouseEvent* event) {
+    if (m_dropdownMenu && m_dropdownMenu->isVisible() && !m_dropdownMenu->geometry().contains(event->pos())) {
+        m_dropdownMenu->hide();
+        updateOverlayMask();
+        event->accept();
+        return;
+    }
+    if (m_pagesPanel && m_pagesPanel->addPagesPopoverCard() && m_pagesPanel->addPagesPopoverCard()->isVisible()
+        && !m_pagesPanel->addPagesPopoverCard()->geometry().contains(event->pos())
+        && !m_pagesPanel->addMoreButtonRect().contains(event->pos())) {
+        m_pagesPanel->addPagesPopoverCard()->hide();
+        updateOverlayMask();
+        event->accept();
+        return;
+    }
+    QWidget::mousePressEvent(event);
+}
+
 void FloatingToolbar::mouseReleaseEvent(QMouseEvent* event) {
     if (m_dropdownMenu->isVisible() && !m_dropdownMenu->geometry().contains(event->pos())) {
         m_dropdownMenu->hide();
@@ -1342,6 +1492,23 @@ void FloatingToolbar::mouseReleaseEvent(QMouseEvent* event) {
 }
 
 void FloatingToolbar::tabletEvent(QTabletEvent* event) {
+    if (event->type() == QEvent::TabletPress) {
+        const QPoint pt = event->position().toPoint();
+        if (m_dropdownMenu && m_dropdownMenu->isVisible() && !m_dropdownMenu->geometry().contains(pt)) {
+            m_dropdownMenu->hide();
+            updateOverlayMask();
+            event->accept();
+            return;
+        }
+        if (m_pagesPanel && m_pagesPanel->addPagesPopoverCard() && m_pagesPanel->addPagesPopoverCard()->isVisible()
+            && !m_pagesPanel->addPagesPopoverCard()->geometry().contains(pt)
+            && !m_pagesPanel->addMoreButtonRect().contains(pt)) {
+            m_pagesPanel->addPagesPopoverCard()->hide();
+            updateOverlayMask();
+            event->accept();
+            return;
+        }
+    }
     event->ignore();
 }
 
@@ -1361,41 +1528,54 @@ bool FloatingToolbar::eventFilter(QObject* watched, QEvent* event) {
         updateOverlayMask();
     }
     if (event->type() == QEvent::MouseButtonPress) {
-        if (auto* w = qobject_cast<QWidget*>(watched);
-            w == m_topBar || w == m_detachedDock || w == m_elementsPanel || w == m_pagesPanel
-            || w == m_contextCapsule || w == m_settingsModal || w == m_libraryModal) {
-            auto* me = static_cast<QMouseEvent*>(event);
-            const QPoint pt = w->mapTo(this, me->pos());
-            if (m_dropdownMenu && m_dropdownMenu->isVisible() && !m_dropdownMenu->geometry().contains(pt)) {
-                m_dropdownMenu->hide();
-                updateOverlayMask();
-                return true;
-            }
-            if (m_contextCapsule && m_contextCapsule->moreMenuCard() && m_contextCapsule->moreMenuCard()->isVisible()
-                && !m_contextCapsule->moreMenuCard()->geometry().contains(pt)
-                && w != m_contextCapsule) {
-                m_contextCapsule->closeMoreMenu();
-                updateOverlayMask();
-                return true;
-            }
-            if (m_contextCapsule && m_contextCapsule->fontPopoverCard() && m_contextCapsule->fontPopoverCard()->isVisible()
-                && !m_contextCapsule->fontPopoverCard()->geometry().contains(pt)
-                && w != m_contextCapsule) {
-                m_contextCapsule->closeFontPopover();
-                updateOverlayMask();
-                return true;
-            }
-            if (m_pagesPanel && m_pagesPanel->layoutPopoverCard() && m_pagesPanel->layoutPopoverCard()->isVisible()
-                && !m_pagesPanel->layoutPopoverCard()->geometry().contains(pt)
-                && !m_pagesPanel->layoutButtonRect().contains(pt)) {
-                m_pagesPanel->layoutPopoverCard()->hide();
-                updateOverlayMask();
-                if (w != m_pagesPanel)
+        if (auto* w = qobject_cast<QWidget*>(watched)) {
+            const bool insidePages = m_pagesPanel && (w == m_pagesPanel || m_pagesPanel->isAncestorOf(w));
+            const bool insideGrid = m_pagesGridOverlay && (w == m_pagesGridOverlay || m_pagesGridOverlay->isAncestorOf(w));
+            const bool tracked = (w == m_topBar || w == m_detachedDock || w == m_elementsPanel
+                                  || insidePages || insideGrid
+                                  || w == m_contextCapsule || w == m_settingsModal || w == m_libraryModal);
+            if (tracked) {
+                auto* me = static_cast<QMouseEvent*>(event);
+                const QPoint pt = w->mapTo(this, me->pos());
+                if (m_dropdownMenu && m_dropdownMenu->isVisible() && !m_dropdownMenu->geometry().contains(pt)) {
+                    m_dropdownMenu->hide();
+                    updateOverlayMask();
                     return true;
-            }
-            if ((w == m_elementsPanel || w == m_pagesPanel || w == m_settingsModal || w == m_libraryModal)
-                && ((m_openPopover && m_openPopover->isVisible()) || (m_edgeMarkCapsule && m_edgeMarkCapsule->isVisible()))) {
-                closeTransientPopovers();
+                }
+                if (m_contextCapsule && m_contextCapsule->moreMenuCard() && m_contextCapsule->moreMenuCard()->isVisible()
+                    && !m_contextCapsule->moreMenuCard()->geometry().contains(pt)
+                    && w != m_contextCapsule) {
+                    m_contextCapsule->closeMoreMenu();
+                    updateOverlayMask();
+                    return true;
+                }
+                if (m_contextCapsule && m_contextCapsule->fontPopoverCard() && m_contextCapsule->fontPopoverCard()->isVisible()
+                    && !m_contextCapsule->fontPopoverCard()->geometry().contains(pt)
+                    && w != m_contextCapsule) {
+                    m_contextCapsule->closeFontPopover();
+                    updateOverlayMask();
+                    return true;
+                }
+                if (m_pagesPanel && m_pagesPanel->layoutPopoverCard() && m_pagesPanel->layoutPopoverCard()->isVisible()
+                    && !m_pagesPanel->layoutPopoverCard()->geometry().contains(pt)
+                    && !m_pagesPanel->layoutButtonRect().contains(pt)) {
+                    m_pagesPanel->layoutPopoverCard()->hide();
+                    updateOverlayMask();
+                    if (!insidePages)
+                        return true;
+                }
+                if (m_pagesPanel && m_pagesPanel->addPagesPopoverCard() && m_pagesPanel->addPagesPopoverCard()->isVisible()
+                    && !m_pagesPanel->addPagesPopoverCard()->geometry().contains(pt)
+                    && !m_pagesPanel->addMoreButtonRect().contains(pt)) {
+                    m_pagesPanel->addPagesPopoverCard()->hide();
+                    updateOverlayMask();
+                    if (!insidePages)
+                        return true;
+                }
+                if ((w == m_elementsPanel || insidePages || w == m_settingsModal || w == m_libraryModal)
+                    && ((m_openPopover && m_openPopover->isVisible()) || (m_edgeMarkCapsule && m_edgeMarkCapsule->isVisible()))) {
+                    closeTransientPopovers();
+                }
             }
         }
     }
@@ -1420,9 +1600,15 @@ bool FloatingToolbar::eventFilter(QObject* watched, QEvent* event) {
                 || (m_edgeMarkCapsule && m_edgeMarkCapsule->isVisible())
                 || (m_dropdownMenu && m_dropdownMenu->isVisible())
                 || (m_contextCapsule && m_contextCapsule->moreMenuCard() && m_contextCapsule->moreMenuCard()->isVisible())
+                || (m_pagesPanel && m_pagesPanel->isVisible())
                 || (m_pagesPanel && m_pagesPanel->layoutPopoverCard() && m_pagesPanel->layoutPopoverCard()->isVisible())
+                || (m_pagesPanel && m_pagesPanel->addPagesPopoverCard() && m_pagesPanel->addPagesPopoverCard()->isVisible())
                 || (m_contextCapsule && m_contextCapsule->fontPopoverCard() && m_contextCapsule->fontPopoverCard()->isVisible());
             if (anyPop) {
+                if (m_pagesPanel && m_pagesPanel->isVisible()) {
+                    m_pagesPanel->hide();
+                    positionAll();
+                }
                 closeTransientPopovers();
                 m_swallowNextCanvasRelease = true;
                 m_swallowTimer.restart();
@@ -1496,5 +1682,24 @@ void FloatingToolbar::applySnapshotScene(const QString& scene) {
     }
 }
 #endif
+
+void FloatingToolbar::setSplitViewOpen(bool open) {
+    if (m_topBar)
+        m_topBar->setSplitViewOpen(open);
+}
+
+void FloatingToolbar::setSplitBounds(int leftOffsetPx, int rightWidthPx) {
+    const int l = std::max(0, leftOffsetPx);
+    const int r = std::max(0, rightWidthPx);
+    if (m_splitLeftOffset == l && m_splitRightWidth == r)
+        return;
+    m_splitLeftOffset = l;
+    m_splitRightWidth = r;
+    positionAll();
+}
+
+int FloatingToolbar::topBarHeight() const {
+    return (m_topBar && m_topBar->isVisible()) ? m_topBar->height() : 0;
+}
 
 } // namespace finily

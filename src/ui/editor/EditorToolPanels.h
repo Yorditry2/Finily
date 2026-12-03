@@ -123,7 +123,7 @@ private:
     QVariantAnimation* m_openAnim = nullptr;
 };
 
-// 2. Panel de Resaltador (R1, 300 px): muestra manuscrita resaltada + slider de opacidad sobre damero.
+// 2. Panel de Resaltador (R1, 300 px): muestra manuscrita resaltada + 3 puntas (Biselado/Redondo/Recto) + opacidad.
 class EditorHighlighterPanel : public EditorGlassCard {
     Q_OBJECT
 
@@ -139,13 +139,25 @@ signals:
 
 protected:
     void paintEvent(QPaintEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
+    void leaveEvent(QEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
 
 private:
+    QRectF tipButtonRect(int idx) const;
+    QRectF snapTextRowRect() const;
+
     QPointer<CanvasWidget> m_canvas;
     EditorOpacitySlider* m_opacitySlider = nullptr;
     double m_activeMm = 12.0;
     QColor m_activeColor{"#FACC15"};
     double m_opacity = 0.50;
+    int m_activeTip = 0; // 0 = Biselado, 1 = Redondo, 2 = Recto
+    int m_hoverTip = -1;
+    bool m_snapToText = true;
+    bool m_hoverSnapRow = false;
+    qreal m_snapAnimPos = 1.0;
+    QVariantAnimation* m_snapAnim = nullptr;
     qreal m_sweepProgress = 1.0;
     QVariantAnimation* m_sweepAnim = nullptr;
     QVariantAnimation* m_openAnim = nullptr;

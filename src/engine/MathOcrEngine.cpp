@@ -33,10 +33,13 @@ namespace {
 
 constexpr int kDefaultImageSize = 384;
 constexpr int kMaxGeneratedTokens = 256;
-constexpr int kBeamWidth = 4;
+constexpr int kFastMaxGeneratedTokens = 96;
+constexpr int kBeamWidth = 2;
 constexpr int kMaxCandidates = 4;
 constexpr double kLengthPenaltyAlpha = 0.6;
-constexpr int kMaxExtraStepsAfterFirstEos = 10;
+constexpr int kMaxExtraStepsAfterFirstEos = 2;
+constexpr float kAdaptiveBeamSplitMargin = 1.8f;
+constexpr float kLogitExpCutoff = 18.0f;
 
 // Tabla inversa oficial de bytes_to_unicode() (GPT-2 / RoBERTa / TrOCR ByteLevel BPE).
 const std::array<int16_t, 512>& byteLevelUnicodeToByteTable() {
@@ -317,8 +320,17 @@ struct ConfusableRule {
 };
 
 // Griego/operador -> Latino primero (mayor prioridad cuando el modelo sobre-predice griego),
-// seguido de Latino -> Griego/operador para ofrecer la alternativa inversa en 1 clic.
-constexpr std::array<ConfusableRule, 20> kConfusableRules = {{
+// pares griegos altamente confusables (`\theta` <-> `\phi`/`\varphi`), seguido de Latino -> Griego.
+constexpr std::array<ConfusableRule, 29> kConfusableRules = {{
+    {"\\theta", "\\phi", true, true},
+    {"\\theta", "\\varphi", true, true},
+    {"\\vartheta", "\\phi", true, true},
+    {"\\phi", "\\theta", true, true},
+    {"\\varphi", "\\theta", true, true},
+    {"\\phi", "\\varphi", true, true},
+    {"\\varphi", "\\phi", true, true},
+    {"\\emptyset", "\\phi", true, true},
+    {"\\varnothing", "\\phi", true, true},
     {"\\alpha", "a", true, false},
     {"\\nu", "v", true, false},
     {"\\rho", "p", true, false},
@@ -895,9 +907,10 @@ struct MathOcrEngine::Impl {
         }
         OrtHandle<OrtSessionOptions> opts(api->ReleaseSessionOptions, rawOpts);
 
-        const int threads = std::clamp(QThread::idealThreadCount() / 2, 1, 4);
+        const int threads = std::clamp(QThread::idealThreadCount() / 2, 2, 6);
         if (!ortCheck(api, api->SetIntraOpNumThreads(opts.get(), threads), errorOut)
             || !ortCheck(api, api->SetInterOpNumThreads(opts.get(), 1), errorOut)
+            || !ortCheck(api, api->SetSessionExecutionMode(opts.get(), ORT_SEQUENTIAL), errorOut)
             || !ortCheck(api, api->SetSessionGraphOptimizationLevel(opts.get(), ORT_ENABLE_ALL), errorOut)) {
             resetSessions();
             return false;
@@ -1195,6 +1208,14 @@ QImage MathOcrEngine::rasterizeStrokesForOcrTight(const QVector<Stroke>& strokes
 }
 
 MathOcrResult MathOcrEngine::recognizeImage(const QImage& image) {
+    return recognizeImageInternal(image, false);
+}
+
+MathOcrResult MathOcrEngine::recognizeImageFast(const QImage& image) {
+    return recognizeImageInternal(image, true);
+}
+
+MathOcrResult MathOcrEngine::recognizeImageInternal(const QImage& image, bool fastMode) {
     if (image.isNull() || image.width() <= 0 || image.height() <= 0)
         return {false, {}, QStringLiteral("Imagen vacía o inválida para OCR."), 0, {}};
 
@@ -1321,10 +1342,18 @@ MathOcrResult MathOcrEngine::recognizeImage(const QImage& image) {
         return {false, {}, err, int(timer.elapsed()), {}};
     const float* encHiddenSinglePtr = static_cast<const float*>(rawEncData);
 
-    // Pre-replicar encoder_hidden_states hasta kBeamWidth en el eje batch
-    std::vector<float> encHiddenBatchBuf(size_t(kBeamWidth) * encSingleElems);
-    for (int b = 0; b < kBeamWidth; ++b) {
-        std::copy_n(encHiddenSinglePtr, encSingleElems, encHiddenBatchBuf.data() + size_t(b) * encSingleElems);
+    const int maxBeams = fastMode ? 1 : kBeamWidth;
+    const int stepLimit = fastMode
+        ? std::min(m_impl->maxNewTokens, kFastMaxGeneratedTokens)
+        : m_impl->maxNewTokens;
+
+    // Pre-replicar encoder_hidden_states solo si el modo usa > 1 beam
+    std::vector<float> encHiddenBatchBuf;
+    if (maxBeams > 1) {
+        encHiddenBatchBuf.resize(size_t(maxBeams) * encSingleElems);
+        for (int b = 0; b < maxBeams; ++b) {
+            std::copy_n(encHiddenSinglePtr, encSingleElems, encHiddenBatchBuf.data() + size_t(b) * encSingleElems);
+        }
     }
 
     const char* decInputNames[] = {
@@ -1548,7 +1577,47 @@ MathOcrResult MathOcrEngine::recognizeImage(const QImage& image) {
         return true;
     };
 
-    // Beam Search (beamWidth = 4) con penalización de longitud
+    // Camino ultra-rápido greedy (SmartCalc y trozos grandes): argmax puro sin softmax/beam.
+    if (fastMode) {
+        QVector<int64_t> tokens;
+        tokens.reserve(stepLimit + 1);
+        tokens.append(m_impl->decoderStartTokenId);
+        std::vector<float> stepLogits;
+        QVector<QVector<int64_t>> singleBatch(1);
+
+        for (int step = 0; step < stepLimit; ++step) {
+            singleBatch[0] = tokens;
+            int64_t vocabSize = 0;
+            if (!runDecoderStep(singleBatch, stepLogits, vocabSize, &err))
+                return {false, {}, err, int(timer.elapsed()), {}};
+
+            int64_t bestId = m_impl->eosTokenId;
+            float bestVal = -std::numeric_limits<float>::infinity();
+            const float* logits = stepLogits.data();
+            for (int64_t v = 0; v < vocabSize; ++v) {
+                if (step == 0 && (v == m_impl->eosTokenId || v == m_impl->padTokenId))
+                    continue;
+                const float val = logits[v];
+                if (std::isfinite(val) && val > bestVal) {
+                    bestVal = val;
+                    bestId = v;
+                }
+            }
+            if (!std::isfinite(bestVal))
+                break;
+            tokens.append(bestId);
+            if (bestId == m_impl->eosTokenId || bestId == m_impl->padTokenId)
+                break;
+        }
+
+        const QString cleaned = cleanRecognizedLatex(m_impl->tokenizer.decode(tokens, true));
+        if (cleaned.isEmpty())
+            return {false, {}, QStringLiteral("No se pudo extraer ninguna fórmula válida."), int(timer.elapsed()), {}};
+        return {true, cleaned, {}, int(timer.elapsed()), {cleaned}};
+    }
+
+    // Beam Search adaptativo (1..kBeamWidth): mantiene batch=1 en tokens claros y
+    // solo ramifica a 2 beams cuando el margen top-1 vs top-2 es ambiguo.
     struct BeamState {
         QVector<int64_t> tokens;
         double logProbSum = 0.0;
@@ -1565,7 +1634,7 @@ MathOcrResult MathOcrEngine::recognizeImage(const QImage& image) {
     std::vector<float> stepLogits;
     int firstEosStep = -1;
 
-    for (int step = 0; step < m_impl->maxNewTokens; ++step) {
+    for (int step = 0; step < stepLimit; ++step) {
         if (activeBeams.isEmpty())
             break;
         if (firstEosStep >= 0 && step >= firstEosStep + kMaxExtraStepsAfterFirstEos)
@@ -1580,9 +1649,10 @@ MathOcrResult MathOcrEngine::recognizeImage(const QImage& image) {
         if (!runDecoderStep(batchSeqs, stepLogits, vocabSize, &err))
             return {false, {}, err, int(timer.elapsed()), {}};
 
-        const int topKPerBeam = int(std::min<int64_t>(vocabSize, kBeamWidth * 2));
+        const int topKPerBeam = int(std::min<int64_t>(vocabSize, maxBeams * 2));
         QVector<BeamState> expanded;
         expanded.reserve(activeBeams.size() * topKPerBeam);
+        bool stepIsAmbiguous = (activeBeams.size() > 1);
 
         for (int b = 0; b < activeBeams.size(); ++b) {
             const float* logits = stepLogits.data() + size_t(b) * size_t(vocabSize);
@@ -1596,15 +1666,9 @@ MathOcrResult MathOcrEngine::recognizeImage(const QImage& image) {
             if (!std::isfinite(maxLogit))
                 continue;
 
+            const float cutoff = maxLogit - kLogitExpCutoff;
             double sumExp = 0.0;
-            for (int64_t v = 0; v < vocabSize; ++v) {
-                const float val = logits[v];
-                if (std::isfinite(val))
-                    sumExp += std::exp(double(val - maxLogit));
-            }
-            const double logZ = double(maxLogit) + std::log(std::max(sumExp, 1e-30));
-
-            // Selección de top-K tokens sin ordenar todo el vocabulario
+            // Selección de top-K tokens y suma exponencial en un solo recorrido acotado
             struct TokScore {
                 int64_t id = 0;
                 float logit = -std::numeric_limits<float>::infinity();
@@ -1615,6 +1679,8 @@ MathOcrResult MathOcrEngine::recognizeImage(const QImage& image) {
                 const float val = logits[v];
                 if (!std::isfinite(val))
                     continue;
+                if (val >= cutoff)
+                    sumExp += std::exp(double(val - maxLogit));
                 if (topToks.size() < topKPerBeam || val > topToks.back().logit) {
                     auto it = topToks.begin();
                     while (it != topToks.end() && it->logit >= val)
@@ -1624,9 +1690,16 @@ MathOcrResult MathOcrEngine::recognizeImage(const QImage& image) {
                         topToks.removeLast();
                 }
             }
+            const double logZ = double(maxLogit) + std::log(std::max(sumExp, 1e-30));
 
+            if (!stepIsAmbiguous && topToks.size() >= 2
+                && (topToks[0].logit - topToks[1].logit) < kAdaptiveBeamSplitMargin) {
+                stepIsAmbiguous = true;
+            }
+
+            const int emitCount = stepIsAmbiguous ? int(topToks.size()) : 1;
+            int emitted = 0;
             for (const TokScore& ts : topToks) {
-                // Evitar terminar vacío en el paso 0 si hay alternativas reales
                 if (step == 0 && (ts.id == m_impl->eosTokenId || ts.id == m_impl->padTokenId))
                     continue;
                 BeamState next;
@@ -1634,6 +1707,8 @@ MathOcrResult MathOcrEngine::recognizeImage(const QImage& image) {
                 next.tokens.append(ts.id);
                 next.logProbSum = activeBeams[b].logProbSum + (double(ts.logit) - logZ);
                 expanded.append(std::move(next));
+                if (++emitted >= emitCount)
+                    break;
             }
         }
 
@@ -1645,37 +1720,40 @@ MathOcrResult MathOcrEngine::recognizeImage(const QImage& image) {
                       return normalizedScore(a) > normalizedScore(b);
                   });
 
+        const int targetActiveCap = stepIsAmbiguous ? maxBeams : 1;
         QVector<BeamState> nextActive;
-        nextActive.reserve(kBeamWidth);
-        const int considerLimit = std::min(int(expanded.size()), kBeamWidth * 2);
+        nextActive.reserve(targetActiveCap);
+        const int considerLimit = std::min(int(expanded.size()), maxBeams * 2);
         for (int i = 0; i < considerLimit; ++i) {
             const BeamState& cand = expanded[i];
             const int64_t lastTok = cand.tokens.back();
             if (lastTok == m_impl->eosTokenId || lastTok == m_impl->padTokenId) {
-                if (i < kBeamWidth || finishedBeams.size() < kBeamWidth) {
+                if (i < maxBeams || finishedBeams.size() < maxBeams) {
                     finishedBeams.append(cand);
                     if (firstEosStep < 0)
                         firstEosStep = step;
                 }
-            } else if (nextActive.size() < kBeamWidth) {
+            } else if (nextActive.size() < targetActiveCap) {
                 nextActive.append(cand);
             }
         }
 
         activeBeams = std::move(nextActive);
 
-        if (finishedBeams.size() >= kBeamWidth) {
+        if (!finishedBeams.isEmpty()) {
             std::sort(finishedBeams.begin(), finishedBeams.end(),
                       [&](const BeamState& a, const BeamState& b) {
                           return normalizedScore(a) > normalizedScore(b);
                       });
             if (activeBeams.isEmpty())
                 break;
-            // Corte temprano cuando ya tenemos kBeamWidth hipótesis terminadas y las activas
-            // llevan una penalización acumulada claramente peor que la k-ésima terminada.
-            const double worstFinishedRaw = finishedBeams[kBeamWidth - 1].logProbSum;
-            if (activeBeams.front().logProbSum < worstFinishedRaw - 1.5)
+            if (finishedBeams.size() >= maxBeams) {
+                const double worstFinishedRaw = finishedBeams[maxBeams - 1].logProbSum;
+                if (activeBeams.front().logProbSum < worstFinishedRaw - 1.0)
+                    break;
+            } else if (activeBeams.front().logProbSum < finishedBeams.front().logProbSum - 1.5) {
                 break;
+            }
         }
     }
 
@@ -1754,6 +1832,23 @@ MathOcrResult MathOcrEngine::recognizeImage(const QImage& image) {
     const QString primaryLatex = preferredBeam.front();
     QStringList candidates = buildConfusableAlternatives(primaryLatex, preferredBeam);
 
+    // Si el usuario corrigió reiteradamente un par griego↔griego (p. ej. `\theta -> \phi` >= 2 veces)
+    // y el modelo no tenía confianza abrumadora en top-1, promover esa alternativa a top-1.
+    if (candidates.size() >= 2 && !preferredScored.isEmpty()) {
+        const int genLen = std::max(1, int(finishedBeams.front().tokens.size()) - 1);
+        const double avgLogProb = finishedBeams.front().logProbSum / double(genLen);
+        if (avgLogProb < -0.15) {
+            for (int i = 1; i < candidates.size(); ++i) {
+                if (userPreferenceScoreForTransition(candidates[0], candidates[i]) >= 2
+                    && validateLatexFormula(candidates[i])) {
+                    const QString promoted = candidates.takeAt(i);
+                    candidates.prepend(promoted);
+                    break;
+                }
+            }
+        }
+    }
+
     // Filtrar alternativas sintéticas que no validen en MicroTeX (manteniendo siempre candidates[0])
     if (candidates.size() > 1) {
         QStringList filtered;
@@ -1768,12 +1863,326 @@ MathOcrResult MathOcrEngine::recognizeImage(const QImage& image) {
     return {true, candidates.front(), {}, int(timer.elapsed()), candidates};
 }
 
-MathOcrResult MathOcrEngine::recognizeStrokes(const QVector<Stroke>& strokes,
-                                              const QSet<QString>& selectedIds) {
+QVector<QVector<QSet<QString>>> MathOcrEngine::segmentStrokesForLargeMath(
+    const QVector<Stroke>& strokes,
+    const QSet<QString>& selectedIds) {
+    struct MathStrokeInfo {
+        QString id;
+        QRectF bounds;
+    };
+
+    QVector<MathStrokeInfo> items;
+    QRectF overall;
+    QVector<double> heights;
+    for (const Stroke& s : strokes) {
+        if (!selectedIds.contains(s.id) || !isRecognizableInkTool(s.tool) || s.points.isEmpty())
+            continue;
+        double minX = std::numeric_limits<double>::infinity();
+        double minY = std::numeric_limits<double>::infinity();
+        double maxX = -std::numeric_limits<double>::infinity();
+        double maxY = -std::numeric_limits<double>::infinity();
+        for (const StrokePoint& pt : s.points) {
+            if (!isFinite(pt.x) || !isFinite(pt.y))
+                continue;
+            minX = std::min(minX, pt.x);
+            minY = std::min(minY, pt.y);
+            maxX = std::max(maxX, pt.x);
+            maxY = std::max(maxY, pt.y);
+        }
+        if (!std::isfinite(minX))
+            continue;
+        const QRectF b(minX, minY, std::max(1.0, maxX - minX), std::max(1.0, maxY - minY));
+        items.append({s.id, b});
+        overall = overall.isEmpty() ? b : overall.united(b);
+        if (b.height() >= 6.0)
+            heights.append(b.height());
+    }
+    if (items.isEmpty())
+        return {};
+
+    double medianH = 28.0;
+    if (!heights.isEmpty()) {
+        std::sort(heights.begin(), heights.end());
+        medianH = std::clamp(heights[heights.size() / 2], 12.0, 120.0);
+    }
+
+    auto makeAllSingle = [&]() -> QVector<QVector<QSet<QString>>> {
+        QSet<QString> all;
+        for (const auto& it : items)
+            all.insert(it.id);
+        return {{all}};
+    };
+
+    // 1) Agrupar trazos en componentes verticalmente ligadas (fracciones, raíces, exponentes,
+    //    sumatorias e integrales) mediante solapamiento horizontal + cercanía vertical.
+    const qsizetype n = items.size();
+    QVector<qsizetype> parent(n);
+    for (qsizetype i = 0; i < n; ++i)
+        parent[i] = i;
+    auto findRoot = [&](qsizetype x) {
+        while (parent[x] != x) {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        return x;
+    };
+    auto unite = [&](qsizetype a, qsizetype b) {
+        a = findRoot(a);
+        b = findRoot(b);
+        if (a != b)
+            parent[b] = a;
+    };
+
+    const double xPad = medianH * 0.20;
+    const double maxVertBindGap = medianH * 0.65;
+    for (qsizetype i = 0; i < n; ++i) {
+        for (qsizetype j = i + 1; j < n; ++j) {
+            const QRectF& a = items[i].bounds;
+            const QRectF& b = items[j].bounds;
+            const bool xOverlap = (a.left() - xPad <= b.right()) && (b.left() - xPad <= a.right());
+            if (!xOverlap)
+                continue;
+            const double yGap = std::max(0.0, std::max(a.top() - b.bottom(), b.top() - a.bottom()));
+            if (yGap <= maxVertBindGap)
+                unite(i, j);
+        }
+    }
+
+    struct GroupBox {
+        QVector<qsizetype> indices;
+        QRectF bounds;
+    };
+    QHash<qsizetype, qsizetype> rootToGroup;
+    QVector<GroupBox> vGroups;
+    for (qsizetype i = 0; i < n; ++i) {
+        const qsizetype r = findRoot(i);
+        auto it = rootToGroup.find(r);
+        if (it == rootToGroup.end()) {
+            rootToGroup.insert(r, vGroups.size());
+            vGroups.append(GroupBox{{i}, items[i].bounds});
+        } else {
+            auto& g = vGroups[*it];
+            g.indices.append(i);
+            g.bounds = g.bounds.united(items[i].bounds);
+        }
+    }
+
+    // 2) Separar en renglones horizontales si hay franjas vacías claras entre bloques.
+    std::sort(vGroups.begin(), vGroups.end(), [](const GroupBox& a, const GroupBox& b) {
+        return a.bounds.top() < b.bounds.top();
+    });
+
+    QVector<GroupBox> lines;
+    const double minLineGap = std::max(medianH * 0.55, 16.0);
+    if (overall.height() > std::max(medianH * 1.85, 65.0) && vGroups.size() >= 2) {
+        GroupBox current = vGroups.front();
+        for (qsizetype i = 1; i < vGroups.size(); ++i) {
+            const GroupBox& next = vGroups[i];
+            const double gap = next.bounds.top() - current.bounds.bottom();
+            if (gap >= minLineGap) {
+                lines.append(std::move(current));
+                current = next;
+            } else {
+                current.indices += next.indices;
+                current.bounds = current.bounds.united(next.bounds);
+            }
+        }
+        lines.append(std::move(current));
+    } else {
+        GroupBox single;
+        single.bounds = overall;
+        single.indices.reserve(n);
+        for (qsizetype i = 0; i < n; ++i)
+            single.indices.append(i);
+        lines.append(std::move(single));
+    }
+
+    // 3) Dentro de cada renglón, si es extremadamente ancho (aspecto > 4.2 y ancho > 420),
+    //    dividirlo en trozos horizontales sin cortar nunca dentro de estructuras X-solapadas.
+    QVector<QVector<QSet<QString>>> result;
+    result.reserve(lines.size());
+
+    for (const GroupBox& line : lines) {
+        const double lineH = std::max(1.0, line.bounds.height());
+        const double lineW = line.bounds.width();
+        const double aspect = lineW / lineH;
+
+        if (aspect <= 4.2 || lineW <= 420.0 || line.indices.size() < 4) {
+            QSet<QString> set;
+            for (qsizetype idx : line.indices)
+                set.insert(items[idx].id);
+            result.append({set});
+            continue;
+        }
+
+        // Fusionar trazos del renglón que se solapan en X (fracciones, raíces, letras compuestas)
+        QVector<QPair<QRectF, QVector<qsizetype>>> xCols;
+        QVector<qsizetype> sortedByX = line.indices;
+        std::sort(sortedByX.begin(), sortedByX.end(), [&](qsizetype a, qsizetype b) {
+            return items[a].bounds.left() < items[b].bounds.left();
+        });
+        const double colMergeTol = std::max(2.0, medianH * 0.08);
+        for (qsizetype idx : sortedByX) {
+            const QRectF& b = items[idx].bounds;
+            if (!xCols.isEmpty() && b.left() <= xCols.back().first.right() + colMergeTol) {
+                xCols.back().first = xCols.back().first.united(b);
+                xCols.back().second.append(idx);
+            } else {
+                xCols.append({b, {idx}});
+            }
+        }
+
+        const int desiredChunks = std::clamp(int(std::ceil(aspect / 3.4)), 2, 4);
+        if (xCols.size() < desiredChunks) {
+            QSet<QString> set;
+            for (qsizetype idx : line.indices)
+                set.insert(items[idx].id);
+            result.append({set});
+            continue;
+        }
+
+        // Elegir (desiredChunks - 1) cortes cerca de las divisiones ideales, prefiriendo huecos anchos
+        QVector<qsizetype> splitAfter;
+        const double targetChunkW = lineW / double(desiredChunks);
+        qsizetype searchStart = 0;
+        for (int c = 1; c < desiredChunks; ++c) {
+            const double idealX = line.bounds.left() + targetChunkW * double(c);
+            qsizetype bestSplit = -1;
+            double bestScore = -1e18;
+            for (qsizetype k = searchStart; k + 1 < xCols.size(); ++k) {
+                const double gap = xCols[k + 1].first.left() - xCols[k].first.right();
+                if (gap < 2.0)
+                    continue;
+                const double splitX = 0.5 * (xCols[k].first.right() + xCols[k + 1].first.left());
+                const double distErr = std::abs(splitX - idealX);
+                if (distErr > targetChunkW * 0.45)
+                    continue;
+                const double score = gap * 2.0 - distErr * 0.35;
+                if (score > bestScore) {
+                    bestScore = score;
+                    bestSplit = k;
+                }
+            }
+            if (bestSplit >= searchStart) {
+                splitAfter.append(bestSplit);
+                searchStart = bestSplit + 1;
+            }
+        }
+
+        if (splitAfter.isEmpty()) {
+            QSet<QString> set;
+            for (qsizetype idx : line.indices)
+                set.insert(items[idx].id);
+            result.append({set});
+            continue;
+        }
+
+        QVector<QSet<QString>> chunks;
+        qsizetype colStart = 0;
+        for (qsizetype splitIdx : splitAfter) {
+            QSet<QString> set;
+            for (qsizetype k = colStart; k <= splitIdx; ++k) {
+                for (qsizetype idx : xCols[k].second)
+                    set.insert(items[idx].id);
+            }
+            if (!set.isEmpty())
+                chunks.append(std::move(set));
+            colStart = splitIdx + 1;
+        }
+        QSet<QString> tailSet;
+        for (qsizetype k = colStart; k < xCols.size(); ++k) {
+            for (qsizetype idx : xCols[k].second)
+                tailSet.insert(items[idx].id);
+        }
+        if (!tailSet.isEmpty())
+            chunks.append(std::move(tailSet));
+
+        if (chunks.isEmpty())
+            return makeAllSingle();
+        result.append(std::move(chunks));
+    }
+
+    return result.isEmpty() ? makeAllSingle() : result;
+}
+
+MathOcrResult MathOcrEngine::recognizeStrokesFast(const QVector<Stroke>& strokes,
+                                                  const QSet<QString>& selectedIds) {
     const QImage img = rasterizeStrokesForOcr(strokes, selectedIds);
     if (img.isNull())
         return {false, {}, QStringLiteral("No hay trazos de tinta seleccionados para reconocer."), 0, {}};
-    return recognizeImage(img);
+    return recognizeImageInternal(img, true);
+}
+
+MathOcrResult MathOcrEngine::recognizeStrokes(const QVector<Stroke>& strokes,
+                                              const QSet<QString>& selectedIds) {
+    QElapsedTimer totalTimer;
+    totalTimer.start();
+
+    const QVector<QVector<QSet<QString>>> segmented = segmentStrokesForLargeMath(strokes, selectedIds);
+    if (segmented.isEmpty())
+        return {false, {}, QStringLiteral("No hay trazos de tinta seleccionados para reconocer."), 0, {}};
+
+    // Caso normal (1 renglón, 1 bloque): camino directo sin sobrecosto
+    if (segmented.size() == 1 && segmented[0].size() == 1) {
+        const QImage img = rasterizeStrokesForOcr(strokes, selectedIds);
+        if (img.isNull())
+            return {false, {}, QStringLiteral("No hay trazos de tinta seleccionados para reconocer."), 0, {}};
+        return recognizeImageInternal(img, false);
+    }
+
+    // Selección grande (múltiples renglones o ecuación muy ancha): reconocer cada bloque
+    // a resolución completa (384x384) en modo rápido y ensamblar el LaTeX final.
+    QStringList recognizedLines;
+    QString lastErr;
+    for (const QVector<QSet<QString>>& lineChunks : segmented) {
+        QStringList chunkParts;
+        for (const QSet<QString>& chunkIds : lineChunks) {
+            const QImage chunkImg = rasterizeStrokesForOcr(strokes, chunkIds);
+            if (chunkImg.isNull())
+                continue;
+            const MathOcrResult chunkRes = recognizeImageInternal(chunkImg, true);
+            if (chunkRes.ok && !chunkRes.latex.trimmed().isEmpty())
+                chunkParts.append(chunkRes.latex.trimmed());
+            else if (lastErr.isEmpty() && !chunkRes.error.isEmpty())
+                lastErr = chunkRes.error;
+        }
+        const QString joinedLine = cleanRecognizedLatex(chunkParts.join(QLatin1Char(' ')));
+        if (!joinedLine.isEmpty())
+            recognizedLines.append(joinedLine);
+    }
+
+    if (recognizedLines.isEmpty()) {
+        // Fallback al reconocimiento de imagen completa si falló el segmentado
+        const QImage img = rasterizeStrokesForOcr(strokes, selectedIds);
+        if (!img.isNull())
+            return recognizeImageInternal(img, false);
+        return {false, {}, lastErr.isEmpty() ? QStringLiteral("No se pudo extraer ninguna fórmula válida.") : lastErr,
+                int(totalTimer.elapsed()), {}};
+    }
+
+    QString combined;
+    if (recognizedLines.size() == 1) {
+        combined = recognizedLines.front();
+    } else {
+        combined = QStringLiteral("\\begin{aligned} ")
+                   + recognizedLines.join(QStringLiteral(" \\\\ "))
+                   + QStringLiteral(" \\end{aligned}");
+    }
+
+    if (!validateLatexFormula(combined)) {
+        // Si el ensamblado multi-bloque no valida en MicroTeX, intentar la imagen completa.
+        const QImage img = rasterizeStrokesForOcr(strokes, selectedIds);
+        if (!img.isNull()) {
+            const MathOcrResult fullRes = recognizeImageInternal(img, false);
+            if (fullRes.ok)
+                return fullRes;
+        }
+    }
+
+    QStringList candidates = buildConfusableAlternatives(combined, {combined});
+    if (candidates.isEmpty())
+        candidates.append(combined);
+    return {true, candidates.front(), {}, int(totalTimer.elapsed()), candidates};
 }
 
 QString MathOcrEngine::cleanRecognizedLatex(const QString& raw) {
@@ -1920,7 +2329,9 @@ QStringList MathOcrEngine::buildConfusableAlternatives(const QString& latex,
         if (seenConfKeys.contains(key))
             continue;
         seenConfKeys.insert(key);
-        const int basePri = (rule.fromIsCmd && !rule.toIsCmd) ? 20 : 10;
+        const int basePri = (rule.fromIsCmd && rule.toIsCmd)
+            ? 26
+            : ((rule.fromIsCmd && !rule.toIsCmd) ? 20 : 10);
         const int userBias = confusableUserBias(QString::fromLatin1(rule.from), QString::fromLatin1(rule.to));
         confList.append(ConfCand{alt, basePri + userBias * 10, orderIdx++});
     }

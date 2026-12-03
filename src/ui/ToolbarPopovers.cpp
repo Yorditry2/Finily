@@ -34,6 +34,10 @@ void FloatingToolbar::showExportMenu(const QRect& anchorRect) {
         {5, QStringLiteral("Importar PDF…"), QStringLiteral("Ctrl+O"), QStringLiteral("pdf"), QStringLiteral("ui"), true},
     };
     closeTransientPopovers();
+    if (m_pagesPanel && m_pagesPanel->isVisible()) {
+        m_pagesPanel->hide();
+        positionAll();
+    }
     const QPoint pos(std::max(12, anchorRect.right() - 248), anchorRect.bottom() + 8);
     m_dropdownMenu->openMenu(items, pos, size(), [this](int id) {
         updateOverlayMask();
@@ -201,9 +205,9 @@ void FloatingToolbar::exportPdfDialog() {
         return;
     if (!path.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive))
         path += QStringLiteral(".pdf");
-    if (m_canvas->exportToPdf(path))
-        showToast(tr("PDF exportado"));
-    refreshFromCanvas();
+    m_canvas->exportToPdfAsync(path, [this](bool) {
+        refreshFromCanvas();
+    });
 }
 
 void FloatingToolbar::newDocumentAction() {

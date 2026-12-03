@@ -7,10 +7,13 @@
 #include "engine/InkEngine.h"
 #include "engine/LassoEngine.h"
 #include "engine/LiveStroke.h"
+#include "engine/PdfEngine.h"
+#include "engine/PdfPageCache.h"
 #include "engine/SmartCalc.h"
 #include "engine/SmartGuides.h"
 #include "engine/TextEngine.h"
 
+#include <QDateTime>
 #include <QDebug>
 #include <QFontMetricsF>
 #include <QGuiApplication>
@@ -422,6 +425,8 @@ void CanvasWidget::openInlineTextEditor(const TextItem& draft,
     editor->origFamilyIndex = draft.fontFamilyIndex;
     editor->origBold = draft.bold;
     editor->origItalic = draft.italic;
+    editor->origColor = draft.color;
+    editor->origWrapWidth = draft.wrapWidth;
     editor->setText(draft.text);
     const double zoom = m_doc.viewport().zoom;
     editor->zoomFactor = std::max(0.1, zoom);
@@ -445,10 +450,12 @@ void CanvasWidget::openInlineTextEditor(const TextItem& draft,
     editor->move(anchorScreen.toPoint());
     editor->adjustSizeToText(minW);
     connect(editor, &QPlainTextEdit::textChanged, editor, [this, editor, minW]() {
-        if (editor->draft.wrapWidth <= 0.0)
-            editor->adjustSizeToText(minW);
-        emit inlineTextEditorChanged(true, editor->geometry());
-        update();
+        editor->adjustSizeToText(minW);
+        // Solo repintar el lienzo mientras se escribe si hay vista previa LaTeX activa.
+        if (editor->draft.isLatex || editor->text().contains(QLatin1Char('$'))
+            || editor->text().contains(QStringLiteral("\\["))) {
+            update();
+        }
     });
     editor->onStyleChanged = [this, editor] {
         emit inlineTextEditorChanged(true, editor->geometry());
@@ -499,7 +506,9 @@ void CanvasWidget::openInlineTextEditor(const TextItem& draft,
             && draft.fontFamilyIndex == editor->origFamilyIndex
             && std::abs(draft.fontSize - editor->origFontSize) < 1e-4
             && draft.bold == editor->origBold
-            && draft.italic == editor->origItalic);
+            && draft.italic == editor->origItalic
+            && draft.color == editor->origColor
+            && std::abs(draft.wrapWidth - editor->origWrapWidth) < 1e-4);
         if (text.trimmed().isEmpty() || unchanged) {
             return;
         }
@@ -551,6 +560,7 @@ void CanvasWidget::openInlineTextEditor(const TextItem& draft,
         emit stateChanged();
     };
     editor->onClosed = [this] {
+        m_textEditorClosedMs = nowMs();
         emit inlineTextEditorChanged(false, QRect());
         update();
     };
@@ -1238,10 +1248,12 @@ void CanvasWidget::beginFreehandStroke(const QPointF& world,
     m_activeStroke.pressureCurve = m_pressureCurve;
     m_activeStroke.pressureSensitivity = m_pressureSensitivity;
     m_activeStroke.hasHardwarePressure = hardware;
-    m_activeStroke.tipStyle = (m_tool == ToolType::Highlighter) ? 0 : m_penTip;
+    m_activeStroke.tipStyle = (m_tool == ToolType::Highlighter) ? m_highlighterTip : m_penTip;
     if (m_tool == ToolType::Highlighter) {
         m_activeStroke.opacity = m_highlighterOpacity;
     }
+    m_activePdfHighlightRects.clear();
+    m_lastPdfHlQueryMs = 0;
     m_eventClockValid = false;
     m_lastPointTimeMs = 0;
     m_rawStartPoint = makeInputPoint(world, pressure, tiltX, tiltY);
@@ -1304,6 +1316,8 @@ void CanvasWidget::beginInput(const QPointF& screenPos,
     }
     clearPenCursor();
     clearEraserCursor();
+    const bool hadTextEditorOpen = (m_textEditor != nullptr)
+        || (m_textEditorClosedMs > 0 && (nowMs() - m_textEditorClosedMs) < 120);
     setFocus(Qt::MouseFocusReason);
     finishTextEditor(true);
     m_rightClickOnSelection = false;
@@ -1312,6 +1326,18 @@ void CanvasWidget::beginInput(const QPointF& screenPos,
         return;
     }
     const QPointF world = screenToWorld(screenPos);
+    if (hadTextEditorOpen && m_tool == ToolType::Text && button == Qt::LeftButton) {
+        const double tol = 8.0 / std::max(0.05, m_doc.viewport().zoom);
+        const bool hitExisting = std::any_of(
+            m_doc.texts().cbegin(), m_doc.texts().cend(),
+            [&](const TextItem& item) { return hitTextBody(item, world, tol); });
+        if (!hitExisting) {
+            clearSelection();
+            emit stateChanged();
+            update();
+            return;
+        }
+    }
     if ((isEraserTip || m_tool == ToolType::Eraser) && button == Qt::LeftButton) {
         if (m_polylineActive) {
             cancelActivePolyline();
@@ -1329,6 +1355,16 @@ void CanvasWidget::beginInput(const QPointF& screenPos,
     if (button == Qt::RightButton && !m_spaceHeld && hasSelection()) {
         m_rightClickOnSelection =
             selectionScreenRect().adjusted(-8.0, -8.0, 8.0, 8.0).contains(screenPos);
+    }
+    if (button == Qt::LeftButton && (mods & Qt::ControlModifier)) {
+        if (const int naIdx = noteAnchorIndexAtWorld(world); naIdx >= 0) {
+            activateNoteAnchor(m_doc.noteAnchors().at(naIdx));
+            return;
+        }
+        if (const auto link = pdfLinkAtWorld(world); link.valid()) {
+            activatePdfLink(link);
+            return;
+        }
     }
     if (button == Qt::MiddleButton || button == Qt::RightButton || m_spaceHeld
         || m_tool == ToolType::Hand) {
@@ -1930,6 +1966,53 @@ void CanvasWidget::moveShapeCreate(const QPointF& world, Qt::KeyboardModifiers m
     update();
 }
 
+void CanvasWidget::updatePdfHighlightSnap(const QPointF& world, bool force) {
+    if (!m_highlighterSnapToText || m_activeStroke.tool != ToolType::Highlighter
+        || m_holdSnappedToShape || m_activeStroke.points.isEmpty()) {
+        m_activePdfHighlightRects.clear();
+        return;
+    }
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    if (!force && (nowMs - m_lastPdfHlQueryMs) < 20)
+        return;
+    m_lastPdfHlQueryMs = nowMs;
+
+    const QPointF startWorld(m_rawStartPoint.x, m_rawStartPoint.y);
+    const auto& images = m_doc.images();
+    const ImageItem* pdfImg = nullptr;
+    for (const auto& img : images) {
+        if (img.isPdfPage && img.pdfPageIndex >= 0 && !img.pdfSourcePath.isEmpty()
+            && img.rect.width() > 1.0 && img.rect.height() > 1.0
+            && img.rect.contains(startWorld)) {
+            pdfImg = &img;
+            break;
+        }
+    }
+    if (!pdfImg) {
+        m_activePdfHighlightRects.clear();
+        return;
+    }
+
+    const QPointF startNorm(
+        std::clamp((startWorld.x() - pdfImg->rect.left()) / pdfImg->rect.width(), 0.0, 1.0),
+        std::clamp((startWorld.y() - pdfImg->rect.top()) / pdfImg->rect.height(), 0.0, 1.0));
+    const QPointF endNorm(
+        std::clamp((world.x() - pdfImg->rect.left()) / pdfImg->rect.width(), 0.0, 1.0),
+        std::clamp((world.y() - pdfImg->rect.top()) / pdfImg->rect.height(), 0.0, 1.0));
+
+    const QVector<QRectF> normRects =
+        PdfPageCache::textSelectionRects(pdfImg->pdfSourcePath, pdfImg->pdfPageIndex, startNorm, endNorm);
+    m_activePdfHighlightRects.clear();
+    m_activePdfHighlightRects.reserve(normRects.size());
+    for (const QRectF& nr : normRects) {
+        m_activePdfHighlightRects.append(QRectF(
+            pdfImg->rect.left() + nr.left() * pdfImg->rect.width(),
+            pdfImg->rect.top() + nr.top() * pdfImg->rect.height(),
+            nr.width() * pdfImg->rect.width(),
+            nr.height() * pdfImg->rect.height()));
+    }
+}
+
 void CanvasWidget::moveFreehandStroke(const QPointF& world,
                                       double pressure,
                                       double tiltX,
@@ -1970,6 +2053,11 @@ void CanvasWidget::moveFreehandStroke(const QPointF& world,
                                 std::min(m_liveStrokeBounds.top(), point.y),
                                 std::max(m_liveStrokeBounds.right(), point.x),
                                 std::max(m_liveStrokeBounds.bottom(), point.y));
+    if (m_activeStroke.tool == ToolType::Highlighter && m_highlighterSnapToText && !m_holdSnappedToShape) {
+        updatePdfHighlightSnap(world, false);
+        for (const QRectF& hr : m_activePdfHighlightRects)
+            m_liveStrokeBounds = m_liveStrokeBounds.united(hr);
+    }
 
     const double dpr = devicePixelRatioF();
     const QSize pixels(int(std::ceil(width() * dpr)), int(std::ceil(height() * dpr)));
@@ -2052,6 +2140,28 @@ void CanvasWidget::updateHoverCursors(const QPointF& world, bool eraser, Qt::Key
         if (cursor().shape() != nextCursor) {
             setCursor(nextCursor);
         }
+    }
+    if (!eraser && !m_spaceHeld && !m_doc.noteAnchors().isEmpty()) {
+        const int naIdx = noteAnchorIndexAtWorld(world);
+        const QString nextId = (naIdx >= 0) ? m_doc.noteAnchors().at(naIdx).id : QString();
+        if (nextId != m_hoveredNoteAnchorId) {
+            m_hoveredNoteAnchorId = nextId;
+            if (naIdx >= 0) {
+                const auto& na = m_doc.noteAnchors().at(naIdx);
+                setToolTip(na.isReturn
+                               ? (na.label.isEmpty() ? QStringLiteral("Volver a la lámina") : na.label)
+                               : QStringLiteral("Ir al apunte #%1 (Ctrl+clic o clic en Mano/Selección)").arg(na.number));
+                if (m_tool == ToolType::Hand || m_tool == ToolType::Select)
+                    setCursor(Qt::PointingHandCursor);
+            } else {
+                setToolTip({});
+                updateCursorShape();
+            }
+            update();
+        }
+    } else if (!m_hoveredNoteAnchorId.isEmpty()) {
+        m_hoveredNoteAnchorId.clear();
+        update();
     }
     const bool showPen = !eraser && !m_spaceHeld
         && (m_tool == ToolType::Pen || m_tool == ToolType::Ballpoint
@@ -2202,6 +2312,19 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
     case InteractionMode::LaserTrail:
         break;
     case InteractionMode::Pan:
+        if (m_tool == ToolType::Hand && !m_spaceHeld
+            && pointDistance(screenPos, m_panStartScreen) < 6.0) {
+            if (const int naIdx = noteAnchorIndexAtWorld(world); naIdx >= 0) {
+                m_mode = InteractionMode::None;
+                activateNoteAnchor(m_doc.noteAnchors().at(naIdx));
+                return;
+            }
+            if (const auto link = pdfLinkAtWorld(world); link.valid()) {
+                m_mode = InteractionMode::None;
+                activatePdfLink(link);
+                return;
+            }
+        }
         break;
     case InteractionMode::TextMove:
         moveText(world);
@@ -2279,6 +2402,37 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
                         && images.at(i).rect.contains(world)) {
                         m_selectedImageId = images.at(i).id;
                         break;
+                    }
+                }
+            }
+        }
+        if (!hasLassoSelection() && m_selectedShapeId.isEmpty() && m_selectedImageId.isEmpty()
+            && m_selectedTextId.isEmpty()) {
+            const bool isTap = (pointDistance(world, m_lassoRectOrigin) * zoom < 6.0);
+            if (isTap) {
+                if (const int naIdx = noteAnchorIndexAtWorld(world); naIdx >= 0) {
+                    m_lassoPolygon.clear();
+                    m_mode = InteractionMode::None;
+                    activateNoteAnchor(m_doc.noteAnchors().at(naIdx));
+                    return;
+                }
+                if (m_tool == ToolType::Select) {
+                    if (const auto link = pdfLinkAtWorld(world); link.valid()) {
+                        m_lassoPolygon.clear();
+                        m_mode = InteractionMode::None;
+                        activatePdfLink(link);
+                        return;
+                    }
+                }
+            } else if (m_lassoPolygon.size() >= 3) {
+                const QRectF selR = m_lassoPolygon.boundingRect();
+                for (const auto& img : images) {
+                    if (img.isPdfPage && img.rect.width() > 1.0 && img.rect.height() > 1.0) {
+                        const QRectF inter = selR.intersected(img.rect);
+                        if (inter.width() * zoom >= 18.0 && inter.height() * zoom >= 18.0) {
+                            m_pdfRegionSelection = inter;
+                            break;
+                        }
                     }
                 }
             }
@@ -2422,6 +2576,37 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
         m_liveInk.reset(m_liveInkLayer);
         if (m_inkTrace)
             inkTraceEnd();
+        if (m_activeStroke.tool == ToolType::Highlighter && m_highlighterSnapToText
+            && !m_holdSnappedToShape) {
+            updatePdfHighlightSnap(world, true);
+            if (!m_activePdfHighlightRects.isEmpty()) {
+                pushUndoSnapshot(currentSnapshot());
+                documentChanged = true;
+                for (const QRectF& hr : m_activePdfHighlightRects) {
+                    Stroke s = m_activeStroke;
+                    s.id = freshId();
+                    s.tipStyle = (m_highlighterTip == 1) ? 1 : 2;
+                    s.size = std::clamp(hr.height() * 1.12, 4.0, 120.0);
+                    StrokePoint a = m_rawStartPoint;
+                    StrokePoint b = m_rawStartPoint;
+                    a.x = hr.left();
+                    a.y = hr.center().y();
+                    a.pressure = 0.5;
+                    b.x = hr.right();
+                    b.y = hr.center().y();
+                    b.pressure = 0.5;
+                    s.points = {a, b};
+                    s.bounds = computeBounds(s.points, strokeBoundsPadding(s));
+                    m_doc.strokes().append(std::move(s));
+                }
+                m_activePdfHighlightRects.clear();
+                m_hasActiveStroke = false;
+                m_lastLiveDirtyRect = {};
+                invalidateStaticCache();
+                break;
+            }
+        }
+        m_activePdfHighlightRects.clear();
         m_activeStroke.bounds = computeBounds(m_activeStroke.points, strokeBoundsPadding(m_activeStroke));
         if (tryCommitFreehandGeometry(mods)) {
             m_lastLiveDirtyRect = {};
@@ -2566,7 +2751,7 @@ void CanvasWidget::triggerHoldToShape() {
         return;
     }
 
-    if (total * vp.zoom < 16.0) {
+    if (total * vp.zoom < 9.0) {
         return;
     }
 

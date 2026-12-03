@@ -12,6 +12,7 @@
 #include "engine/MathRenderEngine.h"
 #include "engine/OcrModelDownloader.h"
 #include "engine/PdfEngine.h"
+#include "engine/PdfPageCache.h"
 #include "engine/SmartCalc.h"
 #include "engine/SlideBlocks.h"
 #include "engine/SlideTemplates.h"
@@ -102,7 +103,250 @@ ImageItem makePlacedImage(const QImage& image,
 } // namespace
 
 bool CanvasWidget::hasSelection() const {
-    return hasLassoSelection() || hasSelectedShape() || hasSelectedImage() || hasSelectedText();
+    return hasLassoSelection() || hasSelectedShape() || hasSelectedImage()
+        || hasSelectedText() || hasPdfRegionSelection();
+}
+
+bool CanvasWidget::currentPageHasPdf() const {
+    for (const auto& img : m_doc.images()) {
+        if (img.isPdfPage && img.rect.width() > 1.0 && img.rect.height() > 1.0)
+            return true;
+    }
+    return false;
+}
+
+void CanvasWidget::clearPdfRegionSelection() {
+    if (m_pdfRegionSelection.isEmpty())
+        return;
+    m_pdfRegionSelection = {};
+    emit stateChanged();
+    update();
+}
+
+int CanvasWidget::noteAnchorIndexAtWorld(const QPointF& world) const {
+    const auto& anchors = m_doc.noteAnchors();
+    const double pad = 4.0 / std::max(0.2, m_doc.viewport().zoom);
+    for (int i = int(anchors.size()) - 1; i >= 0; --i) {
+        const auto& na = anchors.at(i);
+        const QRectF hit = noteAnchorBadgeRect(na).adjusted(-pad, -pad, pad, pad);
+        if (hit.contains(world))
+            return i;
+    }
+    return -1;
+}
+
+bool CanvasWidget::activateNoteAnchor(const NoteAnchor& anchor) {
+    const int dstIdx = m_doc.pageIndexById(anchor.targetPageId);
+    if (dstIdx < 0)
+        return false;
+    jumpToPageFromLink(dstIdx);
+    // Centrar la vista en el marcador destino si existe
+    const auto& dstAnchors = m_doc.noteAnchors();
+    for (const auto& da : dstAnchors) {
+        if ((!anchor.targetAnchorId.isEmpty() && da.id == anchor.targetAnchorId)
+            || (da.number == anchor.number && da.isReturn != anchor.isReturn)) {
+            const Viewport& vp = m_doc.viewport();
+            const QPointF c = da.rect.center();
+            m_doc.viewport().x = width() * 0.5 - c.x() * vp.zoom;
+            m_doc.viewport().y = height() * 0.35 - c.y() * vp.zoom;
+            invalidateStaticCache();
+            update();
+            break;
+        }
+    }
+    return true;
+}
+
+static QImage renderCroppedPdfRegion(const ImageItem& pdfImg, const QRectF& worldRect) {
+    const QRectF clipped = worldRect.intersected(pdfImg.rect);
+    if (clipped.width() < 2.0 || clipped.height() < 2.0)
+        return {};
+    const QRectF normRect(
+        (clipped.left() - pdfImg.rect.left()) / pdfImg.rect.width(),
+        (clipped.top() - pdfImg.rect.top()) / pdfImg.rect.height(),
+        clipped.width() / pdfImg.rect.width(),
+        clipped.height() / pdfImg.rect.height());
+
+    if (pdfImg.pdfPageIndex >= 0 && !pdfImg.pdfSourcePath.isEmpty()) {
+        // Render directo del recorte a alta nitidez (hasta 1600 px en el lado mayor del recorte)
+        const QImage hiCrop =
+            PdfPageCache::renderCropSync(pdfImg.pdfSourcePath, pdfImg.pdfPageIndex, normRect, 1600);
+        if (!hiCrop.isNull())
+            return hiCrop;
+    }
+    if (pdfImg.image.isNull())
+        return {};
+    const QRect cropPx = QRectF(normRect.left() * pdfImg.image.width(),
+                                normRect.top() * pdfImg.image.height(),
+                                normRect.width() * pdfImg.image.width(),
+                                normRect.height() * pdfImg.image.height())
+                             .toAlignedRect()
+                             .intersected(pdfImg.image.rect());
+    return (cropPx.width() >= 2 && cropPx.height() >= 2) ? pdfImg.image.copy(cropPx) : QImage();
+}
+
+void CanvasWidget::copyPdfRegionCrop() {
+    const QRectF region = !m_pdfRegionSelection.isEmpty() ? m_pdfRegionSelection : m_lassoBounds;
+    if (region.isEmpty())
+        return;
+    for (const auto& img : m_doc.images()) {
+        if (img.isPdfPage && img.rect.intersects(region)) {
+            const QImage crop = renderCroppedPdfRegion(img, region);
+            if (!crop.isNull()) {
+                QGuiApplication::clipboard()->setImage(crop);
+                emit toastRequested(QStringLiteral("Recorte copiado al portapapeles"));
+            }
+            clearPdfRegionSelection();
+            return;
+        }
+    }
+}
+
+void CanvasWidget::createNoteFromPdfRegion() {
+    const QRectF region = !m_pdfRegionSelection.isEmpty() ? m_pdfRegionSelection : m_lassoBounds;
+    if (region.isEmpty())
+        return;
+
+    const ImageItem* pdfImg = nullptr;
+    for (const auto& img : m_doc.images()) {
+        if (img.isPdfPage && img.rect.width() > 1.0 && img.rect.height() > 1.0
+            && img.rect.intersects(region)) {
+            pdfImg = &img;
+            break;
+        }
+    }
+    if (!pdfImg)
+        return;
+
+    const QRectF targetRect = region.intersected(pdfImg->rect);
+    if (targetRect.width() < 4.0 || targetRect.height() < 4.0)
+        return;
+
+    const QImage snippet = renderCroppedPdfRegion(*pdfImg, targetRect);
+    const double pdfRectW = pdfImg->rect.width();
+    const double pdfRectH = pdfImg->rect.height();
+
+    const int srcIdx = m_doc.currentPageIndex();
+    const QString existingSrcId = m_doc.page(srcIdx).id;
+    const QRectF sheetRect(0.0, 0.0, pdfRectW, pdfRectH);
+
+    // Buscar la última hoja de apuntes existente para esta lámina que todavía tenga espacio.
+    int notesIdx = -1;
+    int existingNotesCount = 0;
+    auto computeNextSlotY = [&](const PageData& pg) {
+        double y = 36.0;
+        for (const auto& im : pg.images)
+            y = std::max(y, im.rect.bottom() + 140.0);
+        for (const auto& na : pg.noteAnchors)
+            y = std::max(y, na.rect.bottom() + 140.0);
+        for (const auto& st : pg.strokes)
+            y = std::max(y, st.bounds.bottom() + 42.0);
+        for (const auto& sh : pg.shapes)
+            y = std::max(y, sh.bounds.bottom() + 42.0);
+        for (const auto& tx : pg.texts)
+            y = std::max(y, tx.bounds.bottom() + 42.0);
+        return y;
+    };
+
+    if (!existingSrcId.isEmpty()) {
+        for (int i = 0; i < m_doc.pageCount(); ++i) {
+            if (m_doc.page(i).notesSourcePageId == existingSrcId) {
+                ++existingNotesCount;
+                if (computeNextSlotY(m_doc.page(i)) + 180.0 <= sheetRect.height())
+                    notesIdx = i;
+            }
+        }
+    }
+    if (notesIdx >= 0) {
+        m_doc.pushPageHistory();
+    }
+    if (m_doc.mutablePage(srcIdx).id.isEmpty())
+        m_doc.mutablePage(srcIdx).id = freshId();
+    const QString srcPageId = m_doc.mutablePage(srcIdx).id;
+
+    int nextNum = 1;
+    for (const auto& na : m_doc.mutablePage(srcIdx).noteAnchors) {
+        if (!na.isReturn)
+            nextNum = std::max(nextNum, na.number + 1);
+    }
+
+    if (notesIdx < 0) {
+        PageData notesPage;
+        notesPage.id = freshId();
+        notesPage.notesSourcePageId = srcPageId;
+        notesPage.notesSheetRect = sheetRect;
+        notesPage.title = (existingNotesCount == 0)
+            ? QStringLiteral("Apuntes · Pág. %1").arg(srcIdx + 1)
+            : QStringLiteral("Apuntes · Pág. %1 (%2)").arg(srcIdx + 1).arg(existingNotesCount + 1);
+        notesPage.background = BackgroundTemplate::Dots;
+        PageBackdrop whiteBg;
+        whiteBg.solidColor = QColor("#FFFFFF");
+        notesPage.backdrop = whiteBg;
+        // Insertar al final (sección Anexos) para no desplazar la numeración original del PDF.
+        notesIdx = m_doc.pageCount();
+        m_doc.insertPages(notesIdx, {notesPage});
+    } else if (m_doc.mutablePage(notesIdx).notesSheetRect.isEmpty()) {
+        m_doc.mutablePage(notesIdx).notesSheetRect = sheetRect;
+    }
+    const QString notesPageId = m_doc.mutablePage(notesIdx).id;
+
+    // Calcular la siguiente posición vertical limpia dentro de la hoja delimitada.
+    const double nextY = std::min(computeNextSlotY(m_doc.mutablePage(notesIdx)),
+                                  std::max(36.0, sheetRect.height() - 180.0));
+
+    const QColor accent("#2563EB");
+    const QString srcAnchorId = freshId();
+    const QString dstAnchorId = freshId();
+
+    NoteAnchor srcAnchor;
+    srcAnchor.id = srcAnchorId;
+    srcAnchor.number = nextNum;
+    srcAnchor.rect = targetRect;
+    srcAnchor.targetPageId = notesPageId;
+    srcAnchor.targetAnchorId = dstAnchorId;
+    srcAnchor.color = accent;
+    srcAnchor.isReturn = false;
+    m_doc.mutablePage(srcIdx).noteAnchors.append(srcAnchor);
+
+    NoteAnchor dstAnchor;
+    dstAnchor.id = dstAnchorId;
+    dstAnchor.number = nextNum;
+    dstAnchor.rect = QRectF(36.0, nextY, 196.0, 28.0);
+    dstAnchor.targetPageId = srcPageId;
+    dstAnchor.targetAnchorId = srcAnchorId;
+    dstAnchor.color = accent;
+    dstAnchor.isReturn = true;
+    dstAnchor.label = QStringLiteral("↩ Volver a pág. %1").arg(srcIdx + 1);
+    m_doc.mutablePage(notesIdx).noteAnchors.append(dstAnchor);
+
+    if (!snippet.isNull()) {
+        // Mantener tamaño proporcional y nítido dentro de la hoja, dejando amplio espacio para escribir
+        const double maxW = std::clamp(pdfRectW * 0.44, 180.0, pdfRectW - 72.0);
+        const double maxH = std::clamp(std::min(pdfRectH * 0.36, sheetRect.height() - nextY - 56.0),
+                                       80.0, pdfRectH * 0.45);
+        const double aspect = double(snippet.width()) / std::max(1, snippet.height());
+        double dispW = std::min(maxW, targetRect.width());
+        double dispH = dispW / std::max(0.05, aspect);
+        if (dispH > maxH) {
+            dispH = maxH;
+            dispW = dispH * aspect;
+        }
+        ImageItem cropItem;
+        cropItem.id = freshId();
+        cropItem.image = snippet;
+        cropItem.rect = QRectF(36.0, nextY + 36.0, std::max(48.0, dispW), std::max(32.0, dispH));
+        m_doc.mutablePage(notesIdx).images.append(cropItem);
+    }
+
+    clearSelection();
+    jumpToPageFromLink(notesIdx);
+    // Encuadrar la hoja de apuntes igual que una página del PDF
+    m_doc.viewport() = fittedPdfViewport(sheetRect, availableViewportSize());
+    invalidateStaticCache();
+    saveAutosave();
+    emit stateChanged();
+    emit toastRequested(QStringLiteral("Apunte #%1 creado").arg(nextNum));
+    update();
 }
 
 bool CanvasWidget::hasLockableSelection() const {
@@ -115,6 +359,8 @@ QRectF CanvasWidget::selectionScreenRect() const {
     QRectF worldRect;
     if (hasLassoSelection() && !m_lassoBounds.isEmpty()) {
         worldRect = m_lassoBounds;
+    } else if (!m_pdfRegionSelection.isEmpty()) {
+        worldRect = m_pdfRegionSelection;
     } else if (const auto b = selectedObjectBounds(m_doc, findShapeById(m_selectedShapeId),
                                                    m_selectedImageId, m_selectedTextId)) {
         worldRect = *b;
@@ -207,6 +453,7 @@ void CanvasWidget::clearSelection() {
     m_linkedPreview = false;
     m_selectedImageId.clear();
     m_lassoPolygon.clear();
+    m_pdfRegionSelection = {};
     m_lassoBounds = {};
     m_lassoPreviewDelta = QPointF();
     m_lassoHandleIndex = -1;
@@ -477,8 +724,12 @@ void CanvasWidget::toggleLockSelection() {
 }
 
 SelectionStyle CanvasWidget::selectionStyle() const {
-    const auto ids = selectedItemIds();
     SelectionStyle style;
+    if (m_textEditor) {
+        style.color = m_textEditor->draft.color;
+        return style;
+    }
+    const auto ids = selectedItemIds();
     auto readStroke = [&](const auto& item) {
         if (!style.color)
             style.color = item.color;
@@ -527,6 +778,16 @@ SelectionStyle CanvasWidget::selectionStyle() const {
 }
 
 void CanvasWidget::setSelectionStyle(const SelectionStyle& style) {
+    if (m_textEditor && style.color) {
+        m_textEditor->draft.color = *style.color;
+        m_color = *style.color;
+        const ThemeConfig theme = effectiveThemeConfig(m_doc.themeId(), m_doc.customBackground());
+        m_textEditor->applyTextStyle(m_doc.viewport().zoom, *style.color, theme.accent);
+        emit inlineTextEditorChanged(true, m_textEditor->geometry());
+        emit stateChanged();
+        update();
+        return;
+    }
     if (m_mode != InteractionMode::None || m_polylineActive)
         return;
     const auto ids = selectedItemIds();
@@ -951,8 +1212,20 @@ void CanvasWidget::cropSelectionToNewPage() {
         }
         for (const bool pdfPass : {true, false}) {
             for (const auto& im : m_doc.images()) {
-                if (im.isPdfPage == pdfPass && im.rect.intersects(worldRect) && !im.image.isNull())
-                    p.drawImage(im.rect, im.image);
+                if (im.isPdfPage != pdfPass || !im.rect.intersects(worldRect))
+                    continue;
+                QImage pixels = im.image;
+                if (pixels.isNull() && im.isPdfPage && im.pdfPageIndex >= 0
+                    && !im.pdfSourcePath.isEmpty() && im.rect.width() > 0.0 && im.rect.height() > 0.0) {
+                    const double pxPerWorldX = double(pixelSize.width()) / worldRect.width();
+                    const double pxPerWorldY = double(pixelSize.height()) / worldRect.height();
+                    const QSize pdfSize(
+                        std::clamp(int(std::ceil(im.rect.width() * pxPerWorldX)), 32, 3072),
+                        std::clamp(int(std::ceil(im.rect.height() * pxPerWorldY)), 32, 3072));
+                    pixels = PdfPageCache::renderSync(im.pdfSourcePath, im.pdfPageIndex, pdfSize);
+                }
+                if (!pixels.isNull())
+                    p.drawImage(im.rect, pixels);
             }
         }
         const bool lightHighlightBg = !theme.isDark || hasPdf;
@@ -1203,7 +1476,7 @@ bool CanvasWidget::pasteFromClipboard() {
             return false;
         QHash<QString, QVector<ImageItem>> pdfSources;
         const auto items = deserializePage(document.object(), pdfSources);
-        const DocumentSnapshot source{items.strokes, items.shapes, items.images, items.texts};
+        const DocumentSnapshot source{items.strokes, items.shapes, items.images, items.texts, {}};
         QSet<QString> ids;
         QRectF bounds;
         auto include = [&](const auto& vec, auto extent) {
@@ -1314,6 +1587,42 @@ bool CanvasWidget::exportToPdf(const QString& path) {
     if (saved)
         emit toastRequested(QStringLiteral("PDF exportado ✓"));
     return saved;
+}
+
+void CanvasWidget::exportToPdfAsync(const QString& path, std::function<void(bool)> done) {
+    finishTextEditor(true);
+    if (m_polylineActive)
+        finishActivePolyline();
+    if (m_mode != InteractionMode::None || path.isEmpty()) {
+        if (done)
+            done(false);
+        return;
+    }
+    const QVector<PageData> pagesCopy = m_doc.pages();
+    const ThemeConfig theme = effectiveThemeConfig(m_doc.themeId(), m_doc.customBackground());
+    const BackgroundTemplate tpl = m_doc.defaultTemplate();
+    const PageFormat fmt = m_doc.pageFormat();
+    const double tplScale = m_doc.templateScale();
+
+    emit toastRequested(QStringLiteral("Exportando PDF…"));
+    QPointer<CanvasWidget> guard(this);
+    std::thread([guard, path, pagesCopy = std::move(pagesCopy), theme, tpl, fmt, tplScale,
+                 done = std::move(done)]() mutable {
+        const bool ok = exportPagesToPdf(path, pagesCopy, theme, tpl, fmt, tplScale);
+        if (!guard)
+            return;
+        QMetaObject::invokeMethod(
+            guard,
+            [guard, ok, done = std::move(done)]() mutable {
+                if (!guard)
+                    return;
+                emit guard->toastRequested(ok ? QStringLiteral("PDF exportado ✓")
+                                              : QStringLiteral("No se pudo exportar el PDF"));
+                if (done)
+                    done(ok);
+            },
+            Qt::QueuedConnection);
+    }).detach();
 }
 
 ShapeFamily CanvasWidget::selectedShapeFamily(int* outVariant) const {
@@ -1962,7 +2271,7 @@ bool CanvasWidget::setInlineTextStyle(int familyIdx, double fontSize, bool bold,
         return false;
     pushUndoSnapshot(before);
     m_lassoBounds = lassoSelectionBounds();
-    invalidateStaticCache();
+    update();
     saveAutosave();
     emit stateChanged();
     return true;
@@ -2094,6 +2403,7 @@ void CanvasWidget::convertSelectionToLatex() {
                 if (!guard)
                     return;
                 guard->m_mathOcrBusy = false;
+                guard->touchOcrIdleTimer();
                 if (guard->m_doc.sessionEpoch() != expectedEpoch
                     || guard->m_doc.currentPageIndex() != expectedPage) {
                     return;
@@ -2355,6 +2665,7 @@ void CanvasWidget::convertSelectionToText() {
                 if (!guard)
                     return;
                 guard->m_textOcrBusy = false;
+                guard->touchOcrIdleTimer();
                 if (guard->m_doc.sessionEpoch() != expectedEpoch
                     || guard->m_doc.currentPageIndex() != expectedPage) {
                     return;
@@ -2814,9 +3125,9 @@ void CanvasWidget::startNextPendingSmartCalc() {
     QPointer<CanvasWidget> guard(this);
     std::thread([guard, job = std::move(job)]() mutable {
         auto& ocr = MathOcrEngine::instance();
-        const MathOcrResult res = ocr.recognizeStrokes(job.exprStrokes, job.groupIds);
+        const MathOcrResult res = ocr.recognizeStrokesFast(job.exprStrokes, job.groupIds);
 
-        // Si el primer candidato del OCR estándar ya evalúa limpio, terminamos al instante.
+        // Si el resultado greedy rápido ya evalúa limpio, terminamos al instante.
         // Solo si falla hacemos un segundo intento con encuadre ajustado y trazo más lleno.
         MathOcrResult altRes;
         bool needRetry = !res.ok || res.latex.trimmed().isEmpty();
@@ -2828,7 +3139,7 @@ void CanvasWidget::startNextPendingSmartCalc() {
             const QImage tightImg =
                 MathOcrEngine::rasterizeStrokesForOcrTight(job.exprStrokes, job.groupIds);
             if (!tightImg.isNull())
-                altRes = ocr.recognizeImage(tightImg);
+                altRes = ocr.recognizeImageFast(tightImg);
         }
 
         if (!guard)
@@ -2839,6 +3150,7 @@ void CanvasWidget::startNextPendingSmartCalc() {
                 if (!guard)
                     return;
                 guard->m_mathOcrBusy = false;
+                guard->touchOcrIdleTimer();
                 auto finish = [&]() {
                     guard->startNextPendingSmartCalc();
                 };
@@ -3026,7 +3338,7 @@ bool CanvasWidget::setInlineTextExtendedStyle(TextAlign align, TextListKind list
         return false;
     pushUndoSnapshot(before);
     m_lassoBounds = lassoSelectionBounds();
-    invalidateStaticCache();
+    update();
     saveAutosave();
     emit stateChanged();
     return true;

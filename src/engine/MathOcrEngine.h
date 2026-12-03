@@ -68,8 +68,17 @@ public:
                                               const QSet<QString>& selectedIds);
 
     MathOcrResult recognizeImage(const QImage& image);
+    MathOcrResult recognizeImageFast(const QImage& image);
     MathOcrResult recognizeStrokes(const QVector<Stroke>& strokes,
                                    const QSet<QString>& selectedIds);
+    MathOcrResult recognizeStrokesFast(const QVector<Stroke>& strokes,
+                                       const QSet<QString>& selectedIds);
+
+    // Segmenta selecciones grandes (varios renglones o líneas muy anchas) en grupos
+    // ordenados de arriba a abajo y, dentro de cada renglón, de izquierda a derecha.
+    static QVector<QVector<QSet<QString>>> segmentStrokesForLargeMath(
+        const QVector<Stroke>& strokes,
+        const QSet<QString>& selectedIds);
 
     static QString cleanRecognizedLatex(const QString& raw);
     static QStringList buildConfusableAlternatives(const QString& latex,
@@ -82,6 +91,8 @@ private:
     ~MathOcrEngine();
     MathOcrEngine(const MathOcrEngine&) = delete;
     MathOcrEngine& operator=(const MathOcrEngine&) = delete;
+
+    MathOcrResult recognizeImageInternal(const QImage& image, bool fastMode);
 
     struct Impl;
     std::unique_ptr<Impl> m_impl;

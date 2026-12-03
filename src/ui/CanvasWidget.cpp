@@ -4,11 +4,14 @@
 #include "core/Utils.h"
 #include "engine/PdfPageCache.h"
 #include "engine/GeometryEngine.h"
+#include "engine/HandwritingOcrEngine.h"
 #include "engine/InkEngine.h"
+#include "engine/MathOcrEngine.h"
 #include "engine/OcrModelDownloader.h"
 #include "ui/editor/EditorTheme.h"
 
 #include <QClipboard>
+#include <QDesktopServices>
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QFocusEvent>
@@ -24,6 +27,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <thread>
 
 namespace finily {
 
@@ -187,6 +191,22 @@ CanvasWidget::CanvasWidget(QWidget* parent)
                     }
                 }
             });
+
+    // Descarga automática de modelos ONNX (LaTeX / Letra) tras 8 min sin usar OCR
+    // para liberar >1 GB de RAM en sesiones largas; se recargan solos al volver a usarlos.
+    m_ocrIdleUnloadTimer = new QTimer(this);
+    m_ocrIdleUnloadTimer->setSingleShot(true);
+    m_ocrIdleUnloadTimer->setInterval(8 * 60 * 1000);
+    connect(m_ocrIdleUnloadTimer, &QTimer::timeout, this, [this] {
+        if (m_mathOcrBusy || m_textOcrBusy || !m_pendingSmartCalcs.isEmpty()) {
+            m_ocrIdleUnloadTimer->start();
+            return;
+        }
+        std::thread([] {
+            MathOcrEngine::instance().unloadModel();
+            HandwritingOcrEngine::instance().unloadModel();
+        }).detach();
+    });
     setFocusPolicy(Qt::StrongFocus);
     m_inkTraceEnabled = qEnvironmentVariableIntValue("FINILY_INK_TRACE") != 0;
     m_inkFramePacing = qEnvironmentVariable("FINILY_INK_PACING") == QLatin1String("frame");
@@ -782,7 +802,8 @@ void CanvasWidget::loadToolBanksAndSettings() {
     m_tipPredictionEnabled = true;
     m_fountainFlickEnabled = true;
     m_smartCalcEnabled = settings->value(QStringLiteral("ink/smartCalc"), false).toBool();
-    m_highlighterTip = 0;
+    m_highlighterTip = std::clamp(settings->value(QStringLiteral("ink/highlighterTip"), 0).toInt(), 0, 2);
+    m_highlighterSnapToText = settings->value(QStringLiteral("ink/highlighterSnapToText"), true).toBool();
     m_hlDrawBehindInk = true;
     m_hlStraightenOnRelease = false;
     m_hlRoundTip = false;
@@ -1126,6 +1147,14 @@ void CanvasWidget::setHighlighterRoundTip(bool roundTip) {
     emit stateChanged();
 }
 
+void CanvasWidget::setHighlighterSnapToText(bool snap) {
+    if (m_highlighterSnapToText == snap)
+        return;
+    m_highlighterSnapToText = snap;
+    writeAppSetting(QStringLiteral("ink/highlighterSnapToText"), snap);
+    emit stateChanged();
+}
+
 void CanvasWidget::setShowAutoMeasurements(bool show) {
     if (m_showAutoMeasurements == show)
         return;
@@ -1199,6 +1228,9 @@ void CanvasWidget::setThemeId(ThemeId id) {
     } else {
         m_doc.setThemeId(id);
     }
+    // Si la página actual tenía un fondo fijo (p. ej. hoja de apuntes blanca), limpiar para aplicar el nuevo color.
+    if (m_doc.currentPage().backdrop.has_value())
+        m_doc.currentPage().backdrop.reset();
     refreshActiveColorFromTheme();
     invalidateStaticCache();
     saveAutosave();
@@ -1208,13 +1240,15 @@ void CanvasWidget::setThemeId(ThemeId id) {
 
 void CanvasWidget::setCustomBackground(const QColor& color) {
     const QColor normalized = color.isValid() ? color : QColor();
-    if (m_doc.customBackground() == normalized)
+    if (m_doc.customBackground() == normalized && !m_doc.currentPage().backdrop.has_value())
         return;
     clearPenCursor();
     NotebookSession session = m_doc.exportSession();
     session.customBackground = normalized;
     session.dirty = true;
     m_doc.importSession(session);
+    if (m_doc.currentPage().backdrop.has_value())
+        m_doc.currentPage().backdrop.reset();
     refreshActiveColorFromTheme();
     invalidateStaticCache();
     saveAutosave();
@@ -1378,18 +1412,62 @@ void CanvasWidget::zoomOut() {
 
 void CanvasWidget::resetViewport() {
     Viewport target;
+    const QSize avail = availableViewportSize();
     for (const auto& image : m_doc.images()) {
         if (image.isPdfPage && !image.rect.isEmpty()) {
-            target = fittedPdfViewport(image.rect, size());
+            target = fittedPdfViewport(image.rect, avail);
             animateViewport(target);
             saveAutosave();
             return;
         }
     }
     if (m_doc.pageFormat() != PageFormat::Infinite)
-        target = fittedSheetViewport(m_doc.pageFormat(), size());
+        target = fittedSheetViewport(m_doc.pageFormat(), avail);
     animateViewport(target);
     saveAutosave();
+}
+
+void CanvasWidget::setRightPanelInset(int px) {
+    px = std::max(0, px);
+    if (m_rightPanelInset == px)
+        return;
+    const QSize prevAvail(std::max(240, width() - m_rightPanelInset), height());
+    const int delta = px - m_rightPanelInset;
+    m_rightPanelInset = px;
+    if (size().isEmpty())
+        return;
+    const QSize nextAvail = availableViewportSize();
+
+    const auto& imgs = m_doc.images();
+    const auto pdf = std::find_if(imgs.cbegin(), imgs.cend(), [](const auto& image) {
+        return image.isPdfPage && !image.rect.isEmpty();
+    });
+    if (pdf != imgs.cend()) {
+        const Viewport prevFit = fittedPdfViewport(pdf->rect, prevAvail);
+        const Viewport& vp = m_doc.viewport();
+        const bool wasFitted = (std::abs(prevFit.x - vp.x) < 2.0
+            && std::abs(prevFit.y - vp.y) < 2.0
+            && std::abs(prevFit.zoom - vp.zoom) < 0.01) || matchesLastFit(vp);
+        if (wasFitted) {
+            const Viewport nextFit = fittedPdfViewport(pdf->rect, nextAvail);
+            animateViewport(nextFit);
+            return;
+        }
+        // Si el usuario estaba con zoom manual, desplazar suavemente el centro hacia el espacio libre
+        Viewport shifted = vp;
+        shifted.x -= delta * 0.5;
+        animateViewport(shifted);
+        return;
+    }
+    if (m_doc.pageFormat() != PageFormat::Infinite) {
+        const Viewport prevFit = fittedSheetViewport(m_doc.pageFormat(), prevAvail);
+        const Viewport& vp = m_doc.viewport();
+        const bool wasFitted = (std::abs(prevFit.x - vp.x) < 2.0
+            && std::abs(prevFit.y - vp.y) < 2.0
+            && std::abs(prevFit.zoom - vp.zoom) < 0.01) || matchesLastFit(vp);
+        if (wasFitted)
+            animateViewport(fittedSheetViewport(m_doc.pageFormat(), nextAvail));
+    }
 }
 
 void CanvasWidget::resizeEvent(QResizeEvent* event) {
@@ -1403,28 +1481,29 @@ void CanvasWidget::resizeEvent(QResizeEvent* event) {
     const auto pdf = std::find_if(imgs.cbegin(), imgs.cend(), [](const auto& image) {
         return image.isPdfPage && !image.rect.isEmpty();
     });
-    const bool narrowAutoRefit = event->oldSize().width() <= 960;
+    const QSize oldAvail(std::max(240, event->oldSize().width() - m_rightPanelInset), event->oldSize().height());
+    const QSize curAvail = availableViewportSize();
     if (pdf != imgs.cend() && !size().isEmpty()) {
-        const auto previous = fittedPdfViewport(pdf->rect, event->oldSize());
+        const auto previous = fittedPdfViewport(pdf->rect, oldAvail);
         const Viewport& vp = m_doc.viewport();
         const bool wasFitted = (std::abs(previous.x - vp.x) < 1.0
             && std::abs(previous.y - vp.y) < 1.0
             && std::abs(previous.zoom - vp.zoom) < 0.005) || matchesLastFit(vp);
-        if (!isInlineTextEditing() && (wasFitted || event->oldSize().isEmpty() || narrowAutoRefit)) {
-            m_doc.viewport() = fittedPdfViewport(pdf->rect, size());
+        if (!isInlineTextEditing() && (wasFitted || event->oldSize().isEmpty())) {
+            m_doc.viewport() = fittedPdfViewport(pdf->rect, curAvail);
             clampFiniteViewport();
             rememberFit();
             emit viewportChanged(m_doc.viewport().zoom);
         }
     } else if (m_doc.pageFormat() != PageFormat::Infinite && !size().isEmpty()) {
-        const auto previous = fittedSheetViewport(m_doc.pageFormat(), event->oldSize());
+        const auto previous = fittedSheetViewport(m_doc.pageFormat(), oldAvail);
         const Viewport& vp = m_doc.viewport();
         const bool wasFitted = (std::abs(previous.x - vp.x) < 1.0
             && std::abs(previous.y - vp.y) < 1.0
             && std::abs(previous.zoom - vp.zoom) < 0.005) || matchesLastFit(vp);
-        const bool refit = !isInlineTextEditing() && (wasFitted || event->oldSize().isEmpty() || narrowAutoRefit);
+        const bool refit = !isInlineTextEditing() && (wasFitted || event->oldSize().isEmpty());
         if (refit)
-            m_doc.viewport() = fittedSheetViewport(m_doc.pageFormat(), size());
+            m_doc.viewport() = fittedSheetViewport(m_doc.pageFormat(), curAvail);
         clampFiniteViewport();
         if (refit)
             rememberFit();
@@ -1656,6 +1735,75 @@ void CanvasWidget::tabletEvent(QTabletEvent* event) {
     }
 }
 
+void CanvasWidget::touchOcrIdleTimer() {
+    if (m_ocrIdleUnloadTimer)
+        m_ocrIdleUnloadTimer->start();
+}
+
+CanvasWidget::HoveredPdfLink CanvasWidget::pdfLinkAtWorld(const QPointF& world) const {
+    for (const auto& img : m_doc.images()) {
+        if (!img.isPdfPage || img.pdfPageIndex < 0 || img.pdfSourcePath.isEmpty()
+            || !img.rect.contains(world) || img.rect.width() <= 0.0 || img.rect.height() <= 0.0) {
+            continue;
+        }
+        if (m_cachedLinksPath != img.pdfSourcePath || m_cachedLinksPdfPage != img.pdfPageIndex) {
+            m_cachedLinksPath = img.pdfSourcePath;
+            m_cachedLinksPdfPage = img.pdfPageIndex;
+            m_cachedLinks = PdfPageCache::linksForPage(img.pdfSourcePath, img.pdfPageIndex);
+        }
+        if (m_cachedLinks.isEmpty())
+            continue;
+        const double nx = (world.x() - img.rect.left()) / img.rect.width();
+        const double ny = (world.y() - img.rect.top()) / img.rect.height();
+        for (const auto& link : std::as_const(m_cachedLinks)) {
+            if (!link.rectNorm.contains(QPointF(nx, ny)))
+                continue;
+            HoveredPdfLink hit;
+            hit.worldRect = QRectF(
+                img.rect.left() + link.rectNorm.left() * img.rect.width(),
+                img.rect.top() + link.rectNorm.top() * img.rect.height(),
+                link.rectNorm.width() * img.rect.width(),
+                link.rectNorm.height() * img.rect.height());
+            if (link.targetPage >= 0) {
+                hit.notebookPageIndex = notebookPageIndexForPdfPage(img.pdfSourcePath, link.targetPage);
+                hit.targetLocationNorm = link.targetLocationNorm;
+            }
+            hit.url = link.url;
+            if (hit.valid())
+                return hit;
+        }
+    }
+    return {};
+}
+
+void CanvasWidget::updateHoveredPdfLink(const QPointF& world, Qt::KeyboardModifiers mods) {
+    const bool allowLinks = (m_tool == ToolType::Hand || m_tool == ToolType::Select)
+        || (mods & Qt::ControlModifier);
+    const HoveredPdfLink next = allowLinks ? pdfLinkAtWorld(world) : HoveredPdfLink{};
+    if (next == m_hoveredPdfLink)
+        return;
+    m_hoveredPdfLink = next;
+    if (m_hoveredPdfLink.valid())
+        setCursor(Qt::PointingHandCursor);
+    else
+        updateCursorShape();
+    update();
+}
+
+bool CanvasWidget::activatePdfLink(const HoveredPdfLink& link) {
+    if (!link.valid())
+        return false;
+    if (link.notebookPageIndex >= 0) {
+        jumpToPageFromLink(link.notebookPageIndex, link.targetLocationNorm);
+        return true;
+    }
+    if (link.url.isValid() && (link.url.scheme() == QLatin1String("http") || link.url.scheme() == QLatin1String("https"))) {
+        QDesktopServices::openUrl(link.url);
+        return true;
+    }
+    return false;
+}
+
 void CanvasWidget::mousePressEvent(QMouseEvent* event) {
     event->accept();
     m_inputEventTs = event->timestamp();
@@ -1679,11 +1827,12 @@ void CanvasWidget::mouseMoveEvent(QMouseEvent* event) {
             return;
         }
         const auto world = screenToWorld(event->position());
-        const bool showPen = !m_spaceHeld
+        updateHoveredPdfLink(world, event->modifiers());
+        const bool showPen = !m_spaceHeld && !m_hoveredPdfLink.valid()
             && (m_tool == ToolType::Pen || m_tool == ToolType::Ballpoint
                 || m_tool == ToolType::Highlighter || m_tool == ToolType::Laser);
         updatePenCursor(world, showPen);
-        updateEraserCursor(world, m_tool == ToolType::Eraser);
+        updateEraserCursor(world, m_tool == ToolType::Eraser && !m_hoveredPdfLink.valid());
     }
     moveInput(event->position(), 0.5, 0.0, 0.0, false, false, event->modifiers());
 }
@@ -1989,6 +2138,20 @@ void CanvasWidget::executeTabletAction(TabletAction action, const QPointF& scree
         emit tabletActionTriggered(TabletAction::ToggleCleanUi, screenPos);
         return;
     }
+}
+
+void CanvasWidget::setViewport(const Viewport& vp) {
+    m_zoomAnimation->stop();
+    m_doc.viewport() = vp;
+    invalidateStaticCache();
+    emit viewportChanged(vp.zoom);
+    update();
+}
+
+void CanvasWidget::enterEvent(QEnterEvent* event) {
+    QWidget::enterEvent(event);
+    unsetCursor();
+    updateCursorShape();
 }
 
 void CanvasWidget::leaveEvent(QEvent* event) {

@@ -7,6 +7,7 @@
 #include "engine/LassoEngine.h"
 #include "engine/LiveStroke.h"
 #include "engine/MathRenderEngine.h"
+#include "engine/PdfEngine.h"
 #include "engine/PdfPageCache.h"
 #include "engine/SlideTemplates.h"
 #include "engine/TextEngine.h"
@@ -122,7 +123,9 @@ void CanvasWidget::rebuildStaticCache() {
     const auto& texts = m_doc.texts();
     const ThemeConfig theme = effectiveThemeConfig(m_doc.themeId(), m_doc.customBackground());
     const bool hasPdfPage = hasPdfBackground(images);
-    const QRectF sheet = hasPdfPage ? QRectF() : sheetRectForPageFormat(m_doc.pageFormat());
+    const QRectF& pageSheet = m_doc.currentPage().notesSheetRect;
+    const QRectF sheet = hasPdfPage ? QRectF()
+        : (!pageSheet.isEmpty() ? pageSheet : sheetRectForPageFormat(m_doc.pageFormat()));
     const bool finiteSheet = hasPdfPage || !sheet.isEmpty();
     // En Hoja A4, Diapo 16:9 y PDFs, el exterior ("la mesa") tiene un tono de escritorio
     // diferenciado para que la hoja centrada destaque con claridad.
@@ -145,9 +148,15 @@ void CanvasWidget::rebuildStaticCache() {
         if (const auto& backdrop = m_doc.currentPage().backdrop;
             backdrop && backdrop->isValid())
             drawPageBackdrop(p, sheet, *backdrop);
+        const bool lightSheetBg = m_doc.currentPage().backdrop
+            && m_doc.currentPage().backdrop->isValid()
+            && m_doc.currentPage().backdrop->solidColor.lightness() > 140;
+        const ThemeConfig& gridTheme = (lightSheetBg && theme.isDark)
+            ? getThemeConfig(ThemeId::PaperLight)
+            : theme;
         p.save();
         p.setClipRect(sheet, Qt::IntersectClip);
-        drawBackgroundTemplate(p, backgroundTemplate(), theme, vp, sheet.intersected(visible),
+        drawBackgroundTemplate(p, backgroundTemplate(), gridTheme, vp, sheet.intersected(visible),
                                templateScale(), sheet);
         p.restore();
         p.setBrush(Qt::NoBrush);
@@ -182,7 +191,10 @@ void CanvasWidget::rebuildStaticCache() {
         }
     }
 
-    const bool lightHlBg = !theme.isDark || hasPdfPage;
+    const bool lightBackdrop = m_doc.currentPage().backdrop
+        && m_doc.currentPage().backdrop->isValid()
+        && m_doc.currentPage().backdrop->solidColor.lightness() > 140;
+    const bool lightHlBg = !theme.isDark || hasPdfPage || lightBackdrop;
     auto drawPass = [&](QPainter& target, bool highlights) {
         for (const auto& stroke : strokes) {
             if ((stroke.tool == ToolType::Highlighter) != highlights
@@ -291,14 +303,19 @@ bool CanvasWidget::appendStrokeToStaticCache(const Stroke& stroke) {
 
     const ThemeConfig theme = effectiveThemeConfig(m_doc.themeId(), m_doc.customBackground());
     const bool hasPdfPage = hasPdfBackground(m_doc.images());
-    const QRectF sheet = hasPdfPage ? QRectF() : sheetRectForPageFormat(m_doc.pageFormat());
+    const QRectF& pageSheet = m_doc.currentPage().notesSheetRect;
+    const QRectF sheet = hasPdfPage ? QRectF()
+        : (!pageSheet.isEmpty() ? pageSheet : sheetRectForPageFormat(m_doc.pageFormat()));
+    const bool lightBackdrop = m_doc.currentPage().backdrop
+        && m_doc.currentPage().backdrop->isValid()
+        && m_doc.currentPage().backdrop->solidColor.lightness() > 140;
     {
         QPainter p(&m_staticCache);
         p.translate(vp.x, vp.y);
         p.scale(vp.zoom, vp.zoom);
         if (!sheet.isEmpty())
             p.setClipRect(sheet, Qt::IntersectClip);
-        drawStroke(p, stroke, !theme.isDark || hasPdfPage);
+        drawStroke(p, stroke, !theme.isDark || hasPdfPage || lightBackdrop);
     }
     ++m_staticCacheGeneration;
 
@@ -581,11 +598,16 @@ void CanvasWidget::composeFrame(QPainter& p, const QRect& dirty) {
     p.scale(vp.zoom, vp.zoom);
 
     const bool hasPdfPage = hasPdfBackground(images);
-    const QRectF sheet = hasPdfPage ? QRectF() : sheetRectForPageFormat(m_doc.pageFormat());
+    const QRectF& pageSheet = m_doc.currentPage().notesSheetRect;
+    const QRectF sheet = hasPdfPage ? QRectF()
+        : (!pageSheet.isEmpty() ? pageSheet : sheetRectForPageFormat(m_doc.pageFormat()));
     if (!sheet.isEmpty())
         p.setClipRect(sheet, Qt::IntersectClip);
 
-    const bool lightHlBg = !theme.isDark || hasPdfPage;
+    const bool lightBackdrop = m_doc.currentPage().backdrop
+        && m_doc.currentPage().backdrop->isValid()
+        && m_doc.currentPage().backdrop->solidColor.lightness() > 140;
+    const bool lightHlBg = !theme.isDark || hasPdfPage || lightBackdrop;
     const QPointF moveDelta = (m_mode == InteractionMode::LassoMove) ? m_lassoPreviewDelta : QPointF();
     auto drawWithDelta = [&](bool locked, auto&& fn) {
         if (!locked && !moveDelta.isNull()) {
@@ -643,7 +665,26 @@ void CanvasWidget::composeFrame(QPainter& p, const QRect& dirty) {
         // La predicción son solo 0..2 puntos extra: no se copia el trazo (O(1) por cuadro).
         const QVector<StrokePoint> predicted =
             m_tipPredictionEnabled ? predictedTipPoints(m_activeStroke, vp.zoom) : QVector<StrokePoint>();
-        if (LiveInkRenderer::eligible(m_activeStroke) && m_liveInk.usable(vp, pixels, dpr)
+        if (m_activeStroke.tool == ToolType::Highlighter && !m_activePdfHighlightRects.isEmpty()) {
+            p.save();
+            p.setRenderHint(QPainter::Antialiasing, true);
+            p.setCompositionMode(lightHlBg ? QPainter::CompositionMode_Multiply
+                                           : QPainter::CompositionMode_SourceOver);
+            const double baseOp = (m_activeStroke.opacity >= 0.99 ? 0.24 : 1.0);
+            p.setOpacity(std::clamp(m_activeStroke.opacity, 0.0, 1.0) * baseOp);
+            p.setPen(Qt::NoPen);
+            p.setBrush(m_activeStroke.color);
+            const bool roundEnds = (m_highlighterTip == 1);
+            for (const QRectF& hr : m_activePdfHighlightRects) {
+                const double h = std::clamp(hr.height() * 1.12, 4.0, 120.0);
+                const QRectF bar(hr.left(), hr.center().y() - h * 0.5, hr.width(), h);
+                if (roundEnds)
+                    p.drawRoundedRect(bar, h * 0.5, h * 0.5);
+                else
+                    p.drawRect(bar);
+            }
+            p.restore();
+        } else if (LiveInkRenderer::eligible(m_activeStroke) && m_liveInk.usable(vp, pixels, dpr)
             && m_liveInkLayer.devicePixelRatio() == dpr) {
             m_liveInk.drawLive(p, m_activeStroke, predicted, m_liveInkLayer, dirty);
         } else {
@@ -777,6 +818,21 @@ void CanvasWidget::composeFrame(QPainter& p, const QRect& dirty) {
             p.setBrush(theme.isDark ? theme.background : QColor(Qt::white));
             p.drawEllipse(rotationHandle, 6.0 / vp.zoom, 6.0 / vp.zoom);
         }
+        p.restore();
+    }
+
+    for (const auto& na : m_doc.noteAnchors()) {
+        drawNoteAnchor(p, na, na.id == m_hoveredNoteAnchorId);
+    }
+    if (!m_pdfRegionSelection.isEmpty()) {
+        p.save();
+        p.setRenderHint(QPainter::Antialiasing, true);
+        QColor fillCol = theme.accent;
+        fillCol.setAlphaF(0.10);
+        p.setBrush(fillCol);
+        QPen dashPen(theme.accent, 1.5 / vp.zoom, Qt::DashLine);
+        p.setPen(dashPen);
+        p.drawRoundedRect(m_pdfRegionSelection, 5.0 / vp.zoom, 5.0 / vp.zoom);
         p.restore();
     }
 
@@ -984,6 +1040,37 @@ void CanvasWidget::composeFrame(QPainter& p, const QRect& dirty) {
             }
             p.restore();
         }
+    }
+    if (m_hoveredPdfLink.valid()) {
+        p.save();
+        p.setRenderHint(QPainter::Antialiasing, true);
+        const QRectF wr = m_hoveredPdfLink.worldRect;
+        const QRectF sr(wr.left() * vp.zoom + vp.x, wr.top() * vp.zoom + vp.y,
+                        wr.width() * vp.zoom, wr.height() * vp.zoom);
+        p.setPen(QPen(QColor(2, 132, 199, 175), 1.4));
+        p.setBrush(QColor(56, 189, 248, 42));
+        p.drawRoundedRect(sr.adjusted(-2.0, -1.0, 2.0, 1.0), 4.0, 4.0);
+
+        const QString tip = m_hoveredPdfLink.notebookPageIndex >= 0
+            ? QStringLiteral("Ir a pág. %1").arg(m_hoveredPdfLink.notebookPageIndex + 1)
+            : (m_hoveredPdfLink.url.host().isEmpty() ? m_hoveredPdfLink.url.toString() : m_hoveredPdfLink.url.host());
+        QFont f = editorFont(11.0, QFont::DemiBold);
+        p.setFont(f);
+        const QFontMetricsF fm(f);
+        const double tw = std::min(220.0, fm.horizontalAdvance(tip) + 18.0);
+        const double th = 24.0;
+        double tx = std::clamp(sr.center().x() - tw * 0.5, 8.0, std::max(8.0, double(width()) - tw - 8.0));
+        double ty = sr.top() - th - 6.0;
+        if (ty < 8.0)
+            ty = sr.bottom() + 6.0;
+        const QRectF pill(tx, ty, tw, th);
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(24, 25, 32, 232));
+        p.drawRoundedRect(pill, 7.0, 7.0);
+        p.setPen(QColor("#F4F4F5"));
+        p.drawText(pill.adjusted(6.0, 0.0, -6.0, 0.0), Qt::AlignCenter,
+                   fm.elidedText(tip, Qt::ElideRight, int(tw - 12.0)));
+        p.restore();
     }
 }
 

@@ -70,11 +70,24 @@ public:
     QVector<TextItem>& texts() { return currentPage().texts; }
     const QVector<TextItem>& texts() const { return currentPage().texts; }
 
+    QVector<NoteAnchor>& noteAnchors() { return currentPage().noteAnchors; }
+    const QVector<NoteAnchor>& noteAnchors() const { return currentPage().noteAnchors; }
+
     Viewport& viewport() { return currentPage().viewport; }
     const Viewport& viewport() const { return currentPage().viewport; }
 
     const PageData& page(int index) const { return m_pages.at(index); }
+    PageData& mutablePage(int index) { return m_pages[index]; }
     const QVector<PageData>& pages() const { return m_pages; }
+    int pageIndexById(const QString& pageId) const {
+        if (pageId.isEmpty())
+            return -1;
+        for (int i = 0; i < m_pages.size(); ++i) {
+            if (m_pages.at(i).id == pageId)
+                return i;
+        }
+        return -1;
+    }
     // Páginas con PDF vuelven al encuadre por defecto: se ajustan al abrirlas, sin heredar zooms viejos.
     void resetPdfPageViewports() {
         for (auto& page : m_pages)
@@ -133,6 +146,8 @@ public:
 
     bool goToPage(int index);
     bool insertPages(int index, const QVector<PageData>& pages);
+    QString pageTitle(int index) const;
+    bool setPageTitle(int index, const QString& title);
     bool movePages(QVector<int> indices, int destination);
     bool duplicatePages(QVector<int> indices);
     QVector<PageData> copyPages(QVector<int> indices) const;

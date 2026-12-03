@@ -54,6 +54,11 @@ bool CanvasWidget::isInlineTextEditing() const {
     return m_textEditor != nullptr;
 }
 
+void CanvasWidget::focusInlineTextEditor() {
+    if (m_textEditor && m_textEditor->isVisible())
+        m_textEditor->setFocus(Qt::OtherFocusReason);
+}
+
 void CanvasWidget::commitActiveInput() {
     if (m_mode != InteractionMode::None)
         endInput(lastHoverScreenPos(), Qt::NoModifier);
@@ -146,15 +151,20 @@ void CanvasWidget::afterPageLoaded(bool structureChanged) {
     if (!size().isEmpty() && vp.x == 0.0 && vp.y == 0.0 && vp.zoom == 1.0) {
         autoFitted = true;
         bool fittedPdf = false;
+        const QSize avail = availableViewportSize();
         for (const auto& image : m_doc.images()) {
             if (image.isPdfPage && !image.rect.isEmpty()) {
-                vp = fittedPdfViewport(image.rect, size());
+                vp = fittedPdfViewport(image.rect, avail);
                 fittedPdf = true;
                 break;
             }
         }
+        if (!fittedPdf && !m_doc.currentPage().notesSheetRect.isEmpty()) {
+            vp = fittedPdfViewport(m_doc.currentPage().notesSheetRect, avail);
+            fittedPdf = true;
+        }
         if (!fittedPdf && m_doc.pageFormat() != PageFormat::Infinite)
-            vp = fittedSheetViewport(m_doc.pageFormat(), size());
+            vp = fittedSheetViewport(m_doc.pageFormat(), avail);
     }
 
     clampFiniteViewport();
@@ -199,6 +209,110 @@ void CanvasWidget::insertPage(int index, std::optional<BackgroundTemplate> backg
     page.viewport = fittedSheetViewport(m_doc.pageFormat(), size());
     page.background = background;
     insertPages(index, {page});
+}
+
+void CanvasWidget::insertBlankPages(int index, int count) {
+    count = std::clamp(count, 1, 100);
+    index = std::clamp(index, 0, m_doc.pageCount());
+    QVector<PageData> pages;
+    pages.reserve(count);
+    const Viewport vp = fittedSheetViewport(m_doc.pageFormat(), size());
+    for (int i = 0; i < count; ++i) {
+        PageData page;
+        page.viewport = vp;
+        pages.append(page);
+    }
+    insertPages(index, pages);
+}
+
+void CanvasWidget::setPageTitle(int index, const QString& title) {
+    if (!m_doc.setPageTitle(index, title))
+        return;
+    saveAutosave();
+    emit stateChanged();
+}
+
+CanvasWidget::PdfPageRef CanvasWidget::pdfPageRef(int notebookPageIndex) const {
+    if (notebookPageIndex < 0 || notebookPageIndex >= m_doc.pageCount())
+        return {};
+    const auto& page = m_doc.page(notebookPageIndex);
+    for (const auto& img : page.images) {
+        if (img.isPdfPage && img.pdfPageIndex >= 0 && !img.pdfSourcePath.isEmpty()) {
+            const double ar = (img.rect.height() > 1e-3 && img.rect.width() > 1e-3)
+                ? (img.rect.width() / img.rect.height())
+                : 0.78;
+            return {img.pdfSourcePath, img.pdfPageIndex, ar};
+        }
+    }
+    const QRectF sheet = !page.notesSheetRect.isEmpty()
+        ? page.notesSheetRect
+        : sheetRectForPageFormat(m_doc.pageFormat());
+    const double ar = (!sheet.isEmpty() && sheet.height() > 1e-3)
+        ? (sheet.width() / sheet.height())
+        : (isPresentationDocument() ? (16.0 / 9.0) : 0.78);
+    return {{}, -1, ar};
+}
+
+int CanvasWidget::notebookPageIndexForPdfPage(const QString& pdfPath, int pdfPageIndex) const {
+    if (pdfPageIndex < 0)
+        return -1;
+    const auto& pages = m_doc.pages();
+    for (int i = 0; i < pages.size(); ++i) {
+        for (const auto& img : pages[i].images) {
+            if (img.isPdfPage && img.pdfPageIndex == pdfPageIndex
+                && (pdfPath.isEmpty() || img.pdfSourcePath == pdfPath)) {
+                return i;
+            }
+        }
+    }
+    return -1;
+}
+
+QVector<PdfBookmarkItem> CanvasWidget::pdfBookmarks() const {
+    QVector<PdfBookmarkItem> result;
+    QSet<QString> seenPaths;
+    for (const auto& page : m_doc.pages()) {
+        for (const auto& img : page.images) {
+            if (!img.isPdfPage || img.pdfSourcePath.isEmpty() || seenPaths.contains(img.pdfSourcePath))
+                continue;
+            seenPaths.insert(img.pdfSourcePath);
+            const auto raw = PdfPageCache::bookmarksFor(img.pdfSourcePath);
+            for (const auto& bm : raw) {
+                const int nbIdx = notebookPageIndexForPdfPage(img.pdfSourcePath, bm.page);
+                if (nbIdx >= 0)
+                    result.append(PdfBookmarkItem{bm.title, nbIdx, bm.level});
+            }
+        }
+    }
+    return result;
+}
+
+void CanvasWidget::jumpToPageFromLink(int notebookPageIndex, std::optional<QPointF> targetLocNorm) {
+    if (notebookPageIndex < 0 || notebookPageIndex >= m_doc.pageCount())
+        return;
+    const int prevIdx = m_doc.currentPageIndex();
+    m_hoveredPdfLink = {};
+    if (notebookPageIndex != prevIdx) {
+        goToPage(notebookPageIndex);
+        emit pdfLinkJumped(prevIdx, notebookPageIndex);
+    }
+    if (targetLocNorm.has_value()) {
+        for (const auto& img : m_doc.images()) {
+            if (img.isPdfPage && !img.rect.isEmpty()) {
+                const double wy = img.rect.top() + std::clamp(targetLocNorm->y(), 0.0, 1.0) * img.rect.height();
+                auto& vp = m_doc.viewport();
+                // Centrar verticalmente la zona destino en el tercio superior si el PDF está ampliado
+                const double targetScreenY = height() * 0.22;
+                const double desiredY = targetScreenY - wy * vp.zoom;
+                if (std::abs(desiredY - vp.y) > 24.0 && img.rect.height() * vp.zoom > height() * 0.95) {
+                    vp.y = desiredY;
+                    invalidateStaticCache();
+                    update();
+                }
+                break;
+            }
+        }
+    }
 }
 
 void CanvasWidget::insertPages(int index, const QVector<PageData>& pages) {
@@ -600,6 +714,25 @@ void CanvasWidget::importSession(const NotebookSession& session) {
 
 QImage CanvasWidget::pageThumbnail(int index, const QSize& size) const {
     return m_doc.pageThumbnail(index, size, templateScale());
+}
+
+const PageData* CanvasWidget::pageDataAt(int index) const {
+    if (index < 0 || index >= m_doc.pageCount())
+        return nullptr;
+    return &m_doc.page(index);
+}
+
+int CanvasWidget::notesPageIndexForPage(int sourceIndex) const {
+    if (sourceIndex < 0 || sourceIndex >= m_doc.pageCount())
+        return -1;
+    const QString& srcId = m_doc.page(sourceIndex).id;
+    if (srcId.isEmpty())
+        return -1;
+    for (int i = 0; i < m_doc.pageCount(); ++i) {
+        if (m_doc.page(i).notesSourcePageId == srcId)
+            return i;
+    }
+    return -1;
 }
 
 QImage CanvasWidget::renderCurrentPageImage(const QSize& targetSize) const {

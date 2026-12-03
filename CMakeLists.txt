@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(finily VERSION 0.4.3 LANGUAGES CXX)
+project(finily VERSION 0.4.4 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -165,6 +165,8 @@ set(FINILY_APP_SOURCES
     src/ui/HomeScreen.h
     src/ui/HomeScreen.cpp
     src/ui/HomeScreenActions.cpp
+    src/ui/SplitReferencePane.h
+    src/ui/SplitReferencePane.cpp
     src/ui/MainWindow.h
     src/ui/MainWindow.cpp
 )
