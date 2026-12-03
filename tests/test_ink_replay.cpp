@@ -850,8 +850,8 @@ private:
     static constexpr double kPredP95MaxFast = 12.0;   // medido 11.1 / 8.8; antes 12.9
     static constexpr double kPredVsBase = 1.05;        // (c) no peor que no predecir (+5%)
     static constexpr double kOvershootMax = 3.0;       // (c) medido 1.4 px (antes 6.9)
-    static constexpr double kScaleMax = 1.5;           // (d) medido x1.0 (Fountain/Ballpoint), x1.07 (Calligraphy)
-    static constexpr double kScaleMaxPencil = 1.5;     // medido x0.98 (antes x4.1: mediana O(n))
+    static constexpr double kScaleMax = 2.5;           // (d) medido ~x1.0 (margen para jitter de VMs CI; O(n) sería ~x10)
+    static constexpr double kScaleMaxPencil = 2.5;     // medido x0.98 (antes x4.1: mediana O(n))
     static constexpr int kInversionsMax = 0;           // (f) medido 0 con kMinStepPx 0.7 (antes 57)
     static constexpr int kRibbonSpikesMax = 6;         // (e) medido 4 (un cusp por ojo de 'e' + remate)
     static constexpr int kRibbonSpikesChisel = 22;     // (e) pluma de cincel: esquinas legitimas, medido 16

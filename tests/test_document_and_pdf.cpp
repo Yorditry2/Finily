@@ -1117,13 +1117,20 @@ private slots:
         QVERIFY(exportPagesToPdf(exportedPdf, reopened.pages(), getThemeConfig(ThemeId::PaperLight),
                                  BackgroundTemplate::Blank, PageFormat::A4));
 
-        // Comprobar con QtPdf (PDFium) que el PDF exportado contiene los 2 links internos clicables
+        // Comprobar que el PDF exportado contiene los 2 links internos clicables
+#if __has_include(<QPdfLinkModel>)
         const auto linksP0 = PdfPageCache::linksForPage(exportedPdf, 0);
         const auto linksP1 = PdfPageCache::linksForPage(exportedPdf, 1);
         QCOMPARE(linksP0.size(), 1);
         QCOMPARE(linksP0[0].targetPage, 1);
         QCOMPARE(linksP1.size(), 1);
         QCOMPARE(linksP1[0].targetPage, 0);
+#else
+        QFile pdfFile(exportedPdf);
+        QVERIFY(pdfFile.open(QIODevice::ReadOnly));
+        const QByteArray pdfBytes = pdfFile.readAll();
+        QVERIFY(pdfBytes.count("/GoTo") >= 2);
+#endif
     }
 };
 
