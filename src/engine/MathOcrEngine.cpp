@@ -907,7 +907,7 @@ struct MathOcrEngine::Impl {
         }
         OrtHandle<OrtSessionOptions> opts(api->ReleaseSessionOptions, rawOpts);
 
-        const int threads = std::clamp(QThread::idealThreadCount() / 2, 2, 6);
+        const int threads = std::clamp(QThread::idealThreadCount() / 2, 1, 3);
         if (!ortCheck(api, api->SetIntraOpNumThreads(opts.get(), threads), errorOut)
             || !ortCheck(api, api->SetInterOpNumThreads(opts.get(), 1), errorOut)
             || !ortCheck(api, api->SetSessionExecutionMode(opts.get(), ORT_SEQUENTIAL), errorOut)

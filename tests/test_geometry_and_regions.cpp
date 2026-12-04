@@ -202,6 +202,35 @@ private slots:
         QCOMPARE(arcOpt->kind, ShapeKind::AngleMarker);
     }
 
+    void angularArcOnNonRightCornerStaysAngleMarker() {
+        // Esquina de 60°: un arco dibujado "en pico" no debe convertirse en ángulo recto.
+        ShapeItem tri;
+        tri.id = QStringLiteral("t60");
+        tri.kind = ShapeKind::Triangle;
+        const double a60 = std::numbers::pi / 3.0;
+        tri.vertices = {QPointF(0, 0), QPointF(160, 0), QPointF(160 * std::cos(a60), 160 * std::sin(a60))};
+        tri.closed = true;
+        tri.bounds = computeShapeBounds(tri);
+
+        Stroke s;
+        s.tool = ToolType::Pen;
+        s.size = 2.4;
+        const QPointF p0(26.0, 0.0);
+        const QPointF peak(30.0 * std::cos(a60 / 2), 30.0 * std::sin(a60 / 2));
+        const QPointF p1(26.0 * std::cos(a60), 26.0 * std::sin(a60));
+        for (int i = 0; i <= 5; ++i) {
+            const QPointF q = p0 + (peak - p0) * (i / 5.0);
+            s.points.push_back({q.x(), q.y(), 0.5, i * 5, 0.0, 0.0});
+        }
+        for (int i = 1; i <= 5; ++i) {
+            const QPointF q = peak + (p1 - peak) * (i / 5.0);
+            s.points.push_back({q.x(), q.y(), 0.5, 25 + i * 5, 0.0, 0.0});
+        }
+        const auto opt = trySnapAngleArcAtVertex(s, {tri}, 1.0, true, true);
+        if (opt.has_value())
+            QVERIFY(opt->kind != ShapeKind::RightAngle);
+    }
+
     void freehandDividerAndArrowsAndWallHatchWorkCleanly() {
         // 1. Punto divisor dibujado a mano sobre una arista
         ShapeItem base;
@@ -987,6 +1016,102 @@ private slots:
         // Antes, sq=10 ponía la esquina del cuadradito en (30, 30) tocando/saliendo de la hipotenusa.
         QCOMPARE(canvas.pixelColor(32, 32), QColor(Qt::white));
         QCOMPARE(canvas.pixelColor(30, 30), QColor(Qt::white));
+    }
+
+    void smallRightAngleDoesNotBecomeMiniTriangleAndSnapsInTightCorners() {
+        // 1. Un trazo abierto pequeño en "┐" (12x12, chord ≈ 16.97 <= 18) NUNCA debe
+        // clasificarse como cerrado ni convertirse en un minitriángulo.
+        Stroke smallL;
+        smallL.id = freshId();
+        smallL.tool = ToolType::Pen;
+        smallL.color = Qt::black;
+        smallL.size = 2.0;
+        smallL.points = {
+            {0.0, 0.0, 0.5, 0, 0.0, 0.0},
+            {6.0, 0.0, 0.5, 10, 0.0, 0.0},
+            {12.0, 0.0, 0.5, 20, 0.0, 0.0},
+            {12.0, 6.0, 0.5, 30, 0.0, 0.0},
+            {12.0, 12.0, 0.5, 40, 0.0, 0.0},
+        };
+        smallL.bounds = QRectF(0.0, 0.0, 12.0, 12.0);
+
+        const auto recDefault = recognizeFreehandShape(smallL);
+        QVERIFY(recDefault.has_value());
+        QCOMPARE(recDefault->kind, ShapeKind::Polyline);
+        QVERIFY(!recDefault->closed);
+        QCOMPARE(recDefault->vertices.size(), 3);
+
+        // Incluso si rightAngleL está desactivado, jamás debe emitir un Triangle.
+        AutoShapeOptions noRightL;
+        noRightL.rightAngleL = false;
+        const auto recNoL = recognizeFreehandShape(smallL, noRightL);
+        if (recNoL.has_value())
+            QVERIFY(recNoL->kind != ShapeKind::Triangle);
+
+        // 2. Un triángulo cerrado pequeño (18x18 con ligera apertura al cerrar) sigue siendo Triangle.
+        Stroke smallClosedTri;
+        smallClosedTri.id = freshId();
+        smallClosedTri.tool = ToolType::Pen;
+        smallClosedTri.color = Qt::black;
+        smallClosedTri.size = 2.0;
+        smallClosedTri.points = {
+            {0.0, 0.0, 0.5, 0, 0.0, 0.0},
+            {9.0, 0.0, 0.5, 10, 0.0, 0.0},
+            {18.0, 0.0, 0.5, 20, 0.0, 0.0},
+            {9.0, 9.0, 0.5, 30, 0.0, 0.0},
+            {0.0, 18.0, 0.5, 40, 0.0, 0.0},
+            {0.0, 9.0, 0.5, 50, 0.0, 0.0},
+            {0.0, 3.0, 0.5, 60, 0.0, 0.0},
+        };
+        smallClosedTri.bounds = QRectF(0.0, 0.0, 18.0, 18.0);
+        const auto recTri = recognizeFreehandShape(smallClosedTri);
+        QVERIFY(recTri.has_value());
+        QCOMPARE(recTri->kind, ShapeKind::Triangle);
+
+        // 3. Esquina muy estrecha (catetos de 14 u) con marca 10x10 (rMid = 14.14 > 14*0.85)
+        // y solo 3 puntos: debe encajar como RightAngle y quedar dentro de las aristas.
+        ShapeItem tightTri = test::makeShape(
+            ShapeKind::Triangle,
+            {QPointF(0, 0), QPointF(14, 0), QPointF(0, 14)});
+        tightTri.closed = true;
+
+        Stroke tightMark;
+        tightMark.id = freshId();
+        tightMark.tool = ToolType::Pen;
+        tightMark.color = Qt::blue;
+        tightMark.size = 2.0;
+        tightMark.points = {
+            {10.0, 0.0, 0.5, 0, 0.0, 0.0},
+            {10.0, 10.0, 0.5, 10, 0.0, 0.0},
+            {0.0, 10.0, 0.5, 20, 0.0, 0.0},
+        };
+        tightMark.bounds = QRectF(0.0, 0.0, 10.0, 10.0);
+
+        const auto snappedTight = trySnapAngleArcAtVertex(tightMark, {tightTri}, 1.0, true, true);
+        QVERIFY(snappedTight.has_value());
+        QCOMPARE(snappedTight->kind, ShapeKind::RightAngle);
+        const double tightArm = pointDistance(snappedTight->vertices[0], snappedTight->vertices[1]);
+        QVERIFY2(tightArm <= 14.0 * 0.90, qPrintable(QString::number(tightArm)));
+
+        // 4. Unión en T (altura caída cerca de la base con pequeño hueco de 3 u):
+        // debe detectar el vértice en T y encajar el RightAngle.
+        ShapeItem baseLine = test::makeShape(ShapeKind::Line, {QPointF(0, 100), QPointF(120, 100)});
+        ShapeItem altLine = test::makeShape(ShapeKind::Line, {QPointF(60, 40), QPointF(60, 97)});
+        Stroke tMark;
+        tMark.id = freshId();
+        tMark.tool = ToolType::Pen;
+        tMark.color = Qt::blue;
+        tMark.size = 2.0;
+        tMark.points = {
+            {60.0, 90.0, 0.5, 0, 0.0, 0.0},
+            {70.0, 90.0, 0.5, 10, 0.0, 0.0},
+            {70.0, 100.0, 0.5, 20, 0.0, 0.0},
+        };
+        tMark.bounds = QRectF(60.0, 90.0, 10.0, 10.0);
+
+        const auto snappedT = trySnapAngleArcAtVertex(tMark, {baseLine, altLine}, 1.0, true, true);
+        QVERIFY(snappedT.has_value());
+        QCOMPARE(snappedT->kind, ShapeKind::RightAngle);
     }
 };
 

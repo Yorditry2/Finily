@@ -26,6 +26,9 @@
 #include <future>
 #include <memory>
 
+class QBuffer;
+class QMovie;
+
 namespace finily {
 
 class GpuCanvasSurface;
@@ -125,6 +128,7 @@ public:
     bool hasSelectedImage() const { return !m_selectedImageId.isEmpty(); }
     bool hasExtractableImage() const { return selectedImage().has_value(); }
     std::optional<ImageItem> selectedImage() const;
+    std::optional<std::pair<QImage, QRectF>> selectedPdfRegionCrop() const;
     void insertExtractedContent(const QVector<ShapeItem>& shapes,
                                 const QVector<TextItem>& texts,
                                 bool selectAsGroup = true);
@@ -141,6 +145,7 @@ public:
     int documentPdfPageCount() const { return m_doc.documentPdfPageCount(); }
     bool hasPdfPages() const { return m_doc.documentPdfPageCount() > 0; }
     int currentPageIndex() const { return m_doc.currentPageIndex(); }
+    uint64_t documentSessionEpoch() const { return m_doc.sessionEpoch(); }
     QString pageTitle(int index) const { return m_doc.pageTitle(index); }
     void setPageTitle(int index, const QString& title);
     void insertBlankPages(int index, int count);
@@ -235,6 +240,7 @@ public:
     void setShowAutoMeasurements(bool show);
     bool palmRejectionEnabled() const { return m_palmRejectionEnabled; }
     void setPalmRejectionEnabled(bool enabled);
+    void setContactFilterLevel(int level);
     bool stylusOnlyNavigation() const { return m_stylusOnlyNavigation; }
     void setStylusOnlyNavigation(bool enabled);
 
@@ -253,12 +259,25 @@ public:
     bool setSelectedCircleSweepDegrees(double degrees);
     bool setSelectedShapeFillColor(const QColor& color);
     bool selectedShapeHasAngles() const;
+    bool selectedShapeIsToolRect() const;
+    QColor selectedRectFillColor() const;
+    double selectedRectFillOpacity() const;
+    void setSelectedRectFill(const QColor& color, double opacity, bool recordUndo = true);
     double selectedShapeAnglesRadius() const;
     bool setSelectedShapeAnglesRadius(double armPx);
     bool toggleSelectedShapeAngles();
     void syncAutoAnglesAfterShapeChange(const ShapeItem& oldShape, const ShapeItem& newShape);
     double selectedImageOpacity() const;
     bool setSelectedImageOpacity(double opacity);
+    bool insertStickerFile(const QString& filePath);
+    bool selectedImageIsSticker() const;
+    bool selectedImageIsAnimated() const;
+    bool selectedImageAnimatedPaused() const;
+    bool selectedImageIsFavoriteSticker() const;
+    bool selectedImageIsLocked() const;
+    void toggleSelectedImageAnimatedPaused();
+    void flipSelectedImageHorizontal();
+    void toggleSelectedImageFavoriteSticker();
     bool cropSelectedImageToRect(const QRectF& normalizedRect);
     bool cropSelectedImageInteractiveOrRatio(double aspectRatio);
     InlineTextState inlineTextState() const;
@@ -633,6 +652,18 @@ private:
     QVector<PageData> m_copiedPages;
     QTimer* m_autosaveTimer = nullptr;
     std::future<void> m_autosaveFuture;
+    void syncAnimatedImagePlayers();
+    QImage animatedFrameFor(const ImageItem& image) const;
+
+    struct AnimatedPlayer {
+        QByteArray data;
+        QBuffer* buffer = nullptr;
+        QMovie* movie = nullptr;
+    };
+    QHash<QString, AnimatedPlayer> m_animatedPlayers;
+    uint64_t m_animatedSyncRev = 0;
+    int m_animatedSyncPage = -1;
+
     QPointer<InlineTextEditor> m_textEditor;
     qint64 m_textEditorClosedMs = 0;
     struct PendingSmartCalc {
@@ -674,6 +705,8 @@ private:
     // 0 polígono regular, 1 paralelogramo, 2 trapecio isósceles, 3 trapecio rectángulo, 4 trapezoide
     int m_quadVariant = 0;
     int m_solidKind = 0;       // 0..9 sólidos 3D
+    QColor m_rectFillColor;    // Memoria automática de relleno para Rectángulo creado desde Figuras (inválido = sin relleno)
+    double m_rectFillOpacity = 0.22;
     QString m_congruenceMarkSpec;
     ShadePattern m_shadePattern = ShadePattern::Solid;
     bool m_fillSegmentMode = false;
@@ -722,6 +755,7 @@ private:
     bool m_stylusEraserTipEnabled = true;
     bool m_radialMenuEnabled = true;
     bool m_palmRejectionEnabled = true;
+    int m_contactFilterLevel = 1;     // 0 suave, 1 normal, 2 estricto (toques fantasma del lápiz)
     bool m_stylusOnlyNavigation = false;
     bool m_holdEraseUpper = false;
     bool m_holdEraseLower = false;
@@ -739,6 +773,9 @@ private:
     InteractionMode m_mode = InteractionMode::None;
     bool m_tabletActive = false;
     bool m_tabletTipDown = false;
+    int m_tabletLiftRun = 0;          // muestras seguidas sin presión con la punta "apoyada"
+    QPointF m_lastTipScreenPos;       // última posición con contacto real
+    double m_tabletPeakPressure = 0.0; // presión máxima del trazo en curso
     bool m_inTabletProximity = false;
     bool m_hasHoverScreenPos = false;
     QPointF m_lastHoverScreenPos;
@@ -784,12 +821,26 @@ private:
     void inkTracePaintEnd();
     void inkTraceEnd();
 
-    // Ritmo de cuadros durante el trazo (FINILY_INK_PACING=frame limita a 1 paint por cuadro).
-    bool m_inkFramePacing = false;
+    // Ritmo de cuadros durante el trazo (activo por defecto; FINILY_INK_PACING=immediate lo desactiva).
+    bool m_inkFramePacing = true;
     qint64 m_inkLastPaintStartUs = 0;
     QRect m_inkPendingDirty;
     QTimer* m_inkPacingTimer = nullptr;
     void requestInkUpdate(const QRect& dirty);
+    void cancelPendingInkPacing();
+
+    // Debounce de reconstrucción de caché estática al hacer scroll/zoom con rueda o paneo.
+    QTimer* m_viewportSettleTimer = nullptr;
+
+    // Clave del último cursor aplicado para evitar recrear QPixmap/setCursor() a 200 Hz en hover.
+    struct CursorKey {
+        int kind = -1;
+        int tool = -1;
+        QRgb color = 0;
+        bool darkSheet = false;
+        bool operator==(const CursorKey&) const = default;
+    };
+    CursorKey m_lastCursorKey;
 
     StrokePoint m_rawStartPoint;
     std::unique_ptr<VelocityGaussianStabilizer> m_stabilizerFilter;
@@ -842,8 +893,12 @@ private:
     QString m_selectedImageId;
     int m_imageHandleIndex = -1;
     QRectF m_imageOriginalRect;
+    double m_imageOriginalRotation = 0.0;
+    double m_imageStartAngle = 0.0;
     QPointF m_imageDragStartWorld;
     DocumentSnapshot m_snapshotBeforeImageEdit;
+    DocumentSnapshot m_snapshotBeforeRectFillDrag; // estado previo al arrastre de opacidad del relleno
+    bool m_rectFillDragPending = false;
 
     // Text & temporary Laser pointer state
     QString m_selectedTextId;

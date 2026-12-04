@@ -34,11 +34,15 @@ namespace finily {
 
 void drawPdfPage(QPainter& p, const ImageItem& page, const Viewport& vp, double dpr,
                  const QRectF& visibleWorld) {
-    if (!page.image.isNull())
-        p.drawImage(page.rect, page.image);
+    auto drawFallback = [&] {
+        if (!page.image.isNull())
+            p.drawImage(page.rect, page.image);
+    };
     if (page.pdfPageIndex < 0 || page.pdfSourcePath.isEmpty() || page.rect.width() <= 0.0
-        || page.rect.height() <= 0.0 || vp.zoom <= 0.0 || dpr <= 0.0)
+        || page.rect.height() <= 0.0 || vp.zoom <= 0.0 || dpr <= 0.0) {
+        drawFallback();
         return;
+    }
 
     // Tamaño de la página completa en píxeles de dispositivo al zoom actual.
     const double k = vp.zoom * dpr;
@@ -55,13 +59,17 @@ void drawPdfPage(QPainter& p, const ImageItem& page, const Viewport& vp, double 
                            .intersected(QRect(QPoint(0, 0), scaled));
     const PdfPageCache::Tile tile =
         PdfPageCache::instance().requestTile(page.pdfSourcePath, page.pdfPageIndex, scaled, clip);
-    if (tile.image.isNull() || tile.scaled.isEmpty())
+    if (tile.image.isNull() || tile.scaled.isEmpty()) {
+        drawFallback();
         return;
+    }
 
     // Dónde cae el píxel (0,0) del tile, en coordenadas de mundo.
     const double tx = page.rect.left() + tile.clip.x() * page.rect.width() / tile.scaled.width();
     const double ty = page.rect.top() + tile.clip.y() * page.rect.height() / tile.scaled.height();
     if (tile.scaled == scaled) {
+        if (!tile.clip.contains(clip))
+            drawFallback();
         // Escala exacta: blit 1:1 alineado a la grilla de píxeles. Sin remuestreo = nítido.
         const double devX = std::round((vp.x + tx * vp.zoom) * dpr);
         const double devY = std::round((vp.y + ty * vp.zoom) * dpr);
@@ -73,6 +81,7 @@ void drawPdfPage(QPainter& p, const ImageItem& page, const Viewport& vp, double 
         p.drawImage(QPointF(devX / dpr, devY / dpr), img);
         p.restore();
     } else {
+        drawFallback();
         // Tile de otra escala (justo tras un zoom): provisional, reescalado, hasta que llegue el exacto.
         p.drawImage(QRectF(tx, ty, tile.clip.width() * page.rect.width() / tile.scaled.width(),
                            tile.clip.height() * page.rect.height() / tile.scaled.height()),

@@ -951,6 +951,15 @@ void SplitReferencePane::rebuildCache() {
                 p.save();
                 if (img.opacity < 0.999)
                     p.setOpacity(p.opacity() * img.opacity);
+                if (img.flippedH || std::abs(img.rotationDeg) > 1e-3) {
+                    const QPointF c = img.rect.center();
+                    p.translate(c);
+                    if (std::abs(img.rotationDeg) > 1e-3)
+                        p.rotate(img.rotationDeg);
+                    if (img.flippedH)
+                        p.scale(-1.0, 1.0);
+                    p.translate(-c);
+                }
                 p.drawImage(img.rect, img.image);
                 p.restore();
             }

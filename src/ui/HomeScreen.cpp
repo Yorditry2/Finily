@@ -363,6 +363,7 @@ void HomeScreen::buildLayout() {
     connect(m_settings, &SettingsView::stabilizerChanged, this,
             &HomeScreen::stabilizerChanged);
     connect(m_settings, &SettingsView::palmRejectionChanged, this, &HomeScreen::palmRejectionChanged);
+    connect(m_settings, &SettingsView::contactFilterChanged, this, &HomeScreen::contactFilterChanged);
     connect(m_settings, &SettingsView::stylusOnlyChanged, this, &HomeScreen::stylusOnlyChanged);
     connect(m_settings, &SettingsView::libraryDirChanged, this, [this] { refreshLibrary(); });
     connect(m_settings, &SettingsView::checkUpdatesRequested, this, [this] {

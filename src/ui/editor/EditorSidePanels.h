@@ -15,7 +15,7 @@ namespace finily {
 
 class CanvasWidget;
 
-// Panel lateral izquierdo/derecho de Elementos e inserción (286 px).
+// Panel lateral izquierdo de Stickers (340 px) con packs importables (.enc / .wastickers / .zip / .webp / .gif / .png).
 class EditorElementsPanel : public EditorGlassCard {
     Q_OBJECT
 
@@ -39,40 +39,30 @@ protected:
     void resizeEvent(QResizeEvent* event) override;
 
 private:
-    void rebuildCategories();
+    QString packsRootDir() const;
+    QStringList recentStickers() const;
+    QStringList favoriteStickers() const;
+    void recordRecentSticker(const QString& path);
+    void toggleFavoriteSticker(const QString& path);
+    void importPackDialog();
+    void rebuildPackDock();
     void rebuildGrid();
-    void rebuildSlideBlocks();
     void layoutChildren();
-    bool matchesCategory(const StickerTemplate& tpl) const;
 
     QPointer<CanvasWidget> m_canvas;
     DropdownRequestFn m_dropdownOpener;
     StickerStyle m_style = StickerStyle::CleanWithTitle;
-    QString m_activeCategory = QStringLiteral("Todo");
-    bool m_tablePickerOpen = false;
-    int m_tableRows = 3;
-    int m_tableCols = 4;
+    int m_filterMode = 0; // 0 = Todos, 1 = Stickers (estáticos), 2 = GIF (animados)
+    QString m_activePack;
 
     EditorIconButton* m_closeBtn = nullptr;
-    EditorSegControl* m_styleSeg = nullptr;
-    EditorChipButton* m_imgBtn = nullptr;
-    EditorChipButton* m_pdfBtn = nullptr;
-    EditorChipButton* m_tableBtn = nullptr;
-    QWidget* m_blocksSection = nullptr;
-
-    QWidget* m_tableRow = nullptr;
-    EditorIconButton* m_rowsMinus = nullptr;
-    EditorIconButton* m_rowsPlus = nullptr;
-    EditorIconButton* m_colsMinus = nullptr;
-    EditorIconButton* m_colsPlus = nullptr;
-    EditorChipButton* m_insertTableBtn = nullptr;
-
-    EditorLineEdit* m_searchEdit = nullptr;
-    QWidget* m_catRow = nullptr;
-    QVector<EditorChipButton*> m_catChips;
+    EditorChipButton* m_importBtn = nullptr;
+    EditorSegControl* m_filterSeg = nullptr;
     QScrollArea* m_scroll = nullptr;
     QWidget* m_gridHost = nullptr;
-    EditorChipButton* m_exploreBtn = nullptr;
+    QWidget* m_packDock = nullptr;
+    QHash<QString, QWidget*> m_packHeaders;
+    QHash<QString, QPair<QPixmap, bool>> m_thumbCache;
 };
 
 // Selector propio de plantillas 16:9, hijo directo de FloatingToolbar.

@@ -7,12 +7,17 @@
 #include "ui/UiIcons.h"
 
 #include <QApplication>
+#include <QDir>
+#include <QDirIterator>
 #include <QDrag>
 #include <QDragEnterEvent>
 #include <QDropEvent>
+#include <QFile>
+#include <QFileDialog>
 #include <QFileInfo>
 #include <QGridLayout>
 #include <QHBoxLayout>
+#include <QImageReader>
 #include <QIntValidator>
 #include <QLabel>
 #include <QLineEdit>
@@ -20,9 +25,11 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QProcess>
 #include <QResizeEvent>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QStandardPaths>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -606,14 +613,205 @@ void EditorSlideLayoutPopover::mouseReleaseEvent(QMouseEvent* event) {
     }
 }
 
-// ---------------- EditorElementsPanel ----------------
+// ---------------- EditorElementsPanel (Panel Izquierdo de Stickers) ----------------
+
+namespace {
+
+class StickerImageTile : public QWidget {
+public:
+    StickerImageTile(const QPixmap& thumb, bool animated, bool favorite, bool dark, QWidget* parent)
+        : QWidget(parent),
+          m_thumb(thumb),
+          m_animated(animated),
+          m_favorite(favorite),
+          m_dark(dark),
+          m_pal(editorPaletteFor(dark)) {
+        setFixedSize(74, 74);
+        setCursor(Qt::PointingHandCursor);
+        setMouseTracking(true);
+        setFocusPolicy(Qt::NoFocus);
+    }
+
+    std::function<void()> onClicked;
+    std::function<void()> onRightClicked;
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+        const QRectF r = QRectF(rect()).adjusted(1.0, 1.0, -1.0, -1.0);
+        // Estilo WhatsApp/Telegram: stickers sin caja ni borde en reposo; halo suave al pasar el puntero.
+        if (m_hovered) {
+            p.setPen(Qt::NoPen);
+            p.setBrush(m_pal.hover);
+            p.drawRoundedRect(r, 12.0, 12.0);
+        }
+
+        if (!m_thumb.isNull()) {
+            const qreal pad = m_hovered ? 4.0 : 6.0;
+            const QRectF box = r.adjusted(pad, pad, -pad, -pad);
+            const QSizeF scaled = QSizeF(m_thumb.size()).scaled(box.size(), Qt::KeepAspectRatio);
+            const QRectF dst(box.center().x() - scaled.width() * 0.5,
+                             box.center().y() - scaled.height() * 0.5,
+                             scaled.width(), scaled.height());
+            p.drawPixmap(dst.toRect(), m_thumb);
+        }
+
+        if (m_favorite) {
+            paintUiIcon(&p, QRectF(r.left() + 4.0, r.top() + 4.0, 12.0, 12.0),
+                        QStringLiteral("star"), QColor("#FACC15"), QStringLiteral("ui"));
+        }
+
+        if (m_animated) {
+            const QRectF badge(r.right() - 28.0, r.bottom() - 16.0, 26.0, 14.0);
+            p.setPen(Qt::NoPen);
+            p.setBrush(m_dark ? QColor(15, 23, 42, 200) : QColor(24, 24, 27, 185));
+            p.drawRoundedRect(badge, 4.0, 4.0);
+            p.setFont(editorFont(8.0, QFont::Bold));
+            p.setPen(Qt::white);
+            p.drawText(badge, Qt::AlignCenter, QStringLiteral("GIF"));
+        }
+    }
+
+    void enterEvent(QEnterEvent*) override { m_hovered = true; update(); }
+    void leaveEvent(QEvent*) override { m_hovered = false; update(); }
+    void mouseReleaseEvent(QMouseEvent* e) override {
+        if (!rect().contains(e->pos()))
+            return;
+        if (e->button() == Qt::LeftButton && onClicked)
+            onClicked();
+        else if (e->button() == Qt::RightButton && onRightClicked)
+            onRightClicked();
+    }
+    void tabletEvent(QTabletEvent* e) override { e->ignore(); }
+
+private:
+    QPixmap m_thumb;
+    bool m_animated = false;
+    bool m_favorite = false;
+    bool m_dark = false;
+    EditorPalette m_pal;
+    bool m_hovered = false;
+};
+
+class StickerPackIconBtn : public QWidget {
+public:
+    StickerPackIconBtn(const QString& packName, const QPixmap& icon, bool active, bool dark, QWidget* parent,
+                       const QString& svgIconName = {})
+        : QWidget(parent),
+          m_icon(icon),
+          m_svgIconName(svgIconName),
+          m_active(active),
+          m_dark(dark),
+          m_pal(editorPaletteFor(dark)) {
+        setFixedSize(34, 34);
+        setCursor(Qt::PointingHandCursor);
+        setMouseTracking(true);
+        setFocusPolicy(Qt::NoFocus);
+        setToolTip(packName);
+    }
+
+    std::function<void()> onClicked;
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+        const QRectF r(rect());
+        if (m_active) {
+            QColor bg = m_pal.accent;
+            bg.setAlphaF(0.18);
+            p.setPen(QPen(m_pal.accent, 1.3));
+            p.setBrush(bg);
+            p.drawRoundedRect(r.adjusted(1.0, 1.0, -1.0, -1.0), 9.0, 9.0);
+        } else if (m_hovered) {
+            p.setPen(Qt::NoPen);
+            p.setBrush(m_pal.hover);
+            p.drawRoundedRect(r.adjusted(1.0, 1.0, -1.0, -1.0), 9.0, 9.0);
+        }
+        if (!m_svgIconName.isEmpty()) {
+            const QColor fg = m_active ? m_pal.accent : m_pal.muted;
+            paintUiIcon(&p, r.adjusted(8.0, 8.0, -8.0, -8.0), m_svgIconName, fg, QStringLiteral("ui"));
+        } else if (!m_icon.isNull()) {
+            const QRectF box = r.adjusted(5.0, 5.0, -5.0, -5.0);
+            const QSizeF sc = QSizeF(m_icon.size()).scaled(box.size(), Qt::KeepAspectRatio);
+            const QRectF dst(box.center().x() - sc.width() * 0.5,
+                             box.center().y() - sc.height() * 0.5, sc.width(), sc.height());
+            p.drawPixmap(dst.toRect(), m_icon);
+        }
+    }
+    void enterEvent(QEnterEvent*) override { m_hovered = true; update(); }
+    void leaveEvent(QEvent*) override { m_hovered = false; update(); }
+    void mouseReleaseEvent(QMouseEvent* e) override {
+        if (e->button() == Qt::LeftButton && rect().contains(e->pos()) && onClicked)
+            onClicked();
+    }
+    void tabletEvent(QTabletEvent* e) override { e->ignore(); }
+
+private:
+    QPixmap m_icon;
+    QString m_svgIconName;
+    bool m_active = false;
+    bool m_dark = false;
+    EditorPalette m_pal;
+    bool m_hovered = false;
+};
+
+QStringList stickerImageFilters() {
+    return {QStringLiteral("*.webp"), QStringLiteral("*.gif"), QStringLiteral("*.png"),
+            QStringLiteral("*.jpg"), QStringLiteral("*.jpeg")};
+}
+
+bool extractStickerArchive(const QString& src, const QString& dstDir) {
+    // Los packs de WhatsApp (.wastickers / .enc / .zip) son archivos ZIP.
+    // En Linux, GNU tar no soporta ZIP, así que probamos unzip primero y
+    // luego bsdtar / tar como respaldo para otros formatos comprimidos.
+    const QVector<QPair<QString, QStringList>> extractors = {
+        {QStringLiteral("unzip"), {QStringLiteral("-o"), QStringLiteral("-q"), src, QStringLiteral("-d"), dstDir}},
+        {QStringLiteral("bsdtar"), {QStringLiteral("-xf"), src, QStringLiteral("-C"), dstDir}},
+        {QStringLiteral("tar"), {QStringLiteral("-xf"), src, QStringLiteral("-C"), dstDir}},
+    };
+
+    bool extracted = false;
+    for (const auto& [prog, args] : extractors) {
+        if (QProcess::execute(prog, args) == 0) {
+            extracted = true;
+            break;
+        }
+    }
+    if (!extracted)
+        return false;
+
+    // Aplanar imágenes extraídas dentro de subcarpetas al directorio del pack.
+    const QDir rootDir(dstDir);
+    QDirIterator it(dstDir, stickerImageFilters(), QDir::Files, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        const QString filePath = it.next();
+        const QFileInfo fi(filePath);
+        if (fi.absolutePath() == rootDir.absolutePath())
+            continue;
+        QString targetPath = rootDir.filePath(fi.fileName());
+        int suffix = 1;
+        while (QFile::exists(targetPath)) {
+            targetPath = rootDir.filePath(
+                QStringLiteral("%1_%2.%3").arg(fi.completeBaseName()).arg(suffix++).arg(fi.suffix()));
+        }
+        QFile::rename(filePath, targetPath);
+    }
+
+    return !rootDir.entryList(stickerImageFilters(), QDir::Files).isEmpty();
+}
+
+} // namespace
 
 EditorElementsPanel::EditorElementsPanel(CanvasWidget* canvas, QWidget* parent)
     : EditorGlassCard(parent),
       m_canvas(canvas) {
     setRole(Role::SidePanel);
     setCornerRadius(16.0);
-    setFixedWidth(286);
+    setFixedWidth(340);
     hide();
 
     m_closeBtn = new EditorIconButton(QStringLiteral("x"), QStringLiteral("ui"), this);
@@ -621,82 +819,17 @@ EditorElementsPanel::EditorElementsPanel(CanvasWidget* canvas, QWidget* parent)
     m_closeBtn->setIconSizePx(14.0);
     connect(m_closeBtn, &EditorIconButton::clicked, this, &EditorElementsPanel::closeRequested);
 
-    m_styleSeg = new EditorSegControl(this);
-    m_styleSeg->setOptions({QStringLiteral("Limpio"), QStringLiteral("Ficha"), QStringLiteral("Solo dibujo")});
-    const int savedStyle = std::clamp(readAppSetting(QStringLiteral("panels/defaultStickerStyle"), 0).toInt(), 0, 2);
-    m_style = StickerStyle(savedStyle);
-    m_styleSeg->setCurrentIndex(savedStyle);
-    connect(m_styleSeg, &EditorSegControl::currentIndexChanged, this, [this](int idx) {
-        m_style = StickerStyle(std::clamp(idx, 0, 2));
-        writeAppSetting(QStringLiteral("panels/defaultStickerStyle"), idx);
+    m_importBtn = new EditorChipButton(QStringLiteral("+ Importar"), this);
+    m_importBtn->setToolTip(QStringLiteral("Importar pack de WhatsApp (.enc / .wastickers / .zip) o imágenes"));
+    connect(m_importBtn, &EditorChipButton::clicked, this, &EditorElementsPanel::importPackDialog);
+
+    m_filterSeg = new EditorSegControl(this);
+    m_filterSeg->setOptions({QStringLiteral("Todos"), QStringLiteral("Stickers"), QStringLiteral("GIF")});
+    m_filterSeg->setCurrentIndex(0);
+    connect(m_filterSeg, &EditorSegControl::currentIndexChanged, this, [this](int idx) {
+        m_filterMode = std::clamp(idx, 0, 2);
         rebuildGrid();
     });
-
-    m_imgBtn = new EditorChipButton(QStringLiteral("Imagen"), this);
-    m_imgBtn->setIcon(QStringLiteral("img"), QStringLiteral("ui"));
-    connect(m_imgBtn, &EditorChipButton::clicked, this, &EditorElementsPanel::insertImageRequested);
-
-    m_pdfBtn = new EditorChipButton(QStringLiteral("PDF"), this);
-    m_pdfBtn->setIcon(QStringLiteral("pdf"), QStringLiteral("ui"));
-    connect(m_pdfBtn, &EditorChipButton::clicked, this, &EditorElementsPanel::importPdfRequested);
-
-    m_tableBtn = new EditorChipButton(QStringLiteral("Tabla"), this);
-    m_tableBtn->setIcon(QStringLiteral("table"), QStringLiteral("ui"));
-    connect(m_tableBtn, &EditorChipButton::clicked, this, [this] {
-        m_tablePickerOpen = !m_tablePickerOpen;
-        layoutChildren();
-    });
-
-    // Selector compacto N x M para tabla (cero QInputDialog)
-    m_tableRow = new QWidget(this);
-    m_rowsMinus = new EditorIconButton(QStringLiteral("minus"), QStringLiteral("ui"), m_tableRow);
-    m_rowsMinus->setFixedSize(22, 22);
-    m_rowsMinus->setIconSizePx(12.0);
-    m_rowsPlus = new EditorIconButton(QStringLiteral("plus"), QStringLiteral("ui"), m_tableRow);
-    m_rowsPlus->setFixedSize(22, 22);
-    m_rowsPlus->setIconSizePx(12.0);
-    m_colsMinus = new EditorIconButton(QStringLiteral("minus"), QStringLiteral("ui"), m_tableRow);
-    m_colsMinus->setFixedSize(22, 22);
-    m_colsMinus->setIconSizePx(12.0);
-    m_colsPlus = new EditorIconButton(QStringLiteral("plus"), QStringLiteral("ui"), m_tableRow);
-    m_colsPlus->setFixedSize(22, 22);
-    m_colsPlus->setIconSizePx(12.0);
-    m_insertTableBtn = new EditorChipButton(QStringLiteral("Crear 3×4"), m_tableRow);
-    m_insertTableBtn->setChecked(true);
-
-    auto updateTableBtnText = [this] {
-        m_insertTableBtn->setText(QStringLiteral("Crear %1×%2").arg(m_tableRows).arg(m_tableCols));
-    };
-    connect(m_rowsMinus, &EditorIconButton::clicked, this, [this, updateTableBtnText] {
-        m_tableRows = std::max(1, m_tableRows - 1);
-        updateTableBtnText();
-    });
-    connect(m_rowsPlus, &EditorIconButton::clicked, this, [this, updateTableBtnText] {
-        m_tableRows = std::min(12, m_tableRows + 1);
-        updateTableBtnText();
-    });
-    connect(m_colsMinus, &EditorIconButton::clicked, this, [this, updateTableBtnText] {
-        m_tableCols = std::max(1, m_tableCols - 1);
-        updateTableBtnText();
-    });
-    connect(m_colsPlus, &EditorIconButton::clicked, this, [this, updateTableBtnText] {
-        m_tableCols = std::min(12, m_tableCols + 1);
-        updateTableBtnText();
-    });
-    connect(m_insertTableBtn, &EditorChipButton::clicked, this, [this] {
-        if (m_canvas)
-            m_canvas->createTableShape(m_tableRows, m_tableCols);
-        m_tablePickerOpen = false;
-        layoutChildren();
-    });
-    m_tableRow->hide();
-
-    m_searchEdit = new EditorLineEdit(this);
-    m_searchEdit->setPlaceholderText(QStringLiteral("Buscar fórmula, bloque…"));
-    connect(m_searchEdit, &QLineEdit::textChanged, this, [this] { rebuildGrid(); });
-
-    m_catRow = new QWidget(this);
-    rebuildCategories();
 
     m_scroll = new QScrollArea(this);
     m_scroll->setWidgetResizable(true);
@@ -708,14 +841,56 @@ EditorElementsPanel::EditorElementsPanel(CanvasWidget* canvas, QWidget* parent)
     m_gridHost->setStyleSheet(QStringLiteral("background: transparent;"));
     m_scroll->setWidget(m_gridHost);
 
-    m_exploreBtn = new EditorChipButton(QStringLiteral("+ Explorar biblioteca y paquetes"), this);
-    connect(m_exploreBtn, &EditorChipButton::clicked, this, [this] {
-        emit libraryRequested(QStringLiteral("elementos"));
-    });
+    m_packDock = new QWidget(this);
 
-    rebuildSlideBlocks();
     layoutChildren();
     rebuildGrid();
+    rebuildPackDock();
+}
+
+QString EditorElementsPanel::packsRootDir() const {
+    const QString root = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
+        + QStringLiteral("/sticker-packs");
+    QDir().mkpath(root);
+    return root;
+}
+
+QStringList EditorElementsPanel::recentStickers() const {
+    const QStringList raw = readAppSetting(QStringLiteral("stickers/recents")).toStringList();
+    QStringList out;
+    for (const QString& p : raw) {
+        if (QFileInfo::exists(p) && !out.contains(p))
+            out.append(p);
+    }
+    return out;
+}
+
+QStringList EditorElementsPanel::favoriteStickers() const {
+    const QStringList raw = readAppSetting(QStringLiteral("stickers/favorites")).toStringList();
+    QStringList out;
+    for (const QString& p : raw) {
+        if (QFileInfo::exists(p) && !out.contains(p))
+            out.append(p);
+    }
+    return out;
+}
+
+void EditorElementsPanel::recordRecentSticker(const QString& path) {
+    QStringList list = recentStickers();
+    list.removeAll(path);
+    list.prepend(path);
+    while (list.size() > 12)
+        list.removeLast();
+    writeAppSetting(QStringLiteral("stickers/recents"), list);
+}
+
+void EditorElementsPanel::toggleFavoriteSticker(const QString& path) {
+    QStringList list = favoriteStickers();
+    if (list.contains(path))
+        list.removeAll(path);
+    else
+        list.prepend(path);
+    writeAppSetting(QStringLiteral("stickers/favorites"), list);
 }
 
 void EditorElementsPanel::setDropdownOpener(DropdownRequestFn fn) {
@@ -724,101 +899,137 @@ void EditorElementsPanel::setDropdownOpener(DropdownRequestFn fn) {
 
 void EditorElementsPanel::setStickerStyle(StickerStyle style) {
     m_style = style;
-    m_styleSeg->setCurrentIndex(int(style));
-    rebuildGrid();
-}
-
-void EditorElementsPanel::rebuildSlideBlocks() {
-    if (m_blocksSection) {
-        m_blocksSection->hide();
-        m_blocksSection->deleteLater();
-    }
-    auto* section = new SlideBlocksSection(m_dark, this);
-    section->setFixedSize(262, 100);
-    const char* labels[3] = {"Problema\n+ claves", "Teorema\n/ Ojo", "Título\n+ subtítulo"};
-    const char* icons[3] = {"text", "book", "slides"};
-    const auto& blocks = slideBlockCatalog();
-    for (int i = 0; i < std::min(3, int(blocks.size())); ++i) {
-        const auto& info = blocks.at(i);
-        const QString tip = QStringLiteral("%1\n%2")
-                                .arg(QString::fromUtf8(info.title), QString::fromUtf8(info.subtitle));
-        auto* button = new SlideBlockButton(QString::fromUtf8(labels[i]), QString::fromLatin1(icons[i]),
-                                            tip, m_dark, section);
-        button->move(8 + i * 84, 32);
-        button->show();
-        button->onClicked = [this, kind = int(info.kind)] {
-            if (m_canvas)
-                m_canvas->insertSlideBlock(kind);
-        };
-    }
-    section->setVisible(m_canvas && m_canvas->isPresentationDocument());
-    m_blocksSection = section;
 }
 
 void EditorElementsPanel::applyEditorTheme(bool dark) {
     EditorGlassCard::applyEditorTheme(dark);
     m_closeBtn->applyEditorTheme(dark);
-    m_styleSeg->applyEditorTheme(dark);
-    m_imgBtn->applyEditorTheme(dark);
-    m_pdfBtn->applyEditorTheme(dark);
-    m_tableBtn->applyEditorTheme(dark);
-    m_rowsMinus->applyEditorTheme(dark);
-    m_rowsPlus->applyEditorTheme(dark);
-    m_colsMinus->applyEditorTheme(dark);
-    m_colsPlus->applyEditorTheme(dark);
-    m_insertTableBtn->applyEditorTheme(dark);
-    m_searchEdit->applyEditorTheme(dark);
-    for (auto* c : m_catChips)
-        c->applyEditorTheme(dark);
+    m_importBtn->applyEditorTheme(dark);
+    m_filterSeg->applyEditorTheme(dark);
     m_scroll->setStyleSheet(editorScrollAreaStyle(dark));
-    m_exploreBtn->applyEditorTheme(dark);
-    rebuildSlideBlocks();
-    layoutChildren();
     rebuildGrid();
+    rebuildPackDock();
 }
 
 void EditorElementsPanel::syncFromCanvas() {
-    if (m_blocksSection)
-        m_blocksSection->setVisible(m_canvas && m_canvas->isPresentationDocument());
-    layoutChildren();
     rebuildGrid();
+    rebuildPackDock();
+    layoutChildren();
 }
 
-void EditorElementsPanel::rebuildCategories() {
-    for (auto* c : m_catChips) {
-        c->hide();
-        c->deleteLater();
-    }
-    m_catChips.clear();
+void EditorElementsPanel::importPackDialog() {
+    const QStringList files = QFileDialog::getOpenFileNames(
+        window(),
+        QStringLiteral("Importar stickers o pack de WhatsApp"),
+        QStandardPaths::writableLocation(QStandardPaths::DownloadLocation),
+        QStringLiteral("Stickers y packs (*.enc *.wastickers *.zip *.webp *.gif *.png *.jpg *.jpeg);;Todos (*)"));
+    if (files.isEmpty())
+        return;
 
-    const QStringList cats = {
-        QStringLiteral("Todo"), QStringLiteral("Fórmulas"), QStringLiteral("Geometría"),
-        QStringLiteral("Física"), QStringLiteral("Química"), QStringLiteral("Recientes"),
-        QStringLiteral("Mis elementos")
-    };
-    int x = 0;
-    int y = 0;
-    for (const QString& cat : cats) {
-        auto* chip = new EditorChipButton(cat, m_catRow);
-        chip->setChecked(cat == m_activeCategory);
-        chip->applyEditorTheme(m_dark);
-        const QSize sh = chip->sizeHint();
-        if (x > 0 && x + sh.width() > 262) {
-            x = 0;
-            y += 30;
+    const QString root = packsRootDir();
+    QString importedPack;
+    for (const QString& src : files) {
+        const QFileInfo fi(src);
+        const QString ext = fi.suffix().toLower();
+        if (ext == QLatin1String("enc") || ext == QLatin1String("wastickers") || ext == QLatin1String("zip")) {
+            QString packName = fi.completeBaseName().trimmed();
+            if (packName.isEmpty() || packName.startsWith(QStringLiteral("STK_PK-")))
+                packName = QStringLiteral("Pack %1").arg(QDir(root).entryList(QDir::Dirs | QDir::NoDotAndDotDot).size() + 1);
+            const QString dstDir = root + QLatin1Char('/') + packName;
+            const bool existedBefore = QDir(dstDir).exists();
+            QDir().mkpath(dstDir);
+            if (extractStickerArchive(src, dstDir)) {
+                importedPack = packName;
+            } else if (!existedBefore) {
+                QDir(dstDir).removeRecursively();
+            }
+        } else if (ext == QLatin1String("webp") || ext == QLatin1String("gif")
+                   || ext == QLatin1String("png") || ext == QLatin1String("jpg") || ext == QLatin1String("jpeg")) {
+            const QString packName = m_activePack.isEmpty() ? QStringLiteral("Mis stickers") : m_activePack;
+            const QString dstDir = root + QLatin1Char('/') + packName;
+            QDir().mkpath(dstDir);
+            const QString dstPath = dstDir + QLatin1Char('/') + fi.fileName();
+            if (QFile::exists(dstPath))
+                QFile::remove(dstPath);
+            QFile::copy(src, dstPath);
+            importedPack = packName;
         }
-        chip->setGeometry(x, y, sh.width(), 26);
-        chip->show();
-        connect(chip, &EditorChipButton::clicked, this, [this, cat] {
-            m_activeCategory = cat;
-            for (auto* b : m_catChips)
-                b->setChecked(b->text() == cat);
-            rebuildGrid();
-        });
-        m_catChips.append(chip);
-        x += sh.width() + 5;
     }
-    m_catRow->setFixedSize(262, y + 28);
+    if (!importedPack.isEmpty())
+        m_activePack = importedPack;
+    rebuildGrid();
+    rebuildPackDock();
+    layoutChildren();
+}
+
+void EditorElementsPanel::rebuildPackDock() {
+    auto* oldLay = m_packDock->layout();
+    if (oldLay) {
+        QLayoutItem* it = nullptr;
+        while ((it = oldLay->takeAt(0)) != nullptr) {
+            if (it->widget())
+                it->widget()->deleteLater();
+            delete it;
+        }
+        delete oldLay;
+    }
+
+    const QString root = packsRootDir();
+    const QStringList allPacks = QDir(root).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
+    QStringList packs;
+    for (const QString& pack : allPacks) {
+        const QDir pdir(root + QLatin1Char('/') + pack);
+        if (!pdir.entryList(stickerImageFilters(), QDir::Files).isEmpty())
+            packs.append(pack);
+    }
+    const bool hasFav = m_packHeaders.contains(QStringLiteral("__fav__"));
+    const bool hasRec = m_packHeaders.contains(QStringLiteral("__rec__"));
+    if (packs.size() <= 1 && !hasFav && !hasRec) {
+        m_packDock->hide();
+        return;
+    }
+
+    auto* row = new QHBoxLayout(m_packDock);
+    row->setContentsMargins(10, 4, 10, 4);
+    row->setSpacing(6);
+
+    auto jumpTo = [this](const QString& key) {
+        m_activePack = key;
+        if (QWidget* hdr = m_packHeaders.value(key))
+            m_scroll->verticalScrollBar()->setValue(std::max(0, hdr->y() - 4));
+        rebuildPackDock();
+    };
+
+    if (hasRec) {
+        auto* recBtn = new StickerPackIconBtn(
+            QStringLiteral("Recientes"), {}, m_activePack == QLatin1String("__rec__"),
+            m_dark, m_packDock, QStringLiteral("clock"));
+        recBtn->onClicked = [jumpTo] { jumpTo(QStringLiteral("__rec__")); };
+        row->addWidget(recBtn);
+    }
+    if (hasFav) {
+        auto* favBtn = new StickerPackIconBtn(
+            QStringLiteral("Favoritos"), {}, m_activePack == QLatin1String("__fav__"),
+            m_dark, m_packDock, QStringLiteral("star"));
+        favBtn->onClicked = [jumpTo] { jumpTo(QStringLiteral("__fav__")); };
+        row->addWidget(favBtn);
+    }
+
+    for (const QString& pack : packs) {
+        const QDir pdir(root + QLatin1Char('/') + pack);
+        const QStringList imgs = pdir.entryList(stickerImageFilters(), QDir::Files, QDir::Name);
+        QPixmap iconPx;
+        if (!imgs.isEmpty()) {
+            const QString firstPath = pdir.filePath(imgs.first());
+            if (auto it = m_thumbCache.constFind(firstPath); it != m_thumbCache.constEnd())
+                iconPx = it->first;
+        }
+        auto* btn = new StickerPackIconBtn(pack, iconPx, pack == m_activePack, m_dark, m_packDock);
+        btn->onClicked = [jumpTo, pack] { jumpTo(pack); };
+        row->addWidget(btn);
+    }
+    row->addStretch(1);
+    m_packDock->show();
 }
 
 void EditorElementsPanel::resizeEvent(QResizeEvent* event) {
@@ -828,69 +1039,20 @@ void EditorElementsPanel::resizeEvent(QResizeEvent* event) {
 
 void EditorElementsPanel::layoutChildren() {
     const int innerW = width() - 24;
-    m_closeBtn->move(width() - 38, 10);
-    int y = 42;
-    if (m_blocksSection && !m_blocksSection->isHidden()) {
-        m_blocksSection->setGeometry(12, y, innerW, 100);
-        y += 108;
-    }
-    m_styleSeg->setGeometry(12, y, innerW, 28);
+    m_closeBtn->move(width() - 36, 11);
+    const QSize impSz = m_importBtn->sizeHint();
+    m_importBtn->setGeometry(width() - 42 - impSz.width(), 10, impSz.width(), 27);
 
-    const int qy = y + 36;
-    const int btnW = (innerW - 12) / 3;
-    m_imgBtn->setGeometry(12, qy, btnW, 27);
-    m_pdfBtn->setGeometry(12 + btnW + 6, qy, btnW, 27);
-    m_tableBtn->setGeometry(12 + (btnW + 6) * 2, qy, btnW, 27);
+    m_filterSeg->setGeometry(12, 46, innerW, 28);
 
-    int contentY = qy + 34;
-    if (m_tablePickerOpen) {
-        m_tableRow->setGeometry(12, contentY, innerW, 30);
-        m_rowsMinus->move(0, 4);
-        m_rowsPlus->move(26, 4);
-        m_colsMinus->move(60, 4);
-        m_colsPlus->move(86, 4);
-        m_insertTableBtn->setGeometry(118, 2, innerW - 118, 26);
-        m_tableRow->show();
-        contentY += 36;
-    } else {
-        m_tableRow->hide();
-    }
-
-    m_searchEdit->setGeometry(12, contentY, innerW, 30);
-    contentY += 38;
-    m_catRow->move(12, contentY);
-    contentY += m_catRow->height() + 6;
-
-    const int footH = 38;
-    m_exploreBtn->setGeometry(12, height() - footH, innerW, 28);
-    m_scroll->setGeometry(12, contentY, innerW, std::max(60, height() - contentY - footH - 8));
-}
-
-bool EditorElementsPanel::matchesCategory(const StickerTemplate& tpl) const {
-    if (m_activeCategory == QStringLiteral("Todo"))
-        return true;
-    if (m_activeCategory == QStringLiteral("Mis elementos"))
-        return tpl.isCustom;
-    if (m_activeCategory == QStringLiteral("Geometría"))
-        return !tpl.isCustom && (tpl.category.contains(QStringLiteral("Triáng"), Qt::CaseInsensitive) ||
-                                 tpl.category.contains(QStringLiteral("Circ"), Qt::CaseInsensitive) ||
-                                 tpl.category.contains(QStringLiteral("Congr"), Qt::CaseInsensitive) ||
-                                 tpl.category.contains(QStringLiteral("Áng"), Qt::CaseInsensitive) ||
-                                 tpl.category.contains(QStringLiteral("Áreas"), Qt::CaseInsensitive));
-    if (m_activeCategory == QStringLiteral("Fórmulas"))
-        return !tpl.formula.isEmpty() || tpl.category.contains(QStringLiteral("Métric"), Qt::CaseInsensitive) ||
-               tpl.category.contains(QStringLiteral("Áreas"), Qt::CaseInsensitive) ||
-               tpl.category.contains(QStringLiteral("Notabl"), Qt::CaseInsensitive);
-    if (m_activeCategory == QStringLiteral("Física"))
-        return tpl.category.contains(QStringLiteral("Físic"), Qt::CaseInsensitive) ||
-               tpl.keywords.contains(QStringLiteral("fisica"), Qt::CaseInsensitive);
-    if (m_activeCategory == QStringLiteral("Química"))
-        return tpl.category.contains(QStringLiteral("Quím"), Qt::CaseInsensitive) ||
-               tpl.keywords.contains(QStringLiteral("quimica"), Qt::CaseInsensitive);
-    return tpl.category.compare(m_activeCategory, Qt::CaseInsensitive) == 0;
+    const int dockH = (m_packDock && !m_packDock->isHidden()) ? 44 : 0;
+    if (dockH > 0)
+        m_packDock->setGeometry(0, height() - dockH, width(), dockH);
+    m_scroll->setGeometry(12, 82, innerW, std::max(80, height() - 82 - dockH - 8));
 }
 
 void EditorElementsPanel::rebuildGrid() {
+    m_packHeaders.clear();
     auto* oldLayout = m_gridHost->layout();
     if (oldLayout) {
         QLayoutItem* it = nullptr;
@@ -902,86 +1064,167 @@ void EditorElementsPanel::rebuildGrid() {
         delete oldLayout;
     }
 
-    auto* grid = new QGridLayout(m_gridHost);
-    grid->setContentsMargins(0, 0, 0, 0);
-    grid->setSpacing(8);
+    auto* vbox = new QVBoxLayout(m_gridHost);
+    vbox->setContentsMargins(0, 0, 2, 10);
+    vbox->setSpacing(10);
 
-    const QString q = m_searchEdit ? m_searchEdit->text().trimmed().toLower() : QString();
-    const ThemeConfig theme = m_canvas
-        ? effectiveThemeConfig(m_canvas->themeId(), m_canvas->customBackground())
-        : getThemeConfig(ThemeId::PaperLight);
-
-    int cell = 0;
-    if (m_activeCategory == QStringLiteral("Recientes")) {
-        const QStringList paths = readAppSetting(QStringLiteral("editor/recentImages")).toStringList();
-        for (const QString& path : paths) {
-            const QFileInfo fi(path);
-            if (!fi.exists())
-                continue;
-            if (!q.isEmpty() && !fi.fileName().toLower().contains(q))
-                continue;
-            QPixmap px(path);
-            auto* tile = new ElementTileWidget(fi.fileName(), px, false, m_gridHost);
-            tile->applyEditorTheme(m_dark);
-            connect(tile, &ElementTileWidget::clicked, this, [this, path] {
-                if (m_canvas)
-                    m_canvas->importImageFile(path);
-            });
-            grid->addWidget(tile, cell / 2, cell % 2);
-            ++cell;
-        }
-        grid->setRowStretch(cell / 2 + 1, 1);
+    const QString root = packsRootDir();
+    const QStringList packs = QDir(root).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
+    if (packs.isEmpty()) {
+        auto* emptyLbl = new QLabel(
+            QStringLiteral("Aún no tienes stickers.\nUsa «+ Importar» para añadir un pack de WhatsApp (.enc / .wastickers / .zip) o imágenes."),
+            m_gridHost);
+        emptyLbl->setWordWrap(true);
+        emptyLbl->setAlignment(Qt::AlignCenter);
+        emptyLbl->setFont(editorFont(12.0, QFont::Normal));
+        emptyLbl->setStyleSheet(QStringLiteral("color: %1; padding: 28px 14px;").arg(m_pal.muted.name()));
+        vbox->addWidget(emptyLbl);
+        vbox->addStretch(1);
         return;
     }
+    if (m_activePack.isEmpty() || !packs.contains(m_activePack))
+        m_activePack = packs.first();
 
-    const QVector<StickerTemplate> all = allStickerTemplates();
-    for (const auto& tpl : all) {
-        if (!matchesCategory(tpl))
-            continue;
-        if (!q.isEmpty()) {
-            const bool hit = tpl.title.toLower().contains(q) ||
-                             tpl.formula.toLower().contains(q) ||
-                             tpl.keywords.join(QLatin1Char(' ')).toLower().contains(q);
-            if (!hit)
-                continue;
+    const QStringList favs = favoriteStickers();
+    const QStringList recs = recentStickers();
+    const QSet<QString> favSet(favs.cbegin(), favs.cend());
+
+    auto loadThumb = [this](const QString& fullPath, QPixmap& outThumb, bool& outAnim) -> bool {
+        auto cached = m_thumbCache.constFind(fullPath);
+        if (cached != m_thumbCache.constEnd()) {
+            outThumb = cached->first;
+            outAnim = cached->second;
+            return !outThumb.isNull();
         }
-        const QPixmap px = renderStickerThumbnail(tpl, QSize(180, 96), theme, m_style);
-        auto* tile = new ElementTileWidget(tpl.title, px, tpl.isCustom, m_gridHost);
-        tile->applyEditorTheme(m_dark);
-        const QString id = tpl.id;
-        connect(tile, &ElementTileWidget::clicked, this, [this, id] {
-            if (m_canvas)
-                m_canvas->insertStickerTemplate(id, m_style);
-        });
-        connect(tile, &ElementTileWidget::contextMenuRequested, this, [this, id, tile](const QPoint&) {
-            if (!m_dropdownOpener)
-                return;
-            QVector<EditorDropdownItem> items = {
-                {1, QStringLiteral("Insertar en el lienzo"), {}, QStringLiteral("plus"), QStringLiteral("ui")},
-                {2, QStringLiteral("Eliminar de Mis elementos"), {}, QStringLiteral("trash"), QStringLiteral("ui"), true, true}
-            };
-            m_dropdownOpener(tile, items, [this, id](int action) {
-                if (action == 1 && m_canvas)
-                    m_canvas->insertStickerTemplate(id, m_style);
-                else if (action == 2) {
-                    deleteCustomSticker(id);
+        QImageReader reader(fullPath);
+        reader.setAutoTransform(true);
+        outAnim = reader.supportsAnimation() && reader.imageCount() > 1;
+        const QSize srcSz = reader.size();
+        if (srcSz.isValid())
+            reader.setScaledSize(srcSz.scaled(120, 120, Qt::KeepAspectRatio));
+        const QImage img = reader.read();
+        if (!img.isNull())
+            outThumb = QPixmap::fromImage(img);
+        m_thumbCache.insert(fullPath, {outThumb, outAnim});
+        return !outThumb.isNull();
+    };
+
+    int totalShown = 0;
+    auto addSection = [&](const QString& key, const QString& title, const QStringList& paths) {
+        QVector<QPair<QString, QPair<QPixmap, bool>>> filtered;
+        for (const QString& fullPath : paths) {
+            QPixmap thumb;
+            bool isAnim = false;
+            if (!loadThumb(fullPath, thumb, isAnim))
+                continue;
+            if (m_filterMode == 1 && isAnim)
+                continue;
+            if (m_filterMode == 2 && !isAnim)
+                continue;
+            filtered.append({fullPath, {thumb, isAnim}});
+        }
+        if (filtered.isEmpty())
+            return;
+
+        auto* hdr = new QLabel(title, m_gridHost);
+        hdr->setFont(editorFont(11.0, QFont::DemiBold));
+        hdr->setStyleSheet(QStringLiteral("color: %1; padding: 2px 4px;").arg(m_pal.muted.name()));
+        vbox->addWidget(hdr);
+        m_packHeaders.insert(key, hdr);
+
+        auto* gridWrap = new QWidget(m_gridHost);
+        auto* grid = new QGridLayout(gridWrap);
+        grid->setContentsMargins(0, 0, 0, 0);
+        grid->setSpacing(4);
+
+        int cell = 0;
+        for (const auto& entry : filtered) {
+            const QString fullPath = entry.first;
+            const bool isFav = favSet.contains(fullPath);
+            auto* tile = new StickerImageTile(entry.second.first, entry.second.second, isFav, m_dark, gridWrap);
+            tile->onClicked = [this, fullPath] {
+                if (m_canvas && m_canvas->insertStickerFile(fullPath)) {
+                    recordRecentSticker(fullPath);
                     rebuildGrid();
+                    rebuildPackDock();
+                    layoutChildren();
                 }
-            });
-        });
-        grid->addWidget(tile, cell / 2, cell % 2);
-        ++cell;
+            };
+            tile->onRightClicked = [this, fullPath, isFav, tile] {
+                if (!m_dropdownOpener)
+                    return;
+                QVector<EditorDropdownItem> items = {
+                    {1, isFav ? QStringLiteral("Quitar de favoritos") : QStringLiteral("Añadir a favoritos"),
+                     {}, QStringLiteral("star"), QStringLiteral("ui")},
+                    {2, QStringLiteral("Insertar en el lienzo"), {}, QStringLiteral("plus"), QStringLiteral("ui")},
+                    {3, QStringLiteral("Eliminar sticker"), {}, QStringLiteral("trash"), QStringLiteral("ui"), true, true}
+                };
+                m_dropdownOpener(tile, items, [this, fullPath](int action) {
+                    if (action == 1) {
+                        toggleFavoriteSticker(fullPath);
+                        rebuildGrid();
+                        rebuildPackDock();
+                        layoutChildren();
+                    } else if (action == 2 && m_canvas) {
+                        if (m_canvas->insertStickerFile(fullPath)) {
+                            recordRecentSticker(fullPath);
+                            rebuildGrid();
+                            rebuildPackDock();
+                            layoutChildren();
+                        }
+                    } else if (action == 3) {
+                        QFile::remove(fullPath);
+                        m_thumbCache.remove(fullPath);
+                        rebuildGrid();
+                        rebuildPackDock();
+                        layoutChildren();
+                    }
+                });
+            };
+            grid->addWidget(tile, cell / 4, cell % 4);
+            ++cell;
+            ++totalShown;
+        }
+        vbox->addWidget(gridWrap);
+    };
+
+    // 1. Recientes y Favoritos arriba del todo (estilo WhatsApp / Telegram)
+    if (!recs.isEmpty())
+        addSection(QStringLiteral("__rec__"), QStringLiteral("Recientes"), recs);
+    if (!favs.isEmpty())
+        addSection(QStringLiteral("__fav__"), QStringLiteral("Favoritos"), favs);
+
+    // 2. Packs instalados
+    for (const QString& pack : packs) {
+        const QDir packDir(root + QLatin1Char('/') + pack);
+        const QStringList entries = packDir.entryList(
+            {QStringLiteral("*.webp"), QStringLiteral("*.gif"), QStringLiteral("*.png"),
+             QStringLiteral("*.jpg"), QStringLiteral("*.jpeg")},
+            QDir::Files, QDir::Name);
+        QStringList fullPaths;
+        fullPaths.reserve(entries.size());
+        for (const QString& fname : entries)
+            fullPaths.append(packDir.filePath(fname));
+        addSection(pack, pack, fullPaths);
     }
-    grid->setRowStretch(cell / 2 + 1, 1);
+
+    if (totalShown == 0) {
+        auto* emptyLbl = new QLabel(QStringLiteral("No hay elementos en este filtro."), m_gridHost);
+        emptyLbl->setAlignment(Qt::AlignCenter);
+        emptyLbl->setFont(editorFont(12.0, QFont::Normal));
+        emptyLbl->setStyleSheet(QStringLiteral("color: %1; padding: 24px 12px;").arg(m_pal.muted.name()));
+        vbox->addWidget(emptyLbl);
+    }
+    vbox->addStretch(1);
 }
 
 void EditorElementsPanel::paintEvent(QPaintEvent* event) {
     EditorGlassCard::paintEvent(event);
     QPainter p(this);
-    p.setFont(editorFont(13.0, QFont::Bold));
+    p.setFont(editorFont(13.5, QFont::Bold));
     p.setPen(m_pal.text);
-    p.drawText(QRectF(14, 12, width() - 56, 22), Qt::AlignLeft | Qt::AlignVCenter,
-               QStringLiteral("Elementos e inserción"));
+    p.drawText(QRectF(14, 12, 130, 24), Qt::AlignLeft | Qt::AlignVCenter,
+               QStringLiteral("Stickers"));
 }
 
 // ---------------- EditorAddPagesPopover ----------------

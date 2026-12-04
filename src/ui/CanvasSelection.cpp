@@ -20,9 +20,13 @@
 #include "engine/StickerLibrary.h"
 #include "engine/TextEngine.h"
 
+#include <QBuffer>
 #include <QClipboard>
 #include <QDebug>
+#include <QFile>
 #include <QFontMetricsF>
+#include <QImageReader>
+#include <QMovie>
 #include <QGuiApplication>
 #include <QHash>
 #include <QImageReader>
@@ -390,6 +394,25 @@ std::optional<ImageItem> CanvasWidget::selectedImage() const {
     return std::nullopt;
 }
 
+std::optional<std::pair<QImage, QRectF>> CanvasWidget::selectedPdfRegionCrop() const {
+    const QRectF region = !m_pdfRegionSelection.isEmpty() ? m_pdfRegionSelection : QRectF();
+    if (region.isEmpty())
+        return std::nullopt;
+    for (const auto& img : m_doc.images()) {
+        if (img.isPdfPage && img.rect.width() > 1.0 && img.rect.height() > 1.0
+            && img.rect.intersects(region)) {
+            const QRectF clipped = region.intersected(img.rect);
+            if (clipped.width() < 4.0 || clipped.height() < 4.0)
+                return std::nullopt;
+            const QImage crop = renderCroppedPdfRegion(img, clipped);
+            if (!crop.isNull())
+                return std::make_pair(crop, clipped);
+            return std::nullopt;
+        }
+    }
+    return std::nullopt;
+}
+
 void CanvasWidget::insertExtractedContent(const QVector<ShapeItem>& shapes,
                                           const QVector<TextItem>& texts,
                                           bool selectAsGroup) {
@@ -416,7 +439,7 @@ void CanvasWidget::insertExtractedContent(const QVector<ShapeItem>& shapes,
         if (item.id.isEmpty())
             item.id = freshId();
         if (item.bounds.isEmpty() && !item.text.isEmpty())
-            item.bounds = textBounds(item);
+            item.bounds = computeTextWorldBounds(item);
         if (!groupId.isEmpty() && item.groupId.isEmpty())
             item.groupId = groupId;
         m_doc.texts().append(item);
@@ -1858,6 +1881,82 @@ bool CanvasWidget::setSelectedShapeFillColor(const QColor& color) {
     return true;
 }
 
+bool CanvasWidget::selectedShapeIsToolRect() const {
+    const QString id = singleSelectedShapeId(m_selectedShapeId, m_selectedShapeIds);
+    const ShapeItem* base = id.isEmpty() ? nullptr : findShapeById(id);
+    return base && base->kind == ShapeKind::Rectangle && base->fromShapeTool;
+}
+
+QColor CanvasWidget::selectedRectFillColor() const {
+    const QString id = singleSelectedShapeId(m_selectedShapeId, m_selectedShapeIds);
+    const ShapeItem* base = id.isEmpty() ? nullptr : findShapeById(id);
+    if (!base || base->kind != ShapeKind::Rectangle)
+        return {};
+    return base->fillColor;
+}
+
+double CanvasWidget::selectedRectFillOpacity() const {
+    const QString id = singleSelectedShapeId(m_selectedShapeId, m_selectedShapeIds);
+    const ShapeItem* base = id.isEmpty() ? nullptr : findShapeById(id);
+    if (!base || base->kind != ShapeKind::Rectangle)
+        return m_rectFillOpacity;
+    return std::clamp(base->fillOpacity, 0.08, 1.0);
+}
+
+void CanvasWidget::setSelectedRectFill(const QColor& color, double opacity, bool recordUndo) {
+    const double clampedOp = std::clamp(opacity, 0.08, 1.0);
+    m_rectFillColor = color.isValid() ? color : QColor();
+    m_rectFillOpacity = clampedOp;
+    if (recordUndo) {
+        // Solo al confirmar (no en cada movimiento del deslizador).
+        writeAppSetting(QStringLiteral("shape/rectFillColor"),
+                        m_rectFillColor.isValid() ? m_rectFillColor.name(QColor::HexRgb) : QString());
+        writeAppSetting(QStringLiteral("shape/rectFillOpacity"), m_rectFillOpacity);
+    }
+
+    const QString id = singleSelectedShapeId(m_selectedShapeId, m_selectedShapeIds);
+    qsizetype found = -1;
+    auto& shapes = m_doc.shapes();
+    if (!id.isEmpty()) {
+        for (qsizetype i = 0; i < shapes.size(); ++i) {
+            if (shapes.at(i).id == id) {
+                found = i;
+                break;
+            }
+        }
+    }
+    if (found < 0 || shapes.at(found).locked || shapes.at(found).kind != ShapeKind::Rectangle) {
+        m_rectFillDragPending = false;
+        return;
+    }
+    const QColor nextColor = color.isValid() ? color : QColor();
+    const bool unchanged = shapes.at(found).fillColor == nextColor
+        && std::abs(shapes.at(found).fillOpacity - clampedOp) < 1e-4;
+
+    if (!recordUndo) {
+        // Vista previa en vivo: recordar el estado anterior una sola vez para poder deshacer al soltar.
+        if (unchanged)
+            return;
+        if (!m_rectFillDragPending) {
+            m_snapshotBeforeRectFillDrag = currentSnapshot();
+            m_rectFillDragPending = true;
+        }
+    } else {
+        const bool hadPreview = m_rectFillDragPending;
+        m_rectFillDragPending = false;
+        if (unchanged && !hadPreview)
+            return;
+        pushUndoSnapshot(hadPreview ? m_snapshotBeforeRectFillDrag : currentSnapshot());
+        m_snapshotBeforeRectFillDrag = {};
+    }
+    shapes[found].fillColor = nextColor;
+    shapes[found].fillOpacity = clampedOp;
+    invalidateStaticCache();
+    if (recordUndo)
+        saveAutosave();
+    emit stateChanged();
+}
+
 bool CanvasWidget::selectedShapeHasAngles() const {
     const QString id = singleSelectedShapeId(m_selectedShapeId, m_selectedShapeIds);
     const ShapeItem* base = id.isEmpty() ? nullptr : findShapeById(id);
@@ -2083,6 +2182,192 @@ bool CanvasWidget::setSelectedImageOpacity(double opacity) {
     return false;
 }
 
+bool CanvasWidget::insertStickerFile(const QString& filePath) {
+    QFile file(filePath);
+    if (!file.open(QIODevice::ReadOnly))
+        return false;
+    const QByteArray bytes = file.readAll();
+    if (bytes.isEmpty())
+        return false;
+
+    QBuffer probe;
+    probe.setData(bytes);
+    probe.open(QIODevice::ReadOnly);
+    QImageReader reader(&probe);
+    reader.setAutoTransform(true);
+    const bool isAnim = reader.supportsAnimation() && reader.imageCount() > 1;
+    const QImage firstFrame = reader.read();
+    if (firstFrame.isNull())
+        return false;
+
+    finishTextEditor(true);
+    clearSelection();
+    const Viewport& vp = m_doc.viewport();
+    const double zoom = std::max(0.05, vp.zoom);
+    const QPointF centerWorld = screenToWorld(QPointF(width() * 0.52, height() * 0.50));
+    const double maxSide = 180.0 / zoom;
+    const double aspect = double(firstFrame.width()) / std::max(1, firstFrame.height());
+    double w = maxSide;
+    double h = maxSide;
+    if (aspect >= 1.0)
+        h = maxSide / aspect;
+    else
+        w = maxSide * aspect;
+
+    ImageItem item;
+    item.id = freshId();
+    item.rect = QRectF(centerWorld.x() - w * 0.5, centerWorld.y() - h * 0.5, w, h);
+    item.image = firstFrame;
+    item.isSticker = true;
+    item.stickerSourcePath = filePath;
+    if (isAnim)
+        item.animatedBytes = bytes;
+
+    pushUndoSnapshot(currentSnapshot());
+    m_doc.images().append(item);
+    m_selectedImageId = item.id;
+    m_tool = ToolType::Select;
+    invalidateStaticCache();
+    saveAutosave();
+    emit stateChanged();
+    return true;
+}
+
+bool CanvasWidget::selectedImageIsSticker() const {
+    const QString targetId = !m_selectedImageId.isEmpty()
+        ? m_selectedImageId
+        : (m_selectedImageIds.size() == 1 ? *m_selectedImageIds.cbegin() : QString());
+    if (targetId.isEmpty())
+        return false;
+    for (const ImageItem& img : m_doc.images()) {
+        if (img.id == targetId)
+            return img.isSticker;
+    }
+    return false;
+}
+
+bool CanvasWidget::selectedImageIsFavoriteSticker() const {
+    const QString targetId = !m_selectedImageId.isEmpty()
+        ? m_selectedImageId
+        : (m_selectedImageIds.size() == 1 ? *m_selectedImageIds.cbegin() : QString());
+    if (targetId.isEmpty())
+        return false;
+    for (const ImageItem& img : m_doc.images()) {
+        if (img.id == targetId && !img.stickerSourcePath.isEmpty()) {
+            const QStringList favs = readAppSetting(QStringLiteral("stickers/favorites")).toStringList();
+            return favs.contains(img.stickerSourcePath);
+        }
+    }
+    return false;
+}
+
+bool CanvasWidget::selectedImageIsLocked() const {
+    const QString targetId = !m_selectedImageId.isEmpty()
+        ? m_selectedImageId
+        : (m_selectedImageIds.size() == 1 ? *m_selectedImageIds.cbegin() : QString());
+    if (targetId.isEmpty())
+        return false;
+    for (const ImageItem& img : m_doc.images()) {
+        if (img.id == targetId)
+            return img.locked;
+    }
+    return false;
+}
+
+void CanvasWidget::flipSelectedImageHorizontal() {
+    const QString targetId = !m_selectedImageId.isEmpty()
+        ? m_selectedImageId
+        : (m_selectedImageIds.size() == 1 ? *m_selectedImageIds.cbegin() : QString());
+    if (targetId.isEmpty())
+        return;
+    for (ImageItem& img : m_doc.images()) {
+        if (img.id == targetId && !img.isPdfPage && !img.locked) {
+            pushUndoSnapshot(currentSnapshot());
+            img.flippedH = !img.flippedH;
+            invalidateStaticCache();
+            saveAutosave();
+            emit stateChanged();
+            return;
+        }
+    }
+}
+
+void CanvasWidget::toggleSelectedImageFavoriteSticker() {
+    const QString targetId = !m_selectedImageId.isEmpty()
+        ? m_selectedImageId
+        : (m_selectedImageIds.size() == 1 ? *m_selectedImageIds.cbegin() : QString());
+    if (targetId.isEmpty())
+        return;
+    for (const ImageItem& img : m_doc.images()) {
+        if (img.id == targetId && !img.stickerSourcePath.isEmpty()) {
+            QStringList favs = readAppSetting(QStringLiteral("stickers/favorites")).toStringList();
+            if (favs.contains(img.stickerSourcePath)) {
+                favs.removeAll(img.stickerSourcePath);
+                emit toastRequested(QStringLiteral("Quitado de favoritos"));
+            } else {
+                favs.prepend(img.stickerSourcePath);
+                emit toastRequested(QStringLiteral("Guardado en favoritos"));
+            }
+            writeAppSetting(QStringLiteral("stickers/favorites"), favs);
+            emit stateChanged();
+            return;
+        }
+    }
+}
+
+bool CanvasWidget::selectedImageIsAnimated() const {
+    const QString targetId = !m_selectedImageId.isEmpty()
+        ? m_selectedImageId
+        : (m_selectedImageIds.size() == 1 ? *m_selectedImageIds.cbegin() : QString());
+    if (targetId.isEmpty())
+        return false;
+    for (const ImageItem& img : m_doc.images()) {
+        if (img.id == targetId)
+            return !img.animatedBytes.isEmpty();
+    }
+    return false;
+}
+
+bool CanvasWidget::selectedImageAnimatedPaused() const {
+    const QString targetId = !m_selectedImageId.isEmpty()
+        ? m_selectedImageId
+        : (m_selectedImageIds.size() == 1 ? *m_selectedImageIds.cbegin() : QString());
+    if (targetId.isEmpty())
+        return false;
+    for (const ImageItem& img : m_doc.images()) {
+        if (img.id == targetId)
+            return img.animatedPaused;
+    }
+    return false;
+}
+
+void CanvasWidget::toggleSelectedImageAnimatedPaused() {
+    const QString targetId = !m_selectedImageId.isEmpty()
+        ? m_selectedImageId
+        : (m_selectedImageIds.size() == 1 ? *m_selectedImageIds.cbegin() : QString());
+    if (targetId.isEmpty())
+        return;
+    for (ImageItem& img : m_doc.images()) {
+        if (img.id == targetId && !img.animatedBytes.isEmpty()) {
+            img.animatedPaused = !img.animatedPaused;
+            if (auto it = m_animatedPlayers.find(img.id); it != m_animatedPlayers.end() && it->movie) {
+                it->movie->setPaused(img.animatedPaused);
+                if (img.animatedPaused) {
+                    const QImage cur = it->movie->currentImage();
+                    if (!cur.isNull())
+                        img.image = cur;
+                }
+            }
+            m_doc.markDirty(); // el estado de pausa se guarda en el archivo
+            invalidateStaticCache();
+            saveAutosave();
+            update();
+            emit stateChanged();
+            return;
+        }
+    }
+}
+
 bool CanvasWidget::cropSelectedImageToRect(const QRectF& normalizedRect) {
     const QString targetId = !m_selectedImageId.isEmpty()
         ? m_selectedImageId
@@ -2114,6 +2399,9 @@ bool CanvasWidget::cropSelectedImageToRect(const QRectF& normalizedRect) {
             pushUndoSnapshot(currentSnapshot());
             img.image = std::move(cropped);
             img.rect = newRect;
+            // Qt no puede reescribir GIF/WebP: al recortar, la imagen queda estática con el recorte aplicado.
+            img.animatedBytes.clear();
+            img.animatedPaused = false;
             m_lassoBounds = lassoSelectionBounds();
             invalidateStaticCache();
             saveAutosave();

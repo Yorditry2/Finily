@@ -44,6 +44,10 @@ QJsonObject documentSettings(ShapeKind kind, bool hold, bool guides, bool swap,
 
 QJsonObject serializePage(const PageData& document, bool& valid);
 
+bool serializePagesArray(const QVector<PageData>& pages, QJsonArray& out);
+bool writeSerializedDocumentToFile(const QString& path, const QJsonArray& serializedPages,
+                                   int currentPage, QJsonObject root, bool newFile = false);
+
 bool serializeDocumentToFile(const QString& path, const QVector<PageData>& pages,
                              int currentPage, QJsonObject root, bool newFile = false);
 

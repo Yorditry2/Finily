@@ -7,6 +7,7 @@
 
 #include <array>
 #include <functional>
+#include <thread>
 
 class QShortcut;
 #ifdef Q_OS_LINUX
@@ -79,6 +80,9 @@ private:
     void showHomePage();
     void startUpdateInstall();
     void vectorizeSelectedImage();
+    void extractLatexFromSelection();
+    void digitizeSelection();
+    void runImageExtraction(int extractModeInt);
     void syncActiveTabFromCanvas();
     void syncTabBarUi();
     void switchToTab(int index);
@@ -104,6 +108,8 @@ private:
     int m_activeTab = 0;
     QString m_lastTabBarSig;
     bool m_materializingEphemeral = false;
+    bool m_imageExtractBusy = false;
+    std::thread m_imageExtractThread; // se une al cerrar para no usar el OCR mientras se destruye
     UpdateManager* m_updater = nullptr;
     UpdateInfo m_availableUpdate;
     QString m_pendingInstallerPath;

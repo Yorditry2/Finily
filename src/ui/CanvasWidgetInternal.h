@@ -49,6 +49,7 @@ public:
     QColor origColor;
     double origWrapWidth = 0.0;
     QString origText;
+    QString editingId; // id del TextItem existente que se edita (vacío si es nuevo)
     std::function<void(const QString&)> commit;
     std::function<void()> onClosed;
     std::function<void()> onStyleChanged;

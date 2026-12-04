@@ -1210,6 +1210,35 @@ private slots:
         QCOMPARE(stabilizerPresetIndex(kStabilizerPresetValues[1]), 1);
         QCOMPARE(stabilizerPresetIndex(kStabilizerPresetValues[2]), 2);
     }
+
+    void highZoomLiveInkFreezesAndKeepsDirtyRectBounded() {
+        // Trazo típico al escribir con zoom 5x: 200 px de pantalla = 40 u. mundo.
+        // Antes, kTail + kChunk = 70 u. mundo impedía congelar nunca y kTailLength = 90 u. mundo
+        // ensuciaba 450+ px de pantalla en cada evento.
+        Stroke stroke;
+        stroke.tool = ToolType::Pen;
+        stroke.tipStyle = int(PenTip::Fountain);
+        stroke.size = 1.5;
+        stroke.color = Qt::black;
+        stroke.opacity = 1.0;
+        for (int i = 0; i <= 40; ++i)
+            stroke.points.push_back({10.0 + double(i), 20.0, 0.5, i * 5, 0.0, 0.0});
+
+        const Viewport vp{0.0, 0.0, 5.0};
+        const QSize pixels(800, 600);
+        QImage layer;
+        LiveInkRenderer live;
+        live.advance(stroke, layer, vp, pixels, 1.0);
+        QVERIFY2(live.usable(vp, pixels, 1.0),
+                 "LiveInkRenderer should freeze strokes during high-zoom writing");
+        QVERIFY(live.frozenPointIndex() > 0);
+
+        const QRectF dirtyWorld = liveDirtyRect(stroke, vp.zoom);
+        const double dirtyScreenW = dirtyWorld.width() * vp.zoom;
+        QVERIFY2(dirtyScreenW < 220.0,
+                 qPrintable(QString("High-zoom dirty rect too wide in screen px: %1").arg(dirtyScreenW)));
+        QVERIFY(dirtyWorld.contains(QPointF(stroke.points.back().x, stroke.points.back().y)));
+    }
 };
 
 QTEST_MAIN(TestInkAndLive)

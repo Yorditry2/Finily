@@ -1459,6 +1459,11 @@ void drawShape(QPainter& painter,const ShapeItem& shape) {
             painter.fillPath(wedge, fillCol);
         }
     }
+    if (shape.kind == ShapeKind::Rectangle && shape.fillColor.isValid() && shape.vertices.size() >= 2) {
+        QColor fillCol = shape.fillColor;
+        fillCol.setAlphaF(std::clamp(shape.fillOpacity, 0.05, 1.0) * shape.opacity);
+        painter.fillPath(shapePath(shape), fillCol);
+    }
     painter.setPen(pen);painter.setBrush(Qt::NoBrush);painter.drawPath(shapePath(shape));
     if ((shape.kind == ShapeKind::Circle || shape.kind == ShapeKind::Sector) && shape.vertices.size() >= 2) {
         QColor centerCol = shape.color;
@@ -2715,7 +2720,12 @@ std::optional<ShapeItem> recognizeFreehandShape(const Stroke& stroke, const Auto
     }
 
     // 3. Closed Shapes: Triangle, Rectangle/Quad, Circle
-    const bool isClosed = chord <= std::max(18.0, diagonal * 0.36);
+    // Require chord to be small relative to both diagonal and perimeter so small open
+    // strokes (e.g. a tiny right-angle "L"/"┐" with chord <= 18) are never misclassified
+    // as closed mini-triangles.
+    const bool isClosed = chord <= std::max(18.0, diagonal * 0.36)
+        && chord <= diagonal * 0.48
+        && chord <= pathLength * 0.28;
     if (isClosed && diagonal > 14.0) {
         // Compute circularity metrics first so we can distinguish a true circle from a rounded triangle/rect
         const QPointF center = bounds.center();
@@ -2874,7 +2884,7 @@ std::optional<ShapeItem> recognizeFreehandShape(const Stroke& stroke, const Auto
     }
 
     // 4. Ángulo recto abierto (trazo en "L" a ~90° antes del fallback de curva)
-    if (opts.rightAngleL && !isClosed && pathLength > 28.0 && chord > 14.0) {
+    if (opts.rightAngleL && !isClosed && pathLength > 14.0 && chord > 8.0) {
         qsizetype cornerIdx = -1;
         double maxCornerDist = 0.0;
         for (qsizetype i = 1; i + 1 < p.size(); ++i) {
@@ -2884,10 +2894,10 @@ std::optional<ShapeItem> recognizeFreehandShape(const Stroke& stroke, const Auto
                 cornerIdx = i;
             }
         }
-        if (cornerIdx > 0 && maxCornerDist >= std::max(14.0, chord * 0.18)) {
+        if (cornerIdx > 0 && maxCornerDist >= std::max(4.5, chord * 0.22)) {
             const QPointF p0 = p.front(), c = p[cornerIdx], p2 = p.back();
             const double l1 = length(c - p0), l2 = length(p2 - c);
-            if (l1 > 12.0 && l2 > 12.0 && (l1 + l2) / pathLength > 0.88) {
+            if (l1 > 6.0 && l2 > 6.0 && (l1 + l2) / pathLength > 0.86) {
                 double maxSegErr = 0.0;
                 for (qsizetype i = 1; i < cornerIdx; ++i)
                     maxSegErr = std::max(maxSegErr, segmentDistance(p[i], p0, c));
@@ -2896,7 +2906,7 @@ std::optional<ShapeItem> recognizeFreehandShape(const Stroke& stroke, const Auto
                 const QPointF u1 = (c - p0) / l1;
                 const QPointF u2 = (p2 - c) / l2;
                 const double cosAng = std::abs(dot(u1, u2)); // 0 => 90° exacto
-                if (maxSegErr <= std::max(7.5, std::min(l1, l2) * 0.14) && cosAng <= 0.31) {
+                if (maxSegErr <= std::max(1.8, std::min(l1, l2) * 0.15) && cosAng <= 0.31) {
                     const QPointF n1(-u1.y(), u1.x());
                     const double signedL2 = dot(p2 - c, n1);
                     const QPointF p2Ortho = c + n1 * (signedL2 >= 0 ? l2 : -l2);

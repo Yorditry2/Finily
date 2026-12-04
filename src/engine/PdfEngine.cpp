@@ -684,14 +684,20 @@ bool exportPagesToPdf(const QString& path, const QVector<PageData>& notebook,
                         }
                         if (pixels.isNull())
                             continue;
-                        if (image.opacity < 0.999) {
-                            painter.save();
+                        painter.save();
+                        if (image.opacity < 0.999)
                             painter.setOpacity(painter.opacity() * image.opacity);
-                            painter.drawImage(image.rect, pixels);
-                            painter.restore();
-                        } else {
-                            painter.drawImage(image.rect, pixels);
+                        if (image.flippedH || std::abs(image.rotationDeg) > 1e-3) {
+                            const QPointF c = image.rect.center();
+                            painter.translate(c);
+                            if (std::abs(image.rotationDeg) > 1e-3)
+                                painter.rotate(image.rotationDeg);
+                            if (image.flippedH)
+                                painter.scale(-1.0, 1.0);
+                            painter.translate(-c);
                         }
+                        painter.drawImage(image.rect, pixels);
+                        painter.restore();
                     }
                 }
             }

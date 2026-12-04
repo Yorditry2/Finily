@@ -2,13 +2,18 @@
 
 #include "core/Utils.h"
 #include "engine/DocumentSerializer.h"
+#include "engine/ImageTextExtractor.h"
 #include "engine/ImageVectorizer.h"
 #include "engine/LibraryStore.h"
+#include "engine/MathOcrEngine.h"
+#include "engine/OcrModelDownloader.h"
 #include "ui/CanvasWidget.h"
 #include "ui/FloatingToolbar.h"
 #include "ui/HomeScreen.h"
 #include "ui/SplitReferencePane.h"
 
+#include <QPainter>
+#include <QTransform>
 #include <QApplication>
 #include <QCloseEvent>
 #include <QCoreApplication>
@@ -21,7 +26,9 @@
 #include <QGuiApplication>
 #include <QKeySequence>
 #include <QLineEdit>
+#include <QMetaObject>
 #include <QMouseEvent>
+#include <QPointer>
 #include <QProcess>
 #include <QShortcut>
 #include <QStackedWidget>
@@ -32,6 +39,7 @@
 #include <QWindow>
 
 #include <algorithm>
+#include <thread>
 
 #ifdef Q_OS_LINUX
 #include <QSocketNotifier>
@@ -242,6 +250,11 @@ void MainWindow::setupHomeConnections() {
             writeAppSetting(QStringLiteral("tablet/palmRejection"), enabled);
     });
 
+    connect(m_homeScreen, &HomeScreen::contactFilterChanged, this, [this](int level) {
+        if (m_canvas)
+            m_canvas->setContactFilterLevel(level);
+    });
+
     connect(m_homeScreen, &HomeScreen::stylusOnlyChanged, this, [this](bool enabled) {
         if (m_canvas)
             m_canvas->setStylusOnlyNavigation(enabled);
@@ -440,6 +453,10 @@ void MainWindow::setupImageCallbacks() {
     if (m_toolbar) {
         connect(m_toolbar, &FloatingToolbar::vectorizeSelectedImageRequested, this,
                 &MainWindow::vectorizeSelectedImage);
+        connect(m_toolbar, &FloatingToolbar::extractLatexFromSelectionRequested, this,
+                &MainWindow::extractLatexFromSelection);
+        connect(m_toolbar, &FloatingToolbar::digitizeSelectionRequested, this,
+                &MainWindow::digitizeSelection);
     }
 }
 
@@ -916,6 +933,8 @@ void MainWindow::startUpdateInstall() {
 }
 
 MainWindow::~MainWindow() {
+    if (m_imageExtractThread.joinable())
+        m_imageExtractThread.join();
 #ifdef Q_OS_LINUX
     if (m_padReconnectTimer) {
         m_padReconnectTimer->stop();
@@ -1741,31 +1760,207 @@ void MainWindow::installShortcuts() {
 }
 
 void MainWindow::vectorizeSelectedImage() {
+    runImageExtraction(int(ImageExtractMode::GeometryWithLabels));
+}
+
+void MainWindow::extractLatexFromSelection() {
+    runImageExtraction(int(ImageExtractMode::LatexOnly));
+}
+
+void MainWindow::digitizeSelection() {
+    runImageExtraction(int(ImageExtractMode::FullProblem));
+}
+
+void MainWindow::runImageExtraction(int extractModeInt) {
     if (!m_canvas)
         return;
-    const auto img = m_canvas->selectedImage();
-    if (!img) {
+    if (m_imageExtractBusy) {
         if (m_toolbar)
-            m_toolbar->showToast(tr("Selecciona primero una imagen en el lienzo"));
+            m_toolbar->showToast(tr("Ya hay una extracción en curso…"));
         return;
     }
-    const QRectF targetRect = img->rect.translated(img->rect.width() + 28.0, 0.0);
-    VectorizeOptions opts;
-    opts.inkColor = m_canvas->inkColor();
-    opts.strokeSize = m_canvas->strokeSize();
-    const VectorizeResult res = vectorizeGeometryFromImage(img->image, targetRect, opts);
-    if (res.shapes.isEmpty()) {
+
+    const auto mode = static_cast<ImageExtractMode>(std::clamp(extractModeInt, 0, 3));
+
+    QImage sourceImg;
+    QRectF sourceWorldRect;
+    bool fromPdfRegion = false;
+
+    if (const auto pdfCrop = m_canvas->selectedPdfRegionCrop()) {
+        sourceImg = pdfCrop->first;
+        sourceWorldRect = pdfCrop->second;
+        fromPdfRegion = true;
+    } else if (const auto img = m_canvas->selectedImage()) {
+        sourceImg = img->image;
+        sourceWorldRect = img->rect;
+        const bool rotated = std::abs(img->rotationDeg) > 1e-3;
+        if ((rotated || img->flippedH) && !sourceImg.isNull() && img->rect.width() > 0.0) {
+            // Extraer lo que se ve: aplicar volteo/rotación al bitmap y usar su caja envolvente.
+            const double pxPerUnit = double(sourceImg.width()) / img->rect.width();
+            const QSize baseSize(std::max(1, qRound(img->rect.width() * pxPerUnit)),
+                                 std::max(1, qRound(img->rect.height() * pxPerUnit)));
+            QTransform t;
+            t.rotate(img->rotationDeg);
+            if (img->flippedH)
+                t.scale(-1.0, 1.0);
+            const QRectF outPx = t.mapRect(QRectF(QPointF(0, 0), QSizeF(baseSize)));
+            QImage out(outPx.size().toSize().expandedTo(QSize(1, 1)), QImage::Format_ARGB32_Premultiplied);
+            out.fill(m_canvas->isCurrentSheetDark() ? QColor(20, 24, 32) : QColor(Qt::white));
+            {
+                QPainter painter(&out);
+                painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+                painter.translate(out.width() / 2.0, out.height() / 2.0);
+                painter.setTransform(t, true);
+                painter.drawImage(QRectF(-baseSize.width() / 2.0, -baseSize.height() / 2.0,
+                                         baseSize.width(), baseSize.height()),
+                                  sourceImg);
+            }
+            sourceImg = out;
+            QTransform worldT;
+            worldT.translate(img->rect.center().x(), img->rect.center().y());
+            worldT.rotate(img->rotationDeg);
+            worldT.translate(-img->rect.center().x(), -img->rect.center().y());
+            sourceWorldRect = worldT.mapRect(img->rect);
+        }
+    } else {
         if (m_toolbar)
-            m_toolbar->showToast(tr("No se detectaron figuras geométricas claras en la imagen"));
+            m_toolbar->showToast(tr("Selecciona primero una imagen o recorte de PDF"));
         return;
     }
-    m_canvas->insertExtractedContent(res.shapes, {}, true);
+
+    auto& mathOcr = MathOcrEngine::instance();
+    const bool needsOcr = (mode == ImageExtractMode::LatexOnly || mode == ImageExtractMode::FullProblem);
+    if (needsOcr) {
+        QString err;
+        if (!mathOcr.isRuntimeAvailable(&err)) {
+            if (m_toolbar)
+                m_toolbar->showToast(tr("Falta runtime ONNX: %1").arg(err));
+            return;
+        }
+        if (!mathOcr.isModelReady()) {
+            auto& dl = OcrModelDownloader::instance();
+            if (!dl.isDownloading(OcrModelPack::Math))
+                dl.ensureModelDownloaded(OcrModelPack::Math);
+            if (m_toolbar)
+                m_toolbar->showToast(tr("Descargando modelo OCR matemático…"));
+            return;
+        }
+    }
+
+    // Colocar el contenido extraído justo a la derecha conservando escala 1:1 exacta
+    const QRectF targetRect = sourceWorldRect.translated(sourceWorldRect.width() + 28.0, 0.0);
+
+    ImageExtractOptions opts;
+    opts.mode = mode;
+    opts.vectorize.inkColor = m_canvas->inkColor();
+    opts.vectorize.strokeSize = m_canvas->strokeSize();
+    opts.vectorize.detectRightAngles = true;
+    opts.vectorize.promotePolygons = true;
+    opts.vectorize.detectEllipses = true;
+    opts.vectorize.detectArrows = true;
+    opts.vectorize.detectAngleArcs = true;
+    opts.vectorize.detectShadedRegions = true;
+    opts.vectorize.preserveColors = true;
+    opts.vectorize.darkCanvas = m_canvas->isCurrentSheetDark();
+    opts.textColor = m_canvas->inkColor();
+    opts.plainFontFamily = std::clamp(readAppSetting(QStringLiteral("text/fontFamily"), 0).toInt(), 0, 9);
+    opts.allowOcrLabels = mathOcr.isRuntimeAvailable() && mathOcr.isModelReady();
+
+    // Si es vectorización pura sin OCR disponible, ejecutar síncronamente (<40 ms)
+    const bool runAsync = needsOcr || (mode == ImageExtractMode::GeometryWithLabels && opts.allowOcrLabels);
+    if (!runAsync) {
+        const ImageExtractResult res = extractContentFromImage(sourceImg, targetRect, opts);
+        if (fromPdfRegion)
+            m_canvas->clearPdfRegionSelection();
+        if (!res.ok || (res.shapes.isEmpty() && res.texts.isEmpty())) {
+            if (m_toolbar)
+                m_toolbar->showToast(res.error.isEmpty()
+                                         ? tr("No se detectaron figuras geométricas claras en la imagen")
+                                         : res.error);
+            return;
+        }
+        m_canvas->insertExtractedContent(res.shapes, res.texts, true);
+        if (m_toolbar) {
+            m_toolbar->refreshFromCanvas();
+            m_toolbar->showToast(tr("Vectorizado: %1 figuras (%2 ms) ✓")
+                                     .arg(res.shapes.size())
+                                     .arg(res.elapsedMs));
+        }
+        return;
+    }
+
+    m_imageExtractBusy = true;
+    if (fromPdfRegion)
+        m_canvas->clearPdfRegionSelection();
     if (m_toolbar) {
-        m_toolbar->refreshFromCanvas();
-        m_toolbar->showToast(tr("Vectorizado: %1 figuras (%2 ms) ✓")
-                                 .arg(res.shapes.size())
-                                 .arg(res.elapsedMs));
+        m_toolbar->showToast(mode == ImageExtractMode::LatexOnly
+                                 ? tr("Extrayendo LaTeX…")
+                                 : (mode == ImageExtractMode::FullProblem
+                                        ? tr("Digitalizando problema…")
+                                        : tr("Vectorizando figura y etiquetas…")));
     }
+
+    const int expectedPage = m_canvas->currentPageIndex();
+    const uint64_t expectedEpoch = m_canvas->documentSessionEpoch();
+    const QString expectedFile = m_canvas->currentFilePath();
+    QPointer<MainWindow> guard(this);
+    if (m_imageExtractThread.joinable())
+        m_imageExtractThread.join(); // la anterior ya terminó (busy=false); solo liberar el hilo
+    m_imageExtractThread = std::thread([guard, sourceImg, targetRect, opts, mode, expectedPage,
+                                        expectedEpoch, expectedFile]() {
+        const ImageExtractResult res = extractContentFromImage(sourceImg, targetRect, opts);
+        if (!guard)
+            return;
+        QMetaObject::invokeMethod(
+            guard,
+            [guard, res, mode, expectedPage, expectedEpoch, expectedFile]() {
+                if (!guard)
+                    return;
+                guard->m_imageExtractBusy = false;
+                // Mismo cuaderno (pestaña/archivo) y misma página; si no, descartar el resultado.
+                if (!guard->m_canvas || guard->m_canvas->currentPageIndex() != expectedPage
+                    || guard->m_canvas->documentSessionEpoch() != expectedEpoch
+                    || guard->m_canvas->currentFilePath() != expectedFile) {
+                    if (guard->m_toolbar)
+                        guard->m_toolbar->showToast(tr("Extracción descartada: cambiaste de cuaderno o página"));
+                    return;
+                }
+                if (!res.ok || (res.shapes.isEmpty() && res.texts.isEmpty())) {
+                    if (guard->m_toolbar) {
+                        guard->m_toolbar->showToast(res.error.isEmpty()
+                                                        ? tr("No se detectó contenido reconocible")
+                                                        : res.error);
+                    }
+                    return;
+                }
+                const bool groupInserted = (res.shapes.size() + res.texts.size()) > 1;
+                guard->m_canvas->insertExtractedContent(res.shapes, res.texts, groupInserted);
+                if (guard->m_toolbar) {
+                    guard->m_toolbar->refreshFromCanvas();
+                    QString msg;
+                    if (mode == ImageExtractMode::LatexOnly) {
+                        msg = tr("LaTeX extraído: %1 bloques (%2 ms) ✓")
+                                  .arg(res.texts.size())
+                                  .arg(res.elapsedMs);
+                    } else if (!res.shapes.isEmpty() && !res.texts.isEmpty()) {
+                        msg = tr("Listo: %1 figuras + %2 textos (%3 ms) ✓")
+                                  .arg(res.shapes.size())
+                                  .arg(res.texts.size())
+                                  .arg(res.elapsedMs);
+                    } else if (!res.shapes.isEmpty()) {
+                        msg = tr("Vectorizado: %1 figuras (%2 ms) ✓")
+                                  .arg(res.shapes.size())
+                                  .arg(res.elapsedMs);
+                    } else {
+                        msg = tr("Extraído: %1 textos (%2 ms) ✓")
+                                  .arg(res.texts.size())
+                                  .arg(res.elapsedMs);
+                    }
+                    guard->m_toolbar->showToast(msg);
+                }
+            },
+            Qt::QueuedConnection);
+    });
 }
 
 void MainWindow::syncActiveTabFromCanvas() {

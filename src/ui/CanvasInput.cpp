@@ -191,6 +191,29 @@ bool hitTextBody(const TextItem& item, const QPointF& world, double tolerance) {
     return hitTestTextItem(item, world, tolerance);
 }
 
+QPointF unrotateImagePoint(const ImageItem& img, const QPointF& world) {
+    if (std::abs(img.rotationDeg) <= 1e-3)
+        return world;
+    const QPointF c = img.rect.center();
+    const double rad = qDegreesToRadians(-img.rotationDeg);
+    const QPointF d = world - c;
+    return QPointF(c.x() + d.x() * std::cos(rad) - d.y() * std::sin(rad),
+                   c.y() + d.x() * std::sin(rad) + d.y() * std::cos(rad));
+}
+
+int hitTestImageHandle(const ImageItem& img, const QPointF& world, double zoom) {
+    const QPointF local = unrotateImagePoint(img, world);
+    const int h = hitTestLassoHandle(img.rect, local, zoom);
+    if (h >= 0 && h < 4)
+        return h;
+    if (img.isSticker && !img.locked) {
+        const QPointF rotPt(img.rect.center().x(), img.rect.top() - 28.0 / std::max(0.05, zoom));
+        if (pointDistance(local, rotPt) <= 12.0 / std::max(0.05, zoom))
+            return 4;
+    }
+    return -1;
+}
+
 bool sameHighlightGeometry(const ShapeItem& a, const ShapeItem& b) {
     if (a.kind != b.kind || a.vertices.size() != b.vertices.size()) {
         return false;
@@ -304,6 +327,7 @@ const ShapeItem* CanvasWidget::findShapeById(const QString& id) const {
 }
 
 void CanvasWidget::cancelInteraction() {
+    cancelPendingInkPacing();
     if (m_polylineActive) {
         cancelActivePolyline();
         return;
@@ -421,6 +445,7 @@ void CanvasWidget::openInlineTextEditor(const TextItem& draft,
     m_textEditor = editor;
     editor->draft = draft;
     editor->origText = draft.text;
+    editor->editingId = existingTextId;
     editor->origFontSize = draft.fontSize;
     editor->origFamilyIndex = draft.fontFamilyIndex;
     editor->origBold = draft.bold;
@@ -630,6 +655,9 @@ void CanvasWidget::startImageEdit(const ImageItem& image, int handle) {
     m_mode = (handle >= 0) ? InteractionMode::ImageResize : InteractionMode::ImageMove;
     m_imageHandleIndex = handle;
     m_imageOriginalRect = image.rect;
+    m_imageOriginalRotation = image.rotationDeg;
+    const QPointF c = image.rect.center();
+    m_imageStartAngle = std::atan2(m_imageDragStartWorld.y() - c.y(), m_imageDragStartWorld.x() - c.x());
     m_snapshotBeforeImageEdit = currentSnapshot();
     invalidateStaticCache();
     emit stateChanged();
@@ -738,8 +766,8 @@ bool CanvasWidget::tryBeginSelectTool(const QPointF& world) {
         if (image.id != m_selectedImageId || image.isPdfPage) {
             continue;
         }
-        const int handle = hitTestLassoHandle(image.rect, world, zoom);
-        if (handle >= 0 && handle < 4) {
+        const int handle = hitTestImageHandle(image, world, zoom);
+        if (handle >= 0) {
             m_imageDragStartWorld = world;
             startImageEdit(image, handle);
             return true;
@@ -853,7 +881,7 @@ bool CanvasWidget::tryBeginSelectTool(const QPointF& world) {
         }
     }
     for (auto it = images.crbegin(); it != images.crend(); ++it) {
-        if (!it->isPdfPage && it->rect.contains(world)) {
+        if (!it->isPdfPage && it->rect.contains(unrotateImagePoint(*it, world))) {
             if (!it->groupId.isEmpty()) {
                 selectTogether(it->id, world);
                 return true;
@@ -892,7 +920,7 @@ bool CanvasWidget::isPointInsideSelectionHandlesOrBounds(const QPointF& screenPo
         return true;
     for (const auto& image : m_doc.images()) {
         if (image.id == m_selectedImageId && !image.isPdfPage
-            && hitTestLassoHandle(image.rect, world, zoom) >= 0) {
+            && hitTestImageHandle(image, world, zoom) >= 0) {
             return true;
         }
     }
@@ -946,7 +974,7 @@ bool CanvasWidget::trySelectAtScreenPos(const QPointF& screenPos) {
     }
 
     for (auto it = images.crbegin(); it != images.crend(); ++it) {
-        if (!it->isPdfPage && it->rect.contains(world)) {
+        if (!it->isPdfPage && it->rect.contains(unrotateImagePoint(*it, world))) {
             if (!it->groupId.isEmpty()) {
                 selectTogether(it->id, world);
                 return true;
@@ -1208,6 +1236,13 @@ void CanvasWidget::beginShapeInput(const QPointF& world) {
     m_activeShape.linePattern = spring ? LinePattern::Solid : m_linePattern;
     m_activeShape.lineEnding = spring ? LineEnding::None : m_lineEnding;
     m_activeShape.solidKind = m_solidKind;
+    if (!spring && activeKind == ShapeKind::Rectangle) {
+        m_activeShape.fromShapeTool = true;
+        if (m_rectFillColor.isValid()) {
+            m_activeShape.fillColor = m_rectFillColor;
+            m_activeShape.fillOpacity = m_rectFillOpacity;
+        }
+    }
     if (spring) {
         m_activeShape.label = physicsSpringLabel();
     }
@@ -1575,7 +1610,15 @@ void CanvasWidget::movePan(const QPointF& screen) {
     vp.x = m_panStartViewport.x() + delta.x();
     vp.y = m_panStartViewport.y() + delta.y();
     clampFiniteViewport();
-    invalidateStaticCache();
+    if (!m_staticCacheDirty && !m_staticCache.isNull() && m_cacheViewport.zoom > 0.0
+        && !hasSelection() && !m_hasActiveStroke && !m_hasActiveShape && m_viewportSettleTimer) {
+        m_viewportSettleTimer->start(120);
+        update();
+    } else {
+        if (m_viewportSettleTimer)
+            m_viewportSettleTimer->stop();
+        invalidateStaticCache();
+    }
 }
 
 void CanvasWidget::moveErase(const QPointF& world, Qt::KeyboardModifiers mods) {
@@ -1724,6 +1767,31 @@ void CanvasWidget::moveImageTransform(const QPointF& world, Qt::KeyboardModifier
                 proposed, buildBoxSnapContext({}, {}, {image.id}, bypass));
             image.rect = proposed.translated(snap.delta);
             m_activeGuides = snap.guides;
+        } else if (m_imageHandleIndex == 4) {
+            const QPointF center = m_imageOriginalRect.center();
+            const double angle = std::atan2(world.y() - center.y(), world.x() - center.x());
+            double degrees = m_imageOriginalRotation + qRadiansToDegrees(angle - m_imageStartAngle);
+            while (degrees > 180.0)
+                degrees -= 360.0;
+            while (degrees < -180.0)
+                degrees += 360.0;
+            if (m_smartGuidesEnabled && !bypass) {
+                constexpr double step = 15.0;
+                const double snapped = std::round(degrees / step) * step;
+                if (std::abs(degrees - snapped) <= 3.0) {
+                    degrees = snapped;
+                    const double rad = qDegreesToRadians(degrees);
+                    const double arm = std::max(45.0, m_imageOriginalRect.width() * 0.55);
+                    m_activeGuides = {{
+                        center - QPointF(std::cos(rad), std::sin(rad)) * arm,
+                        center + QPointF(std::cos(rad), std::sin(rad)) * arm,
+                        QStringLiteral("%1°").arg(qRound(degrees)),
+                        true,
+                        SmartGuideKind::Angle,
+                    }};
+                }
+            }
+            image.rotationDeg = degrees;
         } else if (m_imageHandleIndex >= 0 && m_imageHandleIndex < 4) {
             const QVector<QPointF> corners{
                 m_imageOriginalRect.topLeft(),
@@ -1733,7 +1801,15 @@ void CanvasWidget::moveImageTransform(const QPointF& world, Qt::KeyboardModifier
             };
             const QPointF anchor = corners.at((m_imageHandleIndex + 2) % 4);
             const QPointF diagonal = corners.at(m_imageHandleIndex) - anchor;
-            const QPointF target = diagonal + world - m_imageDragStartWorld;
+            const double rotRad = qDegreesToRadians(image.rotationDeg);
+            const bool rotated = std::abs(image.rotationDeg) > 1e-3;
+            QPointF dragDelta = world - m_imageDragStartWorld;
+            if (rotated) {
+                // Llevar el arrastre al marco local (sin rotar) de la imagen.
+                const double c = std::cos(-rotRad), sn = std::sin(-rotRad);
+                dragDelta = QPointF(dragDelta.x() * c - dragDelta.y() * sn, dragDelta.x() * sn + dragDelta.y() * c);
+            }
+            const QPointF target = diagonal + dragDelta;
             const double denominator = diagonal.x() * diagonal.x() + diagonal.y() * diagonal.y();
             const double scale = std::clamp(
                 denominator > 1e-10
@@ -1742,6 +1818,20 @@ void CanvasWidget::moveImageTransform(const QPointF& world, Qt::KeyboardModifier
                 0.05,
                 20.0);
             const QRectF proposed = QRectF(anchor, anchor + diagonal * scale).normalized();
+            if (rotated) {
+                // La rotación es alrededor del centro: recolocar para que la esquina opuesta quede fija en pantalla.
+                const auto rot = [rotRad](const QPointF& v) {
+                    const double c = std::cos(rotRad), sn = std::sin(rotRad);
+                    return QPointF(v.x() * c - v.y() * sn, v.x() * sn + v.y() * c);
+                };
+                const QPointF c0 = m_imageOriginalRect.center();
+                const QPointF anchorWorld = c0 + rot(anchor - c0);
+                const QPointF newCenter = anchorWorld - rot(anchor - proposed.center());
+                image.rect = proposed.translated(newCenter - proposed.center());
+                m_activeGuides.clear();
+                update();
+                return;
+            }
             const bool moveLeft = (m_imageHandleIndex == 0 || m_imageHandleIndex == 3);
             const bool moveRight = !moveLeft;
             const bool moveTop = (m_imageHandleIndex == 0 || m_imageHandleIndex == 1);
@@ -2312,6 +2402,8 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
     case InteractionMode::LaserTrail:
         break;
     case InteractionMode::Pan:
+        if (m_viewportSettleTimer)
+            m_viewportSettleTimer->stop();
         if (m_tool == ToolType::Hand && !m_spaceHeld
             && pointDistance(screenPos, m_panStartScreen) < 6.0) {
             if (const int naIdx = noteAnchorIndexAtWorld(world); naIdx >= 0) {
@@ -2324,6 +2416,10 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
                 activatePdfLink(link);
                 return;
             }
+        }
+        if (m_cacheViewport.x != m_doc.viewport().x || m_cacheViewport.y != m_doc.viewport().y
+            || m_cacheViewport.zoom != m_doc.viewport().zoom) {
+            invalidateStaticCache();
         }
         break;
     case InteractionMode::TextMove:
@@ -2551,6 +2647,7 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
         clearEraserCursor();
         break;
     case InteractionMode::Draw:
+        cancelPendingInkPacing();
         if (!m_hasActiveStroke) {
             break;
         }
@@ -2751,7 +2848,7 @@ void CanvasWidget::triggerHoldToShape() {
         return;
     }
 
-    if (total * vp.zoom < 9.0) {
+    if (total * vp.zoom < 6.0) {
         return;
     }
 
@@ -2847,32 +2944,79 @@ void CanvasWidget::triggerHoldToShape() {
 }
 
 void CanvasWidget::applyEraseAt(const QPointF& worldPos, bool trimToIntersections) {
+    const double radius = m_eraserSize / 2.0;
+
+    bool anyStrokeNear = false;
+    if (m_eraserTargets.ink || m_eraserTargets.highlighter) {
+        for (const auto& stroke : m_doc.strokes()) {
+            const bool isHighlight = (stroke.tool == ToolType::Highlighter);
+            if (!(isHighlight ? m_eraserTargets.highlighter : m_eraserTargets.ink))
+                continue;
+            const double pad = radius + stroke.size + 4.0;
+            if (stroke.bounds.adjusted(-pad, -pad, pad, pad).contains(worldPos)) {
+                anyStrokeNear = true;
+                break;
+            }
+        }
+    }
+    bool anyShapeNear = false;
+    if (m_eraserTargets.shapes) {
+        for (const auto& shape : m_doc.shapes()) {
+            if (shape.locked || shape.baseLayer)
+                continue;
+            const double pad = radius + shape.size + 6.0;
+            if (shape.bounds.adjusted(-pad, -pad, pad, pad).contains(worldPos)) {
+                anyShapeNear = true;
+                break;
+            }
+        }
+    }
+    bool anyCalcTextNear = false;
+    if (m_eraserTargets.ink && !m_doc.texts().isEmpty()) {
+        for (const auto& item : m_doc.texts()) {
+            if (!item.isCalcResult || item.locked || item.baseLayer)
+                continue;
+            const double pad = radius + 6.0;
+            if (item.bounds.adjusted(-pad, -pad, pad, pad).contains(worldPos)) {
+                anyCalcTextNear = true;
+                break;
+            }
+        }
+    }
+    if (!anyStrokeNear && !anyShapeNear && !anyCalcTextNear)
+        return;
+
     QVector<Stroke> nextStrokes;
     QSet<QString> removedStrokeIds;
     bool changed = false;
-    const double radius = m_eraserSize / 2.0;
+    bool strokesChanged = false;
 
-    for (const auto& stroke : m_doc.strokes()) {
-        const bool isHighlight = (stroke.tool == ToolType::Highlighter);
-        const bool canEraseStroke = isHighlight ? m_eraserTargets.highlighter : m_eraserTargets.ink;
-        if (!canEraseStroke) {
-            nextStrokes.append(stroke);
-            continue;
-        }
-        if (m_eraserMode == EraserMode::Stroke) {
-            if (hitTestStroke(stroke, worldPos, radius)) {
-                changed = true;
-                removedStrokeIds.insert(stroke.id);
-            } else {
+    if (anyStrokeNear) {
+        nextStrokes.reserve(m_doc.strokes().size());
+        for (const auto& stroke : m_doc.strokes()) {
+            const bool isHighlight = (stroke.tool == ToolType::Highlighter);
+            const bool canEraseStroke = isHighlight ? m_eraserTargets.highlighter : m_eraserTargets.ink;
+            if (!canEraseStroke) {
                 nextStrokes.append(stroke);
+                continue;
             }
-        } else {
-            if (const auto split = eraseStrokePartially(stroke, worldPos, radius)) {
-                changed = true;
-                removedStrokeIds.insert(stroke.id);
-                nextStrokes += *split;
+            if (m_eraserMode == EraserMode::Stroke) {
+                if (hitTestStroke(stroke, worldPos, radius)) {
+                    changed = true;
+                    strokesChanged = true;
+                    removedStrokeIds.insert(stroke.id);
+                } else {
+                    nextStrokes.append(stroke);
+                }
             } else {
-                nextStrokes.append(stroke);
+                if (const auto split = eraseStrokePartially(stroke, worldPos, radius)) {
+                    changed = true;
+                    strokesChanged = true;
+                    removedStrokeIds.insert(stroke.id);
+                    nextStrokes += *split;
+                } else {
+                    nextStrokes.append(stroke);
+                }
             }
         }
     }
@@ -2895,12 +3039,15 @@ void CanvasWidget::applyEraseAt(const QPointF& worldPos, bool trimToIntersection
         }
     };
 
-    auto shapes = m_doc.shapes();
+    QVector<ShapeItem> shapes;
     QSet<QString> removedShapeIds;
+    bool shapesChanged = false;
     auto eraseShapes = [&](bool shading) {
-        if (!m_eraserTargets.shapes) {
+        if (!m_eraserTargets.shapes || !anyShapeNear) {
             return;
         }
+        if (shapes.isEmpty())
+            shapes = m_doc.shapes();
         if (!shading && (m_eraserMode == EraserMode::Partial || trimToIntersections)) {
             QVector<ShapeItem> nextShapes;
             nextShapes.reserve(shapes.size());
@@ -2919,6 +3066,7 @@ void CanvasWidget::applyEraseAt(const QPointF& worldPos, bool trimToIntersection
                     if (const auto split =
                             eraseShapePartially(shape, shapes, worldPos, radius, trimToIntersections)) {
                         changed = true;
+                        shapesChanged = true;
                         removedShapeIds.insert(shape.id);
                         nextShapes += *split;
                     } else {
@@ -2926,6 +3074,7 @@ void CanvasWidget::applyEraseAt(const QPointF& worldPos, bool trimToIntersection
                     }
                 } else if (hitTestShape(shape, worldPos, radius)) {
                     changed = true;
+                    shapesChanged = true;
                     removedShapeIds.insert(shape.id);
                 } else {
                     nextShapes.append(shape);
@@ -2941,6 +3090,7 @@ void CanvasWidget::applyEraseAt(const QPointF& worldPos, bool trimToIntersection
                 && (shape.kind == ShapeKind::ShadedRegion) == shading
                 && hitTestShape(shape, worldPos, radius)) {
                 changed = true;
+                shapesChanged = true;
                 removedShapeIds.insert(shape.id);
             } else {
                 keptShapes.append(shape);
@@ -3014,11 +3164,13 @@ void CanvasWidget::applyEraseAt(const QPointF& worldPos, bool trimToIntersection
                 return false;
             });
         }
-        if (shapes.size() != m_doc.shapes().size() || !removedShapeIds.isEmpty()) {
+        if (shapesChanged && (shapes.size() != m_doc.shapes().size() || !removedShapeIds.isEmpty())) {
             updateShapeLinks(shapes, m_doc.shapes(), {});
         }
-        m_doc.strokes() = std::move(nextStrokes);
-        m_doc.shapes() = std::move(shapes);
+        if (strokesChanged)
+            m_doc.strokes() = std::move(nextStrokes);
+        if (shapesChanged)
+            m_doc.shapes() = std::move(shapes);
         if (textsChanged) {
             m_doc.texts() = std::move(nextTexts);
         }

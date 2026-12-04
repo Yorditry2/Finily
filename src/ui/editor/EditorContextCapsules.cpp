@@ -158,6 +158,139 @@ private:
     QLineEdit* m_edit = nullptr;
 };
 
+// Botón 34x34 con icono de Pausa / Reanudar pintado con QPainter para stickers animados.
+class CapsulePlayPauseBtn : public QWidget {
+public:
+    CapsulePlayPauseBtn(bool paused, bool dark, QWidget* parent = nullptr)
+        : QWidget(parent), m_paused(paused), m_dark(dark), m_pal(editorPaletteFor(dark)) {
+        setFixedSize(34, 34);
+        setCursor(Qt::PointingHandCursor);
+        setFocusPolicy(Qt::NoFocus);
+        setToolTip(paused ? QStringLiteral("Reanudar animación") : QStringLiteral("Pausar animación"));
+    }
+    std::function<void()> onClicked;
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        if (m_paused) {
+            QColor bg = m_pal.accent;
+            bg.setAlphaF(0.16);
+            p.setPen(QPen(m_pal.accent, 1.4));
+            p.setBrush(bg);
+            p.drawRoundedRect(QRectF(rect()).adjusted(0.7, 0.7, -0.7, -0.7), 10.0, 10.0);
+        } else if (m_hovered) {
+            p.setPen(Qt::NoPen);
+            p.setBrush(m_dark ? QColor(255, 255, 255, 16) : m_pal.hover);
+            p.drawRoundedRect(rect(), 10.0, 10.0);
+        }
+        const QColor fg = m_paused ? m_pal.accent : m_pal.text;
+        p.setPen(Qt::NoPen);
+        p.setBrush(fg);
+        if (m_paused) {
+            QPolygonF tri;
+            tri << QPointF(13.0, 10.5) << QPointF(23.5, 17.0) << QPointF(13.0, 23.5);
+            p.drawPolygon(tri);
+        } else {
+            p.drawRoundedRect(QRectF(12.0, 11.0, 3.6, 12.0), 1.5, 1.5);
+            p.drawRoundedRect(QRectF(18.4, 11.0, 3.6, 12.0), 1.5, 1.5);
+        }
+    }
+    void enterEvent(QEnterEvent*) override { m_hovered = true; update(); }
+    void leaveEvent(QEvent*) override { m_hovered = false; update(); }
+    void mouseReleaseEvent(QMouseEvent* e) override {
+        if (e->button() == Qt::LeftButton && rect().contains(e->pos()) && onClicked)
+            onClicked();
+    }
+    void tabletEvent(QTabletEvent* e) override { e->ignore(); }
+
+private:
+    bool m_paused = false;
+    bool m_dark = false;
+    EditorPalette m_pal;
+    bool m_hovered = false;
+};
+
+// Botón cuadrado de relleno 34x34 para Rectángulo de Figuras (muestra color/opacidad o barra roja si sin relleno).
+class CapsuleRectFillBtn : public QWidget {
+public:
+    CapsuleRectFillBtn(const QColor& fillCol, double opacity, bool active, bool dark, QWidget* parent = nullptr)
+        : QWidget(parent),
+          m_fill(fillCol),
+          m_opacity(std::clamp(opacity, 0.08, 1.0)),
+          m_active(active),
+          m_dark(dark),
+          m_pal(editorPaletteFor(dark)) {
+        setFixedSize(34, 34);
+        setCursor(Qt::PointingHandCursor);
+        setFocusPolicy(Qt::NoFocus);
+        setToolTip(QStringLiteral("Relleno y transparencia"));
+    }
+    void setFill(const QColor& col, double op) {
+        const double cOp = std::clamp(op, 0.08, 1.0);
+        if (m_fill == col && std::abs(m_opacity - cOp) < 1e-4)
+            return;
+        m_fill = col;
+        m_opacity = cOp;
+        update();
+    }
+    void setActive(bool on) {
+        if (m_active == on)
+            return;
+        m_active = on;
+        update();
+    }
+    std::function<void()> onClicked;
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        if (m_active) {
+            QColor bg = m_pal.accent;
+            bg.setAlphaF(0.16);
+            p.setPen(QPen(m_pal.accent, 1.4));
+            p.setBrush(bg);
+            p.drawRoundedRect(QRectF(rect()).adjusted(0.7, 0.7, -0.7, -0.7), 10.0, 10.0);
+        } else if (m_hovered) {
+            p.setPen(Qt::NoPen);
+            p.setBrush(m_dark ? QColor(255, 255, 255, 16) : m_pal.hover);
+            p.drawRoundedRect(rect(), 10.0, 10.0);
+        }
+        const QRectF sq(7.0, 7.0, 20.0, 20.0);
+        if (m_fill.isValid()) {
+            QColor vis = m_fill;
+            vis.setAlphaF(std::max(0.32, m_opacity));
+            p.setPen(QPen(m_fill, 1.6));
+            p.setBrush(vis);
+            p.drawRoundedRect(sq, 5.5, 5.5);
+        } else {
+            p.setPen(QPen(m_dark ? QColor(255, 255, 255, 95) : QColor(15, 23, 42, 95), 1.5));
+            p.setBrush(Qt::NoBrush);
+            p.drawRoundedRect(sq, 5.5, 5.5);
+            p.setPen(QPen(QColor("#F87171"), 1.8, Qt::SolidLine, Qt::RoundCap));
+            p.drawLine(QPointF(sq.left() + 3.5, sq.bottom() - 3.5),
+                       QPointF(sq.right() - 3.5, sq.top() + 3.5));
+        }
+    }
+    void enterEvent(QEnterEvent*) override { m_hovered = true; update(); }
+    void leaveEvent(QEvent*) override { m_hovered = false; update(); }
+    void mouseReleaseEvent(QMouseEvent* e) override {
+        if (e->button() == Qt::LeftButton && rect().contains(e->pos()) && onClicked)
+            onClicked();
+    }
+    void tabletEvent(QTabletEvent* e) override { e->ignore(); }
+
+private:
+    QColor m_fill;
+    double m_opacity = 0.22;
+    bool m_active = false;
+    bool m_dark = false;
+    EditorPalette m_pal;
+    bool m_hovered = false;
+};
+
 // Botón circular de color 34x34 con círculo de 20 px + doble anillo (DESIGN §7.5.2).
 class CapsuleColorSwatchBtn : public QWidget {
 public:
@@ -889,6 +1022,210 @@ void EditorFontPopover::wheelEvent(QWheelEvent* e) {
     e->accept();
 }
 
+// ---------------- EditorRectFillPopover ----------------
+
+EditorRectFillPopover::EditorRectFillPopover(QWidget* parent)
+    : EditorGlassCard(parent) {
+    setRole(Role::PopoverSolid);
+    setCornerRadius(14.0);
+    setFixedSize(262, 92);
+    setMouseTracking(true);
+    setFocusPolicy(Qt::NoFocus);
+    hide();
+}
+
+void EditorRectFillPopover::applyEditorTheme(bool dark) {
+    EditorGlassCard::applyEditorTheme(dark);
+    update();
+}
+
+void EditorRectFillPopover::openAbove(const QRect& anchorInParent, const QSize& bounds,
+                                      const QVector<QColor>& palette, const QColor& currentFill,
+                                      const QColor& fallbackBorder, double currentOpacity) {
+    m_palette = palette.mid(0, 5);
+    m_fillColor = currentFill;
+    m_fallbackBorder = fallbackBorder.isValid() ? fallbackBorder : QColor("#7DD3FC");
+    m_opacity = std::clamp(currentOpacity, 0.08, 1.0);
+    m_hoverSwatch = -1;
+    m_draggingOp = false;
+
+    const int margin = 10;
+    const int x = std::clamp(anchorInParent.center().x() - width() / 2,
+                             margin, std::max(margin, bounds.width() - width() - margin));
+    const int y = std::clamp(anchorInParent.top() - height() - 10,
+                             margin, std::max(margin, bounds.height() - height() - margin));
+    move(x, y);
+    show();
+    raise();
+    emit visibilityChanged();
+    update();
+}
+
+void EditorRectFillPopover::closePopover() {
+    if (!isVisible())
+        return;
+    m_hoverSwatch = -1;
+    m_draggingOp = false;
+    hide();
+    emit visibilityChanged();
+}
+
+QRectF EditorRectFillPopover::swatchRect(int idx) const {
+    const qreal startX = 76.0;
+    return QRectF(startX + idx * 29.0, 14.0, 23.0, 23.0);
+}
+
+QRectF EditorRectFillPopover::sliderRect() const {
+    return QRectF(76.0, 56.0, width() - 90.0, 16.0);
+}
+
+void EditorRectFillPopover::applySliderAt(qreal x, bool recordUndo) {
+    const QRectF sr = sliderRect();
+    const double t = std::clamp((x - sr.left()) / std::max(1.0, sr.width()), 0.0, 1.0);
+    m_opacity = std::clamp(0.08 + t * 0.92, 0.08, 1.0);
+    if (!m_fillColor.isValid())
+        m_fillColor = m_fallbackBorder;
+    emit fillChanged(m_fillColor, m_opacity, recordUndo);
+    update();
+}
+
+void EditorRectFillPopover::paintEvent(QPaintEvent* event) {
+    EditorGlassCard::paintEvent(event);
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, true);
+
+    const EditorPalette pal = editorPaletteFor(m_dark);
+    p.setFont(editorFont(11.5, QFont::Medium));
+    p.setPen(pal.muted);
+    p.drawText(QRectF(14.0, 14.0, 58.0, 23.0), Qt::AlignVCenter | Qt::AlignLeft, QStringLiteral("Relleno"));
+    p.drawText(QRectF(14.0, 54.0, 58.0, 20.0), Qt::AlignVCenter | Qt::AlignLeft, QStringLiteral("Opacidad"));
+
+    // 0 = Sin relleno
+    const int totalSw = 1 + int(m_palette.size());
+    for (int i = 0; i < totalSw; ++i) {
+        const QRectF r = swatchRect(i);
+        const bool isNone = (i == 0);
+        const bool active = isNone ? !m_fillColor.isValid()
+                                   : (m_fillColor.isValid() && m_fillColor == m_palette.at(i - 1));
+        if (active) {
+            p.setPen(QPen(pal.text, 1.8));
+            p.setBrush(Qt::NoBrush);
+            p.drawEllipse(r.adjusted(-2.5, -2.5, 2.5, 2.5));
+        } else if (i == m_hoverSwatch) {
+            p.setPen(QPen(m_dark ? QColor(255, 255, 255, 90) : QColor(15, 23, 42, 70), 1.2));
+            p.setBrush(Qt::NoBrush);
+            p.drawEllipse(r.adjusted(-2.0, -2.0, 2.0, 2.0));
+        }
+        if (isNone) {
+            p.setPen(QPen(m_dark ? QColor(255, 255, 255, 80) : QColor(15, 23, 42, 80), 1.2));
+            p.setBrush(m_dark ? QColor(255, 255, 255, 14) : QColor(15, 23, 42, 10));
+            p.drawEllipse(r);
+            p.setPen(QPen(QColor("#F87171"), 1.8, Qt::SolidLine, Qt::RoundCap));
+            p.drawLine(QPointF(r.left() + 5.0, r.bottom() - 5.0),
+                       QPointF(r.right() - 5.0, r.top() + 5.0));
+        } else {
+            p.setPen(QPen(m_dark ? QColor(255, 255, 255, 45) : QColor(15, 23, 42, 40), 1.0));
+            p.setBrush(m_palette.at(i - 1));
+            p.drawEllipse(r);
+        }
+    }
+
+    // Riel de opacidad sobre damero
+    const QRectF sr = sliderRect();
+    const QRectF track(sr.left(), sr.center().y() - 6.0, sr.width(), 12.0);
+    p.save();
+    QPainterPath clip;
+    clip.addRoundedRect(track, 6.0, 6.0);
+    p.setClipPath(clip);
+    const int sq = 6;
+    for (int y = int(track.top()); y < int(track.bottom()) + sq; y += sq) {
+        for (int x = int(track.left()); x < int(track.right()) + sq; x += sq) {
+            const bool odd = (((x - int(track.left())) / sq) + ((y - int(track.top())) / sq)) & 1;
+            p.fillRect(QRectF(x, y, sq, sq),
+                       odd ? (m_dark ? QColor(255, 255, 255, 36) : QColor(15, 23, 42, 26))
+                           : (m_dark ? QColor(255, 255, 255, 12) : QColor(15, 23, 42, 8)));
+        }
+    }
+    const QColor baseCol = m_fillColor.isValid() ? m_fillColor : m_fallbackBorder;
+    QColor c0 = baseCol; c0.setAlphaF(0.08);
+    QColor c1 = baseCol; c1.setAlphaF(1.0);
+    QLinearGradient grad(track.left(), 0, track.right(), 0);
+    grad.setColorAt(0.0, c0);
+    grad.setColorAt(1.0, c1);
+    p.fillRect(track, grad);
+    p.restore();
+
+    p.setPen(QPen(m_dark ? QColor(255, 255, 255, 34) : QColor(15, 23, 42, 30), 1.0));
+    p.setBrush(Qt::NoBrush);
+    p.drawRoundedRect(track, 6.0, 6.0);
+
+    const double t = std::clamp((m_opacity - 0.08) / 0.92, 0.0, 1.0);
+    const QPointF thumbCenter(track.left() + t * track.width(), track.center().y());
+    p.setPen(QPen(Qt::white, 2.0));
+    p.setBrush(m_fillColor.isValid() ? m_fillColor : pal.muted);
+    p.drawEllipse(thumbCenter, 7.0, 7.0);
+}
+
+void EditorRectFillPopover::mousePressEvent(QMouseEvent* e) {
+    if (e->button() != Qt::LeftButton)
+        return;
+    const QPointF pt = e->position();
+    if (sliderRect().adjusted(-6, -6, 6, 6).contains(pt)) {
+        m_draggingOp = true;
+        applySliderAt(pt.x(), false);
+        e->accept();
+        return;
+    }
+    const int totalSw = 1 + int(m_palette.size());
+    for (int i = 0; i < totalSw; ++i) {
+        if (swatchRect(i).adjusted(-3, -3, 3, 3).contains(pt)) {
+            m_fillColor = (i == 0) ? QColor() : m_palette.at(i - 1);
+            emit fillChanged(m_fillColor, m_opacity, true);
+            update();
+            e->accept();
+            return;
+        }
+    }
+}
+
+void EditorRectFillPopover::mouseMoveEvent(QMouseEvent* e) {
+    const QPointF pt = e->position();
+    if (m_draggingOp) {
+        applySliderAt(pt.x(), false);
+        e->accept();
+        return;
+    }
+    int hit = -1;
+    const int totalSw = 1 + int(m_palette.size());
+    for (int i = 0; i < totalSw; ++i) {
+        if (swatchRect(i).adjusted(-3, -3, 3, 3).contains(pt)) {
+            hit = i;
+            break;
+        }
+    }
+    const bool overSlider = sliderRect().adjusted(-6, -6, 6, 6).contains(pt);
+    if (hit != m_hoverSwatch) {
+        m_hoverSwatch = hit;
+        update();
+    }
+    setCursor((hit >= 0 || overSlider) ? Qt::PointingHandCursor : Qt::ArrowCursor);
+}
+
+void EditorRectFillPopover::mouseReleaseEvent(QMouseEvent* e) {
+    if (m_draggingOp && e->button() == Qt::LeftButton) {
+        m_draggingOp = false;
+        applySliderAt(e->position().x(), true);
+        e->accept();
+    }
+}
+
+void EditorRectFillPopover::leaveEvent(QEvent*) {
+    if (m_hoverSwatch != -1) {
+        m_hoverSwatch = -1;
+        update();
+    }
+}
+
 // ---------------- EditorSelectionMoreMenu (P1) ----------------
 
 EditorSelectionMoreMenu::EditorSelectionMoreMenu(CanvasWidget* canvas, QWidget* parent)
@@ -1221,6 +1558,18 @@ EditorContextCapsule::EditorContextCapsule(CanvasWidget* canvas, QWidget* parent
         syncFromCanvas();
     });
 
+    m_rectFillPopover = new EditorRectFillPopover(parent);
+    connect(m_rectFillPopover, &EditorRectFillPopover::visibilityChanged,
+            this, &EditorContextCapsule::rectFillPopoverVisibilityChanged);
+    connect(m_rectFillPopover, &EditorRectFillPopover::fillChanged, this,
+            [this](const QColor& col, double op, bool recordUndo) {
+                if (!m_canvas)
+                    return;
+                m_canvas->setSelectedRectFill(col, op, recordUndo);
+                if (m_updateRectFillSwatch)
+                    m_updateRectFillSwatch(col, op);
+            });
+
     m_revealAnim = new QVariantAnimation(this);
     m_revealAnim->setDuration(240); // 200 ms inferior + 40 ms delay superior
     m_revealAnim->setEasingCurve(QEasingCurve::Linear);
@@ -1249,6 +1598,8 @@ void EditorContextCapsule::applyEditorTheme(bool dark) {
         m_moreMenu->applyEditorTheme(dark);
     if (m_fontPopover)
         m_fontPopover->applyEditorTheme(dark);
+    if (m_rectFillPopover)
+        m_rectFillPopover->applyEditorTheme(dark);
     m_lastSignature.clear();
     syncFromCanvas();
 }
@@ -1261,6 +1612,11 @@ void EditorContextCapsule::closeMoreMenu() {
 void EditorContextCapsule::closeFontPopover() {
     if (m_fontPopover)
         m_fontPopover->closePopover();
+}
+
+void EditorContextCapsule::closeRectFillPopover() {
+    if (m_rectFillPopover)
+        m_rectFillPopover->closePopover();
 }
 
 void EditorContextCapsule::clearLayout(QHBoxLayout* lay) {
@@ -1300,6 +1656,7 @@ void EditorContextCapsule::syncFromCanvas() {
         m_pizzaIconWidget = nullptr;
         closeMoreMenu();
         closeFontPopover();
+        closeRectFillPopover();
         if (isVisible()) {
             hide();
             emit layoutChanged();
@@ -1314,6 +1671,11 @@ void EditorContextCapsule::syncFromCanvas() {
     const bool isPdfRegion = m_canvas->hasPdfRegionSelection();
     const bool isAxes = m_canvas->hasSelectedAxes();
     const bool isImage = m_canvas->hasExtractableImage();
+    const bool isStickerImg = isImage && m_canvas->selectedImageIsSticker();
+    const bool isAnimImg = isImage && m_canvas->selectedImageIsAnimated();
+    const bool animPaused = isAnimImg && m_canvas->selectedImageAnimatedPaused();
+    const bool isFavSticker = isStickerImg && m_canvas->selectedImageIsFavoriteSticker();
+    const bool isLockedImg = isImage && m_canvas->selectedImageIsLocked();
     const bool isShape = m_canvas->hasSelectedShape();
     const bool isAngle = isShape && st.label.has_value();
     const bool isStrokes = m_canvas->hasLassoSelection() && m_canvas->hasSelectedStrokes();
@@ -1328,6 +1690,9 @@ void EditorContextCapsule::syncFromCanvas() {
     const QVector<SpellIssue> spellIssues = (isText && !tst.isLatex && !isEditingText)
         ? m_canvas->selectedTextSpellIssues() : QVector<SpellIssue>{};
     const bool hasAngles = (isShape && !editableField) ? m_canvas->selectedShapeHasAngles() : false;
+    const bool isToolRect = isShape && !editableField && m_canvas->selectedShapeIsToolRect();
+    if (!isToolRect)
+        closeRectFillPopover();
     const int sweepRounded = (isShape && fam == ShapeFamily::Circle && famVal != 3)
         ? (qRound(m_canvas->selectedCircleSweepDegrees() / 15.0) * 15) : 360;
     const int elemCount = m_canvas->hasLassoSelection() ? m_canvas->selectedElementCount() : 0;
@@ -1337,7 +1702,9 @@ void EditorContextCapsule::syncFromCanvas() {
                       .arg(isPolyline)
                       .arg(isPdfRegion)
                       .arg(isAxes)
-                      .arg(isImage)
+                      .arg(isImage ? (1 + (isStickerImg ? 2 : 0) + (isAnimImg ? 4 : 0)
+                                      + (animPaused ? 8 : 0) + (isFavSticker ? 16 : 0)
+                                      + (isLockedImg ? 32 : 0)) : 0)
                       .arg(isShape)
                       .arg(int(fam))
                       .arg(isAngle)
@@ -1364,12 +1731,13 @@ void EditorContextCapsule::syncFromCanvas() {
     }
     if (!editableField && isShape) {
         const int sigFamVal = (fam == ShapeFamily::Circle) ? (famVal == 3 ? 3 : 0) : famVal;
-        sig += QStringLiteral("|%1|%2|%3|%4|%5")
+        sig += QStringLiteral("|%1|%2|%3|%4|%5|%6")
                    .arg(sigFamVal)
                    .arg(int(st.pattern.value_or(LinePattern::Solid)))
                    .arg(int(st.ending.value_or(LineEnding::None)))
                    .arg(hasAngles ? 1 : 0)
-                   .arg(sweepRounded);
+                   .arg(sweepRounded)
+                   .arg(isToolRect ? 1 : 0);
         sig += m_variantsOpen ? QStringLiteral("|VO") : QString();
     }
 
@@ -1378,12 +1746,15 @@ void EditorContextCapsule::syncFromCanvas() {
         const QColor curCol = st.color.value_or(m_canvas ? m_canvas->inkColor() : m_pal.text);
         if (m_updateSwatchColor)
             m_updateSwatchColor(curCol);
+        if (isToolRect && m_updateRectFillSwatch)
+            m_updateRectFillSwatch(m_canvas->selectedRectFillColor(), m_canvas->selectedRectFillOpacity());
         return;
     }
     m_lastSignature = sig;
 
     m_pizzaIconWidget = nullptr;
     m_updateSwatchColor = {};
+    m_updateRectFillSwatch = {};
     clearLayout(m_topLayout);
     clearLayout(m_bottomLayout);
 
@@ -1467,6 +1838,7 @@ void EditorContextCapsule::syncFromCanvas() {
         if (withWidth && st.width.has_value()) {
             auto* slider = new EditorSlider(host);
             slider->setRange(0.3, 16.0, 0.1);
+            slider->setExponent(2.2);
             slider->setValue(*st.width);
             slider->setFixedWidth(96);
             slider->setToolTip(QStringLiteral("Grosor"));
@@ -1505,7 +1877,17 @@ void EditorContextCapsule::syncFromCanvas() {
         connect(noteBtn, &EditorChipButton::clicked, this, [this] {
             if (m_canvas) m_canvas->createNoteFromPdfRegion();
         });
-        auto* copyBtn = new EditorChipButton(QStringLiteral("Copiar recorte"), m_bottomCard);
+        auto* vecBtn = new EditorChipButton(QStringLiteral("Vectorizar"), m_bottomCard);
+        vecBtn->setIcon(QStringLiteral("vector"), QStringLiteral("editor"));
+        vecBtn->setToolTip(QStringLiteral("Vectorizar figura geométrica y etiquetas directo desde este recorte"));
+        vecBtn->applyEditorTheme(m_dark);
+        connect(vecBtn, &EditorChipButton::clicked, this, &EditorContextCapsule::vectorizeRequested);
+        auto* texBtn = new EditorChipButton(QStringLiteral("Extraer LaTeX"), m_bottomCard);
+        texBtn->setIcon(QStringLiteral("wand"), QStringLiteral("tools"));
+        texBtn->setToolTip(QStringLiteral("Extraer fórmulas y texto en LaTeX editable desde este recorte"));
+        texBtn->applyEditorTheme(m_dark);
+        connect(texBtn, &EditorChipButton::clicked, this, &EditorContextCapsule::extractLatexRequested);
+        auto* copyBtn = new EditorChipButton(QStringLiteral("Copiar"), m_bottomCard);
         copyBtn->setToolTip(QStringLiteral("Copiar esta zona del PDF como imagen"));
         copyBtn->applyEditorTheme(m_dark);
         connect(copyBtn, &EditorChipButton::clicked, this, [this] {
@@ -1519,6 +1901,8 @@ void EditorContextCapsule::syncFromCanvas() {
             if (m_canvas) m_canvas->clearPdfRegionSelection();
         });
         m_bottomLayout->addWidget(noteBtn);
+        m_bottomLayout->addWidget(vecBtn);
+        m_bottomLayout->addWidget(texBtn);
         m_bottomLayout->addWidget(copyBtn);
         m_bottomLayout->addWidget(dismissBtn);
     } else if (isAxes) {
@@ -1541,6 +1925,54 @@ void EditorContextCapsule::syncFromCanvas() {
         makeSep(m_bottomLayout, m_bottomCard);
         addDupAndDel(m_bottomLayout, m_bottomCard);
         addMoreButton(m_bottomLayout, m_bottomCard);
+    } else if (isImage && isStickerImg) {
+        if (isAnimImg) {
+            auto* ppBtn = new CapsulePlayPauseBtn(animPaused, m_dark, m_bottomCard);
+            ppBtn->onClicked = [this] {
+                if (m_canvas) m_canvas->toggleSelectedImageAnimatedPaused();
+            };
+            m_bottomLayout->addWidget(ppBtn);
+        }
+
+        auto* flipBtn = new EditorIconButton(QStringLiteral("flip-h"), QStringLiteral("editor"), m_bottomCard);
+        flipBtn->setFixedSize(34, 34);
+        flipBtn->setIconSizePx(19.0);
+        flipBtn->applyEditorTheme(m_dark);
+        flipBtn->setToolTip(QStringLiteral("Voltear horizontal"));
+        connect(flipBtn, &EditorIconButton::clicked, this, [this] {
+            if (m_canvas) m_canvas->flipSelectedImageHorizontal();
+        });
+        m_bottomLayout->addWidget(flipBtn);
+
+        auto* favBtn = new EditorIconButton(QStringLiteral("star"), QStringLiteral("ui"), m_bottomCard);
+        favBtn->setFixedSize(34, 34);
+        favBtn->setIconSizePx(18.0);
+        favBtn->applyEditorTheme(m_dark);
+        favBtn->setActive(isFavSticker);
+        favBtn->setToolTip(isFavSticker ? QStringLiteral("Quitar de favoritos") : QStringLiteral("Guardar en favoritos"));
+        connect(favBtn, &EditorIconButton::clicked, this, [this] {
+            if (m_canvas) {
+                m_canvas->toggleSelectedImageFavoriteSticker();
+                emit elementSaved();
+            }
+        });
+        m_bottomLayout->addWidget(favBtn);
+
+        auto* lockBtn = new EditorIconButton(
+            isLockedImg ? QStringLiteral("unlock") : QStringLiteral("lock"),
+            QStringLiteral("editor"), m_bottomCard);
+        lockBtn->setFixedSize(34, 34);
+        lockBtn->setIconSizePx(18.0);
+        lockBtn->applyEditorTheme(m_dark);
+        lockBtn->setActive(isLockedImg);
+        lockBtn->setToolTip(isLockedImg ? QStringLiteral("Desbloquear") : QStringLiteral("Fijar sticker"));
+        connect(lockBtn, &EditorIconButton::clicked, this, [this] {
+            if (m_canvas) m_canvas->toggleLockSelection();
+        });
+        m_bottomLayout->addWidget(lockBtn);
+
+        makeSep(m_bottomLayout, m_bottomCard);
+        addDupAndDel(m_bottomLayout, m_bottomCard);
     } else if (isImage) {
         auto* cropBtn = new EditorChipButton(QStringLiteral("Recortar"), m_bottomCard);
         cropBtn->setIcon(QStringLiteral("crop"), QStringLiteral("editor"));
@@ -1550,11 +1982,25 @@ void EditorContextCapsule::syncFromCanvas() {
         });
         m_bottomLayout->addWidget(cropBtn);
 
-        auto* vecBtn = new EditorChipButton(QStringLiteral("Vectorizar figura"), m_bottomCard);
+        auto* vecBtn = new EditorChipButton(QStringLiteral("Vectorizar"), m_bottomCard);
         vecBtn->setIcon(QStringLiteral("vector"), QStringLiteral("editor"));
+        vecBtn->setToolTip(QStringLiteral("Vectorizar figuras geométricas, sombreado y etiquetas"));
         vecBtn->applyEditorTheme(m_dark);
         connect(vecBtn, &EditorChipButton::clicked, this, &EditorContextCapsule::vectorizeRequested);
         m_bottomLayout->addWidget(vecBtn);
+
+        auto* texBtn = new EditorChipButton(QStringLiteral("Extraer LaTeX"), m_bottomCard);
+        texBtn->setIcon(QStringLiteral("wand"), QStringLiteral("tools"));
+        texBtn->setToolTip(QStringLiteral("Extraer fórmulas y texto en LaTeX vectorial editable"));
+        texBtn->applyEditorTheme(m_dark);
+        connect(texBtn, &EditorChipButton::clicked, this, &EditorContextCapsule::extractLatexRequested);
+        m_bottomLayout->addWidget(texBtn);
+
+        auto* fullBtn = new EditorChipButton(QStringLiteral("Digitalizar"), m_bottomCard);
+        fullBtn->setToolTip(QStringLiteral("Digitalizar problema completo: enunciado + fórmulas + figura"));
+        fullBtn->applyEditorTheme(m_dark);
+        connect(fullBtn, &EditorChipButton::clicked, this, &EditorContextCapsule::digitizeProblemRequested);
+        m_bottomLayout->addWidget(fullBtn);
 
         auto* opSlider = new EditorSlider(m_bottomCard);
         opSlider->setRange(15.0, 100.0, 5.0);
@@ -1594,8 +2040,58 @@ void EditorContextCapsule::syncFromCanvas() {
         const LineEnding curEnd = st.ending.value_or(LineEnding::None);
         const bool isDim = (curPat == LinePattern::Dimension);
 
-        // PISO INFERIOR: Color · Cuña · | · Estilo · | · Duplicar · Eliminar
-        addColorAndWedge(m_bottomLayout, m_bottomCard, true);
+        // PISO INFERIOR: Color · [Relleno si es Rectángulo de Figuras] · Cuña · | · Estilo · | · Duplicar · Eliminar
+        if (isToolRect) {
+            addColorAndWedge(m_bottomLayout, m_bottomCard, false);
+            auto* fillBtn = new CapsuleRectFillBtn(
+                m_canvas->selectedRectFillColor(),
+                m_canvas->selectedRectFillOpacity(),
+                m_rectFillPopover && m_rectFillPopover->isVisible(),
+                m_dark, m_bottomCard);
+            const QPointer<CapsuleRectFillBtn> fillGuard(fillBtn);
+            m_updateRectFillSwatch = [fillGuard](const QColor& col, double op) {
+                if (fillGuard)
+                    fillGuard->setFill(col, op);
+            };
+            fillBtn->onClicked = [this, fillBtn] {
+                if (!m_rectFillPopover || !parentWidget() || !m_canvas)
+                    return;
+                if (m_rectFillPopover->isVisible()) {
+                    m_rectFillPopover->closePopover();
+                    fillBtn->setActive(false);
+                } else {
+                    emit transientPopoverAboutToOpen();
+                    const QPoint tl = fillBtn->mapTo(parentWidget(), QPoint(0, 0));
+                    const QColor borderCol = m_canvas->selectionStyle().color.value_or(m_canvas->inkColor());
+                    m_rectFillPopover->openAbove(
+                        QRect(tl, fillBtn->size()), parentWidget()->size(),
+                        m_canvas->toolPalette(ToolType::Shape),
+                        m_canvas->selectedRectFillColor(),
+                        borderCol,
+                        m_canvas->selectedRectFillOpacity());
+                    fillBtn->setActive(true);
+                }
+            };
+            m_bottomLayout->addWidget(fillBtn);
+            if (st.width.has_value()) {
+                auto* slider = new EditorSlider(m_bottomCard);
+                slider->setRange(0.3, 16.0, 0.1);
+                slider->setExponent(2.2);
+                slider->setValue(*st.width);
+                slider->setFixedWidth(96);
+                slider->setToolTip(QStringLiteral("Grosor"));
+                slider->applyEditorTheme(m_dark);
+                connect(slider, &EditorSlider::valueChanged, this, [this](double w) {
+                    if (!m_canvas) return;
+                    SelectionStyle s;
+                    s.width = w;
+                    m_canvas->setSelectionStyle(s);
+                });
+                m_bottomLayout->addWidget(slider);
+            }
+        } else {
+            addColorAndWedge(m_bottomLayout, m_bottomCard, true);
+        }
         makeSep(m_bottomLayout, m_bottomCard);
         auto* styleSeg = new CapsuleStyleSeg(curPat, isDim, m_dark, m_bottomCard);
         styleSeg->onPicked = [this](LinePattern pat) {
@@ -1685,7 +2181,7 @@ void EditorContextCapsule::syncFromCanvas() {
             addAnglesChip();
         };
 
-        if (closed && fam == ShapeFamily::Quad) {
+        if (closed && fam == ShapeFamily::Quad && !isToolRect) {
             addVariantGroup(ShapeFamily::Quad,
                 {{QStringLiteral("Rectángulo"), 0}, {QStringLiteral("Cuadrado"), 1},
                  {QStringLiteral("Rombo"), 2}, {QStringLiteral("Paralelogramo"), 3},

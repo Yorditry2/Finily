@@ -1093,6 +1093,11 @@ void EditorSlider::setRange(double minVal, double maxVal, double step) {
     setValue(m_value);
 }
 
+void EditorSlider::setExponent(double exp) {
+    m_exponent = std::clamp(exp, 0.25, 4.0);
+    update();
+}
+
 void EditorSlider::setValue(double value) {
     const double clamped = std::clamp(value, m_min, m_max);
     if (std::abs(clamped - m_value) < 1e-6)
@@ -1111,7 +1116,8 @@ void EditorSlider::updateFromX(qreal x) {
     const qreal left = 7.0;
     const qreal right = std::max<qreal>(left + 1.0, width() - 7.0);
     const double t = std::clamp((x - left) / (right - left), 0.0, 1.0);
-    double raw = m_min + t * (m_max - m_min);
+    const double curved = (std::abs(m_exponent - 1.0) > 1e-4) ? std::pow(t, m_exponent) : t;
+    double raw = m_min + curved * (m_max - m_min);
     if (m_step > 0.0)
         raw = m_min + std::round((raw - m_min) / m_step) * m_step;
     raw = std::clamp(raw, m_min, m_max);
@@ -1130,7 +1136,8 @@ void EditorSlider::paintEvent(QPaintEvent*) {
     const qreal right = std::max<qreal>(left + 1.0, width() - 7.0);
     const qreal cy = height() * 0.5;
     const qreal trackW = right - left;
-    const qreal frac = std::clamp((m_value - m_min) / (m_max - m_min), 0.0, 1.0);
+    const double norm = std::clamp((m_value - m_min) / (m_max - m_min), 0.0, 1.0);
+    const qreal frac = (std::abs(m_exponent - 1.0) > 1e-4) ? std::pow(norm, 1.0 / m_exponent) : norm;
     const qreal knobX = left + frac * trackW;
 
     p.setPen(Qt::NoPen);
@@ -1305,7 +1312,9 @@ double EditorWedgeSlider::valueFromTrackX(qreal x) const {
     const qreal left = 12.0;
     const qreal right = std::max<qreal>(left + 1.0, width() - 12.0);
     const double t = std::clamp((x - left) / (right - left), 0.0, 1.0);
-    double v = m_min + t * (m_max - m_min);
+    // Curva progresiva (cuadrática): más precisión en grosores finos y medios.
+    const double curved = t * t;
+    double v = m_min + curved * (m_max - m_min);
     if (m_step > 0.0)
         v = m_min + std::round((v - m_min) / m_step) * m_step;
     return std::clamp(v, m_min, m_max);
@@ -1339,10 +1348,11 @@ void EditorWedgeSlider::paintEvent(QPaintEvent*) {
     const QColor outline = m_dark ? QColor(255, 255, 255, 70) : QColor(15, 23, 42, 60);
 
     if (m_editing) {
-        // Slider para ajustar el tamaño del punto activo.
+        // Slider progresivo para ajustar el tamaño del punto activo.
         const qreal left = 12.0;
         const qreal right = std::max<qreal>(left + 1.0, width() - 12.0);
-        const qreal t = std::clamp((m_value - m_min) / (m_max - m_min), 0.0, 1.0);
+        const double norm = std::clamp((m_value - m_min) / (m_max - m_min), 0.0, 1.0);
+        const qreal t = std::sqrt(norm);
         const qreal x = left + t * (right - left);
         p.setPen(QPen(m_dark ? QColor(255, 255, 255, 40) : QColor(15, 23, 42, 34), 4.0, Qt::SolidLine, Qt::RoundCap));
         p.drawLine(QPointF(left, cy), QPointF(right, cy));

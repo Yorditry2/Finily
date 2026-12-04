@@ -113,6 +113,8 @@ signals:
     void renameRequested(const QString& newName);
     void checkForUpdatesRequested();
     void vectorizeSelectedImageRequested();
+    void extractLatexFromSelectionRequested();
+    void digitizeSelectionRequested();
     void newTabRequested();
     void createDocumentRequested(const finily::NewDocumentSpec& spec);
     void openNotebookInNewTabRequested(const QString& filePath);
@@ -224,6 +226,10 @@ private:
     QWidget* m_openPopover = nullptr;
     QRect m_openPopoverAnchor;
     QRegion m_lastOverlayMask;
+    QVector<QPointer<EditorGlassCard>> m_glassCards;
+    QElapsedTimer m_themeSettingTimer;
+    int m_cachedThemeMode = -1;
+    bool m_cachedHomeDark = false;
     bool m_updatingMask = false;
     int m_splitLeftOffset = 0;
     int m_splitRightWidth = 0;

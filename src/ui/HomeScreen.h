@@ -89,6 +89,7 @@ signals:
     void pressureCurveCalibrated(float minP, float maxP, float gamma);
     void stabilizerChanged(double value);
     void palmRejectionChanged(bool enabled);
+    void contactFilterChanged(int level);
     void stylusOnlyChanged(bool enabled);
     void checkUpdatesRequested();
 

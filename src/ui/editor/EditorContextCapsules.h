@@ -53,6 +53,43 @@ private:
     QVariantAnimation* m_scrollAnim = nullptr;
 };
 
+// Popover compacto de relleno + opacidad para Rectángulo de Figuras (hijo directo de FloatingToolbar).
+class EditorRectFillPopover : public EditorGlassCard {
+    Q_OBJECT
+
+public:
+    explicit EditorRectFillPopover(QWidget* parent = nullptr);
+
+    void openAbove(const QRect& anchorInParent, const QSize& bounds,
+                   const QVector<QColor>& palette, const QColor& currentFill,
+                   const QColor& fallbackBorder, double currentOpacity);
+    void closePopover();
+    void applyEditorTheme(bool dark) override;
+
+signals:
+    void fillChanged(const QColor& color, double opacity, bool recordUndo);
+    void visibilityChanged();
+
+protected:
+    void paintEvent(QPaintEvent* event) override;
+    void mousePressEvent(QMouseEvent* e) override;
+    void mouseMoveEvent(QMouseEvent* e) override;
+    void mouseReleaseEvent(QMouseEvent* e) override;
+    void leaveEvent(QEvent*) override;
+
+private:
+    QRectF swatchRect(int idx) const; // 0 = sin relleno, 1..N = colores
+    QRectF sliderRect() const;
+    void applySliderAt(qreal x, bool recordUndo);
+
+    QVector<QColor> m_palette;
+    QColor m_fillColor;
+    QColor m_fallbackBorder;
+    double m_opacity = 0.22;
+    int m_hoverSwatch = -1;
+    bool m_draggingOp = false;
+};
+
 // Menú «⋯ Más» P1 (DESIGN §7.6): accesos propios, hijo directo de FloatingToolbar.
 class EditorSelectionMoreMenu : public EditorGlassCard {
     Q_OBJECT
@@ -102,20 +139,25 @@ public:
     void applyEditorTheme(bool dark);
     void closeMoreMenu();
     void closeFontPopover();
+    void closeRectFillPopover();
 
     EditorGlassCard* topCard() const { return m_topCard; }
     EditorGlassCard* bottomCard() const { return m_bottomCard; }
     EditorGlassCard* moreMenuCard() const { return m_moreMenu; }
     EditorGlassCard* fontPopoverCard() const { return m_fontPopover; }
+    EditorGlassCard* rectFillPopoverCard() const { return m_rectFillPopover; }
 
 signals:
     void vectorizeRequested();
+    void extractLatexRequested();
+    void digitizeProblemRequested();
     void fillColorRequested(const QRect& anchorRect);
     void selectionColorRequested(const QRect& anchorRect);
     void elementSaved();
     void layoutChanged();
     void moreMenuVisibilityChanged();
     void fontPopoverVisibilityChanged();
+    void rectFillPopoverVisibilityChanged();
     void transientPopoverAboutToOpen();
 
 private:
@@ -128,8 +170,10 @@ private:
     EditorGlassCard* m_bottomCard = nullptr;
     EditorSelectionMoreMenu* m_moreMenu = nullptr;
     EditorFontPopover* m_fontPopover = nullptr;
+    EditorRectFillPopover* m_rectFillPopover = nullptr;
     QPointer<EditorIconButton> m_moreBtn;
     std::function<void(const QColor&)> m_updateSwatchColor;
+    std::function<void(const QColor&, double)> m_updateRectFillSwatch;
     QHBoxLayout* m_topLayout = nullptr;
     QHBoxLayout* m_bottomLayout = nullptr;
     QVariantAnimation* m_revealAnim = nullptr;

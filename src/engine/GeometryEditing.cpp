@@ -185,7 +185,7 @@ std::optional<ShapeItem> trySnapAngleArcAtVertex(const Stroke& stroke,
                                                  double zoom,
                                                  bool allowAngleArc,
                                                  bool allowRightAngle) {
-    if ((!allowAngleArc && !allowRightAngle) || stroke.points.size() < 4 || shapes.isEmpty())
+    if ((!allowAngleArc && !allowRightAngle) || stroke.points.size() < 3 || shapes.isEmpty())
         return std::nullopt;
     zoom = std::max(0.1, zoom);
 
@@ -200,13 +200,13 @@ std::optional<ShapeItem> trySnapAngleArcAtVertex(const Stroke& stroke,
     }
     const QRectF b = vertexBounds(pts);
     const double dim = std::max(b.width(), b.height());
-    if (dim * zoom < 5.0 || dim * zoom > 155.0 || pathLen < dim * 0.78 || pathLen > dim * 2.65)
+    if (dim * zoom < 3.0 || dim * zoom > 155.0 || pathLen < dim * 0.78 || pathLen > dim * 2.65)
         return std::nullopt;
 
     const QPointF pStart = pts.front();
     const QPointF pEnd = pts.back();
     const double chord = length(pEnd - pStart);
-    if (chord < std::max(3.0 / zoom, dim * 0.36) || pathLen > chord * 2.35)
+    if (chord < std::max(2.0 / zoom, dim * 0.36) || pathLen > chord * 2.35)
         return std::nullopt;
 
     for (qsizetype i = 0; i + 2 < pts.size(); ++i) {
@@ -258,7 +258,8 @@ std::optional<ShapeItem> trySnapAngleArcAtVertex(const Stroke& stroke,
         }
     }
 
-    const auto edges = collectGeometryEdges(shapes, 10.0 / zoom);
+    const double minArmLen = std::clamp(5.0 / zoom, 2.5, 8.0);
+    const auto edges = collectGeometryEdges(shapes, minArmLen);
     if (edges.size() < 2)
         return std::nullopt;
 
@@ -269,6 +270,7 @@ std::optional<ShapeItem> trySnapAngleArcAtVertex(const Stroke& stroke,
     double bestScore = 1e9;
     QPointF bestV, bestArm1, bestArm2;
     double bestLen1 = 0.0, bestLen2 = 0.0;
+    double bestCos = 1.0;
     bool found = false;
 
     auto evaluateCorner = [&](const QPointF& V, const QPointF& dir1, double len1, const QPointF& dir2, double len2) {
@@ -285,7 +287,9 @@ std::optional<ShapeItem> trySnapAngleArcAtVertex(const Stroke& stroke,
 
         const QPointF vMid = pMid - V;
         const double rMid = length(vMid);
-        if (rMid < 3.5 / zoom || rMid > std::min({len1 * 0.85, len2 * 0.85, 130.0 / zoom}))
+        const double maxArmReach1 = looksLikeSquareCorner ? std::max(len1 * 1.15, len1 + 8.0 / zoom) : len1 * 0.90;
+        const double maxArmReach2 = looksLikeSquareCorner ? std::max(len2 * 1.15, len2 + 8.0 / zoom) : len2 * 0.90;
+        if (rMid < 2.0 / zoom || rMid > std::min({maxArmReach1, maxArmReach2, 130.0 / zoom}))
             return;
         const double midAngleToBis = std::acos(std::clamp(dot(vMid / rMid, bisector), -1.0, 1.0));
         if (midAngleToBis > halfCornerAngle + 0.22)
@@ -339,6 +343,7 @@ std::optional<ShapeItem> trySnapAngleArcAtVertex(const Stroke& stroke,
         if (score < bestScore) {
             bestScore = score;
             bestV = V;
+            bestCos = cosCorner;
             const double armSpan = std::min(rClean / 0.32, std::min(len1, len2) * 0.85);
             if (match12) {
                 bestArm1 = V + dir1 * armSpan;
@@ -369,7 +374,7 @@ std::optional<ShapeItem> trySnapAngleArcAtVertex(const Stroke& stroke,
                         const QPointF otherJ = endsJ[1 - ej];
                         const double lenI = length(otherI - V);
                         const double lenJ = length(otherJ - V);
-                        if (lenI >= 10.0 / zoom && lenJ >= 10.0 / zoom)
+                        if (lenI >= minArmLen && lenJ >= minArmLen)
                             evaluateCorner(V, (otherI - V) / lenI, lenI, (otherJ - V) / lenJ, lenJ);
                     }
                 }
@@ -381,10 +386,31 @@ std::optional<ShapeItem> trySnapAngleArcAtVertex(const Stroke& stroke,
                         for (int ej = 0; ej < 2; ++ej) {
                             const double lenI = length(endsI[ei] - V);
                             const double lenJ = length(endsJ[ej] - V);
-                            if (lenI >= 10.0 / zoom && lenJ >= 10.0 / zoom)
+                            if (lenI >= minArmLen && lenJ >= minArmLen)
                                 evaluateCorner(V, (endsI[ei] - V) / lenI, lenI, (endsJ[ej] - V) / lenJ, lenJ);
                         }
                     }
+                } else {
+                    // T-junction with a small gap (e.g. an altitude dropped near a base edge)
+                    auto tryTJunction = [&](const QPointF stemEnds[2], const QPointF barEnds[2]) {
+                        for (int es = 0; es < 2; ++es) {
+                            const QPointF foot = projectSegment(stemEnds[es], barEnds[0], barEnds[1]);
+                            if (length(stemEnds[es] - foot) > vertexJoinTol)
+                                continue;
+                            const QPointF stemOther = stemEnds[1 - es];
+                            const double lenStem = length(stemOther - foot);
+                            if (lenStem < minArmLen)
+                                continue;
+                            const QPointF dirStem = (stemOther - foot) / lenStem;
+                            for (int eb = 0; eb < 2; ++eb) {
+                                const double lenBar = length(barEnds[eb] - foot);
+                                if (lenBar >= minArmLen)
+                                    evaluateCorner(foot, dirStem, lenStem, (barEnds[eb] - foot) / lenBar, lenBar);
+                            }
+                        }
+                    };
+                    tryTJunction(endsI, endsJ);
+                    tryTJunction(endsJ, endsI);
                 }
             }
         }
@@ -394,8 +420,23 @@ std::optional<ShapeItem> trySnapAngleArcAtVertex(const Stroke& stroke,
         return std::nullopt;
 
     const double meanEndDist = 0.5 * (length(pStart - bestV) + length(pEnd - bestV));
-    const bool isRightAngle = looksLikeSquareCorner && meanEndDist > 1e-3
-        && length(pPeak - bestV) > meanEndDist * 1.10;
+    // Solo es ángulo recto si: el trazo parece "┐", la esquina real de la figura mide ~90°
+    // (70°..110°) y cada patita del trazo corre paralela a uno de los lados.
+    bool isRightAngle = looksLikeSquareCorner && meanEndDist > 1e-3
+        && length(pPeak - bestV) > meanEndDist * 1.12
+        && std::abs(bestCos) <= 0.34;
+    if (isRightAngle) {
+        const QPointF a1 = (bestArm1 - bestV) / std::max(1e-6, length(bestArm1 - bestV));
+        const QPointF a2 = (bestArm2 - bestV) / std::max(1e-6, length(bestArm2 - bestV));
+        auto alignedToArm = [&](const QPointF& from, const QPointF& to) {
+            const double l = length(to - from);
+            if (l < 1e-6)
+                return false;
+            const QPointF u = (to - from) / l;
+            return std::max(std::abs(dot(u, a1)), std::abs(dot(u, a2))) >= 0.82; // ≤ ~35°
+        };
+        isRightAngle = alignedToArm(pStart, pPeak) && alignedToArm(pPeak, pEnd);
+    }
 
     if (isRightAngle && !allowRightAngle)
         return std::nullopt;

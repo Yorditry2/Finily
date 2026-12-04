@@ -41,7 +41,7 @@ const QVector<ToolSpec>& canonicalTools() {
         {ToolType::Lasso, "lasso", true, true},
         {ToolType::Shape, "shapes", true, true},
         {ToolType::Text, "text", false, false},
-        // "Elementos e inserción" oculto por ahora (simplificación 2026-11-30).
+        {ToolType::Select, "stickers", false, false, true},
         {ToolType::Laser, "laser", false, false},
     };
     return list;
@@ -556,6 +556,7 @@ EditorTopBar::EditorTopBar(QWidget* parent)
     // Figuras: un slider continuo de grosor (los puntos fijos son para lápiz/resaltador/borrador).
     m_shapeSlider = new EditorSlider(this);
     m_shapeSlider->setRange(0.5, 12.0, 0.1);
+    m_shapeSlider->setExponent(2.2);
     m_shapeSlider->hide();
     connect(m_shapeSlider, &EditorSlider::valueChanged, this, [this](double mm) {
         emit toolWidthChanged(m_activeTool, mm);

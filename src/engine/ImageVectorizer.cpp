@@ -1,4 +1,5 @@
 #include "engine/ImageVectorizer.h"
+#include "core/ShapeProtocols.h"
 
 #include "engine/GeometryEngine.h"
 
@@ -76,8 +77,10 @@ int computeOtsuThreshold(const std::array<int, 256>& hist, int total) {
 }
 
 // Construye máscara binaria del primer plano usando normalización local de iluminación
-// mediante Imagen Integral 2D (inmune a sombras de fotos de libros y degradados, <3 ms).
+// mediante Imagen Integral 2D + contraste cromático RGB (inmune a sombras de fotos de libros
+// y conserva trazos de colores vivos como verde, naranja o celeste, <4 ms).
 std::vector<uint8_t> buildForegroundMask(const QImage& gray,
+                                         const QImage& rgbWork,
                                          int& outW,
                                          int& outH,
                                          bool& outIsLightBg,
@@ -89,11 +92,13 @@ std::vector<uint8_t> buildForegroundMask(const QImage& gray,
     if (outW < 4 || outH < 4)
         return {};
 
-    // Mediana global en rejilla densa para detectar polaridad real incluso si hay borde oscuro fino
+    // Mediana global en rejilla densa para detectar polaridad real y color de fondo
     std::vector<int> gridSamples;
+    const bool hasRgb = !rgbWork.isNull() && rgbWork.width() == outW && rgbWork.height() == outH;
     const int stepX = std::max(2, outW / 48);
     const int stepY = std::max(2, outH / 48);
-    gridSamples.reserve(size_t((outW / stepX + 1) * (outH / stepY + 1)));
+    const size_t estN = size_t((outW / stepX + 1) * (outH / stepY + 1));
+    gridSamples.reserve(estN);
     for (int y = 0; y < outH; y += stepY) {
         const uchar* row = gray.constScanLine(y);
         for (int x = 0; x < outW; x += stepX)
@@ -118,6 +123,34 @@ std::vector<uint8_t> buildForegroundMask(const QImage& gray,
         }
     }
 
+    // SAT por canal RGB: el impulso cromático se mide contra la media LOCAL (no el blanco global)
+    // para que rellenos pastel uniformes (ej. cuña naranja suave de un ángulo) no se vuelvan tinta
+    // y no peguen letras como «x» a los lados del ángulo.
+    std::vector<uint64_t> satR, satG, satB;
+    if (hasRgb) {
+        satR.assign(size_t(outH + 1) * size_t(stride), 0);
+        satG.assign(size_t(outH + 1) * size_t(stride), 0);
+        satB.assign(size_t(outH + 1) * size_t(stride), 0);
+        for (int y = 0; y < outH; ++y) {
+            const QRgb* rgbRow = reinterpret_cast<const QRgb*>(rgbWork.constScanLine(y));
+            uint64_t sr = 0, sg = 0, sb = 0;
+            const size_t base = size_t(y + 1) * size_t(stride);
+            const size_t prevBase = size_t(y) * size_t(stride);
+            for (int x = 0; x < outW; ++x) {
+                sr += uint64_t(qRed(rgbRow[x]));
+                sg += uint64_t(qGreen(rgbRow[x]));
+                sb += uint64_t(qBlue(rgbRow[x]));
+                satR[base + size_t(x + 1)] = satR[prevBase + size_t(x + 1)] + sr;
+                satG[base + size_t(x + 1)] = satG[prevBase + size_t(x + 1)] + sg;
+                satB[base + size_t(x + 1)] = satB[prevBase + size_t(x + 1)] + sb;
+            }
+        }
+    }
+    auto boxSum = [&](const std::vector<uint64_t>& t, int x0, int y0, int x1, int y1) -> uint64_t {
+        return t[size_t(y1 + 1) * size_t(stride) + size_t(x1 + 1)] - t[size_t(y0) * size_t(stride) + size_t(x1 + 1)] -
+               t[size_t(y1 + 1) * size_t(stride) + size_t(x0)] + t[size_t(y0) * size_t(stride) + size_t(x0)];
+    };
+
     constexpr int kRadius = 17; // ventana 35x35
     std::array<int, 256> hist{};
     std::vector<uint8_t> diffImg(size_t(outW) * size_t(outH), 0);
@@ -125,6 +158,7 @@ std::vector<uint8_t> buildForegroundMask(const QImage& gray,
         const int y0 = std::max(0, y - kRadius);
         const int y1 = std::min(outH - 1, y + kRadius);
         const uchar* row = gray.constScanLine(y);
+        const QRgb* rgbRow = hasRgb ? reinterpret_cast<const QRgb*>(rgbWork.constScanLine(y)) : nullptr;
         uint8_t* dst = diffImg.data() + size_t(y) * size_t(outW);
         for (int x = 0; x < outW; ++x) {
             const int x0 = std::max(0, x - kRadius);
@@ -136,7 +170,25 @@ std::vector<uint8_t> buildForegroundMask(const QImage& gray,
             const int count = (x1 - x0 + 1) * (y1 - y0 + 1);
             const int localBg = int(sum / uint64_t(std::max(1, count)));
             const int lum = int(row[x]);
-            const int d = isLightBg ? std::max(0, localBg - lum) : std::max(0, lum - localBg);
+            int d = isLightBg ? std::max(0, localBg - lum) : std::max(0, lum - localBg);
+            // Impulso cromático para líneas de color vivo (verde, naranja, azul) sin activar rellenos pastel suaves
+            if (rgbRow) {
+                const QRgb px = rgbRow[x];
+                const int r = qRed(px), g = qGreen(px), b = qBlue(px);
+                const int chroma = std::max({r, g, b}) - std::min({r, g, b});
+                if (chroma >= 44) {
+                    const uint64_t cnt = uint64_t(std::max(1, count));
+                    const int lr = int(boxSum(satR, x0, y0, x1, y1) / cnt);
+                    const int lg = int(boxSum(satG, x0, y0, x1, y1) / cnt);
+                    const int lb = int(boxSum(satB, x0, y0, x1, y1) / cnt);
+                    const int localChroma = std::max({lr, lg, lb}) - std::min({lr, lg, lb});
+                    // Solo trazos cuyo color destaca sobre su entorno inmediato (no rellenos uniformes)
+                    if (chroma - localChroma >= 32) {
+                        const int dColor = std::max({std::abs(r - lr), std::abs(g - lg), std::abs(b - lb)});
+                        d = std::max(d, int(std::lround(double(dColor) * 0.72)));
+                    }
+                }
+            }
             const int clamped = std::clamp(d, 0, 255);
             dst[x] = uint8_t(clamped);
             hist[size_t(clamped)]++;
@@ -157,6 +209,8 @@ struct Seg2D {
     QPointF a;
     QPointF b;
     LinePattern pattern = LinePattern::Solid;
+    LineEnding ending = LineEnding::None;
+    QColor color;
 };
 
 // Detecta zonas anchas sombreadas/achuradas (ej. muros de tierra o bloques rellenos) usando
@@ -202,7 +256,7 @@ void buildShadedRegionMasks(const QImage& gray,
         }
     }
 
-    const int darkCut = std::max(24, fgThresh);
+    const int darkCut = std::max(46, fgThresh + 14);
     std::vector<uint8_t> darkMask(size_t(W) * size_t(H), 0);
     for (int y = 0; y < H; ++y) {
         const double fy = std::clamp((y + 0.5) * double(gy) / double(H) - 0.5, 0.0, double(std::max(0, gy - 1)));
@@ -341,14 +395,118 @@ void buildShadedRegionMasks(const QImage& gray,
     }
 }
 
+struct WorkLabelBox {
+    QRectF rect;
+    QImage cleanCrop;
+    QColor semanticColor;
+};
+
+// Recorte suave para OCR: en lugar del binario de la máscara (que pierde los trazos finos de letras
+// itálicas pequeñas, ej. una «x» que se convierte en «c»), mide el contraste de color de cada píxel
+// cercano a la letra contra el fondo LOCAL (relleno pastel incluido) y lo pinta en escala de grises.
+template <typename IsKeptFn>
+QImage softenLabelCrop(const QImage& binaryCrop,
+                       const QRect& ir,
+                       int pad,
+                       const QImage& rgbWork,
+                       const std::vector<int>& labels,
+                       const QVector<int>& ids,
+                       IsKeptFn isKeptLabel,
+                       int W,
+                       int H) {
+    if (rgbWork.isNull() || rgbWork.width() != W || rgbWork.height() != H)
+        return binaryCrop;
+    constexpr int kNear = 2;
+    const QRect ext = ir.adjusted(-kNear - 2, -kNear - 2, kNear + 2, kNear + 2).intersected(QRect(0, 0, W, H));
+    auto inCluster = [&](int x, int y) {
+        const int lb = labels[size_t(y) * size_t(W) + size_t(x)];
+        return lb > 0 && ids.contains(lb);
+    };
+    // Fondo local: mediana de píxeles sin tinta alrededor de la letra
+    std::vector<int> rB, gB, bB;
+    for (int y = ext.top(); y <= ext.bottom(); ++y) {
+        const QRgb* row = reinterpret_cast<const QRgb*>(rgbWork.constScanLine(y));
+        for (int x = ext.left(); x <= ext.right(); ++x) {
+            if (labels[size_t(y) * size_t(W) + size_t(x)] != 0)
+                continue;
+            rB.push_back(qRed(row[x]));
+            gB.push_back(qGreen(row[x]));
+            bB.push_back(qBlue(row[x]));
+        }
+    }
+    if (rB.size() < 12)
+        return binaryCrop;
+    const size_t m = rB.size() / 2;
+    std::nth_element(rB.begin(), rB.begin() + m, rB.end());
+    std::nth_element(gB.begin(), gB.begin() + m, gB.end());
+    std::nth_element(bB.begin(), bB.begin() + m, bB.end());
+    const int br = rB[m], bg = gB[m], bb = bB[m];
+    auto contrast = [&](QRgb px) {
+        return std::max({std::abs(qRed(px) - br), std::abs(qGreen(px) - bg), std::abs(qBlue(px) - bb)});
+    };
+    // Contraste de referencia = percentil 75 de los píxeles de la propia letra
+    std::vector<int> core;
+    for (int y = ir.top(); y <= ir.bottom(); ++y) {
+        const QRgb* row = reinterpret_cast<const QRgb*>(rgbWork.constScanLine(y));
+        for (int x = ir.left(); x <= ir.right(); ++x)
+            if (inCluster(x, y))
+                core.push_back(contrast(row[x]));
+    }
+    if (core.size() < 6)
+        return binaryCrop;
+    std::nth_element(core.begin(), core.begin() + (core.size() * 3) / 4, core.end());
+    const double hi = std::max(40.0, double(core[(core.size() * 3) / 4]));
+    const double lo = std::min(hi * 0.5, 22.0 + 0.12 * hi);
+
+    QImage out = binaryCrop.copy();
+    for (int y = ir.top() - kNear; y <= ir.bottom() + kNear; ++y) {
+        if (y < 0 || y >= H)
+            continue;
+        const QRgb* row = reinterpret_cast<const QRgb*>(rgbWork.constScanLine(y));
+        const int oy = y - ir.top() + pad;
+        if (oy < 0 || oy >= out.height())
+            continue;
+        QRgb* dst = reinterpret_cast<QRgb*>(out.scanLine(oy));
+        for (int x = ir.left() - kNear; x <= ir.right() + kNear; ++x) {
+            if (x < 0 || x >= W)
+                continue;
+            const int ox = x - ir.left() + pad;
+            if (ox < 0 || ox >= out.width())
+                continue;
+            const int lb = labels[size_t(y) * size_t(W) + size_t(x)];
+            if (lb > 0 && isKeptLabel(lb))
+                continue; // nunca copiar líneas de la figura
+            bool near = false;
+            for (int dy = -kNear; dy <= kNear && !near; ++dy)
+                for (int dx = -kNear; dx <= kNear && !near; ++dx) {
+                    const int xx = x + dx, yy = y + dy;
+                    near = xx >= 0 && xx < W && yy >= 0 && yy < H && inCluster(xx, yy);
+                }
+            if (!near)
+                continue;
+            double t = std::clamp((double(contrast(row[x])) - lo) / std::max(1.0, hi - lo), 0.0, 1.0);
+            if (inCluster(x, y))
+                t = std::max(t, 0.75);
+            const int g = qRound(255.0 - t * 239.0);
+            dst[ox] = qRgb(g, g, g);
+        }
+    }
+    return out;
+}
+
 // Filtra componentes conexas pequeñas (letras, números, ruido) conservando figuras geométricas
 // y rescatando cadenas colineales de trazos pequeños (líneas punteadas o discontinuas).
 QRect filterGeometryComponents(std::vector<uint8_t>& mask,
                                int W,
                                int H,
+                               const QImage& rgbWork,
+                               bool darkCanvas,
                                const std::vector<uint8_t>& shadedZone,
-                               QVector<Seg2D>& outDashedSegs) {
+                               QVector<Seg2D>& outDashedSegs,
+                               QVector<WorkLabelBox>* outLabels = nullptr) {
     outDashedSegs.clear();
+    if (outLabels)
+        outLabels->clear();
     std::vector<int> labels(size_t(W) * size_t(H), 0);
     int nextLabel = 1;
 
@@ -707,12 +865,207 @@ QRect filterGeometryComponents(std::vector<uint8_t>& mask,
                 bestStart.setY(std::clamp(bestStart.y(), 0.0, double(H - 1)));
                 bestEnd.setX(std::clamp(bestEnd.x(), 0.0, double(W - 1)));
                 bestEnd.setY(std::clamp(bestEnd.y(), 0.0, double(H - 1)));
-                outDashedSegs.push_back({bestStart, bestEnd, bestPat});
+                outDashedSegs.push_back({bestStart, bestEnd, bestPat, LineEnding::None, {}});
                 dMinX = std::min({dMinX, int(std::floor(bestStart.x())), int(std::floor(bestEnd.x()))});
                 dMinY = std::min({dMinY, int(std::floor(bestStart.y())), int(std::floor(bestEnd.y()))});
                 dMaxX = std::max({dMaxX, int(std::ceil(bestStart.x())), int(std::ceil(bestEnd.x()))});
                 dMaxY = std::max({dMaxY, int(std::ceil(bestStart.y())), int(std::ceil(bestEnd.y()))});
             }
+        }
+        // Marcar componentes consumidas por líneas discontinuas para no emitirlas como texto.
+        if (outLabels) {
+            std::vector<uint8_t> compIsDash(comps.size(), 0);
+            for (int k = 0; k < dashCands.size(); ++k) {
+                if (usedCand[size_t(k)])
+                    compIsDash[dashCands[k]] = 1;
+            }
+            struct CharCluster {
+                QRectF rect;
+                QVector<int> ids;
+            };
+            QVector<CharCluster> clusters;
+            for (size_t i = 1; i < comps.size(); ++i) {
+                const CompInfo& c = comps[i];
+                if (c.keep || compIsDash[i])
+                    continue;
+                const int bw = c.maxX - c.minX + 1;
+                const int bh = c.maxY - c.minY + 1;
+                if (c.area < 5 || bw < 2 || bh < 4 || bw > 64 || bh > 52)
+                    continue;
+                if (nearShadedZone(c.cx, c.cy))
+                    continue;
+                if (bw <= 7 && bh <= 7 && c.area <= 32)
+                    continue;
+                clusters.push_back({QRectF(c.minX, c.minY, bw, bh), {int(i)}});
+            }
+            bool merged = true;
+            while (merged) {
+                merged = false;
+                for (int i = 0; i < clusters.size() && !merged; ++i) {
+                    for (int j = i + 1; j < clusters.size() && !merged; ++j) {
+                        const QRectF& a = clusters[i].rect;
+                        const QRectF& b = clusters[j].rect;
+                        const double refH = std::max(a.height(), b.height());
+                        const double hGap = std::max(0.0, std::max(b.left() - a.right(), a.left() - b.right()));
+                        const double vGap = std::max(0.0, std::max(b.top() - a.bottom(), a.top() - b.bottom()));
+                        const double maxHGap = std::clamp(refH * 0.65, 4.0, 16.0);
+                        const double maxVGap = std::clamp(refH * 0.35, 2.0, 8.0);
+                        if (hGap <= maxHGap && vGap <= maxVGap) {
+                            clusters[i].rect = a.united(b);
+                            clusters[i].ids += clusters[j].ids;
+                            clusters.removeAt(j);
+                            merged = true;
+                        }
+                    }
+                }
+            }
+            const bool hasRgb = !rgbWork.isNull() && rgbWork.width() == W && rgbWork.height() == H;
+            for (const CharCluster& cl : clusters) {
+                if (cl.rect.width() < 5.0 || cl.rect.height() < 8.0)
+                    continue;
+                const QRect ir = cl.rect.toAlignedRect().intersected(QRect(0, 0, W, H));
+                if (ir.width() < 4 || ir.height() < 6)
+                    continue;
+                constexpr int kPad = 8;
+                QImage clean(ir.width() + 2 * kPad, ir.height() + 2 * kPad, QImage::Format_RGB32);
+                clean.fill(Qt::white);
+                std::vector<int> rV, gV, bV;
+                for (int y = ir.top(); y <= ir.bottom(); ++y) {
+                    const int* lrow = labels.data() + size_t(y) * size_t(W);
+                    QRgb* dst = reinterpret_cast<QRgb*>(clean.scanLine(y - ir.top() + kPad));
+                    const QRgb* rgbRow = hasRgb ? reinterpret_cast<const QRgb*>(rgbWork.constScanLine(y)) : nullptr;
+                    for (int x = ir.left(); x <= ir.right(); ++x) {
+                        const int lb = lrow[x];
+                        if (lb > 0 && cl.ids.contains(lb)) {
+                            dst[x - ir.left() + kPad] = qRgb(16, 16, 16);
+                            if (rgbRow) {
+                                const QRgb px = rgbRow[x];
+                                rV.push_back(qRed(px));
+                                gV.push_back(qGreen(px));
+                                bV.push_back(qBlue(px));
+                            }
+                        }
+                    }
+                }
+                QColor semCol;
+                if (rV.size() >= 6) {
+                    const size_t mid = rV.size() / 2;
+                    std::nth_element(rV.begin(), rV.begin() + mid, rV.end());
+                    std::nth_element(gV.begin(), gV.begin() + mid, gV.end());
+                    std::nth_element(bV.begin(), bV.begin() + mid, bV.end());
+                    QColor raw(rV[mid], gV[mid], bV[mid]);
+                    int h = 0, s = 0, v = 0;
+                    raw.getHsv(&h, &s, &v);
+                    if (s >= 48) {
+                        if (darkCanvas) {
+                            v = std::max(v, 220);
+                            s = std::clamp(s, 110, 215);
+                        } else {
+                            v = std::min(v, 180);
+                            s = std::max(s, 125);
+                        }
+                        semCol = QColor::fromHsv(h, s, v);
+                    }
+                }
+                outLabels->push_back({cl.rect,
+                                     softenLabelCrop(clean, ir, kPad, rgbWork, labels, cl.ids,
+                                                     [&](int lb) { return comps[size_t(lb)].keep; }, W, H),
+                                     semCol});
+            }
+        }
+    } else if (outLabels) {
+        struct CharCluster {
+            QRectF rect;
+            QVector<int> ids;
+        };
+        QVector<CharCluster> clusters;
+        for (size_t i = 1; i < comps.size(); ++i) {
+            const CompInfo& c = comps[i];
+            if (c.keep)
+                continue;
+            const int bw = c.maxX - c.minX + 1;
+            const int bh = c.maxY - c.minY + 1;
+            if (c.area < 5 || bw < 2 || bh < 4 || bw > 64 || bh > 52)
+                continue;
+            if (nearShadedZone(c.cx, c.cy))
+                continue;
+            if (bw <= 7 && bh <= 7 && c.area <= 32)
+                continue;
+            clusters.push_back({QRectF(c.minX, c.minY, bw, bh), {int(i)}});
+        }
+        bool merged = true;
+        while (merged) {
+            merged = false;
+            for (int i = 0; i < clusters.size() && !merged; ++i) {
+                for (int j = i + 1; j < clusters.size() && !merged; ++j) {
+                    const QRectF& a = clusters[i].rect;
+                    const QRectF& b = clusters[j].rect;
+                    const double refH = std::max(a.height(), b.height());
+                    const double hGap = std::max(0.0, std::max(b.left() - a.right(), a.left() - b.right()));
+                    const double vGap = std::max(0.0, std::max(b.top() - a.bottom(), a.top() - b.bottom()));
+                    const double maxHGap = std::clamp(refH * 0.65, 4.0, 16.0);
+                    const double maxVGap = std::clamp(refH * 0.35, 2.0, 8.0);
+                    if (hGap <= maxHGap && vGap <= maxVGap) {
+                        clusters[i].rect = a.united(b);
+                        clusters[i].ids += clusters[j].ids;
+                        clusters.removeAt(j);
+                        merged = true;
+                    }
+                }
+            }
+        }
+        const bool hasRgb = !rgbWork.isNull() && rgbWork.width() == W && rgbWork.height() == H;
+        for (const CharCluster& cl : clusters) {
+            if (cl.rect.width() < 5.0 || cl.rect.height() < 8.0)
+                continue;
+            const QRect ir = cl.rect.toAlignedRect().intersected(QRect(0, 0, W, H));
+            if (ir.width() < 4 || ir.height() < 6)
+                continue;
+            constexpr int kPad = 8;
+            QImage clean(ir.width() + 2 * kPad, ir.height() + 2 * kPad, QImage::Format_RGB32);
+            clean.fill(Qt::white);
+            std::vector<int> rV, gV, bV;
+            for (int y = ir.top(); y <= ir.bottom(); ++y) {
+                const int* lrow = labels.data() + size_t(y) * size_t(W);
+                QRgb* dst = reinterpret_cast<QRgb*>(clean.scanLine(y - ir.top() + kPad));
+                const QRgb* rgbRow = hasRgb ? reinterpret_cast<const QRgb*>(rgbWork.constScanLine(y)) : nullptr;
+                for (int x = ir.left(); x <= ir.right(); ++x) {
+                    const int lb = lrow[x];
+                    if (lb > 0 && cl.ids.contains(lb)) {
+                        dst[x - ir.left() + kPad] = qRgb(16, 16, 16);
+                        if (rgbRow) {
+                            const QRgb px = rgbRow[x];
+                            rV.push_back(qRed(px));
+                            gV.push_back(qGreen(px));
+                            bV.push_back(qBlue(px));
+                        }
+                    }
+                }
+            }
+            QColor semCol;
+            if (rV.size() >= 6) {
+                const size_t mid = rV.size() / 2;
+                std::nth_element(rV.begin(), rV.begin() + mid, rV.end());
+                std::nth_element(gV.begin(), gV.begin() + mid, gV.end());
+                std::nth_element(bV.begin(), bV.begin() + mid, bV.end());
+                QColor raw(rV[mid], gV[mid], bV[mid]);
+                int h = 0, s = 0, v = 0;
+                raw.getHsv(&h, &s, &v);
+                if (s >= 48) {
+                    if (darkCanvas) {
+                        v = std::max(v, 220);
+                        s = std::clamp(s, 110, 215);
+                    } else {
+                        v = std::min(v, 180);
+                        s = std::max(s, 125);
+                    }
+                    semCol = QColor::fromHsv(h, s, v);
+                }
+            }
+            outLabels->push_back({cl.rect,
+                                     softenLabelCrop(clean, ir, kPad, rgbWork, labels, cl.ids,
+                                                     [&](int lb) { return comps[size_t(lb)].keep; }, W, H),
+                                     semCol});
         }
     }
 
@@ -1293,7 +1646,7 @@ void extendSegmentsAlongInk(QVector<Seg2D>& segs,
             continue;
         const QPointF u = (s.b - s.a) / len;
         const QPointF perp(-u.y(), u.x());
-        const int maxSteps = int(std::clamp(len * 0.65, 12.0, 65.0));
+        const int maxSteps = int(std::clamp(len * 1.15, 24.0, 150.0));
 
         auto marchEnd = [&](QPointF& endpoint, const QPointF& dir) {
             QPointF lastInk = endpoint;
@@ -1729,7 +2082,7 @@ void cleanAndSnapSegments(QVector<Seg2D>& segs,
                 const bool isSmallBump = (std::min(ptDist(otherI, shared), ptDist(shared, otherJ)) < 26.0 &&
                                           devFromLine <= maxBumpOffset);
                 if (isCollinear || isSmallBump) {
-                    segs[i] = {otherI, otherJ, segs[i].pattern};
+                    segs[i] = Seg2D{otherI, otherJ, segs[i].pattern, segs[i].ending, segs[i].color};
                     segs.removeAt(j);
                     merged = true;
                 }
@@ -1780,7 +2133,7 @@ void cleanAndSnapSegments(QVector<Seg2D>& segs,
                 const int degI = degreeAt(bc.cI);
                 const int degJ = degreeAt(bc.cJ);
                 if (degI == 1 && degJ == 1) {
-                    segs[i] = {bc.fI, bc.fJ, segs[i].pattern};
+                    segs[i] = Seg2D{bc.fI, bc.fJ, segs[i].pattern, segs[i].ending, segs[i].color};
                     segs.removeAt(j);
                     bridged = true;
                 } else if (degI == 1 && degJ >= 2) {
@@ -2043,7 +2396,7 @@ void cleanAndSnapSegments(QVector<Seg2D>& segs,
                             if (ptDist(segs[k].b, shared) < 3.0)
                                 segs[k].b = snapped;
                         }
-                        segs[i] = {otherI, otherJ, segs[i].pattern};
+                        segs[i] = Seg2D{otherI, otherJ, segs[i].pattern, segs[i].ending, segs[i].color};
                         segs.removeAt(j);
                         mergedAcross = true;
                     }
@@ -2156,13 +2509,1210 @@ void cleanAndSnapSegments(QVector<Seg2D>& segs,
                         }
                     }
                 }
-                segs[i] = {mA, mB, segs[i].pattern};
+                segs[i] = Seg2D{mA, mB, segs[i].pattern, segs[i].ending, segs[i].color};
                 segs.removeAt(j);
                 mergedOverlap = true;
             }
         }
     }
     prune();
+}
+
+// Ajuste sub-píxel de rectas por PCA (Total Least Squares) sobre la cadena del esqueleto:
+// elimina el escalonado de ±1.5 px en diagonales y calcula cada vértice como la intersección
+// analítica exacta de sus dos tramos adyacentes (con cota de desplazamiento <= 3.5 px).
+void refinePolylineSubpixel(const QVector<QPointF>& chain, QVector<QPointF>& poly, bool closedLoop) {
+    if (chain.size() < 6 || poly.size() < 2)
+        return;
+    const int nVerts = poly.size();
+    const int nEdges = closedLoop ? nVerts : (nVerts - 1);
+    if (nEdges < 1)
+        return;
+
+    struct FittedLine {
+        bool valid = false;
+        QPointF mean;
+        QPointF dir; // unitario
+    };
+    QVector<FittedLine> lines(nEdges);
+
+    // Asignar cada punto de la cadena a su arista más cercana y ajustar recta PCA
+    QVector<QVector<QPointF>> buckets(nEdges);
+    for (const QPointF& pt : chain) {
+        int bestE = -1;
+        double bestD = 5.0;
+        for (int e = 0; e < nEdges; ++e) {
+            const QPointF& a = poly[e];
+            const QPointF& b = poly[(e + 1) % nVerts];
+            const double d = ptToSegDist(pt, a, b);
+            if (d < bestD) {
+                bestD = d;
+                bestE = e;
+            }
+        }
+        if (bestE >= 0)
+            buckets[bestE].push_back(pt);
+    }
+
+    for (int e = 0; e < nEdges; ++e) {
+        const auto& pts = buckets[e];
+        if (pts.size() < 5)
+            continue;
+        double mx = 0.0, my = 0.0;
+        for (const QPointF& p : pts) {
+            mx += p.x();
+            my += p.y();
+        }
+        mx /= double(pts.size());
+        my /= double(pts.size());
+        double sxx = 0.0, syy = 0.0, sxy = 0.0;
+        for (const QPointF& p : pts) {
+            const double dx = p.x() - mx;
+            const double dy = p.y() - my;
+            sxx += dx * dx;
+            syy += dy * dy;
+            sxy += dx * dy;
+        }
+        const double ang = 0.5 * std::atan2(2.0 * sxy, sxx - syy);
+        lines[e].valid = true;
+        lines[e].mean = QPointF(mx, my);
+        lines[e].dir = QPointF(std::cos(ang), std::sin(ang));
+    }
+
+    QVector<QPointF> refined = poly;
+    for (int v = 0; v < nVerts; ++v) {
+        if (!closedLoop && (v == 0 || v == nVerts - 1)) {
+            const int e = (v == 0) ? 0 : (nEdges - 1);
+            if (lines[e].valid) {
+                const QPointF rel = poly[v] - lines[e].mean;
+                const double t = rel.x() * lines[e].dir.x() + rel.y() * lines[e].dir.y();
+                const QPointF proj = lines[e].mean + lines[e].dir * t;
+                if (ptDist(proj, poly[v]) <= 2.5)
+                    refined[v] = proj;
+            }
+            continue;
+        }
+        const int ePrev = (v - 1 + nEdges) % nEdges;
+        const int eNext = v % nEdges;
+        if (!lines[ePrev].valid || !lines[eNext].valid)
+            continue;
+        const QPointF& d1 = lines[ePrev].dir;
+        const QPointF& d2 = lines[eNext].dir;
+        const double det = d1.x() * (-d2.y()) - d1.y() * (-d2.x());
+        if (std::abs(det) < 0.22)
+            continue;
+        const QPointF rhs = lines[eNext].mean - lines[ePrev].mean;
+        const double s = (rhs.x() * (-d2.y()) - rhs.y() * (-d2.x())) / det;
+        const QPointF inter = lines[ePrev].mean + d1 * s;
+        if (std::isfinite(inter.x()) && std::isfinite(inter.y()) && ptDist(inter, poly[v]) <= 3.5)
+            refined[v] = inter;
+    }
+    poly = std::move(refined);
+}
+
+struct EllipseFit {
+    bool valid = false;
+    QPointF center;
+    double rx = 0.0;
+    double ry = 0.0;
+    double rmsErr = 0.0;
+    double maxErr = 0.0;
+};
+
+// Ajuste de elipse alineada a ejes (común en cilindros, conos, órbitas y proyecciones 3D).
+EllipseFit fitAxisAlignedEllipse(const QVector<QPointF>& pts, bool closedLoop) {
+    EllipseFit res;
+    if (!closedLoop || pts.size() < 20)
+        return res;
+    double minX = 1e9, maxX = -1e9, minY = 1e9, maxY = -1e9;
+    for (const QPointF& p : pts) {
+        minX = std::min(minX, p.x());
+        maxX = std::max(maxX, p.x());
+        minY = std::min(minY, p.y());
+        maxY = std::max(maxY, p.y());
+    }
+    const double rx = 0.5 * (maxX - minX);
+    const double ry = 0.5 * (maxY - minY);
+    if (std::min(rx, ry) < 10.0)
+        return res;
+    const double ratio = std::max(rx, ry) / std::min(rx, ry);
+    if (ratio < 1.16 || ratio > 5.0)
+        return res;
+    const QPointF center(0.5 * (minX + maxX), 0.5 * (minY + maxY));
+
+    double sumSq = 0.0;
+    double maxErr = 0.0;
+    int quadMask = 0;
+    for (const QPointF& p : pts) {
+        const double nx = (p.x() - center.x()) / rx;
+        const double ny = (p.y() - center.y()) / ry;
+        const double normR = std::hypot(nx, ny);
+        const double err = std::abs(normR - 1.0);
+        sumSq += err * err;
+        maxErr = std::max(maxErr, err);
+        const int q = (nx >= 0.0 ? 1 : 0) + (ny >= 0.0 ? 2 : 0);
+        quadMask |= (1 << q);
+    }
+    if (quadMask != 0xF)
+        return res;
+    res.rmsErr = std::sqrt(sumSq / double(pts.size()));
+    res.maxErr = maxErr;
+    res.center = center;
+    res.rx = rx;
+    res.ry = ry;
+    res.valid = (res.rmsErr < 0.062 && res.maxErr < 0.145);
+    return res;
+}
+
+// Muestrea el color semántico real de un trazo/curva en la imagen RGB de trabajo.
+// Si es tinta neutra (negro/gris/blanco) devuelve fallbackInk; si tiene saturación real
+// (rojo, azul, verde, naranja, morado) lo adapta para garantizar contraste sobre darkCanvas.
+QColor sampleSemanticInkColor(const QImage& rgbWork,
+                              const std::vector<uint8_t>& rawInkMask,
+                              const QVector<QPointF>& samplePts,
+                              const QColor& fallbackInk,
+                              bool darkCanvas) {
+    if (rgbWork.isNull() || samplePts.isEmpty())
+        return fallbackInk;
+    const int W = rgbWork.width();
+    const int H = rgbWork.height();
+    std::vector<int> rVals, gVals, bVals;
+    rVals.reserve(size_t(samplePts.size()));
+    gVals.reserve(size_t(samplePts.size()));
+    bVals.reserve(size_t(samplePts.size()));
+
+    for (const QPointF& pt : samplePts) {
+        const int cx = qRound(pt.x());
+        const int cy = qRound(pt.y());
+        bool found = false;
+        QRgb bestRgb = 0;
+        int bestSat = -1;
+        for (int dy = -2; dy <= 2; ++dy) {
+            const int y = cy + dy;
+            if (y < 0 || y >= H)
+                continue;
+            const QRgb* row = reinterpret_cast<const QRgb*>(rgbWork.constScanLine(y));
+            for (int dx = -2; dx <= 2; ++dx) {
+                const int x = cx + dx;
+                if (x < 0 || x >= W || !rawInkMask[size_t(y * W + x)])
+                    continue;
+                const QRgb px = row[x];
+                const int r = qRed(px), g = qGreen(px), b = qBlue(px);
+                const int sat = std::max({r, g, b}) - std::min({r, g, b});
+                if (sat > bestSat) {
+                    bestSat = sat;
+                    bestRgb = px;
+                    found = true;
+                }
+            }
+        }
+        if (found) {
+            rVals.push_back(qRed(bestRgb));
+            gVals.push_back(qGreen(bestRgb));
+            bVals.push_back(qBlue(bestRgb));
+        }
+    }
+    if (rVals.size() < 3)
+        return fallbackInk;
+    const size_t mid = rVals.size() / 2;
+    std::nth_element(rVals.begin(), rVals.begin() + mid, rVals.end());
+    std::nth_element(gVals.begin(), gVals.begin() + mid, gVals.end());
+    std::nth_element(bVals.begin(), bVals.begin() + mid, bVals.end());
+    const QColor rawCol(rVals[mid], gVals[mid], bVals[mid]);
+    int h = 0, s = 0, v = 0;
+    rawCol.getHsv(&h, &s, &v);
+    if (s < 46)
+        return fallbackInk;
+    if (darkCanvas) {
+        v = std::max(v, 220);
+        s = std::clamp(s, 110, 215);
+    } else {
+        v = std::min(v, 185);
+        s = std::max(s, 125);
+    }
+    return QColor::fromHsv(h, s, v);
+}
+
+struct CircleRecord {
+    QPointF center;
+    double radius = 0.0;
+    bool isArc = false;
+    QPointF p1;
+    QPointF p2;
+    QColor color;
+};
+
+struct EllipseRecord {
+    QPointF center;
+    double rx = 0.0;
+    double ry = 0.0;
+    QColor color;
+};
+
+// Fusiona arcos concéntricos en espacio de trabajo (antes de mapear al mundo) para que
+// el imán círculo-segmento trabaje ya sobre las circunferencias completas.
+QVector<CircleRecord> mergeConcentricArcsInWorkSpace(const QVector<CircleRecord>& input) {
+    QVector<CircleRecord> merged;
+    std::vector<bool> used(size_t(input.size()), false);
+    for (int i = 0; i < input.size(); ++i) {
+        if (used[size_t(i)])
+            continue;
+        const CircleRecord& base = input[i];
+        if (!base.isArc) {
+            merged.push_back(base);
+            used[size_t(i)] = true;
+            continue;
+        }
+        QVector<int> group = {i};
+        double sumCx = base.center.x(), sumCy = base.center.y(), sumR = base.radius;
+        for (int j = i + 1; j < input.size(); ++j) {
+            if (used[size_t(j)] || !input[j].isArc)
+                continue;
+            const double tol = std::max(6.0, 0.10 * std::max(base.radius, input[j].radius));
+            if (ptDist(base.center, input[j].center) <= tol &&
+                std::abs(base.radius - input[j].radius) <= tol) {
+                group.push_back(j);
+                sumCx += input[j].center.x();
+                sumCy += input[j].center.y();
+                sumR += input[j].radius;
+            }
+        }
+        if (group.size() >= 2) {
+            CircleRecord full;
+            full.center = QPointF(sumCx / double(group.size()), sumCy / double(group.size()));
+            full.radius = sumR / double(group.size());
+            full.isArc = false;
+            full.color = base.color;
+            merged.push_back(full);
+            for (int idx : group)
+                used[size_t(idx)] = true;
+        } else {
+            merged.push_back(base);
+            used[size_t(i)] = true;
+        }
+    }
+    return merged;
+}
+
+// Imán Círculo ↔ Recta: ancla extremos cercanos al centro exacto de una circunferencia
+// o los proyecta radialmente sobre la circunferencia exacta (radios, cuerdas, inscritos, tangentes).
+void snapSegmentsToCircles(QVector<Seg2D>& segs, const QVector<CircleRecord>& circles, double snapTol) {
+    if (segs.isEmpty() || circles.isEmpty())
+        return;
+    const double tol = std::clamp(snapTol, 4.5, 11.0);
+
+    // Mantener vértices compartidos sincronizados al proyectar
+    QVector<QPointF> origVerts;
+    QVector<QPointF> newVerts;
+    auto findVert = [&](const QPointF& p) -> int {
+        for (int i = 0; i < origVerts.size(); ++i) {
+            if (ptDist(origVerts[i], p) < 2.2)
+                return i;
+        }
+        origVerts.push_back(p);
+        newVerts.push_back(p);
+        return int(origVerts.size()) - 1;
+    };
+    QVector<QPair<int, int>> segVerts;
+    segVerts.reserve(segs.size());
+    for (const Seg2D& s : segs)
+        segVerts.push_back({findVert(s.a), findVert(s.b)});
+
+    for (int vi = 0; vi < origVerts.size(); ++vi) {
+        const QPointF p = origVerts[vi];
+        double bestErr = tol + 1.0;
+        QPointF bestTarget = p;
+        for (const CircleRecord& c : circles) {
+            const double dCenter = ptDist(p, c.center);
+            if (dCenter <= tol && dCenter < bestErr) {
+                bestErr = dCenter;
+                bestTarget = c.center;
+            }
+            const double rimErr = std::abs(dCenter - c.radius);
+            if (dCenter > 4.0 && rimErr <= tol && rimErr < bestErr) {
+                bestErr = rimErr;
+                bestTarget = c.center + (p - c.center) * (c.radius / dCenter);
+            }
+        }
+        if (bestErr <= tol)
+            newVerts[vi] = bestTarget;
+    }
+
+    for (int i = 0; i < segs.size(); ++i) {
+        segs[i].a = newVerts[segVerts[i].first];
+        segs[i].b = newVerts[segVerts[i].second];
+    }
+}
+
+// Regularización suave de paralelismo (±2.2°) entre segmentos largos con al menos un extremo libre
+// (corrige ligera perspectiva sin deformar vértices ya compartidos).
+void regularizeNearParallelSegments(QVector<Seg2D>& segs) {
+    if (segs.size() < 2)
+        return;
+    constexpr double kMaxParRad = 2.2 * std::numbers::pi / 180.0;
+    auto degreeAt = [&](const QPointF& p) {
+        int deg = 0;
+        for (const Seg2D& s : segs) {
+            if (ptDist(s.a, p) < 2.5 || ptDist(s.b, p) < 2.5)
+                ++deg;
+        }
+        return deg;
+    };
+
+    for (int i = 0; i < segs.size(); ++i) {
+        const double li = ptDist(segs[i].a, segs[i].b);
+        if (li < 36.0)
+            continue;
+        const QPointF ui = (segs[i].b - segs[i].a) / li;
+        for (int j = i + 1; j < segs.size(); ++j) {
+            const double lj = ptDist(segs[j].a, segs[j].b);
+            if (lj < 28.0)
+                continue;
+            const QPointF uj = (segs[j].b - segs[j].a) / lj;
+            const double dot = std::clamp(ui.x() * uj.x() + ui.y() * uj.y(), -1.0, 1.0);
+            const double ang = std::acos(std::abs(dot));
+            if (ang <= 0.004 || ang > kMaxParRad)
+                continue;
+            // Ajustar solo el más corto si tiene un extremo libre
+            Seg2D& target = (li >= lj) ? segs[j] : segs[i];
+            const QPointF refDir = (li >= lj) ? ui : uj;
+            const bool freeA = (degreeAt(target.a) == 1);
+            const bool freeB = (degreeAt(target.b) == 1);
+            if (freeA == freeB && !freeA)
+                continue;
+            const QPointF curVec = target.b - target.a;
+            const double len = std::hypot(curVec.x(), curVec.y());
+            const double sign = (curVec.x() * refDir.x() + curVec.y() * refDir.y()) >= 0.0 ? 1.0 : -1.0;
+            const QPointF aligned = refDir * (sign * len);
+            if (freeB && !freeA) {
+                target.b = target.a + aligned;
+            } else if (freeA && !freeB) {
+                target.a = target.b - aligned;
+            } else {
+                const QPointF mid = 0.5 * (target.a + target.b);
+                target.a = mid - aligned * 0.5;
+                target.b = mid + aligned * 0.5;
+            }
+        }
+    }
+}
+
+// Detector global «Circle-First» (RANSAC determinístico + coherencia de tangente local + sustracción
+// quirúrgica del esqueleto): encuentra 1 o muchas circunferencias aunque estén partidas en varios arcos
+// por tangentes, secantes o por otras circunferencias cruzadas, sin confundirlas jamás con polígonos.
+QVector<CircleRecord> extractCirclesFirstFromSkeleton(std::vector<uint8_t>& skel,
+                                                      int W,
+                                                      int H,
+                                                      const QRect& roi,
+                                                      const QImage& rgbWork,
+                                                      const std::vector<uint8_t>& rawInkMask,
+                                                      const QColor& fallbackInk,
+                                                      bool preserveColors,
+                                                      bool darkCanvas) {
+    QVector<CircleRecord> found;
+    if (roi.isEmpty())
+        return found;
+
+    struct SkelPt {
+        int x = 0;
+        int y = 0;
+        double tx = 1.0; // tangente local unitaria
+        double ty = 0.0;
+        bool hasTangent = false;
+        bool removed = false;
+    };
+
+    const int x0 = std::max(1, roi.left());
+    const int y0 = std::max(1, roi.top());
+    const int x1 = std::min(W - 2, roi.right());
+    const int y1 = std::min(H - 2, roi.bottom());
+
+    std::vector<SkelPt> pts;
+    pts.reserve(4096);
+    for (int y = y0; y <= y1; ++y) {
+        const uint8_t* row = skel.data() + size_t(y) * size_t(W);
+        for (int x = x0; x <= x1; ++x) {
+            if (!row[x])
+                continue;
+            // Estimar tangente local con PCA en ventana 7x7 alrededor de (x, y)
+            double mx = 0.0, my = 0.0;
+            int cnt = 0;
+            double lx[49], ly[49];
+            const int wy0 = std::max(0, y - 3);
+            const int wy1 = std::min(H - 1, y + 3);
+            const int wx0 = std::max(0, x - 3);
+            const int wx1 = std::min(W - 1, x + 3);
+            for (int ny = wy0; ny <= wy1; ++ny) {
+                const uint8_t* nrow = skel.data() + size_t(ny) * size_t(W);
+                for (int nx = wx0; nx <= wx1; ++nx) {
+                    if (nrow[nx] && cnt < 49) {
+                        lx[cnt] = double(nx);
+                        ly[cnt] = double(ny);
+                        mx += double(nx);
+                        my += double(ny);
+                        ++cnt;
+                    }
+                }
+            }
+            SkelPt sp{x, y, 1.0, 0.0, false, false};
+            if (cnt >= 4) {
+                mx /= double(cnt);
+                my /= double(cnt);
+                double sxx = 0.0, syy = 0.0, sxy = 0.0;
+                for (int k = 0; k < cnt; ++k) {
+                    const double dx = lx[k] - mx;
+                    const double dy = ly[k] - my;
+                    sxx += dx * dx;
+                    syy += dy * dy;
+                    sxy += dx * dy;
+                }
+                const double tr = sxx + syy;
+                const double diff = sxx - syy;
+                const double disc = std::sqrt(std::max(0.0, diff * diff + 4.0 * sxy * sxy));
+                const double lam1 = 0.5 * (tr + disc);
+                const double lam2 = 0.5 * (tr - disc);
+                // Solo aceptar tangente si no es un cruce en X/T isótropo
+                if (lam1 > 1.2 && (lam1 / std::max(0.15, lam2)) >= 4.0) {
+                    const double ang = 0.5 * std::atan2(2.0 * sxy, diff);
+                    sp.tx = std::cos(ang);
+                    sp.ty = std::sin(ang);
+                    sp.hasTangent = true;
+                }
+            }
+            pts.push_back(sp);
+        }
+    }
+
+    if (pts.size() < 40)
+        return found;
+
+    const double minR = std::max(18.0, 0.055 * double(std::min(roi.width(), roi.height())));
+    const double maxR = 0.56 * double(std::max(roi.width(), roi.height()));
+    constexpr int kBins = 72; // 5° por sector
+    constexpr int kMaxCircles = 8;
+
+    auto circleFrom3Pts = [&](const QPointF& a, const QPointF& b, const QPointF& c,
+                              QPointF& outCenter, double& outR) -> bool {
+        const double d = 2.0 * (a.x() * (b.y() - c.y()) + b.x() * (c.y() - a.y()) + c.x() * (a.y() - b.y()));
+        if (std::abs(d) < 1e-3)
+            return false;
+        const double a2 = a.x() * a.x() + a.y() * a.y();
+        const double b2 = b.x() * b.x() + b.y() * b.y();
+        const double c2 = c.x() * c.x() + c.y() * c.y();
+        const double ux = (a2 * (b.y() - c.y()) + b2 * (c.y() - a.y()) + c2 * (a.y() - b.y())) / d;
+        const double uy = (a2 * (c.x() - b.x()) + b2 * (a.x() - c.x()) + c2 * (b.x() - a.x())) / d;
+        if (!std::isfinite(ux) || !std::isfinite(uy))
+            return false;
+        const double r = std::hypot(a.x() - ux, a.y() - uy);
+        if (!std::isfinite(r) || r < minR || r > maxR)
+            return false;
+        // El centro debe caer razonablemente dentro o cerca del ROI
+        if (ux < roi.left() - maxR * 0.35 || ux > roi.right() + maxR * 0.35 ||
+            uy < roi.top() - maxR * 0.35 || uy > roi.bottom() + maxR * 0.35) {
+            return false;
+        }
+        outCenter = QPointF(ux, uy);
+        outR = r;
+        return true;
+    };
+
+    struct EvalResult {
+        bool valid = false;
+        QPointF center;
+        double radius = 0.0;
+        double coverage = 0.0;
+        double rmsErr = 1e9;
+        double score = 0.0;
+        std::vector<size_t> inliers;
+    };
+
+    auto evaluateCandidate = [&](const QPointF& c0, double r0) -> EvalResult {
+        EvalResult res;
+        if (r0 < minR || r0 > maxR)
+            return res;
+        const double tol0 = std::clamp(0.036 * r0, 2.2, 4.5);
+        QVector<QPointF> roughInliers;
+        roughInliers.reserve(256);
+        for (size_t i = 0; i < pts.size(); ++i) {
+            const SkelPt& sp = pts[i];
+            if (sp.removed)
+                continue;
+            const double dx = double(sp.x) - c0.x();
+            const double dy = double(sp.y) - c0.y();
+            const double d = std::hypot(dx, dy);
+            if (std::abs(d - r0) > tol0 || d < 4.0)
+                continue;
+            if (sp.hasTangent) {
+                const double dot = std::abs((dx * sp.tx + dy * sp.ty) / d);
+                if (dot > 0.34)
+                    continue;
+            }
+            roughInliers.push_back(QPointF(sp.x, sp.y));
+        }
+        if (roughInliers.size() < 24)
+            return res;
+
+        // Refinar centro y radio con Kåsa sobre todos los inliers (incluso arcos desconectados)
+        const CircleFit refit = fitCircleKasa(roughInliers, true);
+        if (!refit.valid || refit.radius < minR || refit.radius > maxR)
+            return res;
+
+        const QPointF c = refit.center;
+        const double r = refit.radius;
+        const double tol = std::clamp(0.032 * r, 2.0, 3.8);
+        std::array<uint8_t, kBins> bins{};
+        double sumSq = 0.0;
+        int filledBins = 0;
+        res.inliers.reserve(roughInliers.size());
+        for (size_t i = 0; i < pts.size(); ++i) {
+            const SkelPt& sp = pts[i];
+            if (sp.removed)
+                continue;
+            const double dx = double(sp.x) - c.x();
+            const double dy = double(sp.y) - c.y();
+            const double d = std::hypot(dx, dy);
+            const double err = std::abs(d - r);
+            if (err > tol || d < 4.0)
+                continue;
+            if (sp.hasTangent) {
+                const double dot = std::abs((dx * sp.tx + dy * sp.ty) / d);
+                if (dot > 0.32)
+                    continue;
+            }
+            res.inliers.push_back(i);
+            sumSq += err * err;
+            double ang = std::atan2(dy, dx);
+            if (ang < 0.0)
+                ang += 2.0 * std::numbers::pi;
+            const int b = std::clamp(int(ang / (2.0 * std::numbers::pi) * kBins), 0, kBins - 1);
+            if (!bins[size_t(b)]) {
+                bins[size_t(b)] = 1;
+                ++filledBins;
+            }
+        }
+        if (res.inliers.size() < 28)
+            return res;
+
+        const double cov = double(filledBins) / double(kBins);
+        const double rms = std::sqrt(sumSq / double(res.inliers.size()));
+        const double expectedArcPx = cov * 2.0 * std::numbers::pi * r;
+        // Cobertura angular mínima 56% (~200°), RMS radial muy ajustado (rechaza hexágonos/octógonos)
+        if (cov < 0.56 || rms > std::max(1.55, 0.021 * r) || double(res.inliers.size()) < expectedArcPx * 0.42)
+            return res;
+
+        // Comprobar que no sea un polígono regular con huecos periódicos: medir longitud máxima
+        // de racha de bins vacíos y exigir que los inliers tengan buena distribución en >= 3 cuadrantes
+        int quadMask = 0;
+        for (int b = 0; b < kBins; ++b) {
+            if (bins[size_t(b)])
+                quadMask |= (1 << (b / (kBins / 4)));
+        }
+        int quads = ((quadMask & 1) != 0) + ((quadMask & 2) != 0) +
+                    ((quadMask & 4) != 0) + ((quadMask & 8) != 0);
+        if (quads < 3)
+            return res;
+
+        res.valid = true;
+        res.center = c;
+        res.radius = r;
+        res.coverage = cov;
+        res.rmsErr = rms;
+        res.score = cov * double(res.inliers.size()) / (1.0 + rms);
+        return res;
+    };
+
+    uint64_t rngState = 0x9E3779B97F4A7C15ULL;
+    auto nextRand = [&]() -> uint32_t {
+        rngState ^= rngState >> 12;
+        rngState ^= rngState << 25;
+        rngState ^= rngState >> 27;
+        return uint32_t((rngState * 0x2545F4914F6CDD1DULL) >> 32);
+    };
+
+    for (int iter = 0; iter < kMaxCircles; ++iter) {
+        std::vector<size_t> activeIdx;
+        activeIdx.reserve(pts.size());
+        for (size_t i = 0; i < pts.size(); ++i) {
+            if (!pts[i].removed && pts[i].hasTangent)
+                activeIdx.push_back(i);
+        }
+        if (activeIdx.size() < 40)
+            break;
+
+        EvalResult best;
+
+        // 1) Semillas rápidas desde cadenas actuales del esqueleto (captura inmediata de arcos largos)
+        const QVector<SkeletonChain> seedChains = extractSkeletonChains(skel, W, H, roi);
+        for (const SkeletonChain& ch : seedChains) {
+            if (ch.points.size() < 14)
+                continue;
+            const CircleFit cf = fitCircleKasa(ch.points, ch.closedLoop);
+            if (!cf.valid || cf.radius < minR || cf.radius > maxR)
+                continue;
+            if (cf.rmsError > std::max(3.0, 0.045 * cf.radius))
+                continue;
+            const EvalResult ev = evaluateCandidate(cf.center, cf.radius);
+            if (ev.valid && ev.score > best.score)
+                best = ev;
+        }
+
+        // 2) RANSAC determinístico sobre ternas de píxeles activos con tangente coherente
+        // (rescata circunferencias muy fragmentadas en 4..8 arcos cortos por cruces múltiples)
+        constexpr int kTrials = 420;
+        const size_t nAct = activeIdx.size();
+        for (int t = 0; t < kTrials; ++t) {
+            const SkelPt& p1 = pts[activeIdx[nextRand() % nAct]];
+            const SkelPt& p2 = pts[activeIdx[nextRand() % nAct]];
+            const SkelPt& p3 = pts[activeIdx[nextRand() % nAct]];
+            const QPointF a(p1.x, p1.y), b(p2.x, p2.y), c(p3.x, p3.y);
+            if (ptDist(a, b) < 16.0 || ptDist(b, c) < 16.0 || ptDist(a, c) < 16.0)
+                continue;
+            QPointF cc;
+            double rr = 0.0;
+            if (!circleFrom3Pts(a, b, c, cc, rr))
+                continue;
+            // Filtro rápido O(1): verificar que las 3 tangentes locales sean coherentes con el círculo
+            auto tanOk = [&](const SkelPt& sp) -> bool {
+                const double dx = double(sp.x) - cc.x();
+                const double dy = double(sp.y) - cc.y();
+                const double d = std::max(1.0, std::hypot(dx, dy));
+                return std::abs((dx * sp.tx + dy * sp.ty) / d) <= 0.28;
+            };
+            if (!tanOk(p1) || !tanOk(p2) || !tanOk(p3))
+                continue;
+            const EvalResult ev = evaluateCandidate(cc, rr);
+            if (ev.valid && ev.score > best.score)
+                best = ev;
+        }
+
+        if (!best.valid)
+            break;
+
+        // Evitar duplicados concéntricos casi idénticos
+        bool duplicate = false;
+        for (const CircleRecord& prev : found) {
+            if (ptDist(prev.center, best.center) <= std::max(6.0, 0.08 * best.radius) &&
+                std::abs(prev.radius - best.radius) <= std::max(6.0, 0.08 * best.radius)) {
+                duplicate = true;
+                break;
+            }
+        }
+        if (duplicate)
+            break;
+
+        CircleRecord rec;
+        rec.center = best.center;
+        rec.radius = best.radius;
+        rec.isArc = false;
+        if (preserveColors && !rgbWork.isNull()) {
+            QVector<QPointF> samplePts;
+            const size_t step = std::max<size_t>(1, best.inliers.size() / 24);
+            for (size_t k = 0; k < best.inliers.size(); k += step) {
+                const SkelPt& sp = pts[best.inliers[k]];
+                samplePts.push_back(QPointF(sp.x, sp.y));
+            }
+            rec.color = sampleSemanticInkColor(rgbWork, rawInkMask, samplePts, fallbackInk, darkCanvas);
+        } else {
+            rec.color = fallbackInk;
+        }
+        found.push_back(rec);
+
+        // Sustracción quirúrgica: retirar del esqueleto solo los píxeles cuya tangente pertenece a esta
+        // circunferencia, preservando intactas las tangentes/secantes y otras circunferencias cruzadas.
+        const double eraseTol = std::clamp(0.024 * best.radius, 1.8, 2.8);
+        for (size_t i = 0; i < pts.size(); ++i) {
+            SkelPt& sp = pts[i];
+            if (sp.removed)
+                continue;
+            const double dx = double(sp.x) - best.center.x();
+            const double dy = double(sp.y) - best.center.y();
+            const double d = std::hypot(dx, dy);
+            if (std::abs(d - best.radius) > eraseTol || d < 4.0)
+                continue;
+            if (sp.hasTangent) {
+                const double dot = std::abs((dx * sp.tx + dy * sp.ty) / d);
+                if (dot > 0.42)
+                    continue; // Es una secante o tangente que cruza aquí -> NO borrar
+            }
+            sp.removed = true;
+            skel[size_t(sp.y) * size_t(W) + size_t(sp.x)] = 0;
+        }
+    }
+
+    if (!found.isEmpty())
+        pruneSkeletonSpurs(skel, W, H, roi);
+
+    return found;
+}
+
+// Detecta puntas de flecha (rellenas o en V) en extremos verdaderamente libres de segmentos sólidos
+// (nunca en extremos que tocan otra arista o circunferencia).
+void detectSegmentArrowheads(QVector<Seg2D>& segs,
+                             const QVector<CircleRecord>& circles,
+                             const std::vector<uint8_t>& rawInkMask,
+                             int W,
+                             int H) {
+    if (segs.isEmpty() || rawInkMask.size() != size_t(W) * size_t(H))
+        return;
+
+    auto degreeAt = [&](const QPointF& p) {
+        int deg = 0;
+        for (const Seg2D& s : segs) {
+            if (ptDist(s.a, p) < 5.0 || ptDist(s.b, p) < 5.0)
+                ++deg;
+        }
+        return deg;
+    };
+
+    auto touchesOtherGeometry = [&](const QPointF& p, int selfIdx) -> bool {
+        for (int j = 0; j < segs.size(); ++j) {
+            if (j == selfIdx)
+                continue;
+            if (ptToSegDist(p, segs[j].a, segs[j].b) <= 10.0)
+                return true;
+        }
+        for (const CircleRecord& c : circles) {
+            const double d = ptDist(p, c.center);
+            if (std::abs(d - c.radius) <= 10.0 || d <= 8.0)
+                return true;
+        }
+        return false;
+    };
+
+    auto hasInk = [&](int x, int y) -> bool {
+        return x >= 0 && x < W && y >= 0 && y < H && rawInkMask[size_t(y * W + x)] != 0;
+    };
+
+    auto measureSpread = [&](const QPointF& origin, const QPointF& perp, double& outPos, double& outNeg) {
+        outPos = 0.0;
+        outNeg = 0.0;
+        for (int s = 1; s <= 15; ++s) {
+            const int px = qRound(origin.x() + perp.x() * s);
+            const int py = qRound(origin.y() + perp.y() * s);
+            if (hasInk(px, py))
+                outPos = double(s);
+            const int nx = qRound(origin.x() - perp.x() * s);
+            const int ny = qRound(origin.y() - perp.y() * s);
+            if (hasInk(nx, ny))
+                outNeg = double(s);
+        }
+    };
+
+    auto hasArrowAt = [&](const QPointF& tip, const QPointF& inwardDir, double segLen, int selfIdx) -> bool {
+        if (segLen < 28.0 || touchesOtherGeometry(tip, selfIdx))
+            return false;
+        const QPointF perp(-inwardDir.y(), inwardDir.x());
+
+        // Una flecha real termina en espacio libre: comprobar que delante de la punta NO haya tinta
+        int aheadHits = 0;
+        for (int d = 4; d <= 10; d += 2) {
+            const QPointF ahead = tip - inwardDir * double(d);
+            if (hasInk(qRound(ahead.x()), qRound(ahead.y())))
+                ++aheadHits;
+        }
+        if (aheadHits >= 2)
+            return false;
+
+        // Medir grosor base del cuerpo del segmento (lejos de la punta, sobre el eje)
+        double shaftPos = 0.0, shaftNeg = 0.0;
+        const double shaftD = std::min(segLen * 0.50, 42.0);
+        measureSpread(tip + inwardDir * shaftD, perp, shaftPos, shaftNeg);
+        const double shaftHalf = 0.5 * (shaftPos + shaftNeg);
+
+        // Medir ancho muy cerca de la punta (d=1.5)
+        double tipPos = 0.0, tipNeg = 0.0;
+        measureSpread(tip + inwardDir * 1.5, perp, tipPos, tipNeg);
+        const double tipHalf = 0.5 * (tipPos + tipNeg);
+
+        // Buscar ensanchamiento simétrico característico de la punta de flecha en d = 5..26 px
+        double peakSpan = 0.0;
+        bool symmetricPeak = false;
+        for (int d = 5; d <= 26; d += 2) {
+            if (double(d) >= segLen * 0.40)
+                break;
+            double pS = 0.0, nS = 0.0;
+            measureSpread(tip + inwardDir * double(d), perp, pS, nS);
+            const double span = pS + nS;
+            if (pS >= shaftHalf + 2.2 && nS >= shaftHalf + 2.2 &&
+                std::abs(pS - nS) <= 3.5 && span >= 6.0 && span <= 28.0 &&
+                span > peakSpan) {
+                peakSpan = span;
+                symmetricPeak = true;
+            }
+        }
+        return symmetricPeak && (peakSpan >= (shaftPos + shaftNeg) + 4.5) && (tipHalf * 2.0 + 2.5 < peakSpan);
+    };
+
+    for (int i = 0; i < segs.size(); ++i) {
+        Seg2D& s = segs[i];
+        if (s.pattern != LinePattern::Solid)
+            continue;
+        const double len = ptDist(s.a, s.b);
+        if (len < 28.0)
+            continue;
+        const QPointF u = (s.b - s.a) / len;
+        const bool arrowAtB = (degreeAt(s.b) == 1) && hasArrowAt(s.b, -u, len, i);
+        const bool arrowAtA = (degreeAt(s.a) == 1) && hasArrowAt(s.a, u, len, i);
+        if (arrowAtA && arrowAtB) {
+            s.ending = LineEnding::DoubleArrow;
+        } else if (arrowAtB) {
+            s.ending = LineEnding::Arrow;
+        } else if (arrowAtA) {
+            std::swap(s.a, s.b);
+            s.ending = LineEnding::Arrow;
+        }
+    }
+}
+
+// Rescata arcos pequeños de ángulo (ej. α, θ) entre dos rayos salientes de un vértice común.
+QVector<std::array<QPointF, 3>> detectAngleArcMarks(const QVector<SkeletonChain>& arcCands,
+                                                    const QVector<Seg2D>& segs,
+                                                    const QVector<std::array<QPointF, 3>>& existingRightAngles) {
+    QVector<std::array<QPointF, 3>> out;
+    if (arcCands.isEmpty() || segs.size() < 2)
+        return out;
+
+    QVector<QPointF> vertices;
+    auto addV = [&](const QPointF& p) {
+        for (const QPointF& v : vertices) {
+            if (ptDist(v, p) < 4.5)
+                return;
+        }
+        vertices.push_back(p);
+    };
+    for (const Seg2D& s : segs) {
+        addV(s.a);
+        addV(s.b);
+    }
+
+    for (const SkeletonChain& arc : arcCands) {
+        if (arc.points.size() < 6)
+            continue;
+        const QPointF p0 = arc.points.first();
+        const QPointF p1 = arc.points.last();
+        const QPointF pMid = arc.points[arc.points.size() / 2];
+
+        double bestScore = 1e9;
+        std::array<QPointF, 3> bestMark{};
+        bool found = false;
+
+        for (const QPointF& v : vertices) {
+            // Saltar vértices que ya tienen marca de 90°
+            bool hasRA = false;
+            for (const auto& ra : existingRightAngles) {
+                if (ptDist(ra[1], v) < 6.0) {
+                    hasRA = true;
+                    break;
+                }
+            }
+            if (hasRA)
+                continue;
+
+            const double r0 = ptDist(v, p0);
+            const double r1 = ptDist(v, p1);
+            const double rM = ptDist(v, pMid);
+            const double avgR = (r0 + r1 + rM) / 3.0;
+            if (avgR < 10.0 || avgR > 58.0)
+                continue;
+            if (std::abs(r0 - avgR) > avgR * 0.28 ||
+                std::abs(r1 - avgR) > avgR * 0.28 ||
+                std::abs(rM - avgR) > avgR * 0.30) {
+                continue;
+            }
+            const QPointF u0 = (p0 - v) / std::max(1e-6, r0);
+            const QPointF u1 = (p1 - v) / std::max(1e-6, r1);
+            const double ang = angleBetweenDirs(u0, u1);
+            if (ang < (18.0 * std::numbers::pi / 180.0) || ang > (162.0 * std::numbers::pi / 180.0))
+                continue;
+
+            // Verificar que ambos extremos del arco toquen sendos rayos salientes desde v
+            bool hitRay0 = false, hitRay1 = false;
+            QPointF dirRay0 = u0, dirRay1 = u1;
+            for (const Seg2D& s : segs) {
+                auto checkRay = [&](const QPointF& rayEnd) {
+                    const double rl = ptDist(v, rayEnd);
+                    if (rl < avgR * 1.05)
+                        return;
+                    const QPointF rd = (rayEnd - v) / rl;
+                    if (!hitRay0 && angleBetweenDirs(rd, u0) <= (12.0 * std::numbers::pi / 180.0)) {
+                        hitRay0 = true;
+                        dirRay0 = rd;
+                    } else if (!hitRay1 && angleBetweenDirs(rd, u1) <= (12.0 * std::numbers::pi / 180.0)) {
+                        hitRay1 = true;
+                        dirRay1 = rd;
+                    }
+                };
+                if (ptDist(s.a, v) < 4.5)
+                    checkRay(s.b);
+                else if (ptDist(s.b, v) < 4.5)
+                    checkRay(s.a);
+                else {
+                    double t = 0.0;
+                    if (ptToSegDist(v, s.a, s.b, &t) < 4.5 && t > 0.05 && t < 0.95) {
+                        checkRay(s.a);
+                        checkRay(s.b);
+                    }
+                }
+            }
+            if (!hitRay0 || !hitRay1)
+                continue;
+
+            const double err = std::abs(r0 - avgR) + std::abs(r1 - avgR) + std::abs(rM - avgR);
+            if (err < bestScore) {
+                bestScore = err;
+                bestMark = {v, v + dirRay0 * avgR, v + dirRay1 * avgR};
+                found = true;
+            }
+        }
+        if (found)
+            out.push_back(bestMark);
+    }
+    return out;
+}
+
+struct InkAngleArc {
+    std::array<QPointF, 3> mark; // {vértice, brazo0, brazo1} con radio de dibujo = 0.32 * brazo
+    QVector<QPointF> arcPts;     // muestras del arco real (para color)
+    double radius = 0.0;
+};
+
+// Detecta arcos de ángulo (α, θ, x) directamente sobre la tinta original desde cada vértice:
+// para cada par de rayos consecutivos que salen de un vértice se busca soporte circular a radio r.
+// A diferencia de detectAngleArcMarks (que depende de cadenas del esqueleto), funciona aunque una
+// circunferencia cruce el arco por la mitad y aunque el ángulo sea agudo (arcos casi rectos).
+QVector<InkAngleArc> detectVertexAngleArcsOnInk(const QVector<Seg2D>& segs,
+                                                const std::vector<uint8_t>& rawInkMask,
+                                                int W,
+                                                int H,
+                                                const QVector<std::array<QPointF, 3>>& existingRightAngles) {
+    QVector<InkAngleArc> out;
+    if (segs.size() < 2 || rawInkMask.size() != size_t(W) * size_t(H))
+        return out;
+    auto inkAt = [&](int x, int y) {
+        return x >= 0 && x < W && y >= 0 && y < H && rawInkMask[size_t(y * W + x)] != 0;
+    };
+    auto inkNear = [&](const QPointF& p) {
+        const int cx = qRound(p.x()), cy = qRound(p.y());
+        for (int dy = -1; dy <= 1; ++dy)
+            for (int dx = -1; dx <= 1; ++dx)
+                if (inkAt(cx + dx, cy + dy))
+                    return true;
+        return false;
+    };
+
+    // Vértices candidatos: extremos de segmentos + intersecciones entre segmentos
+    QVector<QPointF> vertices;
+    auto addV = [&](const QPointF& p) {
+        for (const QPointF& v : vertices)
+            if (ptDist(v, p) < 5.0)
+                return;
+        vertices.push_back(p);
+    };
+    for (const Seg2D& s : segs) {
+        addV(s.a);
+        addV(s.b);
+    }
+    for (int i = 0; i < segs.size(); ++i) {
+        for (int j = i + 1; j < segs.size(); ++j) {
+            const QPointF r = segs[i].b - segs[i].a;
+            const QPointF q = segs[j].b - segs[j].a;
+            const double den = r.x() * q.y() - r.y() * q.x();
+            if (std::abs(den) < 1e-9)
+                continue;
+            const QPointF w = segs[j].a - segs[i].a;
+            const double t = (w.x() * q.y() - w.y() * q.x()) / den;
+            const double u = (w.x() * r.y() - w.y() * r.x()) / den;
+            if (t > -0.02 && t < 1.02 && u > -0.02 && u < 1.02)
+                addV(segs[i].a + r * t);
+        }
+    }
+
+    constexpr double kPi = std::numbers::pi;
+    for (const QPointF& v : vertices) {
+        bool hasRA = false;
+        for (const auto& ra : existingRightAngles) {
+            if (ptDist(ra[1], v) < 6.0) {
+                hasRA = true;
+                break;
+            }
+        }
+        if (hasRA)
+            continue;
+
+        struct Ray {
+            double ang;
+            double len;
+            QPointF dir;
+        };
+        QVector<Ray> rays;
+        auto addRay = [&](const QPointF& end) {
+            const double l = ptDist(v, end);
+            if (l < 14.0)
+                return;
+            const QPointF d = (end - v) / l;
+            const double a = std::atan2(d.y(), d.x());
+            for (Ray& r : rays) {
+                if (angleBetweenDirs(r.dir, d) < (6.0 * kPi / 180.0)) {
+                    if (l > r.len)
+                        r = {a, l, d};
+                    return;
+                }
+            }
+            rays.push_back({a, l, d});
+        };
+        for (const Seg2D& s : segs) {
+            if (ptDist(s.a, v) < 5.0)
+                addRay(s.b);
+            else if (ptDist(s.b, v) < 5.0)
+                addRay(s.a);
+            else {
+                double t = 0.0;
+                if (ptToSegDist(v, s.a, s.b, &t) < 4.0 && t > 0.03 && t < 0.97) {
+                    addRay(s.a);
+                    addRay(s.b);
+                }
+            }
+        }
+        if (rays.size() < 2)
+            continue;
+        std::sort(rays.begin(), rays.end(), [](const Ray& a, const Ray& b) { return a.ang < b.ang; });
+
+        // Solo pares de rayos consecutivos (en orden angular): el arco no puede contener otro rayo
+        for (int i = 0; i < rays.size(); ++i) {
+            const Ray& r0 = rays[i];
+            const Ray& r1 = rays[(i + 1) % rays.size()];
+            if (rays.size() == 2 && i == 1)
+                break;
+            double sweep = r1.ang - r0.ang;
+            if (sweep <= 0.0)
+                sweep += 2.0 * kPi;
+            if (sweep < (15.0 * kPi / 180.0) || sweep > (165.0 * kPi / 180.0))
+                continue;
+
+            const double rMin = 9.0;
+            const double rMax = std::min({0.8 * std::min(r0.len, r1.len), 0.22 * double(std::max(W, H)), 160.0});
+            if (rMax < rMin + 2.0)
+                continue;
+
+            auto coverageAt = [&](double r, QVector<QPointF>* pts) -> double {
+                const double margin = std::max(std::asin(std::min(1.0, 4.5 / r)), 0.08 * sweep);
+                if (margin > 0.34 * sweep)
+                    return 0.0;
+                const double span = sweep - 2.0 * margin;
+                const int n = std::max(10, int(std::ceil(span * r / 1.5)));
+                int hits = 0;
+                for (int k = 0; k <= n; ++k) {
+                    const double a = r0.ang + margin + span * double(k) / double(n);
+                    const QPointF p = v + r * QPointF(std::cos(a), std::sin(a));
+                    if (inkNear(p)) {
+                        ++hits;
+                        if (pts)
+                            pts->push_back(p);
+                    }
+                }
+                return double(hits) / double(n + 1);
+            };
+
+            double bestR = 0.0, bestCov = 0.0;
+            for (double r = rMin; r <= rMax; r += 1.0) {
+                const double cov = coverageAt(r, nullptr);
+                if (cov > bestCov + 1e-9) {
+                    bestCov = cov;
+                    bestR = r;
+                }
+            }
+            if (bestCov < 0.86)
+                continue;
+            // Refinar al centro de la banda de tinta (radios contiguos con cobertura alta)
+            double rLo = bestR, rHi = bestR;
+            while (rLo - 1.0 >= rMin && coverageAt(rLo - 1.0, nullptr) >= 0.86)
+                rLo -= 1.0;
+            while (rHi + 1.0 <= rMax && coverageAt(rHi + 1.0, nullptr) >= 0.86)
+                rHi += 1.0;
+            // Banda demasiado ancha = mancha/relleno, no un arco trazado
+            if (rHi - rLo > 7.0)
+                continue;
+            const double rFinal = 0.5 * (rLo + rHi);
+            // Contraste: justo dentro y fuera del arco debe haber poco soporte
+            const double inner = coverageAt(rLo - 4.0, nullptr);
+            const double outer = coverageAt(rHi + 4.0, nullptr);
+            if (inner > 0.55 || outer > 0.55)
+                continue;
+
+            InkAngleArc hit;
+            hit.radius = rFinal;
+            coverageAt(rFinal, &hit.arcPts);
+            const double arm = rFinal / 0.32;
+            hit.mark = {v, v + r0.dir * arm, v + r1.dir * arm};
+            out.push_back(hit);
+        }
+    }
+    return out;
+}
+
+// Extrae un punto semilla interior por cada componente conexa de shadedCoreMask.
+QVector<QPointF> extractShadedSeedPoints(const std::vector<uint8_t>& coreMask, int W, int H) {
+    QVector<QPointF> seeds;
+    if (coreMask.size() != size_t(W) * size_t(H))
+        return seeds;
+    std::vector<uint8_t> vis(coreMask.size(), 0);
+    static constexpr int dx4[4] = {-1, 1, 0, 0};
+    static constexpr int dy4[4] = {0, 0, -1, 1};
+    std::queue<int> q;
+    std::vector<int> comp;
+    for (int y = 0; y < H; ++y) {
+        for (int x = 0; x < W; ++x) {
+            const int idx = y * W + x;
+            if (!coreMask[size_t(idx)] || vis[size_t(idx)])
+                continue;
+            comp.clear();
+            vis[size_t(idx)] = 1;
+            q.push(idx);
+            double sx = 0.0, sy = 0.0;
+            while (!q.empty()) {
+                const int cur = q.front();
+                q.pop();
+                comp.push_back(cur);
+                const int cx = cur % W;
+                const int cy = cur / W;
+                sx += double(cx);
+                sy += double(cy);
+                for (int k = 0; k < 4; ++k) {
+                    const int nx = cx + dx4[k];
+                    const int ny = cy + dy4[k];
+                    if (nx >= 0 && nx < W && ny >= 0 && ny < H) {
+                        const int nidx = ny * W + nx;
+                        if (coreMask[size_t(nidx)] && !vis[size_t(nidx)]) {
+                            vis[size_t(nidx)] = 1;
+                            q.push(nidx);
+                        }
+                    }
+                }
+            }
+            if (comp.size() < 400)
+                continue;
+            const QPointF centroid(sx / double(comp.size()), sy / double(comp.size()));
+            const int cx = std::clamp(qRound(centroid.x()), 0, W - 1);
+            const int cy = std::clamp(qRound(centroid.y()), 0, H - 1);
+            if (coreMask[size_t(cy * W + cx)]) {
+                seeds.push_back(centroid);
+            } else {
+                // Elegir píxel interior más cercano al centroide (para regiones cóncavas/anillos)
+                double bestD = 1e18;
+                QPointF bestP = centroid;
+                for (int cIdx : comp) {
+                    const QPointF p(cIdx % W, cIdx / W);
+                    const double d = ptDist(p, centroid);
+                    if (d < bestD) {
+                        bestD = d;
+                        bestP = p;
+                    }
+                }
+                seeds.push_back(bestP);
+            }
+        }
+    }
+    return seeds;
 }
 
 } // namespace
@@ -2177,17 +3727,50 @@ VectorizeResult vectorizeGeometryFromImage(const QImage& image,
     if (image.isNull() || targetRect.width() <= 1.0 || targetRect.height() <= 1.0)
         return result;
 
-    // 1) Escalar a resolución de trabajo <= 800 px para velocidad (< 40 ms) y precisión
+    // 1) Normalizar resolución de trabajo a [480..800] px:
+    //    - Encoge fotos grandes (>800 px) para velocidad (<40 ms).
+    //    - Reescalado suave + realce ligero en capturas pequeñas (<440 px) para no empastar tangencias ni arcos.
     QImage work = image;
     constexpr int kMaxWorkDim = 800;
-    if (work.width() > kMaxWorkDim || work.height() > kMaxWorkDim)
+    constexpr int kMinWorkDim = 480;
+    bool wasUpscaled = false;
+    const int maxSide = std::max(work.width(), work.height());
+    if (maxSide > kMaxWorkDim) {
         work = work.scaled(kMaxWorkDim, kMaxWorkDim, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-    const QImage gray = work.convertToFormat(QImage::Format_Grayscale8);
+    } else if (maxSide < 440 && maxSide >= 64) {
+        const double upScale = std::min(2.5, double(kMinWorkDim) / double(maxSide));
+        work = work.scaled(std::max(1, qRound(work.width() * upScale)),
+                           std::max(1, qRound(work.height() * upScale)),
+                           Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        wasUpscaled = true;
+    }
+    QImage gray = work.convertToFormat(QImage::Format_Grayscale8);
+    if (wasUpscaled && gray.width() >= 4 && gray.height() >= 4) {
+        // Unsharp mask 3x3 ligero para devolver nitidez a capturas comprimidas/borrosas
+        QImage sharp = gray.copy();
+        const int gw = gray.width();
+        const int gh = gray.height();
+        for (int y = 1; y < gh - 1; ++y) {
+            const uchar* r0 = gray.constScanLine(y - 1);
+            const uchar* r1 = gray.constScanLine(y);
+            const uchar* r2 = gray.constScanLine(y + 1);
+            uchar* dst = sharp.scanLine(y);
+            for (int x = 1; x < gw - 1; ++x) {
+                const int avg = (r0[x - 1] + r0[x] + r0[x + 1] +
+                                 r1[x - 1] + r1[x] + r1[x + 1] +
+                                 r2[x - 1] + r2[x] + r2[x + 1]) / 9;
+                const int v = qRound(1.45 * double(r1[x]) - 0.45 * double(avg));
+                dst[x] = uchar(std::clamp(v, 0, 255));
+            }
+        }
+        gray = std::move(sharp);
+    }
+    const QImage rgbWork = work.convertToFormat(QImage::Format_RGB32);
 
     int W = 0, H = 0;
     bool isLightBg = true;
     int fgThresh = 48;
-    std::vector<uint8_t> mask = buildForegroundMask(gray, W, H, isLightBg, fgThresh);
+    std::vector<uint8_t> mask = buildForegroundMask(gray, rgbWork, W, H, isLightBg, fgThresh);
     if (mask.empty())
         return result;
 
@@ -2202,29 +3785,49 @@ VectorizeResult vectorizeGeometryFromImage(const QImage& image,
     }
 
     QVector<Seg2D> dashedSegs;
-    const QRect diagRoi = filterGeometryComponents(mask, W, H, shadedZone, dashedSegs);
+    QVector<WorkLabelBox> workLabels;
+    const QRect diagRoi = filterGeometryComponents(
+        mask, W, H, rgbWork, options.darkCanvas, shadedZone, dashedSegs, &workLabels);
+
+    const double origScaleX = double(image.width()) / double(W);
+    const double origScaleY = double(image.height()) / double(H);
+    result.textLabelRegions.reserve(workLabels.size());
+    for (const WorkLabelBox& lb : workLabels) {
+        result.textLabelRegions.push_back(QRectF(lb.rect.left() * origScaleX, lb.rect.top() * origScaleY,
+                                                 lb.rect.width() * origScaleX, lb.rect.height() * origScaleY));
+    }
+
     if (diagRoi.isEmpty()) {
         result.elapsedMs = timer.elapsed();
         return result;
     }
 
-    const double origScaleX = double(image.width()) / double(W);
-    const double origScaleY = double(image.height()) / double(H);
     result.detectedDiagramRect = QRectF(diagRoi.left() * origScaleX, diagRoi.top() * origScaleY,
                                         diagRoi.width() * origScaleX, diagRoi.height() * origScaleY);
 
-    // 3) Esqueletizar la máscara geométrica limpia conservar rawInkMask para extensión/marcas
+    // 3) Esqueletizar la máscara geométrica limpia conservando rawInkMask para extensión/marcas
     zhangSuenThinning(mask, W, H, diagRoi);
     pruneSkeletonSpurs(mask, W, H, diagRoi);
 
-    // 4) Extraer cadenas del esqueleto
+    const QColor ink = options.inkColor.isValid() ? options.inkColor : QColor(QStringLiteral("#f8fafc"));
+    const double strokeW = std::clamp(options.strokeSize, 1.5, 6.0);
+    const double diagRoiLen = std::hypot(double(diagRoi.width()), double(diagRoi.height()));
+
+    // 3b) Etapa «Circle-First»: detectar 1 o múltiples circunferencias globalmente ANTES de partir
+    // el esqueleto en cadenas (resuelve tangentes, secantes y múltiples circunferencias cruzadas)
+    // y sustraer quirúrgicamente solo sus píxeles del esqueleto.
+    QVector<CircleRecord> circleRecs = extractCirclesFirstFromSkeleton(
+        mask, W, H, diagRoi, rgbWork, rawInkMask, ink, options.preserveColors, options.darkCanvas);
+
+    // 4) Extraer cadenas del esqueleto restante (ya limpio de circunferencias completas)
     const QVector<SkeletonChain> chains = extractSkeletonChains(mask, W, H, diagRoi);
 
     const double minDim = double(std::min(W, H));
     const double dpEps = std::clamp(0.008 * minDim, 2.6, 5.2);
 
     QVector<Seg2D> rawSegs;
-    QVector<ShapeItem> circleShapes;
+    QVector<EllipseRecord> ellipseRecs;
+    QVector<SkeletonChain> angleArcCands;
 
     const double mapX = targetRect.width() / double(W);
     const double mapY = targetRect.height() / double(H);
@@ -2232,12 +3835,29 @@ VectorizeResult vectorizeGeometryFromImage(const QImage& image,
         return QPointF(targetRect.left() + p.x() * mapX, targetRect.top() + p.y() * mapY);
     };
 
-    const QColor ink = options.inkColor.isValid() ? options.inkColor : QColor(QStringLiteral("#f8fafc"));
-    const double strokeW = std::clamp(options.strokeSize, 1.5, 6.0);
-    const double diagRoiLen = std::hypot(double(diagRoi.width()), double(diagRoi.height()));
+    auto colorForPoints = [&](const QVector<QPointF>& pts) -> QColor {
+        if (!options.preserveColors || rgbWork.isNull())
+            return ink;
+        QVector<QPointF> sub;
+        const int step = std::max<int>(1, pts.size() / 16);
+        for (int i = 0; i < pts.size(); i += step)
+            sub.push_back(pts[i]);
+        return sampleSemanticInkColor(rgbWork, rawInkMask, sub, ink, options.darkCanvas);
+    };
+
+    auto colorForSegment = [&](const QPointF& a, const QPointF& b) -> QColor {
+        if (!options.preserveColors || rgbWork.isNull())
+            return ink;
+        QVector<QPointF> sub;
+        constexpr int kN = 9;
+        sub.reserve(kN);
+        for (int k = 1; k <= kN; ++k)
+            sub.push_back(a + (b - a) * (double(k) / double(kN + 1)));
+        return sampleSemanticInkColor(rgbWork, rawInkMask, sub, ink, options.darkCanvas);
+    };
 
     for (const SkeletonChain& ch : chains) {
-        // Evaluar si es círculo o arco limpio
+        // Evaluar si es círculo, elipse o arco limpio
         double maxChordDev = 0.0;
         if (ch.points.size() >= 3) {
             for (const QPointF& p : ch.points)
@@ -2248,13 +3868,11 @@ VectorizeResult vectorizeGeometryFromImage(const QImage& image,
         bool matchedCurve = false;
         if (ch.points.size() >= 14 && (ch.closedLoop || maxChordDev > std::max(4.5, 0.065 * chordLen))) {
             const CircleFit fit = fitCircleKasa(ch.points, ch.closedLoop);
+            bool hasSharpPolyCorners = false;
             if (fit.valid && fit.radius <= double(std::max(W, H)) * 0.95) {
                 bool isFullCircle = (ch.closedLoop || fit.spanRad >= 5.2) &&
                                     fit.rmsError < std::max(2.2, 0.032 * fit.radius) &&
                                     fit.maxError < std::max(5.5, 0.075 * fit.radius);
-                // Criterio estricto para arcos abiertos: curvatura real (sagitta >= 14%) y
-                // consistencia de lado (>=85% de los puntos interiores del mismo lado de la cuerda)
-                // para nunca confundir un segmento recto con marca de lápiz (ej. B-P) con un arco.
                 bool consistentArcSide = false;
                 if (!isFullCircle && !ch.closedLoop && ch.points.size() >= 22 &&
                     chordLen >= std::max(44.0, diagRoiLen * 0.18) &&
@@ -2311,35 +3929,52 @@ VectorizeResult vectorizeGeometryFromImage(const QImage& image,
                         if (sharpCorners >= 2 && meanPolyErr <= std::max(2.6, fit.rmsError * 1.6)) {
                             isFullCircle = false;
                             isArc = false;
+                            hasSharpPolyCorners = true;
                         }
                     }
                 }
                 if (isFullCircle) {
-                    ShapeItem c;
-                    c.id = newId();
-                    c.kind = ShapeKind::Circle;
-                    c.color = ink;
-                    c.size = strokeW;
-                    c.closed = true;
-                    const QPointF cW = toWorld(fit.center);
-                    const QPointF rimW = toWorld(QPointF(fit.center.x() + fit.radius, fit.center.y()));
-                    c.vertices = {cW, rimW};
-                    c.bounds = computeShapeBounds(c);
-                    circleShapes.push_back(c);
+                    CircleRecord rec;
+                    rec.center = fit.center;
+                    rec.radius = fit.radius;
+                    rec.isArc = false;
+                    rec.color = colorForPoints(ch.points);
+                    circleRecs.push_back(rec);
                     matchedCurve = true;
                 } else if (isArc) {
-                    ShapeItem arc;
-                    arc.id = newId();
-                    arc.kind = ShapeKind::Arc;
-                    arc.color = ink;
-                    arc.size = strokeW;
-                    const QPointF cW = toWorld(fit.center);
-                    const QPointF p1W = toWorld(ch.points.first());
-                    const QPointF p2W = toWorld(ch.points.last());
-                    arc.vertices = {cW, p1W, p2W};
-                    arc.bounds = computeShapeBounds(arc);
-                    circleShapes.push_back(arc);
+                    CircleRecord rec;
+                    rec.center = fit.center;
+                    rec.radius = fit.radius;
+                    rec.isArc = true;
+                    rec.p1 = ch.points.first();
+                    rec.p2 = ch.points.last();
+                    rec.color = colorForPoints(ch.points);
+                    circleRecs.push_back(rec);
                     matchedCurve = true;
+                }
+            }
+            // Si no fue círculo ni polígono con esquinas agudas, probar Elipse en lazos cerrados ovalados
+            if (!matchedCurve && options.detectEllipses && ch.closedLoop && !hasSharpPolyCorners) {
+                const EllipseFit efit = fitAxisAlignedEllipse(ch.points, true);
+                if (efit.valid) {
+                    // Verificar que no sea un rectángulo redondeado con 4 esquinas rectas
+                    const QVector<QPointF> poly = simplifyPolyline(ch.points, std::clamp(0.08 * std::min(efit.rx, efit.ry), 3.0, 10.0), true);
+                    int sharp = 0;
+                    if (poly.size() >= 3 && poly.size() <= 6) {
+                        for (int vi = 0; vi < poly.size(); ++vi) {
+                            const QPointF prev = poly[(vi - 1 + poly.size()) % poly.size()];
+                            const QPointF cur = poly[vi];
+                            const QPointF next = poly[(vi + 1) % poly.size()];
+                            if (ptDist(prev, cur) >= 14.0 && ptDist(cur, next) >= 14.0
+                                && angleBetweenDirs(cur - prev, next - cur) >= (50.0 * std::numbers::pi / 180.0)) {
+                                ++sharp;
+                            }
+                        }
+                    }
+                    if (sharp < 3) {
+                        ellipseRecs.push_back({efit.center, efit.rx, efit.ry, colorForPoints(ch.points)});
+                        matchedCurve = true;
+                    }
                 }
             }
         }
@@ -2347,20 +3982,23 @@ VectorizeResult vectorizeGeometryFromImage(const QImage& image,
         if (matchedCurve)
             continue;
 
-        // Ignorar pequeños arquitos curvos de ángulo dibujados a mano (ej. arcos de α, θ cerca de un vértice)
+        // Guardar pequeños arquitos curvos de ángulo (α, θ) para promoverlos a AngleMarker si corresponden
         if (!ch.closedLoop && chordLen < diagRoiLen * 0.16 && chordLen > 6.0 &&
             maxChordDev / chordLen > 0.12) {
+            if (options.detectAngleArcs && ch.points.size() >= 6)
+                angleArcCands.push_back(ch);
             continue;
         }
 
-        // Polilínea -> segmentos rectos
-        const QVector<QPointF> poly = simplifyPolyline(ch.points, dpEps, ch.closedLoop);
+        // Polilínea -> ajuste sub-píxel por PCA -> segmentos rectos
+        QVector<QPointF> poly = simplifyPolyline(ch.points, dpEps, ch.closedLoop);
         if (poly.size() < 2)
             continue;
+        refinePolylineSubpixel(ch.points, poly, ch.closedLoop);
         for (int i = 0; i + 1 < poly.size(); ++i)
-            rawSegs.push_back({poly[i], poly[i + 1]});
+            rawSegs.push_back({poly[i], poly[i + 1], LinePattern::Solid, LineEnding::None, {}});
         if (ch.closedLoop && poly.size() >= 3)
-            rawSegs.push_back({poly.last(), poly.first()});
+            rawSegs.push_back({poly.last(), poly.first(), LinePattern::Solid, LineEnding::None, {}});
     }
 
     // 5) Extender cada segmento sólido siguiendo la tinta real + inyectar segmentos punteados + limpieza geométrica
@@ -2370,10 +4008,46 @@ VectorizeResult vectorizeGeometryFromImage(const QImage& image,
     const double snapRadius = std::clamp(0.020 * minDim, 7.0, 15.0);
     cleanAndSnapSegments(rawSegs, snapRadius, diagramDiag, rawInkMask, W, H);
 
-    // 5b) Detectar marcas reales de ángulo recto (90°) sobre la tinta original antes de enderezar
+    // Muestrear color semántico de cada segmento antes de enderezar (sobre coordenadas originales de work)
+    for (Seg2D& s : rawSegs)
+        s.color = colorForSegment(s.a, s.b);
+
+    // 5a) Fusionar arcos concéntricos en espacio de trabajo + imán Círculo ↔ Segmento
+    circleRecs = mergeConcentricArcsInWorkSpace(circleRecs);
+    snapSegmentsToCircles(rawSegs, circleRecs, snapRadius * 0.85);
+
+    // 5b) Detectar puntas de flecha y marcas reales de ángulo recto (90°) sobre la tinta original antes de enderezar
+    if (options.detectArrows)
+        detectSegmentArrowheads(rawSegs, circleRecs, rawInkMask, W, H);
+
     QVector<std::array<QPointF, 3>> rightAngleMarks;
     if (options.detectRightAngles)
         rightAngleMarks = detectRightAngleMarks(rawSegs, rawInkMask, W, H);
+
+    // 5b') Arcos de ángulo detectados directamente sobre la tinta desde cada vértice (robusto a
+    // circunferencias que los cruzan y a ángulos agudos). Elimina cuerdas falsas que el esqueleto
+    // haya dejado sobre el propio arco.
+    QVector<InkAngleArc> inkAngleArcs;
+    QVector<QColor> inkAngleArcColors;
+    if (options.detectAngleArcs) {
+        inkAngleArcs = detectVertexAngleArcsOnInk(rawSegs, rawInkMask, W, H, rightAngleMarks);
+        for (const InkAngleArc& arc : inkAngleArcs) {
+            inkAngleArcColors.push_back(colorForPoints(arc.arcPts));
+            const QPointF v = arc.mark[0];
+            const double tol = std::max(5.0, 0.12 * arc.radius);
+            for (int i = rawSegs.size() - 1; i >= 0; --i) {
+                const double da = ptDist(rawSegs[i].a, v);
+                const double db = ptDist(rawSegs[i].b, v);
+                if (std::abs(da - arc.radius) <= tol && std::abs(db - arc.radius) <= tol)
+                    rawSegs.removeAt(i);
+            }
+        }
+    }
+
+    // Extraer puntos semilla interiores de regiones sombreadas antes de enderezar
+    QVector<QPointF> shadedSeeds;
+    if (options.detectShadedRegions)
+        shadedSeeds = extractShadedSeedPoints(shadedCoreMask, W, H);
 
     // 5c) Enderezado automático general (corrige fotos tomadas ligeramente chuecas <= ±8.5°)
     const double skewRad = estimateDeskewAngleRad(rawSegs);
@@ -2390,16 +4064,60 @@ VectorizeResult vectorizeGeometryFromImage(const QImage& image,
             m[1] = rotatePointAround(m[1], pivot, cosA, sinA);
             m[2] = rotatePointAround(m[2], pivot, cosA, sinA);
         }
-        const QPointF pivotW = toWorld(pivot);
-        for (ShapeItem& cs : circleShapes) {
-            for (QPointF& v : cs.vertices)
-                v = rotatePointAround(v, pivotW, cosA, sinA);
-            cs.bounds = computeShapeBounds(cs);
+        for (CircleRecord& cr : circleRecs) {
+            cr.center = rotatePointAround(cr.center, pivot, cosA, sinA);
+            if (cr.isArc) {
+                cr.p1 = rotatePointAround(cr.p1, pivot, cosA, sinA);
+                cr.p2 = rotatePointAround(cr.p2, pivot, cosA, sinA);
+            }
         }
+        for (EllipseRecord& er : ellipseRecs)
+            er.center = rotatePointAround(er.center, pivot, cosA, sinA);
+        for (InkAngleArc& arc : inkAngleArcs) {
+            for (QPointF& pt : arc.mark)
+                pt = rotatePointAround(pt, pivot, cosA, sinA);
+        }
+        for (SkeletonChain& ac : angleArcCands) {
+            for (QPointF& pt : ac.points)
+                pt = rotatePointAround(pt, pivot, cosA, sinA);
+        }
+        for (QPointF& sd : shadedSeeds)
+            sd = rotatePointAround(sd, pivot, cosA, sinA);
     }
 
-    // 5d) Regularización ortogonal suave (±3.5°) para alinear horizontales/verticales exactos a la cuadrícula
+    // 5d) Regularización ortogonal (±3.5°) y de paralelismo suave (±2.2°) + re-anclaje a círculos
     regularizeNearOrthogonalSegments(rawSegs);
+    regularizeNearParallelSegments(rawSegs);
+    snapSegmentsToCircles(rawSegs, circleRecs, 4.5);
+
+    // 5e) Rescatar arcos de ángulo (α, θ) ya con los segmentos enderezados
+    QVector<std::array<QPointF, 3>> angleArcMarks;
+    if (options.detectAngleArcs && !angleArcCands.isEmpty())
+        angleArcMarks = detectAngleArcMarks(angleArcCands, rawSegs, rightAngleMarks);
+    // Las marcas por esqueleto usan radio de dibujo 0.32 × brazo: escalar brazos para respetar el radio real
+    // y descartar las que duplican un arco ya detectado sobre la tinta.
+    QVector<QColor> angleArcColors;
+    for (int i = angleArcMarks.size() - 1; i >= 0; --i) {
+        auto& m = angleArcMarks[i];
+        bool dup = false;
+        for (const InkAngleArc& arc : inkAngleArcs) {
+            if (ptDist(arc.mark[0], m[0]) < 8.0) {
+                dup = true;
+                break;
+            }
+        }
+        if (dup) {
+            angleArcMarks.removeAt(i);
+            continue;
+        }
+        m[1] = m[0] + (m[1] - m[0]) / 0.32;
+        m[2] = m[0] + (m[2] - m[0]) / 0.32;
+    }
+    angleArcColors.fill(ink, angleArcMarks.size());
+    for (int i = 0; i < inkAngleArcs.size(); ++i) {
+        angleArcMarks.push_back(inkAngleArcs[i].mark);
+        angleArcColors.push_back(inkAngleArcColors[i]);
+    }
 
     // Ordenar segmentos de mayor a menor longitud para que los polígonos exteriores/principales
     // se promuevan primero y las cevianas/segmentos internos se enlacen encima con attachNewShape.
@@ -2407,11 +4125,18 @@ VectorizeResult vectorizeGeometryFromImage(const QImage& image,
         return ptDist(a.a, a.b) > ptDist(b.a, b.b);
     });
 
-    // 6) Promoción de polígonos (Triángulo, Rectángulo) y conservación de segmentos internos
+    // 6) Promoción de polígonos (Rectángulo, Triángulo, Cuadriláteros y Polígonos 5..6 lados)
     std::vector<bool> used(size_t(rawSegs.size()), false);
 
+    auto pickCycleColor = [&](const QVector<int>& edgeIdxs) -> QColor {
+        for (int idx : edgeIdxs) {
+            if (rawSegs[idx].color.isValid() && rawSegs[idx].color != ink)
+                return rawSegs[idx].color;
+        }
+        return ink;
+    };
+
     if (options.promotePolygons && rawSegs.size() >= 3) {
-        // Mapa de vértices únicos
         QVector<QPointF> verts;
         auto vertIndex = [&](const QPointF& p) -> int {
             for (int i = 0; i < verts.size(); ++i) {
@@ -2426,9 +4151,14 @@ VectorizeResult vectorizeGeometryFromImage(const QImage& image,
         for (const Seg2D& s : rawSegs)
             edges.push_back({vertIndex(s.a), vertIndex(s.b)});
 
+        auto isSolidPlainEdge = [&](int idx) -> bool {
+            return !used[size_t(idx)] && rawSegs[idx].pattern == LinePattern::Solid
+                && rawSegs[idx].ending == LineEnding::None;
+        };
+
         auto findUnusedEdge = [&](int u, int v) -> int {
             for (int i = 0; i < edges.size(); ++i) {
-                if (used[size_t(i)] || rawSegs[i].pattern != LinePattern::Solid)
+                if (!isSolidPlainEdge(i))
                     continue;
                 if ((edges[i].first == u && edges[i].second == v) ||
                     (edges[i].first == v && edges[i].second == u))
@@ -2437,14 +4167,49 @@ VectorizeResult vectorizeGeometryFromImage(const QImage& image,
             return -1;
         };
 
-        // Promover rectángulos alineados a ejes (4 ciclos sólidos con ángulos ~90°)
+        auto polygonArea = [&](const QVector<QPointF>& pts) -> double {
+            double a = 0.0;
+            for (int i = 0; i < pts.size(); ++i) {
+                const QPointF& p = pts[i];
+                const QPointF& q = pts[(i + 1) % pts.size()];
+                a += p.x() * q.y() - q.x() * p.y();
+            }
+            return 0.5 * std::abs(a);
+        };
+
+        auto isConvexNonDegenerate = [&](const QVector<QPointF>& pts) -> bool {
+            if (pts.size() < 4)
+                return false;
+            double sign = 0.0;
+            for (int i = 0; i < pts.size(); ++i) {
+                const QPointF a = pts[i];
+                const QPointF b = pts[(i + 1) % pts.size()];
+                const QPointF c = pts[(i + 2) % pts.size()];
+                const QPointF e1 = b - a;
+                const QPointF e2 = c - b;
+                const double l1 = std::hypot(e1.x(), e1.y());
+                const double l2 = std::hypot(e2.x(), e2.y());
+                if (l1 < 14.0 || l2 < 14.0)
+                    return false;
+                const double cross = e1.x() * e2.y() - e1.y() * e2.x();
+                if (std::abs(cross) / (l1 * l2) < 0.14)
+                    return false; // casi colineal
+                if (sign == 0.0)
+                    sign = (cross > 0.0) ? 1.0 : -1.0;
+                else if (cross * sign < 0.0)
+                    return false;
+            }
+            return true;
+        };
+
+        // 6a) Promover rectángulos alineados a ejes (4 ciclos sólidos con ángulos ~90°)
         for (int e0 = 0; e0 < edges.size(); ++e0) {
-            if (used[size_t(e0)] || rawSegs[e0].pattern != LinePattern::Solid)
+            if (!isSolidPlainEdge(e0))
                 continue;
             const int v0 = edges[e0].first;
             const int v1 = edges[e0].second;
             for (int e1 = e0 + 1; e1 < edges.size(); ++e1) {
-                if (used[size_t(e1)] || rawSegs[e1].pattern != LinePattern::Solid)
+                if (!isSolidPlainEdge(e1))
                     continue;
                 int v2 = -1;
                 if (edges[e1].first == v1 && edges[e1].second != v0)
@@ -2454,7 +4219,7 @@ VectorizeResult vectorizeGeometryFromImage(const QImage& image,
                 if (v2 < 0)
                     continue;
                 for (int e2 = 0; e2 < edges.size(); ++e2) {
-                    if (e2 == e0 || e2 == e1 || used[size_t(e2)] || rawSegs[e2].pattern != LinePattern::Solid)
+                    if (e2 == e0 || e2 == e1 || !isSolidPlainEdge(e2))
                         continue;
                     int v3 = -1;
                     if (edges[e2].first == v2 && edges[e2].second != v1 && edges[e2].second != v0)
@@ -2467,7 +4232,6 @@ VectorizeResult vectorizeGeometryFromImage(const QImage& image,
                     if (e3 < 0 || e3 == e0 || e3 == e1 || e3 == e2)
                         continue;
 
-                    // Comprobar si es rectángulo alineado a ejes
                     const QPointF p0 = verts[v0], p1 = verts[v1], p2 = verts[v2], p3 = verts[v3];
                     const double ang0 = angleBetweenDirs(p1 - p0, p3 - p0);
                     const double ang1 = angleBetweenDirs(p2 - p1, p0 - p1);
@@ -2489,7 +4253,7 @@ VectorizeResult vectorizeGeometryFromImage(const QImage& image,
                             ShapeItem rect;
                             rect.id = newId();
                             rect.kind = ShapeKind::Rectangle;
-                            rect.color = ink;
+                            rect.color = pickCycleColor({e0, e1, e2, e3});
                             rect.size = strokeW;
                             rect.closed = true;
                             rect.vertices = {toWorld(QPointF(minX, minY)), toWorld(QPointF(maxX, maxY))};
@@ -2505,14 +4269,14 @@ VectorizeResult vectorizeGeometryFromImage(const QImage& image,
             }
         }
 
-        // Promover triángulos (3 ciclos sólidos con área significativa)
+        // 6b) Promover triángulos (3 ciclos sólidos con área significativa)
         for (int e0 = 0; e0 < edges.size(); ++e0) {
-            if (used[size_t(e0)] || rawSegs[e0].pattern != LinePattern::Solid)
+            if (!isSolidPlainEdge(e0))
                 continue;
             const int v0 = edges[e0].first;
             const int v1 = edges[e0].second;
             for (int e1 = e0 + 1; e1 < edges.size(); ++e1) {
-                if (used[size_t(e1)] || rawSegs[e1].pattern != LinePattern::Solid)
+                if (!isSolidPlainEdge(e1))
                     continue;
                 int v2 = -1;
                 if (edges[e1].first == v1 && edges[e1].second != v0)
@@ -2532,7 +4296,7 @@ VectorizeResult vectorizeGeometryFromImage(const QImage& image,
                     ShapeItem tri;
                     tri.id = newId();
                     tri.kind = ShapeKind::Triangle;
-                    tri.color = ink;
+                    tri.color = pickCycleColor({e0, e1, e2});
                     tri.size = strokeW;
                     tri.closed = true;
                     tri.vertices = {toWorld(p0), toWorld(p1), toWorld(p2)};
@@ -2543,80 +4307,335 @@ VectorizeResult vectorizeGeometryFromImage(const QImage& image,
                 }
             }
         }
+
+        // 6c) Promover cuadriláteros generales (trapecio, paralelogramo, rombo, rectángulo rotado)
+        // como Polyline cerrada de 4 vértices (compatible con la familia Quad de la cápsula C3).
+        for (int e0 = 0; e0 < edges.size(); ++e0) {
+            if (!isSolidPlainEdge(e0))
+                continue;
+            const int v0 = edges[e0].first;
+            const int v1 = edges[e0].second;
+            for (int e1 = e0 + 1; e1 < edges.size(); ++e1) {
+                if (!isSolidPlainEdge(e1))
+                    continue;
+                int v2 = -1;
+                if (edges[e1].first == v1 && edges[e1].second != v0)
+                    v2 = edges[e1].second;
+                else if (edges[e1].second == v1 && edges[e1].first != v0)
+                    v2 = edges[e1].first;
+                if (v2 < 0)
+                    continue;
+                for (int e2 = 0; e2 < edges.size(); ++e2) {
+                    if (e2 == e0 || e2 == e1 || !isSolidPlainEdge(e2))
+                        continue;
+                    int v3 = -1;
+                    if (edges[e2].first == v2 && edges[e2].second != v1 && edges[e2].second != v0)
+                        v3 = edges[e2].second;
+                    else if (edges[e2].second == v2 && edges[e2].first != v1 && edges[e2].first != v0)
+                        v3 = edges[e2].first;
+                    if (v3 < 0)
+                        continue;
+                    const int e3 = findUnusedEdge(v3, v0);
+                    if (e3 < 0 || e3 == e0 || e3 == e1 || e3 == e2)
+                        continue;
+
+                    const QVector<QPointF> quadPts = {verts[v0], verts[v1], verts[v2], verts[v3]};
+                    if (isConvexNonDegenerate(quadPts) && polygonArea(quadPts) >= 450.0) {
+                        ShapeItem quad;
+                        quad.id = newId();
+                        quad.kind = ShapeKind::Polyline;
+                        quad.color = pickCycleColor({e0, e1, e2, e3});
+                        quad.size = strokeW;
+                        quad.closed = true;
+                        quad.vertices = {toWorld(quadPts[0]), toWorld(quadPts[1]),
+                                         toWorld(quadPts[2]), toWorld(quadPts[3])};
+                        quad.bounds = computeShapeBounds(quad);
+                        result.shapes.push_back(quad);
+                        used[size_t(e0)] = used[size_t(e1)] = used[size_t(e2)] = used[size_t(e3)] = true;
+                        break;
+                    }
+                }
+                if (used[size_t(e0)])
+                    break;
+            }
+        }
+
+        // 6d) Promover polígonos convexos de 5 y 6 lados (pentágono, hexágono)
+        for (int targetN : {5, 6}) {
+            QVector<int> pathVerts;
+            QVector<int> pathEdges;
+            auto dfsPoly = [&](auto&& self, int curV, int startV, int depth) -> bool {
+                if (depth == targetN - 1) {
+                    const int lastE = findUnusedEdge(curV, startV);
+                    if (lastE < 0 || pathEdges.contains(lastE))
+                        return false;
+                    QVector<QPointF> pts;
+                    pts.reserve(targetN);
+                    for (int vi : pathVerts)
+                        pts.push_back(verts[vi]);
+                    if (!isConvexNonDegenerate(pts) || polygonArea(pts) < 600.0)
+                        return false;
+                    pathEdges.push_back(lastE);
+                    ShapeItem poly;
+                    poly.id = newId();
+                    poly.kind = ShapeKind::Polyline;
+                    poly.color = pickCycleColor(pathEdges);
+                    poly.size = strokeW;
+                    poly.closed = true;
+                    poly.vertices.reserve(targetN);
+                    for (const QPointF& p : pts)
+                        poly.vertices.push_back(toWorld(p));
+                    poly.bounds = computeShapeBounds(poly);
+                    result.shapes.push_back(poly);
+                    for (int ei : pathEdges)
+                        used[size_t(ei)] = true;
+                    return true;
+                }
+                for (int ei = 0; ei < edges.size(); ++ei) {
+                    if (!isSolidPlainEdge(ei) || pathEdges.contains(ei))
+                        continue;
+                    int nextV = -1;
+                    if (edges[ei].first == curV)
+                        nextV = edges[ei].second;
+                    else if (edges[ei].second == curV)
+                        nextV = edges[ei].first;
+                    if (nextV < 0 || pathVerts.contains(nextV))
+                        continue;
+                    pathVerts.push_back(nextV);
+                    pathEdges.push_back(ei);
+                    if (self(self, nextV, startV, depth + 1))
+                        return true;
+                    pathVerts.pop_back();
+                    pathEdges.pop_back();
+                }
+                return false;
+            };
+            for (int e0 = 0; e0 < edges.size(); ++e0) {
+                if (!isSolidPlainEdge(e0))
+                    continue;
+                pathVerts = {edges[e0].first, edges[e0].second};
+                pathEdges = {e0};
+                dfsPoly(dfsPoly, edges[e0].second, edges[e0].first, 1);
+            }
+        }
     }
 
-    // Añadir segmentos restantes (alturas, diagonales, radios, cuerdas, líneas punteadas) y enlazarlos
+    // 7) Añadir círculos, arcos y elipses ANTES de los segmentos sueltos para que attachNewShape
+    // enlace automáticamente radios, cuerdas, diámetros y tangentes a las circunferencias.
+    for (const CircleRecord& cr : circleRecs) {
+        ShapeItem c;
+        c.id = newId();
+        c.color = cr.color.isValid() ? cr.color : ink;
+        c.size = strokeW;
+        if (!cr.isArc) {
+            c.kind = ShapeKind::Circle;
+            c.closed = true;
+            c.vertices = {toWorld(cr.center), toWorld(QPointF(cr.center.x() + cr.radius, cr.center.y()))};
+        } else {
+            c.kind = ShapeKind::Arc;
+            c.closed = false;
+            // arcGeometry barre en sentido antihorario (pantalla) de vertices[1] a vertices[2]; el orden
+            // de la cadena es arbitrario, así que elegir la orientación cuyo barrido sí tiene tinta.
+            auto inkAlong = [&](const QPointF& from, const QPointF& to) {
+                const double a0 = std::atan2(-(from.y() - cr.center.y()), from.x() - cr.center.x());
+                const double a1 = std::atan2(-(to.y() - cr.center.y()), to.x() - cr.center.x());
+                const double sweep = std::fmod(a1 - a0 + 4.0 * std::numbers::pi, 2.0 * std::numbers::pi);
+                int hits = 0;
+                for (int k = 1; k <= 15; ++k) {
+                    const double a = a0 + sweep * double(k) / 16.0;
+                    const int px = qRound(cr.center.x() + cr.radius * std::cos(a));
+                    const int py = qRound(cr.center.y() - cr.radius * std::sin(a));
+                    bool hit = false;
+                    for (int dy = -2; dy <= 2 && !hit; ++dy)
+                        for (int dx = -2; dx <= 2 && !hit; ++dx) {
+                            const int xx = px + dx, yy = py + dy;
+                            hit = xx >= 0 && xx < W && yy >= 0 && yy < H && rawInkMask[size_t(yy * W + xx)];
+                        }
+                    hits += hit ? 1 : 0;
+                }
+                return hits;
+            };
+            const bool forward = inkAlong(cr.p1, cr.p2) >= inkAlong(cr.p2, cr.p1);
+            c.vertices = {toWorld(cr.center), toWorld(forward ? cr.p1 : cr.p2), toWorld(forward ? cr.p2 : cr.p1)};
+        }
+        c.bounds = computeShapeBounds(c);
+        result.shapes.push_back(c);
+
+        // 7b) Si una circunferencia completa tiene un arco parcial resaltado en color saturado
+        // (ej. arco azul grueso AB sobre circunferencia negra), superponer un ShapeKind::Arc de ese color.
+        if (!cr.isArc && options.preserveColors && !rgbWork.isNull() && cr.radius >= 24.0) {
+            constexpr int kArcBins = 72;
+            std::array<bool, kArcBins> colored{};
+            std::array<int, kArcBins> binH{};
+            std::array<int, kArcBins> binS{};
+            std::array<int, kArcBins> binV{};
+            int coloredCount = 0;
+            for (int b = 0; b < kArcBins; ++b) {
+                const double ang = (double(b) + 0.5) * (2.0 * std::numbers::pi / double(kArcBins));
+                const QPointF pt(cr.center.x() + cr.radius * std::cos(ang),
+                                 cr.center.y() + cr.radius * std::sin(ang));
+                const int cx = qRound(pt.x());
+                const int cy = qRound(pt.y());
+                int bestSat = 0;
+                QColor bestCol;
+                for (int dy = -2; dy <= 2; ++dy) {
+                    const int yy = cy + dy;
+                    if (yy < 0 || yy >= H)
+                        continue;
+                    const QRgb* row = reinterpret_cast<const QRgb*>(rgbWork.constScanLine(yy));
+                    for (int dx = -2; dx <= 2; ++dx) {
+                        const int xx = cx + dx;
+                        if (xx < 0 || xx >= W || !rawInkMask[size_t(yy * W + xx)])
+                            continue;
+                        const QColor qcol(row[xx]);
+                        int h = 0, s = 0, v = 0;
+                        qcol.getHsv(&h, &s, &v);
+                        if (s > bestSat) {
+                            bestSat = s;
+                            bestCol = qcol;
+                        }
+                    }
+                }
+                if (bestSat >= 92) {
+                    int h = 0, s = 0, v = 0;
+                    bestCol.getHsv(&h, &s, &v);
+                    colored[size_t(b)] = true;
+                    binH[size_t(b)] = h;
+                    binS[size_t(b)] = s;
+                    binV[size_t(b)] = v;
+                    ++coloredCount;
+                }
+            }
+            // Solo emitir arco resaltado si es un tramo parcial (entre ~25° y ~280°, no el círculo entero)
+            if (coloredCount >= 5 && coloredCount <= 56) {
+                // Encontrar racha contigua más larga (considerando vuelta 71->0)
+                int bestStart = -1, bestLen = 0;
+                int start = 0;
+                while (start < kArcBins && colored[size_t(start)])
+                    ++start;
+                if (start < kArcBins) {
+                    int curStart = -1, curLen = 0;
+                    auto hueGap = [&](int b1, int b2) {
+                        const int d = std::abs(binH[size_t(b1)] - binH[size_t(b2)]);
+                        return std::min(d, 360 - d);
+                    };
+                    for (int k = 0; k < kArcBins; ++k) {
+                        const int b = (start + k) % kArcBins;
+                        const int prevB = (b - 1 + kArcBins) % kArcBins;
+                        // Un cambio de tono (ej. tangente verde junto al arco azul) corta la racha
+                        if (colored[size_t(b)] && curLen > 0 && hueGap(b, prevB) > 28) {
+                            if (curLen > bestLen) {
+                                bestLen = curLen;
+                                bestStart = curStart;
+                            }
+                            curStart = -1;
+                            curLen = 0;
+                        }
+                        if (colored[size_t(b)]) {
+                            if (curStart < 0)
+                                curStart = b;
+                            ++curLen;
+                        } else {
+                            if (curLen > bestLen) {
+                                bestLen = curLen;
+                                bestStart = curStart;
+                            }
+                            curStart = -1;
+                            curLen = 0;
+                        }
+                    }
+                    if (curLen > bestLen) {
+                        bestLen = curLen;
+                        bestStart = curStart;
+                    }
+                }
+                if (bestLen >= 5 && bestStart >= 0) {
+                    // Calcular color mediano de la racha
+                    int midBin = (bestStart + bestLen / 2) % kArcBins;
+                    int h = binH[size_t(midBin)];
+                    int s = binS[size_t(midBin)];
+                    int v = binV[size_t(midBin)];
+                    if (options.darkCanvas) {
+                        v = std::max(v, 225);
+                        s = std::clamp(s, 130, 225);
+                    } else {
+                        v = std::min(v, 190);
+                        s = std::max(s, 140);
+                    }
+                    double a1 = double(bestStart) * (2.0 * std::numbers::pi / double(kArcBins));
+                    double a2 = double((bestStart + bestLen) % kArcBins) * (2.0 * std::numbers::pi / double(kArcBins));
+                    // Imantar extremos (cuantizados a 5°) a vértices reales sobre la circunferencia (ej. A, B)
+                    auto snapAngle = [&](double& ang) {
+                        double bestD = 14.0 * std::numbers::pi / 180.0;
+                        double bestAng = ang;
+                        for (const Seg2D& sg : rawSegs) {
+                            for (const QPointF& ep : {sg.a, sg.b}) {
+                                if (std::abs(ptDist(ep, cr.center) - cr.radius) > std::max(4.0, 0.05 * cr.radius))
+                                    continue;
+                                const double ea = std::atan2(ep.y() - cr.center.y(), ep.x() - cr.center.x());
+                                const double d = std::abs(std::remainder(ea - ang, 2.0 * std::numbers::pi));
+                                if (d < bestD) {
+                                    bestD = d;
+                                    bestAng = ea;
+                                }
+                            }
+                        }
+                        ang = bestAng;
+                    };
+                    snapAngle(a1);
+                    snapAngle(a2);
+                    ShapeItem hiArc;
+                    hiArc.id = newId();
+                    hiArc.kind = ShapeKind::Arc;
+                    hiArc.color = QColor::fromHsv(h, s, v);
+                    hiArc.size = std::clamp(strokeW * 1.45, 2.8, 7.5);
+                    hiArc.closed = false;
+                    // Los bins crecen en sentido horario en pantalla (+y abajo) pero arcGeometry barre en
+                    // sentido antihorario de vertices[1] a vertices[2]: el inicio visual es a2.
+                    hiArc.vertices = {
+                        toWorld(cr.center),
+                        toWorld(QPointF(cr.center.x() + cr.radius * std::cos(a2),
+                                        cr.center.y() + cr.radius * std::sin(a2))),
+                        toWorld(QPointF(cr.center.x() + cr.radius * std::cos(a1),
+                                        cr.center.y() + cr.radius * std::sin(a1)))
+                    };
+                    hiArc.bounds = computeShapeBounds(hiArc);
+                    result.shapes.push_back(hiArc);
+                }
+            }
+        }
+    }
+    for (const EllipseRecord& er : ellipseRecs) {
+        ShapeItem el;
+        el.id = newId();
+        el.kind = ShapeKind::Ellipse;
+        el.color = er.color.isValid() ? er.color : ink;
+        el.size = strokeW;
+        el.closed = true;
+        el.vertices = {toWorld(QPointF(er.center.x() - er.rx, er.center.y() - er.ry)),
+                       toWorld(QPointF(er.center.x() + er.rx, er.center.y() + er.ry))};
+        el.bounds = computeShapeBounds(el);
+        result.shapes.push_back(el);
+    }
+
+    // 8) Añadir segmentos restantes (alturas, diagonales, radios, cuerdas, flechas, líneas punteadas) y enlazarlos
     for (int i = 0; i < rawSegs.size(); ++i) {
         if (used[size_t(i)])
             continue;
         ShapeItem line;
         line.id = newId();
         line.kind = ShapeKind::Line;
-        line.color = ink;
+        line.color = rawSegs[i].color.isValid() ? rawSegs[i].color : ink;
         line.size = strokeW;
         line.linePattern = rawSegs[i].pattern;
+        line.lineEnding = rawSegs[i].ending;
         line.vertices = {toWorld(rawSegs[i].a), toWorld(rawSegs[i].b)};
         line.bounds = computeShapeBounds(line);
         result.shapes.push_back(line);
         attachNewShape(result.shapes);
     }
 
-    // Fusionar arcos concéntricos que juntos forman una circunferencia completa
-    // (ej. una circunferencia cortada por radios, cuerdas o un triángulo inscrito)
-    QVector<ShapeItem> mergedCurves;
-    std::vector<bool> arcUsed(size_t(circleShapes.size()), false);
-    for (int i = 0; i < circleShapes.size(); ++i) {
-        if (arcUsed[size_t(i)])
-            continue;
-        const ShapeItem& base = circleShapes[i];
-        if (base.kind != ShapeKind::Arc || base.vertices.size() < 3) {
-            mergedCurves.push_back(base);
-            arcUsed[size_t(i)] = true;
-            continue;
-        }
-        const QPointF c0 = base.vertices[0];
-        const double r0 = ptDist(c0, base.vertices[1]);
-        QVector<int> group = {i};
-        double sumCx = c0.x(), sumCy = c0.y(), sumR = r0;
-        for (int j = i + 1; j < circleShapes.size(); ++j) {
-            if (arcUsed[size_t(j)] || circleShapes[j].kind != ShapeKind::Arc || circleShapes[j].vertices.size() < 3)
-                continue;
-            const QPointF cj = circleShapes[j].vertices[0];
-            const double rj = ptDist(cj, circleShapes[j].vertices[1]);
-            const double tol = std::max(8.0, 0.10 * std::max(r0, rj));
-            if (ptDist(c0, cj) <= tol && std::abs(r0 - rj) <= tol) {
-                group.push_back(j);
-                sumCx += cj.x();
-                sumCy += cj.y();
-                sumR += rj;
-            }
-        }
-        if (group.size() >= 2) {
-            const QPointF avgC(sumCx / double(group.size()), sumCy / double(group.size()));
-            const double avgR = sumR / double(group.size());
-            ShapeItem fullCircle;
-            fullCircle.id = newId();
-            fullCircle.kind = ShapeKind::Circle;
-            fullCircle.color = ink;
-            fullCircle.size = strokeW;
-            fullCircle.closed = true;
-            fullCircle.vertices = {avgC, QPointF(avgC.x() + avgR, avgC.y())};
-            fullCircle.bounds = computeShapeBounds(fullCircle);
-            mergedCurves.push_back(fullCircle);
-            for (int idx : group)
-                arcUsed[size_t(idx)] = true;
-        } else {
-            mergedCurves.push_back(base);
-            arcUsed[size_t(i)] = true;
-        }
-    }
-
-    // Añadir círculos y arcos
-    for (const ShapeItem& c : mergedCurves)
-        result.shapes.push_back(c);
-
-    // Añadir marcas nativas de ángulo recto (90°) detectadas en la tinta real,
-    // evitando duplicar si un triángulo rectángulo promovido ya dibuja su propio cuadradito automático
+    // 9) Añadir marcas nativas de ángulo recto (90°) y arcos de ángulo (α, θ)
     for (const auto& m : rightAngleMarks) {
         const QPointF w0 = toWorld(m[0]);
         const QPointF w1 = toWorld(m[1]);
@@ -2654,6 +4673,142 @@ VectorizeResult vectorizeGeometryFromImage(const QImage& image,
         ra.bounds = computeShapeBounds(ra);
         result.shapes.push_back(ra);
         attachNewShape(result.shapes);
+    }
+
+    for (int ai = 0; ai < angleArcMarks.size(); ++ai) {
+        const auto& m = angleArcMarks[ai];
+        ShapeItem am;
+        am.id = newId();
+        am.kind = ShapeKind::AngleMarker;
+        am.label = autoVertexAngleLabel(); // solo el arco (sin repetir los lados ni la medida en grados)
+        am.color = ai < angleArcColors.size() ? angleArcColors[ai] : ink;
+        am.size = std::clamp(strokeW * 0.85, 1.4, 3.2);
+        am.closed = false;
+        am.vertices = {toWorld(m[0]), toWorld(m[1]), toWorld(m[2])};
+        am.bounds = computeShapeBounds(am);
+        result.shapes.push_back(am);
+        attachNewShape(result.shapes);
+    }
+
+    // 10) Reconstruir regiones sombreadas nativas (ShapeKind::ShadedRegion) desde shadedCoreMask,
+    // verificando que la mancha sombreada realmente cubra >= 52% de la cara cerrada topológica
+    // (evita que un ángulo coloreado pequeño inunde todo un círculo o triángulo).
+    if (options.detectShadedRegions && !shadedSeeds.isEmpty() && !result.shapes.isEmpty()) {
+        QColor shadeCol = options.darkCanvas ? QColor(QStringLiteral("#38bdf8"))
+                                             : QColor(QStringLiteral("#64748b"));
+        const double invMapX = (targetRect.width() > 1e-6) ? (double(W) / targetRect.width()) : 1.0;
+        const double invMapY = (targetRect.height() > 1e-6) ? (double(H) / targetRect.height()) : 1.0;
+        QVector<ShapeItem> addedShades;
+        for (const QPointF& sd : shadedSeeds) {
+            const QPointF wPt = toWorld(sd);
+            bool alreadyCovered = false;
+            for (const ShapeItem& existing : addedShades) {
+                if (existing.bounds.contains(wPt) && containsShapeInterior(existing, wPt)) {
+                    alreadyCovered = true;
+                    break;
+                }
+            }
+            if (alreadyCovered)
+                continue;
+            if (auto region = shadedRegionAt(wPt, result.shapes, shadeCol, ShadePattern::Diagonal)) {
+                // Verificar cobertura real de shadedCoreMask dentro de la cara devuelta
+                const QRectF rb = region->bounds;
+                int insideFace = 0;
+                int insideMask = 0;
+                constexpr int kGrid = 12;
+                for (int gy = 0; gy < kGrid; ++gy) {
+                    const double wy = rb.top() + (double(gy) + 0.5) * rb.height() / double(kGrid);
+                    const int py = qRound((wy - targetRect.top()) * invMapY);
+                    for (int gx = 0; gx < kGrid; ++gx) {
+                        const double wx = rb.left() + (double(gx) + 0.5) * rb.width() / double(kGrid);
+                        if (!containsShapeInterior(*region, QPointF(wx, wy)))
+                            continue;
+                        ++insideFace;
+                        const int px = qRound((wx - targetRect.left()) * invMapX);
+                        if (px >= 0 && px < W && py >= 0 && py < H &&
+                            (shadedCoreMask[size_t(py * W + px)] || shadedZone[size_t(py * W + px)])) {
+                            ++insideMask;
+                        }
+                    }
+                }
+                if (insideFace >= 6 && double(insideMask) / double(insideFace) >= 0.52) {
+                    region->id = newId();
+                    addedShades.push_back(*region);
+                }
+            }
+        }
+        for (const ShapeItem& sh : addedShades)
+            result.shapes.push_back(sh);
+    }
+
+    // 11) Enriquecer labelRegions con recorte limpio sin líneas, color semántico y rol de vértice
+    QVector<QPointF> geomAnchors;
+    for (const Seg2D& s : rawSegs) {
+        geomAnchors.push_back(s.a);
+        geomAnchors.push_back(s.b);
+    }
+    for (const CircleRecord& cr : circleRecs)
+        geomAnchors.push_back(cr.center);
+
+    result.labelRegions.reserve(workLabels.size());
+    for (const WorkLabelBox& lb : workLabels) {
+        VectorizeLabelRegion lr;
+        lr.rectPx = QRectF(lb.rect.left() * origScaleX, lb.rect.top() * origScaleY,
+                           lb.rect.width() * origScaleX, lb.rect.height() * origScaleY);
+        lr.cleanCrop = lb.cleanCrop;
+        lr.semanticColor = lb.semanticColor;
+
+        const double aspect = lb.rect.width() / std::max(1.0, lb.rect.height());
+        const bool compact = (aspect >= 0.38 && aspect <= 1.55 && lb.rect.height() <= diagRoiLen * 0.16);
+        if (compact) {
+            const QPointF c = lb.rect.center();
+            // Comprobar si está junto a un vértice/extremo/tangencia/centro (y NO dentro de un ángulo)
+            bool nearAnchor = false;
+            const double anchorDist = std::clamp(0.12 * diagRoiLen, 22.0, 56.0);
+            for (const QPointF& a : geomAnchors) {
+                if (ptDist(c, a) <= anchorDist) {
+                    nearAnchor = true;
+                    break;
+                }
+            }
+            if (!nearAnchor) {
+                for (const CircleRecord& cr : circleRecs) {
+                    const double d = ptDist(c, cr.center);
+                    if (std::abs(d - cr.radius) <= 28.0) {
+                        nearAnchor = true;
+                        break;
+                    }
+                }
+            }
+            // Si está dentro de un círculo cerca de un vértice con ángulo agudo (interior), no forzar mayúscula
+            bool insideCircleNearRim = false;
+            for (const CircleRecord& cr : circleRecs) {
+                const double d = ptDist(c, cr.center);
+                if (d < cr.radius - 6.0 && d > cr.radius * 0.28) {
+                    insideCircleNearRim = true;
+                    break;
+                }
+            }
+            lr.isVertexCandidate = nearAnchor && !insideCircleNearRim;
+            // ¿Está dentro de la abertura de un ángulo marcado (incógnita x, α, θ)?
+            for (const auto& m : angleArcMarks) {
+                const QPointF v = m[0];
+                const QPointF d1 = m[1] - v, d2 = m[2] - v, dc = c - v;
+                const double arcR = 0.32 * std::min(std::hypot(d1.x(), d1.y()), std::hypot(d2.x(), d2.y()));
+                const double dist = std::hypot(dc.x(), dc.y());
+                if (arcR < 4.0 || dist > arcR * 1.9)
+                    continue;
+                const double c1 = d1.x() * dc.y() - d1.y() * dc.x();
+                const double c2 = dc.x() * d2.y() - dc.y() * d2.x();
+                const double c12 = d1.x() * d2.y() - d1.y() * d2.x();
+                if ((c12 >= 0.0 && c1 >= 0.0 && c2 >= 0.0) || (c12 < 0.0 && c1 <= 0.0 && c2 <= 0.0)) {
+                    lr.insideAngleMarker = true;
+                    lr.isVertexCandidate = false;
+                    break;
+                }
+            }
+        }
+        result.labelRegions.push_back(std::move(lr));
     }
 
     result.elapsedMs = timer.elapsed();

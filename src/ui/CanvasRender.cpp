@@ -12,7 +12,9 @@
 #include "engine/SlideTemplates.h"
 #include "engine/TextEngine.h"
 
+#include <QBuffer>
 #include <QElapsedTimer>
+#include <QMovie>
 #include <QPaintEvent>
 #include <QScreen>
 #include <QWindow>
@@ -101,6 +103,84 @@ QString traceStats(const char* name, const QVector<double>& v) {
 
 } // namespace
 
+void CanvasWidget::syncAnimatedImagePlayers() {
+    const uint64_t rev = m_doc.revision();
+    const int pg = m_doc.currentPageIndex();
+    if (rev == m_animatedSyncRev && pg == m_animatedSyncPage)
+        return;
+    m_animatedSyncRev = rev;
+    m_animatedSyncPage = pg;
+
+    QSet<QString> alive;
+    for (const ImageItem& img : m_doc.images()) {
+        if (img.animatedBytes.isEmpty())
+            continue;
+        alive.insert(img.id);
+        auto it = m_animatedPlayers.find(img.id);
+        if (it == m_animatedPlayers.end()) {
+            AnimatedPlayer pl;
+            pl.data = img.animatedBytes;
+            pl.buffer = new QBuffer(this);
+            pl.buffer->setData(pl.data);
+            pl.buffer->open(QIODevice::ReadOnly);
+            pl.movie = new QMovie(pl.buffer, QByteArray(), this);
+            // CacheNone: decodificar cuadro a cuadro; CacheAll guarda todos los cuadros en RAM (GIF grandes = cientos de MB).
+            pl.movie->setCacheMode(QMovie::CacheNone);
+            const QString imgId = img.id;
+            connect(pl.movie, &QMovie::frameChanged, this, [this, imgId](int) {
+                for (const ImageItem& cur : m_doc.images()) {
+                    if (cur.id == imgId) {
+                        const Viewport& vp = m_doc.viewport();
+                        const QRect sr = QRectF(cur.rect.left() * vp.zoom + vp.x,
+                                                cur.rect.top() * vp.zoom + vp.y,
+                                                cur.rect.width() * vp.zoom,
+                                                cur.rect.height() * vp.zoom)
+                                             .toAlignedRect()
+                                             .adjusted(-6, -6, 6, 6);
+                        if (sr.intersects(rect()))
+                            update(sr.intersected(rect()));
+                        break;
+                    }
+                }
+            });
+            pl.movie->start();
+            if (img.animatedPaused)
+                pl.movie->setPaused(true);
+            m_animatedPlayers.insert(img.id, pl);
+        } else if (it->movie) {
+            const bool wantPaused = img.animatedPaused;
+            if (wantPaused && it->movie->state() == QMovie::Running)
+                it->movie->setPaused(true);
+            else if (!wantPaused && it->movie->state() != QMovie::Running)
+                it->movie->setPaused(false);
+        }
+    }
+
+    for (auto it = m_animatedPlayers.begin(); it != m_animatedPlayers.end();) {
+        if (!alive.contains(it.key())) {
+            if (it->movie) {
+                it->movie->stop();
+                it->movie->deleteLater();
+            }
+            if (it->buffer)
+                it->buffer->deleteLater();
+            it = m_animatedPlayers.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+QImage CanvasWidget::animatedFrameFor(const ImageItem& image) const {
+    const auto it = m_animatedPlayers.constFind(image.id);
+    if (it != m_animatedPlayers.constEnd() && it->movie) {
+        const QImage cur = it->movie->currentImage();
+        if (!cur.isNull())
+            return cur;
+    }
+    return image.image;
+}
+
 void CanvasWidget::invalidateStaticCache() {
     m_staticCacheDirty = true;
     update();
@@ -173,7 +253,8 @@ void CanvasWidget::rebuildStaticCache() {
     for (int pass = 0; pass < 2; ++pass) {
         for (const auto& image : images) {
             if (image.isPdfPage != (pass == 0) || image.id == m_selectedImageId
-                || m_selectedImageIds.contains(image.id) || !image.rect.intersects(visible))
+                || m_selectedImageIds.contains(image.id) || !image.animatedBytes.isEmpty()
+                || !image.rect.intersects(visible))
                 continue;
             if (image.isPdfPage) {
                 p.fillRect(image.rect.translated(4.0 / vp.zoom, 5.0 / vp.zoom), QColor(0, 0, 0, 38));
@@ -183,10 +264,20 @@ void CanvasWidget::rebuildStaticCache() {
             p.setRenderHint(QPainter::SmoothPixmapTransform, true);
             if (image.opacity < 0.999)
                 p.setOpacity(p.opacity() * image.opacity);
-            if (image.isPdfPage)
+            if (image.isPdfPage) {
                 drawPdfPage(p, image, vp, dpr, visible);
-            else
+            } else {
+                if (image.flippedH || std::abs(image.rotationDeg) > 1e-3) {
+                    const QPointF c = image.rect.center();
+                    p.translate(c);
+                    if (std::abs(image.rotationDeg) > 1e-3)
+                        p.rotate(image.rotationDeg);
+                    if (image.flippedH)
+                        p.scale(-1.0, 1.0);
+                    p.translate(-c);
+                }
                 p.drawImage(image.rect, image.image);
+            }
             p.restore();
         }
     }
@@ -224,27 +315,15 @@ void CanvasWidget::rebuildStaticCache() {
     const bool selectedHighlight = hasSelectedHighlightStroke(strokes, m_selectedStrokeIds);
     const bool selectedShade = hasSelectedShadedRegion(shapes, m_selectedShapeIds, m_selectedShapeId);
     const bool imageUnderlay = !m_selectedImageId.isEmpty() || !m_selectedImageIds.isEmpty();
+    const bool splitHighlightLayers =
+        (m_hasActiveStroke && m_activeStroke.tool == ToolType::Highlighter) || selectedHighlight
+        || selectedShade || imageUnderlay;
     if (!imageUnderlay)
         drawShapes(p, true);
 
-    if (m_hlDrawBehindInk) {
+    if (splitHighlightLayers) {
         if (!imageUnderlay && !selectedShade)
-            drawPass(p, true); // Highlights first
-        if (!imageUnderlay)
-            drawShapes(p, false);
-        if (!imageUnderlay && !selectedShade)
-            drawPass(p, false); // Pens second
-    } else {
-        if (!imageUnderlay)
-            drawShapes(p, false);
-        if (!imageUnderlay && !selectedShade)
-            drawPass(p, false); // Pens first
-        if (!imageUnderlay && !selectedShade)
-            drawPass(p, true);  // Highlights second
-    }
-
-    if ((m_hasActiveStroke && m_activeStroke.tool == ToolType::Highlighter) || selectedHighlight
-        || selectedShade || imageUnderlay) {
+            drawPass(p, true);
         m_hlBackground = m_staticCache.copy();
         if (m_hlInk.size() != pixels || m_hlInk.devicePixelRatio() != dpr) {
             m_hlInk = QImage(pixels, QImage::Format_ARGB32_Premultiplied);
@@ -274,8 +353,15 @@ void CanvasWidget::rebuildStaticCache() {
         p.drawImage(QPointF(0, 0), m_hlInk);
         p.restore();
     } else {
-        drawShapes(p, false);
-        drawPass(p, false);
+        if (m_hlDrawBehindInk) {
+            drawPass(p, true);  // Highlights first
+            drawShapes(p, false);
+            drawPass(p, false); // Pens second
+        } else {
+            drawShapes(p, false);
+            drawPass(p, false); // Pens first
+            drawPass(p, true);  // Highlights second
+        }
         for (const auto& item : texts) {
             if (item.id != m_selectedTextId && !m_selectedTextIds.contains(item.id)
                 && (item.bounds.isEmpty() || item.bounds.intersects(visible)))
@@ -421,6 +507,12 @@ void CanvasWidget::requestInkUpdate(const QRect& dirty) {
         m_inkPacingTimer->start(int(std::max<qint64>(1, waitUs / 1000)));
 }
 
+void CanvasWidget::cancelPendingInkPacing() {
+    m_inkPendingDirty = {};
+    if (m_inkPacingTimer)
+        m_inkPacingTimer->stop();
+}
+
 struct CanvasWidget::PaintTraceScope {
     CanvasWidget* w;
     explicit PaintTraceScope(CanvasWidget* widget) : w(widget) {
@@ -537,9 +629,11 @@ QColor CanvasWidget::canvasClearColor() const {
     return finiteSheet ? deskColor : theme.background;
 }
 
-// Zoom animado transforma la caché; solo se reconstruye al terminar.
+// Zoom animado, paneo y rueda transforman la caché; solo se reconstruye al terminar o estabilizarse.
 bool CanvasWidget::fastViewportActive() const {
-    const bool fastViewport = (m_zoomAnimation && m_zoomAnimation->state() == QAbstractAnimation::Running);
+    const bool fastViewport = (m_zoomAnimation && m_zoomAnimation->state() == QAbstractAnimation::Running)
+        || m_mode == InteractionMode::Pan
+        || (m_viewportSettleTimer && m_viewportSettleTimer->isActive());
     return fastViewport && !m_staticCacheDirty && !m_staticCache.isNull()
         && m_cacheViewport.zoom > 0.0 && !hasSelection() && !m_hasActiveStroke && !m_hasActiveShape;
 }
@@ -621,27 +715,40 @@ void CanvasWidget::composeFrame(QPainter& p, const QRect& dirty) {
     };
 
     // Durante el trazo no hay seleccion: se evita recorrer las listas completas del documento.
-    const bool anyImageSel = !m_selectedImageId.isEmpty() || !m_selectedImageIds.isEmpty();
     const bool anyShapeSel = !m_selectedShapeIds.isEmpty() || !m_selectedShapeId.isEmpty();
     const bool anyStrokeSel = !m_selectedStrokeIds.isEmpty();
     const bool anyTextSel = !m_selectedTextIds.isEmpty() || !m_selectedTextId.isEmpty();
 
+    syncAnimatedImagePlayers();
     for (const auto& image : images) {
-        if (!anyImageSel)
-            break;
-        if (image.id == m_selectedImageId || m_selectedImageIds.contains(image.id)) {
-            drawWithDelta(image.locked && image.id != m_selectedImageId, [&] {
-                p.setRenderHint(QPainter::SmoothPixmapTransform);
-                if (image.opacity < 0.999) {
-                    p.save();
-                    p.setOpacity(p.opacity() * image.opacity);
-                    p.drawImage(image.rect, image.image);
-                    p.restore();
-                } else {
-                    p.drawImage(image.rect, image.image);
-                }
-            });
-        }
+        const bool isSelected = (image.id == m_selectedImageId || m_selectedImageIds.contains(image.id));
+        const bool isAnimated = !image.animatedBytes.isEmpty();
+        if (!isSelected && !isAnimated)
+            continue;
+        const QImage frame = isAnimated ? animatedFrameFor(image) : image.image;
+        if (frame.isNull())
+            continue;
+        auto drawImg = [&] {
+            p.save();
+            p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+            if (image.opacity < 0.999)
+                p.setOpacity(p.opacity() * image.opacity);
+            if (image.flippedH || std::abs(image.rotationDeg) > 1e-3) {
+                const QPointF c = image.rect.center();
+                p.translate(c);
+                if (std::abs(image.rotationDeg) > 1e-3)
+                    p.rotate(image.rotationDeg);
+                if (image.flippedH)
+                    p.scale(-1.0, 1.0);
+                p.translate(-c);
+            }
+            p.drawImage(image.rect, frame);
+            p.restore();
+        };
+        if (isSelected)
+            drawWithDelta(image.locked && image.id != m_selectedImageId, drawImg);
+        else
+            drawImg();
     }
     for (const auto& shape : shapes) {
         if (!anyShapeSel)
@@ -736,14 +843,32 @@ void CanvasWidget::composeFrame(QPainter& p, const QRect& dirty) {
         if (m_selectedImageId.isEmpty())
             break;
         if (image.id == m_selectedImageId) {
+            p.save();
+            if (std::abs(image.rotationDeg) > 1e-3) {
+                const QPointF c = image.rect.center();
+                p.translate(c);
+                p.rotate(image.rotationDeg);
+                p.translate(-c);
+            }
             p.setPen(QPen(theme.accent, 1.4 / vp.zoom, Qt::DashLine));
             p.setBrush(Qt::NoBrush);
             p.drawRect(image.rect);
-            p.setPen(QPen(theme.accent, 1.5 / vp.zoom));
-            p.setBrush(theme.isDark ? theme.background : QColor(Qt::white));
-            for (const auto& point : {image.rect.topLeft(), image.rect.topRight(),
-                                      image.rect.bottomRight(), image.rect.bottomLeft()})
-                p.drawEllipse(point, 6.0 / vp.zoom, 6.0 / vp.zoom);
+            if (!image.locked) {
+                p.setPen(QPen(theme.accent, 1.5 / vp.zoom));
+                p.setBrush(theme.isDark ? theme.background : QColor(Qt::white));
+                for (const auto& point : {image.rect.topLeft(), image.rect.topRight(),
+                                          image.rect.bottomRight(), image.rect.bottomLeft()})
+                    p.drawEllipse(point, 6.0 / vp.zoom, 6.0 / vp.zoom);
+                if (image.isSticker) {
+                    const QPointF topMid(image.rect.center().x(), image.rect.top());
+                    const QPointF rotPt(topMid.x(), topMid.y() - 28.0 / vp.zoom);
+                    p.setPen(QPen(theme.accent, 1.3 / vp.zoom));
+                    p.drawLine(topMid, rotPt);
+                    p.setBrush(theme.isDark ? theme.background : QColor(Qt::white));
+                    p.drawEllipse(rotPt, 5.5 / vp.zoom, 5.5 / vp.zoom);
+                }
+            }
+            p.restore();
         }
     }
 
@@ -780,6 +905,11 @@ void CanvasWidget::composeFrame(QPainter& p, const QRect& dirty) {
             break;
         if (item.id != m_selectedTextId)
             continue;
+        // Mientras se edita en línea, el editor muestra el texto: no pintarlo debajo (evita el "doble").
+        const bool beingEdited = m_textEditor && !m_textEditor->editingId.isEmpty()
+            && m_textEditor->editingId == item.id;
+        if (beingEdited)
+            break;
         drawRichTextItem(p, item, theme.isDark);
         const QPolygonF quad = textOrientedQuad(item);
         if (quad.size() != 4)
@@ -1191,32 +1321,17 @@ void CanvasWidget::updateEraserCursor(const QPointF& world, bool visible) {
 }
 
 void CanvasWidget::clearPenCursor() {
-    if (!m_showPenCursor)
-        return;
     m_showPenCursor = false;
-    update(m_penCursorRect);
     m_penCursorRect = {};
 }
 
 void CanvasWidget::updatePenCursor(const QPointF& world, bool visible) {
-    if (!visible) {
-        clearPenCursor();
-        return;
-    }
-    const Viewport& vp = m_doc.viewport();
-    const QPointF center = world * vp.zoom + QPointF(vp.x, vp.y);
-    const double radius = std::max(26.0, strokeSize() * vp.zoom / 2.0 + 6.0);
-    const QRect dirty = QRectF(center - QPointF(radius, radius), QSizeF(radius * 2.0, radius * 2.0))
-                            .toAlignedRect();
-    // Coalesce subpixel hardware jitter without timers or full-canvas repaints.
-    if (m_showPenCursor && dirty == m_penCursorRect && pointDistance(world, m_hoverWorldPos) * vp.zoom < 0.5)
-        return;
-    if (m_showPenCursor)
-        update(m_penCursorRect);
+    // El cursor de lápiz/resaltador/láser ya es un QCursor nativo del SO; no repintar
+    // el lienzo en cada evento de hover (evita 200 paintEvent/s innecesarios en Meet).
     m_hoverWorldPos = world;
-    m_showPenCursor = true;
-    m_penCursorRect = dirty;
-    update(dirty);
+    m_showPenCursor = false;
+    m_penCursorRect = {};
+    Q_UNUSED(visible);
 }
 
 QRect CanvasWidget::shapePulseRect() const {

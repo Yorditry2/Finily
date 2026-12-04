@@ -115,6 +115,9 @@ bool CanvasWidget::preparePageChange() {
 
 void CanvasWidget::afterPageLoaded(bool structureChanged) {
     m_zoomAnimation->stop();
+    if (m_viewportSettleTimer)
+        m_viewportSettleTimer->stop();
+    cancelPendingInkPacing();
     stopShapePulse();
     clearPenCursor();
     m_holdTimer->stop();
@@ -557,7 +560,7 @@ bool CanvasWidget::saveToFile(const QString& path, bool newFile, bool silent) {
 }
 
 void CanvasWidget::saveAutosave() {
-    m_autosaveTimer->start(1500);
+    m_autosaveTimer->start(3500);
 }
 
 void CanvasWidget::cancelPendingAutosave() {

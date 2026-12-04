@@ -299,6 +299,13 @@ QRectF liveDirtyRect(const Stroke& stroke, double zoom) {
         t = std::min(t, y);
         b = std::max(b, y);
     };
+    // A zoom alto, kTailLength fijo en mundo ensucia cientos de px en cada evento de lápiz
+    // (ahogando la captura de pantalla en Meet). Escalarlo al zoom manteniendo el margen
+    // real que puede cambiar en el extremo final del trazo.
+    const bool isCalligraphy =
+        (stroke.tool == ToolType::Pen && stroke.tipStyle == int(PenTip::Calligraphy));
+    const double minTailWorld = isCalligraphy ? 26.0 : 12.0;
+    const double tailLength = std::max(minTailWorld, kTailLength / std::max(1.0, zoom));
     double walked = 0.0;
     for (qsizetype i = stroke.points.size() - 1; i >= 0; --i) {
         add(stroke.points[i].x, stroke.points[i].y);
@@ -307,7 +314,7 @@ QRectF liveDirtyRect(const Stroke& stroke, double zoom) {
                                  stroke.points[i + 1].y - stroke.points[i].y);
         }
         // >= 8 puntos: el suavizado centrado aún mueve los últimos InkSmoother::kRadius.
-        if (walked >= kTailLength && stroke.points.size() - i >= 8) {
+        if (walked >= tailLength && stroke.points.size() - i >= 8) {
             break;
         }
     }

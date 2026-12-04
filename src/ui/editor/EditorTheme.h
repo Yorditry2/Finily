@@ -350,6 +350,7 @@ public:
     explicit EditorSlider(QWidget* parent = nullptr);
 
     void setRange(double minVal, double maxVal, double step = 1.0);
+    void setExponent(double exp);
     void setValue(double value);
     double value() const { return m_value; }
     void applyEditorTheme(bool dark);
@@ -370,6 +371,7 @@ private:
     double m_min = 0.0;
     double m_max = 100.0;
     double m_step = 1.0;
+    double m_exponent = 1.0;
     double m_value = 50.0;
     bool m_dragging = false;
     bool m_dark = false;

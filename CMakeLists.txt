@@ -1,5 +1,9 @@
 cmake_minimum_required(VERSION 3.20)
-project(finily VERSION 0.4.4 LANGUAGES CXX)
+project(finily VERSION 0.5.0 LANGUAGES CXX)
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type (Release, RelWithDebInfo, Debug)" FORCE)
+endif()
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -56,6 +60,8 @@ add_library(finily_engine STATIC
     src/engine/UpdateManager.cpp
     src/engine/ImageVectorizer.h
     src/engine/ImageVectorizer.cpp
+    src/engine/ImageTextExtractor.h
+    src/engine/ImageTextExtractor.cpp
     src/engine/TextEngine.h
     src/engine/TextEngine.cpp
     src/engine/SlideTemplates.h
@@ -255,6 +261,7 @@ if(FINILY_BUILD_TESTS)
     finily_add_test(test_ink_and_live tests/test_ink_and_live.cpp)
     finily_add_test(test_ink_replay tests/test_ink_replay.cpp)
     finily_add_test(test_geometry_and_regions tests/test_geometry_and_regions.cpp)
+    finily_add_test(test_vectorizer_and_extract tests/test_vectorizer_and_extract.cpp)
     finily_add_test(test_smart_guides tests/test_smart_guides.cpp)
     finily_add_test(test_lasso tests/test_lasso.cpp)
     finily_add_test(test_document_and_pdf tests/test_document_and_pdf.cpp)

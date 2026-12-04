@@ -353,6 +353,7 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
     connect(m_shapesPanel, &EditorShapesPanel::libraryRequested, this, &FloatingToolbar::openLibraryModal);
     connect(m_shapesPanel, &EditorShapesPanel::panelResized, this, [this, onPanelResized] { onPanelResized(m_shapesPanel); });
     connect(m_shapesPanel, &EditorShapesPanel::bubbleVisibilityChanged, this, [this] { updateOverlayMask(); });
+    connect(m_shapesPanel, &EditorShapesPanel::shapeCommitted, this, [this] { closeTransientPopovers(); });
 
     m_paperPanel = new EditorPaperPanel(m_canvas, this);
     connect(m_paperPanel, &EditorPaperPanel::customSheetColorRequested, this, [this](const QRect& r) {
@@ -448,6 +449,10 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
     m_contextCapsule->setDropdownOpener(dropdownFn);
     connect(m_contextCapsule, &EditorContextCapsule::vectorizeRequested,
             this, &FloatingToolbar::vectorizeSelectedImageRequested);
+    connect(m_contextCapsule, &EditorContextCapsule::extractLatexRequested,
+            this, &FloatingToolbar::extractLatexFromSelectionRequested);
+    connect(m_contextCapsule, &EditorContextCapsule::digitizeProblemRequested,
+            this, &FloatingToolbar::digitizeSelectionRequested);
     connect(m_contextCapsule, &EditorContextCapsule::fillColorRequested, this, [this](const QRect& r) {
         openColorPopover(ToolType::Fill, r, true);
     });
@@ -466,6 +471,9 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
         updateOverlayMask();
     });
     connect(m_contextCapsule, &EditorContextCapsule::fontPopoverVisibilityChanged, this, [this] {
+        updateOverlayMask();
+    });
+    connect(m_contextCapsule, &EditorContextCapsule::rectFillPopoverVisibilityChanged, this, [this] {
         updateOverlayMask();
     });
     connect(m_contextCapsule, &EditorContextCapsule::transientPopoverAboutToOpen, this, &FloatingToolbar::closeTransientPopovers);
@@ -560,8 +568,12 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
             w->installEventFilter(this);
     }
     installEventFilter(this);
-    for (EditorGlassCard* card : findChildren<EditorGlassCard*>())
+    const auto allGlassCards = findChildren<EditorGlassCard*>();
+    m_glassCards.reserve(allGlassCards.size());
+    for (EditorGlassCard* card : allGlassCards) {
         card->installEventFilter(this);
+        m_glassCards.append(card);
+    }
     for (QLineEdit* le : findChildren<QLineEdit*>())
         le->installEventFilter(this);
 
@@ -853,7 +865,8 @@ bool FloatingToolbar::handleEscape() {
     if (m_openPopover || (m_edgeMarkCapsule && m_edgeMarkCapsule->isVisible())
         || (m_contextCapsule && m_contextCapsule->moreMenuCard() && m_contextCapsule->moreMenuCard()->isVisible())
         || (m_pagesPanel && m_pagesPanel->layoutPopoverCard() && m_pagesPanel->layoutPopoverCard()->isVisible())
-        || (m_contextCapsule && m_contextCapsule->fontPopoverCard() && m_contextCapsule->fontPopoverCard()->isVisible())) {
+        || (m_contextCapsule && m_contextCapsule->fontPopoverCard() && m_contextCapsule->fontPopoverCard()->isVisible())
+        || (m_contextCapsule && m_contextCapsule->rectFillPopoverCard() && m_contextCapsule->rectFillPopoverCard()->isVisible())) {
         closeTransientPopovers();
         return true;
     }
@@ -930,11 +943,15 @@ void FloatingToolbar::refreshFromCanvas() {
     if (!m_canvas)
         return;
 
-    const int themeMode = SettingsView::themeMode();
-    const bool dark = (themeMode == SettingsView::Dark)
-                   || (themeMode == SettingsView::System
-                       && (readAppSetting(QStringLiteral("home/darkMode"), false).toBool()
-                           || m_canvas->isCurrentSheetDark()));
+    if (m_cachedThemeMode < 0 || !m_themeSettingTimer.isValid() || m_themeSettingTimer.elapsed() >= 1500) {
+        m_cachedThemeMode = SettingsView::themeMode();
+        m_cachedHomeDark = (m_cachedThemeMode == SettingsView::System)
+            && readAppSetting(QStringLiteral("home/darkMode"), false).toBool();
+        m_themeSettingTimer.restart();
+    }
+    const bool dark = (m_cachedThemeMode == SettingsView::Dark)
+                   || (m_cachedThemeMode == SettingsView::System
+                       && (m_cachedHomeDark || m_canvas->isCurrentSheetDark()));
     if (dark != m_darkUi)
         applyThemeToAll(dark);
 
@@ -1140,6 +1157,7 @@ void FloatingToolbar::closeTransientPopovers() {
         m_paperPanel,
         m_contextCapsule ? m_contextCapsule->moreMenuCard() : nullptr,
         m_contextCapsule ? m_contextCapsule->fontPopoverCard() : nullptr,
+        m_contextCapsule ? m_contextCapsule->rectFillPopoverCard() : nullptr,
         m_pagesPanel ? m_pagesPanel->layoutPopoverCard() : nullptr,
         m_pagesPanel ? m_pagesPanel->addPagesPopoverCard() : nullptr,
         m_colorPopover, m_fineWidthPopover, m_edgeMarkCapsule, m_dropdownMenu
@@ -1151,6 +1169,8 @@ void FloatingToolbar::closeTransientPopovers() {
                 m_contextCapsule->closeMoreMenu();
             else if (m_contextCapsule && w == m_contextCapsule->fontPopoverCard())
                 m_contextCapsule->closeFontPopover();
+            else if (m_contextCapsule && w == m_contextCapsule->rectFillPopoverCard())
+                m_contextCapsule->closeRectFillPopover();
             else
                 w->hide();
         }
@@ -1380,13 +1400,14 @@ void FloatingToolbar::updateOverlayMask() {
                            m_contextCapsule ? static_cast<QWidget*>(m_contextCapsule->topCard()) : nullptr,
                            m_contextCapsule ? static_cast<QWidget*>(m_contextCapsule->bottomCard()) : nullptr,
                            m_contextCapsule ? static_cast<QWidget*>(m_contextCapsule->moreMenuCard()) : nullptr,
-                           m_contextCapsule ? static_cast<QWidget*>(m_contextCapsule->fontPopoverCard()) : nullptr}) {
+                           m_contextCapsule ? static_cast<QWidget*>(m_contextCapsule->fontPopoverCard()) : nullptr,
+                           m_contextCapsule ? static_cast<QWidget*>(m_contextCapsule->rectFillPopoverCard()) : nullptr}) {
             if (w && w->isVisibleTo(this)) {
                 const QPoint tl = (w->parentWidget() == this) ? w->pos() : w->mapTo(this, QPoint(0, 0));
                 region += QRect(tl, w->size()).adjusted(-18, -14, 18, 24);
             }
         }
-        for (EditorGlassCard* card : findChildren<EditorGlassCard*>()) {
+        for (const QPointer<EditorGlassCard>& card : std::as_const(m_glassCards)) {
             if (card && card->isVisibleTo(this)) {
                 const QPoint tl = card->mapTo(this, QPoint(0, 0));
                 region += QRect(tl, card->size()).adjusted(-18, -14, 18, 24);
@@ -1429,6 +1450,7 @@ void FloatingToolbar::paintEvent(QPaintEvent* event) {
         m_contextCapsule ? m_contextCapsule->bottomCard() : nullptr,
         m_contextCapsule ? m_contextCapsule->moreMenuCard() : nullptr,
         m_contextCapsule ? m_contextCapsule->fontPopoverCard() : nullptr,
+        m_contextCapsule ? m_contextCapsule->rectFillPopoverCard() : nullptr,
         m_pagesPanel ? m_pagesPanel->layoutPopoverCard() : nullptr,
         m_pagesPanel ? m_pagesPanel->addPagesPopoverCard() : nullptr,
         m_edgeMarkCapsule,
@@ -1556,6 +1578,13 @@ bool FloatingToolbar::eventFilter(QObject* watched, QEvent* event) {
                     updateOverlayMask();
                     return true;
                 }
+                if (m_contextCapsule && m_contextCapsule->rectFillPopoverCard() && m_contextCapsule->rectFillPopoverCard()->isVisible()
+                    && !m_contextCapsule->rectFillPopoverCard()->geometry().contains(pt)
+                    && w != m_contextCapsule) {
+                    m_contextCapsule->closeRectFillPopover();
+                    updateOverlayMask();
+                    return true;
+                }
                 if (m_pagesPanel && m_pagesPanel->layoutPopoverCard() && m_pagesPanel->layoutPopoverCard()->isVisible()
                     && !m_pagesPanel->layoutPopoverCard()->geometry().contains(pt)
                     && !m_pagesPanel->layoutButtonRect().contains(pt)) {
@@ -1603,7 +1632,8 @@ bool FloatingToolbar::eventFilter(QObject* watched, QEvent* event) {
                 || (m_pagesPanel && m_pagesPanel->isVisible())
                 || (m_pagesPanel && m_pagesPanel->layoutPopoverCard() && m_pagesPanel->layoutPopoverCard()->isVisible())
                 || (m_pagesPanel && m_pagesPanel->addPagesPopoverCard() && m_pagesPanel->addPagesPopoverCard()->isVisible())
-                || (m_contextCapsule && m_contextCapsule->fontPopoverCard() && m_contextCapsule->fontPopoverCard()->isVisible());
+                || (m_contextCapsule && m_contextCapsule->fontPopoverCard() && m_contextCapsule->fontPopoverCard()->isVisible())
+                || (m_contextCapsule && m_contextCapsule->rectFillPopoverCard() && m_contextCapsule->rectFillPopoverCard()->isVisible());
             if (anyPop) {
                 if (m_pagesPanel && m_pagesPanel->isVisible()) {
                     m_pagesPanel->hide();

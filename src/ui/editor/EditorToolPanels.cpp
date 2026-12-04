@@ -2023,6 +2023,7 @@ EditorShapesPanel::EditorShapesPanel(CanvasWidget* canvas, QWidget* parent)
         saveVariants();
         applyFamilyVariantToCanvas(m_activeFam, varVal);
         update();
+        emit shapeCommitted();
     });
     connect(m_bubble, &EditorShapesBubble::hoverVariantChanged, this, [this](const QString& lbl) {
         m_hoverBubbleLabel = lbl;

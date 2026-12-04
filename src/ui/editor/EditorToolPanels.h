@@ -315,6 +315,7 @@ signals:
     void libraryRequested(const QString& section);
     void panelResized();
     void bubbleVisibilityChanged();
+    void shapeCommitted();
 
 protected:
     void hideEvent(QHideEvent* event) override;

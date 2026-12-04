@@ -912,6 +912,17 @@ SettingsView::SettingsView(QWidget* parent)
            QStringLiteral("Con lápiz cerca, el toque con la mano no dibuja."),
            m_palmRejection);
 
+    m_contactFilterSeg = new SegmentedControl(
+        {QStringLiteral("Suave"), QStringLiteral("Normal"), QStringLiteral("Estricto")}, g);
+    m_contactFilterSeg->changed = [this](int i) {
+        const int level = std::clamp(i, 0, 2);
+        writeAppSetting(QStringLiteral("tablet/contactFilter"), level);
+        emit contactFilterChanged(level);
+    };
+    addRow(g, QStringLiteral("Filtro de toques fantasma"),
+           QStringLiteral("Evita rayas cuando el lápiz roza o la punta se queda presionada."),
+           m_contactFilterSeg);
+
     // --- 3. Almacenamiento
     g = addGroup(pane, QStringLiteral("Almacenamiento"));
     m_pathLabel = new QLabel(g);
@@ -1164,6 +1175,9 @@ void SettingsView::reload() {
         QStringLiteral("tablet/palmRejection"),
         readAppSetting(QStringLiteral("ink/palmRejection"), true)).toBool();
     m_palmRejection->update();
+    m_contactFilterSeg->current =
+        std::clamp(readAppSetting(QStringLiteral("tablet/contactFilter"), 1).toInt(), 0, 2);
+    m_contactFilterSeg->update();
     if (m_stylusOnly) {
         m_stylusOnly->checked = readAppSetting(QStringLiteral("tablet/stylusOnly"), true).toBool();
         m_stylusOnly->update();

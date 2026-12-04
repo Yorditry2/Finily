@@ -74,6 +74,12 @@ QJsonObject shapeJson(const ShapeItem& shape) {
         result.insert("dimensionGap", shape.dimensionGap);
     if (shape.shapeVariant >= 0)
         result.insert("shapeVariant", shape.shapeVariant);
+    if (shape.fromShapeTool)
+        result.insert("fromShapeTool", true);
+    if (shape.fillColor.isValid()) {
+        result.insert("fillColor", shape.fillColor.name(QColor::HexArgb));
+        result.insert("fillOpacity", std::clamp(shape.fillOpacity, 0.05, 1.0));
+    }
     if (shape.kind == ShapeKind::ShadedRegion) {
         result.insert("shadePattern", int(shape.shadePattern));
         if (shape.shadeLayer > 0)
@@ -251,6 +257,20 @@ QJsonObject serializePage(const PageData& document, bool& valid) {
             value.insert(QStringLiteral("opacity"), image.opacity);
         if (image.baseLayer)
             value.insert(QStringLiteral("baseLayer"), true);
+        if (!image.animatedBytes.isEmpty()) {
+            value.insert(QStringLiteral("animatedData"),
+                         QString::fromLatin1(image.animatedBytes.toBase64()));
+            if (image.animatedPaused)
+                value.insert(QStringLiteral("animatedPaused"), true);
+        }
+        if (image.isSticker)
+            value.insert(QStringLiteral("isSticker"), true);
+        if (!image.stickerSourcePath.isEmpty())
+            value.insert(QStringLiteral("stickerSourcePath"), image.stickerSourcePath);
+        if (image.flippedH)
+            value.insert(QStringLiteral("flippedH"), true);
+        if (std::abs(image.rotationDeg) > 1e-4)
+            value.insert(QStringLiteral("rotationDeg"), image.rotationDeg);
         // Las páginas PDF enlazadas a su archivo origen se renderizan a demanda desde PdfPageCache;
         // omitir el PNG base64 evita archivos .finily / autosave.json de cientos de MB.
         if (!linkedPdf) {
@@ -332,9 +352,25 @@ QJsonObject serializePage(const PageData& document, bool& valid) {
     return page;
 }
 
-bool serializeDocumentToFile(const QString& path, const QVector<PageData>& pages,
-                             int currentPage, QJsonObject root, bool newFile) {
-    if (path.isEmpty())
+bool serializePagesArray(const QVector<PageData>& pages, QJsonArray& out) {
+    out = QJsonArray();
+    bool valid = true;
+    for (const auto& page : pages) {
+        out.append(serializePage(page, valid));
+        if (!valid)
+            return false;
+    }
+    if (out.isEmpty()) {
+        out.append(serializePage(PageData{}, valid));
+        if (!valid)
+            return false;
+    }
+    return true;
+}
+
+bool writeSerializedDocumentToFile(const QString& path, const QJsonArray& serializedPages,
+                                   int currentPage, QJsonObject root, bool newFile) {
+    if (path.isEmpty() || serializedPages.isEmpty())
         return false;
     static QMutex writeMutex;
     QMutexLocker writeLocker(&writeMutex);
@@ -343,22 +379,10 @@ bool serializeDocumentToFile(const QString& path, const QVector<PageData>& pages
     if (!parentDir.isEmpty() && !QDir().mkpath(parentDir))
         return false;
 
-    QJsonArray serialized;
-    bool valid = true;
-    for (const auto& page : pages) {
-        serialized.append(serializePage(page, valid));
-        if (!valid)
-            return false;
-    }
-    if (serialized.isEmpty()) {
-        serialized.append(serializePage(PageData{}, valid));
-        if (!valid)
-            return false;
-    }
-    const int clampedPage = std::clamp(currentPage, 0, std::max(0, int(pages.size()) - 1));
+    const int clampedPage = std::clamp(currentPage, 0, std::max(0, int(serializedPages.size()) - 1));
     root.remove("viewport");
     root.insert("version", 5);
-    root.insert("pages", serialized);
+    root.insert("pages", serializedPages);
     root.insert("currentPageIndex", clampedPage);
     const auto data = QJsonDocument(root).toJson(QJsonDocument::Compact);
     if (newFile) {
@@ -379,6 +403,16 @@ bool serializeDocumentToFile(const QString& path, const QVector<PageData>& pages
         return false;
     }
     return file.commit();
+}
+
+bool serializeDocumentToFile(const QString& path, const QVector<PageData>& pages,
+                             int currentPage, QJsonObject root, bool newFile) {
+    if (path.isEmpty())
+        return false;
+    QJsonArray serialized;
+    if (!serializePagesArray(pages, serialized))
+        return false;
+    return writeSerializedDocumentToFile(path, serialized, currentPage, std::move(root), newFile);
 }
 
 QJsonObject loadDocumentFromFile(const QString& path) {
@@ -506,6 +540,14 @@ PageData deserializePage(const QJsonObject& root,
         shape.solidKind = std::clamp(o.value("solidKind").toInt(0), 0, 9);
         shape.dimensionGap = o.value("dimensionGap").toDouble(-1.0);
         shape.shapeVariant = o.value("shapeVariant").toInt(-1);
+        shape.fromShapeTool = o.value("fromShapeTool").toBool(false);
+        if (const QString fc = o.value("fillColor").toString(); !fc.isEmpty()) {
+            const QColor parsed(fc);
+            if (parsed.isValid())
+                shape.fillColor = parsed;
+        }
+        const double fo = o.value("fillOpacity").toDouble(0.22);
+        shape.fillOpacity = isFinite(fo) ? std::clamp(fo, 0.05, 1.0) : 0.22;
         shape.id = o.value("id").toString();
         if (shape.id.isEmpty())
             shape.id = freshId();
@@ -628,6 +670,18 @@ PageData deserializePage(const QJsonObject& root,
         const QString pngStr = o.value("png").toString();
         if (!pngStr.isEmpty())
             image.image = QImage::fromData(QByteArray::fromBase64(pngStr.toLatin1()), "PNG");
+        const QString animStr = o.value("animatedData").toString();
+        if (!animStr.isEmpty()) {
+            image.animatedBytes = QByteArray::fromBase64(animStr.toLatin1());
+            image.animatedPaused = o.value("animatedPaused").toBool(false);
+            if (image.image.isNull())
+                image.image = QImage::fromData(image.animatedBytes);
+        }
+        image.isSticker = o.value("isSticker").toBool(false);
+        image.stickerSourcePath = o.value("stickerSourcePath").toString();
+        image.flippedH = o.value("flippedH").toBool(false);
+        const double rot = o.value("rotationDeg").toDouble(0.0);
+        image.rotationDeg = isFinite(rot) ? rot : 0.0;
         const bool validLinkedPdf = image.isPdfPage && image.pdfPageIndex >= 0
             && !image.pdfSourcePath.isEmpty() && QFileInfo::exists(image.pdfSourcePath);
         if (validLinkedPdf) {
@@ -850,14 +904,20 @@ QImage renderPageThumbnail(const PageData& page, ThemeId themeId,
                 pixels = PdfPageCache::renderSync(item.pdfSourcePath, item.pdfPageIndex, thumbPx);
             }
             if (!pixels.isNull()) {
-                if (item.opacity < 0.999) {
-                    painter.save();
+                painter.save();
+                if (item.opacity < 0.999)
                     painter.setOpacity(painter.opacity() * item.opacity);
-                    painter.drawImage(item.rect, pixels);
-                    painter.restore();
-                } else {
-                    painter.drawImage(item.rect, pixels);
+                if (!item.isPdfPage && (item.flippedH || std::abs(item.rotationDeg) > 1e-3)) {
+                    const QPointF c = item.rect.center();
+                    painter.translate(c);
+                    if (std::abs(item.rotationDeg) > 1e-3)
+                        painter.rotate(item.rotationDeg);
+                    if (item.flippedH)
+                        painter.scale(-1.0, 1.0);
+                    painter.translate(-c);
                 }
+                painter.drawImage(item.rect, pixels);
+                painter.restore();
             }
         }
     }

@@ -131,7 +131,9 @@ QVector<InkSample> sampledCurveRange(const QVector<StrokePoint>& points, qsizety
     if (points.isEmpty())
         return samples;
     const qsizetype start = std::clamp<qsizetype>(startPoint, 0, points.size() - 1);
-    const double maxChordWorld = std::min(1.5, 0.70 / std::max(pixelScale, 0.5));
+    // ~1.1 px de pantalla por cuerda: sagita < 0.01 px en curvas normales y ~36% menos
+    // muestras/vértices cuando el usuario hace zoom alto (3x..8x).
+    const double maxChordWorld = std::min(1.5, 1.10 / std::max(pixelScale, 0.5));
     double prevSpeed = pointSpeedAt(points, start);
     samples.append({points[start], prevSpeed, start});
     for (qsizetype i = start; i + 1 < points.size(); ++i) {
@@ -143,7 +145,7 @@ QVector<InkSample> sampledCurveRange(const QVector<StrokePoint>& points, qsizety
         QPointF c1, c2;
         centripetalControls(a, b, c, d, c1, c2);
         const double segLen = length(c1 - b) + length(c2 - c1) + length(c - c2);
-        const int count = isFinite(segLen) ? std::clamp(int(std::ceil(segLen / maxChordWorld)), 1, 2048) : 1;
+        const int count = isFinite(segLen) ? std::clamp(int(std::ceil(segLen / maxChordWorld)), 1, 512) : 1;
         for (int j = 1; j <= count; ++j) {
             const double t = double(j) / count;
             const double u = 1.0 - t;
@@ -1197,8 +1199,14 @@ bool LiveInkRenderer::usable(const Viewport& vp, const QSize& pixels, double dpr
 
 void LiveInkRenderer::advance(const Stroke& stroke, QImage& layer, const Viewport& vp,
                               const QSize& pixels, double dpr) {
-    constexpr double kTail = 30.0;
-    constexpr double kChunk = 40.0;
+    // Con zoom alto (p. ej. 4x-8x), 70 u. mundo equivalen a 280-560 px de pantalla y un trazo
+    // normal nunca llegaría a congelarse (cayendo al camino lento O(n) en cada cuadro).
+    // Escalamos la cola y el bloque al zoom manteniendo el margen mínimo que puede cambiar
+    // al final del trazo (taper <= 8 u. mundo; caligrafía <= 22 u. mundo).
+    const double z = std::max(1.0, vp.zoom);
+    const double minTailWorld = isCalligraphy(stroke) ? 24.0 : 10.0;
+    const double kTail = std::max(minTailWorld, 30.0 / z);
+    const double kChunk = std::max(6.0, 40.0 / z);
     if (!eligible(stroke) || pixels.isEmpty())
         return;
 

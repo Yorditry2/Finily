@@ -580,9 +580,14 @@ bool NotebookDocument::executeAutosaveJob(AutosaveJob job) {
     if (!job.autosaveFile.isEmpty())
         QDir().mkpath(QFileInfo(job.autosaveFile).absolutePath());
 
+    // Serializar las páginas una sola vez y reutilizar el arreglo JSON para ambos destinos.
+    QJsonArray serializedPages;
+    const bool serializedOk = serializePagesArray(job.pages, serializedPages);
+
     bool notebookSaved = true;
     if (job.writeNotebook) {
-        notebookSaved = serializeDocumentToFile(job.notebookFile, job.pages, job.currentPage, job.settings);
+        notebookSaved = serializedOk
+            && writeSerializedDocumentToFile(job.notebookFile, serializedPages, job.currentPage, job.settings);
         if (notebookSaved && job.saveCoverThumb) {
             if (job.deferCoverThumb && job.coverThumb.isNull() && !job.pages.isEmpty()) {
                 const auto& first = job.pages.first();
@@ -598,8 +603,8 @@ bool NotebookDocument::executeAutosaveJob(AutosaveJob job) {
     QJsonObject sessionSettings = job.settings;
     sessionSettings.insert("sessionFilePath", job.notebookFile);
     sessionSettings.insert("sessionDirty", notebookSaved ? job.sessionDirty : true);
-    if (!job.autosaveFile.isEmpty())
-        serializeDocumentToFile(job.autosaveFile, job.pages, job.currentPage, sessionSettings);
+    if (!job.autosaveFile.isEmpty() && serializedOk)
+        writeSerializedDocumentToFile(job.autosaveFile, serializedPages, job.currentPage, std::move(sessionSettings));
     return notebookSaved;
 }
 

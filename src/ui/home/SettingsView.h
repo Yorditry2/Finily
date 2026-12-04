@@ -47,6 +47,7 @@ signals:
     void pressureCurveCalibrated(float minP, float maxP, float gamma);
     void stabilizerChanged(double value);
     void palmRejectionChanged(bool enabled);
+    void contactFilterChanged(int level);
     void stylusOnlyChanged(bool enabled);
     void libraryDirChanged();
     void checkUpdatesRequested();
@@ -91,6 +92,7 @@ private:
     CurvePreviewWidget* m_curvePreview = nullptr;
     PenTestCanvas* m_penTest = nullptr;
     ToggleSwitch* m_palmRejection = nullptr;
+    SegmentedControl* m_contactFilterSeg = nullptr;
     ToggleSwitch* m_stylusOnly = nullptr;
     PressureCalibrationOverlay* m_calibration = nullptr;
 

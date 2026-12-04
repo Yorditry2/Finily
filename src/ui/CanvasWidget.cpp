@@ -1,3 +1,5 @@
+#include <QFile>
+#include <QDir>
 #include "CanvasWidget.h"
 #include "GpuCanvasSurface.h"
 #include "CanvasWidgetInternal.h"
@@ -209,11 +211,18 @@ CanvasWidget::CanvasWidget(QWidget* parent)
     });
     setFocusPolicy(Qt::StrongFocus);
     m_inkTraceEnabled = qEnvironmentVariableIntValue("FINILY_INK_TRACE") != 0;
-    m_inkFramePacing = qEnvironmentVariable("FINILY_INK_PACING") == QLatin1String("frame");
+    const QByteArray inkPacingEnv = qgetenv("FINILY_INK_PACING");
+    m_inkFramePacing = inkPacingEnv.isEmpty()
+        || (inkPacingEnv != "immediate" && inkPacingEnv != "0");
     // Lienzo GPU opcional (FINILY_GPU_CANVAS=1 o ajuste render/gpuCanvas). Se crea aquí,
     // antes de mostrar la ventana, para que Qt componga la ventana vía RHI desde el inicio.
     setupGpuCanvas();
     m_stabilizerFilter->setStrength(VelocityGaussianStabilizer::kNoiseOnlyStrength);
+
+    m_viewportSettleTimer = new QTimer(this);
+    m_viewportSettleTimer->setSingleShot(true);
+    m_viewportSettleTimer->setInterval(90);
+    connect(m_viewportSettleTimer, &QTimer::timeout, this, &CanvasWidget::invalidateStaticCache);
 
     m_holdTimer = new QTimer(this);
     m_holdTimer->setSingleShot(true);
@@ -264,14 +273,14 @@ CanvasWidget::CanvasWidget(QWidget* parent)
                 update(shapePulseRect());
             });
 
-    // Autoguardado diferido: se agrupan los cambios y se escribe 1.5 s después
-    // del último, nunca en mitad de un trazo.
+    // Autoguardado diferido: se agrupan los cambios y se escribe 3.5 s después
+    // del último, nunca en mitad de un trazo (evita picos continuos en clase/Meet).
     m_autosaveTimer = new QTimer(this);
     m_autosaveTimer->setSingleShot(true);
-    m_autosaveTimer->setInterval(1500);
+    m_autosaveTimer->setInterval(3500);
     connect(m_autosaveTimer, &QTimer::timeout, this, [this] {
         if (m_mode != InteractionMode::None) {
-            m_autosaveTimer->start(1500);
+            m_autosaveTimer->start(3500);
             return;
         }
         writeAutosaveNow();
@@ -798,6 +807,12 @@ void CanvasWidget::loadToolBanksAndSettings() {
             0.3, 20.0);
     }
     m_shadeOpacity = std::clamp(settings->value(QStringLiteral("fill/opacity"), 0.70).toDouble(), 0.10, 1.0);
+    if (const QString savedRectFill = settings->value(QStringLiteral("shape/rectFillColor")).toString(); !savedRectFill.isEmpty()) {
+        const QColor c(savedRectFill);
+        if (c.isValid())
+            m_rectFillColor = c;
+    }
+    m_rectFillOpacity = std::clamp(settings->value(QStringLiteral("shape/rectFillOpacity"), 0.22).toDouble(), 0.08, 1.0);
     m_lastTextFontSize = std::clamp(settings->value(QStringLiteral("text/fontSize"), 22.0).toDouble(), 10.0, 96.0);
     m_tipPredictionEnabled = true;
     m_fountainFlickEnabled = true;
@@ -814,8 +829,15 @@ void CanvasWidget::loadToolBanksAndSettings() {
         m_pressureProfile = PressureProfile::Custom;
         m_pressureCurve = *custom;
     }
-    m_pressureSensitivity =
-        std::clamp(settings->value(QStringLiteral("ink/pressureSensitivity"), kPressurePresetValues[1]).toDouble(), 0.0, 1.0);
+    double loadedPressure =
+        settings->value(QStringLiteral("ink/pressureSensitivity"), kPressurePresetValues[1]).toDouble();
+    if (!isFinite(loadedPressure) || loadedPressure < kPressurePresetValues[0] - 1e-3) {
+        // Migración de versiones anteriores donde "Trazo uniforme" guardaba 0.0:
+        // el selector actual (Suave/Normal/Firme) ya no permite 0.0 y mostraba "Suave" con presión desactivada.
+        loadedPressure = kPressurePresetValues[1];
+        settings->setValue(QStringLiteral("ink/pressureSensitivity"), loadedPressure);
+    }
+    m_pressureSensitivity = std::clamp(loadedPressure, 0.0, 1.0);
     m_highlighterOpacity =
         std::clamp(settings->value(QStringLiteral("ink/highlighterOpacity"), 0.35).toDouble(), 0.15, 0.90);
 
@@ -887,6 +909,8 @@ void CanvasWidget::loadToolBanksAndSettings() {
         ? settings->value(QStringLiteral("tablet/palmRejection"), true).toBool()
         : settings->value(QStringLiteral("ink/palmRejection"), true).toBool();
     m_palmRejectionEnabled = palmDef;
+    m_contactFilterLevel =
+        std::clamp(settings->value(QStringLiteral("tablet/contactFilter"), 1).toInt(), 0, 2);
 
     m_holdTimer->setInterval(m_holdToShapeDelayMs);
     m_eraserSize = m_eraserBank.widths[std::clamp(m_eraserBank.activeSlot, 0, 2)];
@@ -1164,6 +1188,11 @@ void CanvasWidget::setShowAutoMeasurements(bool show) {
     emit stateChanged();
 }
 
+void CanvasWidget::setContactFilterLevel(int level) {
+    m_contactFilterLevel = std::clamp(level, 0, 2);
+    writeAppSetting(QStringLiteral("tablet/contactFilter"), m_contactFilterLevel);
+}
+
 void CanvasWidget::setPalmRejectionEnabled(bool enabled) {
     if (m_palmRejectionEnabled == enabled)
         return;
@@ -1373,7 +1402,15 @@ void CanvasWidget::zoomByFactor(double factor, const QPointF& anchor) {
     vp.x = anchor.x() - world.x() * vp.zoom;
     vp.y = anchor.y() - world.y() * vp.zoom;
     clampFiniteViewport();
-    invalidateStaticCache();
+    if (!m_staticCacheDirty && !m_staticCache.isNull() && m_cacheViewport.zoom > 0.0
+        && !hasSelection() && !m_hasActiveStroke && !m_hasActiveShape && m_viewportSettleTimer) {
+        m_viewportSettleTimer->start(90);
+        update();
+    } else {
+        if (m_viewportSettleTimer)
+            m_viewportSettleTimer->stop();
+        invalidateStaticCache();
+    }
     emit viewportChanged(vp.zoom);
 }
 
@@ -1568,9 +1605,11 @@ bool CanvasWidget::eventFilter(QObject* watched, QEvent* event) {
     if (watched == qApp && event) {
         if (event->type() == QEvent::TabletEnterProximity) {
             m_inTabletProximity = true;
-        } else if (event->type() == QEvent::TabletLeaveProximity) {
-            m_inTabletProximity = false;
-            if (m_tabletTipDown && m_mode != InteractionMode::None) {
+        } else if (event->type() == QEvent::TabletLeaveProximity
+                   || event->type() == QEvent::ApplicationDeactivate) {
+            if (event->type() == QEvent::TabletLeaveProximity)
+                m_inTabletProximity = false;
+            if ((m_tabletTipDown || m_mode != InteractionMode::None) && m_mode != InteractionMode::None) {
                 endInput(m_hasHoverScreenPos ? m_lastHoverScreenPos : QPointF(rect().center()),
                          Qt::NoModifier);
             }
@@ -1586,6 +1625,25 @@ bool CanvasWidget::eventFilter(QObject* watched, QEvent* event) {
     }
     return QWidget::eventFilter(watched, event);
 }
+
+namespace {
+// Diagnóstico: FINILY_TABLET_LOG=1 finily  -> ~/.cache/finily/tablet-events.log
+QFile* tabletLogFile() {
+    static QFile* f = [] () -> QFile* {
+        if (qEnvironmentVariableIsEmpty("FINILY_TABLET_LOG"))
+            return nullptr;
+        const QString dir = QDir::homePath() + QStringLiteral("/.cache/finily");
+        QDir().mkpath(dir);
+        auto* file = new QFile(dir + QStringLiteral("/tablet-events.log"));
+        if (!file->open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
+            delete file;
+            return nullptr;
+        }
+        return file;
+    }();
+    return f;
+}
+} // namespace
 
 void CanvasWidget::tabletEvent(QTabletEvent* event) {
     event->accept();
@@ -1621,9 +1679,34 @@ void CanvasWidget::tabletEvent(QTabletEvent* event) {
     const bool prevTip = m_tabletTipDown;
     const bool isPressEvt = (event->type() == QEvent::TabletPress);
     const bool isReleaseEvt = (event->type() == QEvent::TabletRelease);
+    // Nunca iniciar un trazo nuevo en hover solo por ruido residual de presión del sensor Wacom:
+    // para empezar (!prevTip) se exige TabletPress o LeftButton real; una vez apoyado (prevTip)
+    // se mantiene mientras haya LeftButton o presión > 0.01 hasta TabletRelease.
+    const bool reportsPressure = event->pointingDevice()
+        && event->pointingDevice()->capabilities().testFlag(QInputDevice::Capability::Pressure);
+    // Wacom Intuos BT S en Wayland (medido con FINILY_TABLET_LOG): tras levantar el lápiz, libinput
+    // sigue marcando la punta "apoyada" (LeftButton) 100-200 ms con presión residual 0.005-0.04 y el
+    // lápiz arrastrándose en el aire: eso dibujaba colas largas y rayas finas. La tinta real va de
+    // ~0.1 a 0.7. Histéresis: se considera aire por debajo de kTipLift y solo se re-apoya sin
+    // TabletPress por encima de kTipRetouch.
+    // Umbrales según Ajustes → "Filtro de toques fantasma" (Suave / Normal / Estricto).
+    static constexpr double kLiftByLevel[3] = {0.025, 0.045, 0.075};
+    static constexpr double kRetouchByLevel[3] = {0.05, 0.09, 0.15};
+    const double kTipLift = kLiftByLevel[std::clamp(m_contactFilterLevel, 0, 2)];
+    const double kTipRetouch = kRetouchByLevel[std::clamp(m_contactFilterLevel, 0, 2)];
+    const bool hoverButtonIsReal = !reportsPressure || event->pressure() >= kTipRetouch;
+    // La misma tableta emite TabletPress falsos con presión de aire (0.055-0.067) mientras el lápiz
+    // planea, y luego arrastra cientos de px con presión <0.07: un trazo fantasma completo. Con
+    // herramientas de tinta/figura/borrador el trazo no arranca hasta presión de tinta real (los
+    // toques reales empiezan en 0.10-0.5); si nunca llega, no se dibuja nada.
+    const bool inkTool = eraserTip || m_tool == ToolType::Pen || m_tool == ToolType::Ballpoint
+        || m_tool == ToolType::Highlighter || m_tool == ToolType::Shape || m_tool == ToolType::Eraser;
+    const bool pressIsReal = !reportsPressure || !inkTool || event->pressure() >= kTipRetouch;
     const bool curTip = !isReleaseEvt
-        && ((isPressEvt && (btn == Qt::LeftButton || btn == Qt::NoButton))
-            || effectiveBtns.testFlag(Qt::LeftButton) || event->pressure() > 0.01);
+        && (prevTip
+                ? (effectiveBtns.testFlag(Qt::LeftButton) || event->pressure() > 0.01)
+                : ((isPressEvt && (btn == Qt::LeftButton || btn == Qt::NoButton) && pressIsReal)
+                   || (effectiveBtns.testFlag(Qt::LeftButton) && hoverButtonIsReal)));
 
     auto handleButtonTrigger = [&](TabletAction action) -> bool {
         if (action == TabletAction::None || action == TabletAction::HoldEraser)
@@ -1657,6 +1740,18 @@ void CanvasWidget::tabletEvent(QTabletEvent* event) {
         executeTabletAction(action, event->position());
         return true;
     };
+
+    if (QFile* log = tabletLogFile()) {
+        const char* tn = event->type() == QEvent::TabletPress ? "PRESS"
+            : event->type() == QEvent::TabletRelease ? "RELEASE" : "move";
+        log->write(QStringLiteral("%1 %2 x=%3 y=%4 p=%5 btns=%6 btn=%7 prev=%8 cur=%9 run=%10 mode=%11\n")
+                       .arg(event->timestamp()).arg(QLatin1String(tn))
+                       .arg(event->position().x(), 0, 'f', 1).arg(event->position().y(), 0, 'f', 1)
+                       .arg(event->pressure(), 0, 'f', 4).arg(int(btns)).arg(int(btn))
+                       .arg(int(prevTip)).arg(int(curTip)).arg(m_tabletLiftRun).arg(int(m_mode))
+                       .toLatin1());
+        log->flush();
+    }
 
     if (!prevTip && !curTip && event->type() != QEvent::TabletRelease) {
         if (newlyPressedUpper && handleButtonTrigger(m_stylusUpperAction))
@@ -1696,11 +1791,40 @@ void CanvasWidget::tabletEvent(QTabletEvent* event) {
         }
         m_tabletTipDown = true;
         m_tabletActive = true;
+        m_tabletLiftRun = 0;
+        m_tabletPeakPressure = event->pressure();
+        m_lastTipScreenPos = event->position();
         beginInput(event->position(), event->pressure(), event->xTilt(), event->yTilt(),
                    true, useEraser, Qt::LeftButton, event->modifiers());
         updateCursorShape();
         return;
     }
+
+    // Anti-rayas fantasma: con la punta "apoyada" pero presión de aire (ver kTipLift), los puntos no
+    // se añaden; tras 2 muestras seguidas se cierra el trazo/figura/borrado en el último punto con
+    // contacto real. Solo cuando el trazo ya tuvo presión de tinta real (trazos muy suaves intactos)
+    // y no al arrastrar objetos (mover/escalar con poca presión sigue funcionando).
+    const bool liftSensitiveMode = m_mode == InteractionMode::Draw
+        || m_mode == InteractionMode::ShapeCreate || m_mode == InteractionMode::Erase;
+    if (prevTip && curTip)
+        m_tabletPeakPressure = std::max(m_tabletPeakPressure, event->pressure());
+    if (prevTip && curTip && reportsPressure && liftSensitiveMode
+        && event->type() == QEvent::TabletMove && m_tabletPeakPressure >= 2.0 * kTipLift) {
+        if (event->pressure() < kTipLift) {
+            if (++m_tabletLiftRun < 3) // 3 muestras (~15 ms): tolera caídas sueltas de presión del driver
+                return;
+            m_tabletLiftRun = 0;
+            endInput(m_lastTipScreenPos, event->modifiers());
+            m_tabletTipDown = false;
+            m_tabletActive = false;
+            updateHoverCursors(screenToWorld(event->position()), useEraser);
+            updateCursorShape();
+            return;
+        }
+        m_tabletLiftRun = 0;
+    }
+    if (curTip && (!reportsPressure || event->pressure() >= kTipLift || !liftSensitiveMode))
+        m_lastTipScreenPos = event->position();
 
     if (prevTip && curTip) {
         if (m_mode == InteractionMode::Erase && m_tool != ToolType::Eraser && !useEraser) {
@@ -1715,11 +1839,13 @@ void CanvasWidget::tabletEvent(QTabletEvent* event) {
     }
 
     if (prevTip && !curTip) {
-        moveInput(event->position(), event->pressure(), event->xTilt(), event->yTilt(),
-                  true, useEraser, event->modifiers());
-        if (m_mode == InteractionMode::Draw && m_hasActiveStroke && !m_activeStroke.points.isEmpty())
-            m_activeStroke.points.back().pressure = std::clamp(event->pressure(), 0.0, 1.0);
-        endInput(event->position(), event->modifiers());
+        // El TabletRelease llega al final de la cola en el aire: cerrar en el último contacto real.
+        const bool airRelease = reportsPressure && liftSensitiveMode;
+        const QPointF endPos = airRelease ? m_lastTipScreenPos : event->position();
+        if (!airRelease)
+            moveInput(endPos, event->pressure(), event->xTilt(), event->yTilt(),
+                      true, useEraser, event->modifiers());
+        endInput(endPos, event->modifiers());
         m_tabletTipDown = false;
         m_tabletActive = false;
         updateHoverCursors(screenToWorld(event->position()), useEraser);
@@ -1783,10 +1909,15 @@ void CanvasWidget::updateHoveredPdfLink(const QPointF& world, Qt::KeyboardModifi
     if (next == m_hoveredPdfLink)
         return;
     m_hoveredPdfLink = next;
-    if (m_hoveredPdfLink.valid())
-        setCursor(Qt::PointingHandCursor);
-    else
+    if (m_hoveredPdfLink.valid()) {
+        const CursorKey linkKey{6, -1, 0, false};
+        if (m_lastCursorKey != linkKey) {
+            m_lastCursorKey = linkKey;
+            setCursor(Qt::PointingHandCursor);
+        }
+    } else {
         updateCursorShape();
+    }
     update();
 }
 
@@ -1808,7 +1939,7 @@ void CanvasWidget::mousePressEvent(QMouseEvent* event) {
     event->accept();
     m_inputEventTs = event->timestamp();
     if (m_tabletActive
-        || (m_palmRejectionEnabled && event->source() != Qt::MouseEventNotSynthesized))
+        || ((m_inTabletProximity || m_palmRejectionEnabled) && event->source() != Qt::MouseEventNotSynthesized))
         return;
     beginInput(event->position(), 0.5, 0.0, 0.0, false, false, event->button(), event->modifiers());
 }
@@ -1817,8 +1948,14 @@ void CanvasWidget::mouseMoveEvent(QMouseEvent* event) {
     event->accept();
     m_inputEventTs = event->timestamp();
     if (m_tabletActive
-        || (m_palmRejectionEnabled && event->source() != Qt::MouseEventNotSynthesized))
+        || ((m_inTabletProximity || m_palmRejectionEnabled) && event->source() != Qt::MouseEventNotSynthesized))
         return;
+    // Si se perdió un mouseRelease fuera de la ventana, jamás seguir trazando/arrastrando sin botón pulsado.
+    if (!event->buttons().testFlag(Qt::LeftButton)
+        && m_mode != InteractionMode::None && m_mode != InteractionMode::Pan) {
+        endInput(event->position(), event->modifiers());
+        return;
+    }
     m_lastHoverScreenPos = event->position();
     m_hasHoverScreenPos = true;
     if (m_mode == InteractionMode::None) {
@@ -1840,7 +1977,7 @@ void CanvasWidget::mouseMoveEvent(QMouseEvent* event) {
 void CanvasWidget::mouseDoubleClickEvent(QMouseEvent* event) {
     event->accept();
     if (m_tabletActive
-        || (m_palmRejectionEnabled && event->source() != Qt::MouseEventNotSynthesized))
+        || ((m_inTabletProximity || m_palmRejectionEnabled) && event->source() != Qt::MouseEventNotSynthesized))
         return;
     if ((m_tool == ToolType::Text || m_tool == ToolType::Lasso || m_tool == ToolType::Select)
         && event->button() == Qt::LeftButton) {
@@ -1895,7 +2032,7 @@ void CanvasWidget::mouseReleaseEvent(QMouseEvent* event) {
     event->accept();
     m_inputEventTs = event->timestamp();
     if (m_tabletActive
-        || (m_palmRejectionEnabled && event->source() != Qt::MouseEventNotSynthesized))
+        || ((m_inTabletProximity || m_palmRejectionEnabled) && event->source() != Qt::MouseEventNotSynthesized))
         return;
     if (m_mode == InteractionMode::Pan
         && (event->buttons() & (Qt::LeftButton | Qt::MiddleButton | Qt::RightButton))) {
@@ -1951,7 +2088,15 @@ void CanvasWidget::wheelEvent(QWheelEvent* event) {
     vp.x += scrollDelta.x();
     vp.y += scrollDelta.y();
     clampFiniteViewport();
-    invalidateStaticCache();
+    if (!m_staticCacheDirty && !m_staticCache.isNull() && m_cacheViewport.zoom > 0.0
+        && !hasSelection() && !m_hasActiveStroke && !m_hasActiveShape && m_viewportSettleTimer) {
+        m_viewportSettleTimer->start(90);
+        update();
+    } else {
+        if (m_viewportSettleTimer)
+            m_viewportSettleTimer->stop();
+        invalidateStaticCache();
+    }
     saveAutosave();
 }
 
@@ -2142,6 +2287,8 @@ void CanvasWidget::executeTabletAction(TabletAction action, const QPointF& scree
 
 void CanvasWidget::setViewport(const Viewport& vp) {
     m_zoomAnimation->stop();
+    if (m_viewportSettleTimer)
+        m_viewportSettleTimer->stop();
     m_doc.viewport() = vp;
     invalidateStaticCache();
     emit viewportChanged(vp.zoom);
@@ -2150,6 +2297,7 @@ void CanvasWidget::setViewport(const Viewport& vp) {
 
 void CanvasWidget::enterEvent(QEnterEvent* event) {
     QWidget::enterEvent(event);
+    m_lastCursorKey = {};
     unsetCursor();
     updateCursorShape();
 }
@@ -2285,33 +2433,83 @@ QCursor makeNativeToolCursor(ToolType tool, const QColor& ink, bool darkSheet) {
     p.drawRoundedRect(QRectF(13.5, -3.8, 14.5, 7.6), 2.0, 2.0);
     return QCursor(pm, 2, 2);
 }
+QCursor cachedNativeToolCursor(ToolType tool, const QColor& ink, bool darkSheet) {
+    struct CacheEntry {
+        int tool;
+        QRgb rgba;
+        bool dark;
+        QCursor cursor;
+    };
+    static QVector<CacheEntry> cache;
+    const int t = int(tool);
+    const QRgb rgba = ink.rgba();
+    for (const auto& entry : cache) {
+        if (entry.tool == t && entry.rgba == rgba && entry.dark == darkSheet)
+            return entry.cursor;
+    }
+    QCursor created = makeNativeToolCursor(tool, ink, darkSheet);
+    if (cache.size() >= 32)
+        cache.removeFirst();
+    cache.append(CacheEntry{t, rgba, darkSheet, created});
+    return created;
+}
 } // namespace
 
 void CanvasWidget::updateCursorShape() {
+    CursorKey key;
     if (m_radialOpen) {
-        setCursor(Qt::ArrowCursor);
-        return;
-    }
-    if (m_mode == InteractionMode::Pan) {
-        setCursor(Qt::ClosedHandCursor);
+        key.kind = 0;
+    } else if (m_mode == InteractionMode::Pan) {
+        key.kind = 1;
     } else if (m_spaceHeld || m_tool == ToolType::Hand) {
-        setCursor(Qt::OpenHandCursor);
+        key.kind = 2;
     } else if (m_mode == InteractionMode::Draw && m_hasActiveStroke && m_tabletActive) {
-        setCursor(Qt::BlankCursor);
+        key.kind = 3;
     } else if (m_tool == ToolType::Eraser || m_mode == InteractionMode::Erase
                || m_holdEraseUpper || m_holdEraseLower) {
-        setCursor(Qt::BlankCursor);
+        key.kind = 3;
     } else if (m_tool == ToolType::Pen || m_tool == ToolType::Ballpoint
                || m_tool == ToolType::Highlighter || m_tool == ToolType::Fill
                || m_tool == ToolType::Laser) {
         const QColor col = (m_tool == ToolType::Laser) ? m_laserColor : m_color;
-        setCursor(makeNativeToolCursor(m_tool, col, isCurrentSheetDark()));
+        key.kind = 7;
+        key.tool = int(m_tool);
+        key.color = col.rgba();
+        key.darkSheet = isCurrentSheetDark();
     } else if (m_tool == ToolType::Select) {
-        setCursor(Qt::ArrowCursor);
+        key.kind = 0;
     } else if (m_tool == ToolType::Text) {
-        setCursor(Qt::IBeamCursor);
+        key.kind = 4;
     } else {
+        key.kind = 5;
+    }
+
+    if (key == m_lastCursorKey)
+        return;
+    m_lastCursorKey = key;
+
+    switch (key.kind) {
+    case 0:
+        setCursor(Qt::ArrowCursor);
+        break;
+    case 1:
+        setCursor(Qt::ClosedHandCursor);
+        break;
+    case 2:
+        setCursor(Qt::OpenHandCursor);
+        break;
+    case 3:
+        setCursor(Qt::BlankCursor);
+        break;
+    case 4:
+        setCursor(Qt::IBeamCursor);
+        break;
+    case 7:
+        setCursor(cachedNativeToolCursor(ToolType(key.tool), QColor::fromRgba(key.color), key.darkSheet));
+        break;
+    default:
         setCursor(Qt::CrossCursor);
+        break;
     }
 }
 

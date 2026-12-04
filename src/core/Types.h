@@ -404,6 +404,9 @@ struct ShapeItem {
     int solidKind = 0; // Para ShapeKind::Solid3D: 0=Cubo,1=Prisma,2=Cilindro,3=Cono,4=Esfera,5=Pirámide,6=Tetraedro,7=Octaedro,8=TroncoCono,9=TroncoPirámide
     double dimensionGap = -1.0; // Para LinePattern::Dimension: semiancho del hueco central (< 0 = automático)
     int shapeVariant = -1; // Variante explícita (p.ej. Triángulo: 0=Libre, 1=Isósceles, 2=Rectángulo, 3=Equilátero)
+    bool fromShapeTool = false; // true = creado desde herramienta Figuras (p.ej. Rectángulo con relleno configurable)
+    QColor fillColor;           // Relleno propio del Rectángulo de Figuras (inválido = sin relleno)
+    double fillOpacity = 0.22;  // Opacidad del relleno propio [0.05..1.0]
 };
 
 enum class SmartGuideKind : uint8_t {
@@ -438,6 +441,12 @@ struct ImageItem {
     bool locked = false;
     bool baseLayer = false; // Parte del diseño base de la diapositiva
     double opacity = 1.0;
+    QByteArray animatedBytes; // Bytes originales si es WebP animado o GIF (vacío = estático)
+    bool animatedPaused = false;
+    bool isSticker = false;
+    QString stickerSourcePath;
+    bool flippedH = false;
+    double rotationDeg = 0.0;
 };
 
 struct TextItem {
