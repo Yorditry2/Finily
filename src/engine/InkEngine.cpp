@@ -265,13 +265,15 @@ LiquidShape liquidShapeRange(const Stroke& stroke, qsizetype startPoint,
         distances[i] = distances[i - 1] + length(pos(samples[i].point) - pos(samples[i - 1].point));
     const double total = distances.back();
     const double taperLength = std::min(8.0, total * 0.35);
-    const bool hasFlickTail = (stroke.tool == ToolType::Pen
+    const bool hasFlickTail = (stroke.hasHardwarePressure
+                               && stroke.tool == ToolType::Pen
                                && stroke.tipStyle == int(PenTip::Fountain)
                                && stroke.points.size() >= 6
                                && stroke.points.back().pressure <= 0.02);
     const double tailZone = std::min(stroke.size * 6.5, total * 0.35);
     double poolK = 0.0;
-    if (stroke.tool == ToolType::Pen && stroke.tipStyle == int(PenTip::Fountain)) {
+    if (stroke.hasHardwarePressure && stroke.tool == ToolType::Pen
+        && stroke.tipStyle == int(PenTip::Fountain)) {
         const double s0 = inkEntrySpeed(stroke);
         if (s0 >= 0.0)
             poolK = std::clamp((0.55 - s0) / 0.45, 0.0, 1.0);
@@ -299,7 +301,8 @@ LiquidShape liquidShapeRange(const Stroke& stroke, qsizetype startPoint,
             const double pFactor = stroke.hasHardwarePressure
                                        ? pressureMix(0.95, 0.48 + 0.76 * vividPressure(p), stroke.pressureSensitivity)
                                        : 0.95;
-            factor = pFactor * (1.0 - 0.08 * fast) * tiltBoost;
+            const double speedMul = stroke.hasHardwarePressure ? (1.0 - 0.08 * fast) : 1.0;
+            factor = pFactor * speedMul * tiltBoost;
             if (taperLength > 1e-6) {
                 const double edgeDist = std::min(distances[i], total - distances[i]);
                 const double t = std::clamp(edgeDist / taperLength, 0.0, 1.0);
@@ -318,25 +321,27 @@ LiquidShape liquidShapeRange(const Stroke& stroke, qsizetype startPoint,
             const double pFactor = stroke.hasHardwarePressure
                                        ? pressureMix(1.00, 0.55 + 0.70 * p, stroke.pressureSensitivity)
                                        : 1.00;
-            factor = pFactor * (1.0 - 0.12 * fast) * tiltBoost * (1.0 + 0.13 * edgeNoise);
+            const double speedMul = stroke.hasHardwarePressure ? (1.0 - 0.12 * fast) : 1.0;
+            factor = pFactor * speedMul * tiltBoost * (1.0 + 0.13 * edgeNoise);
             if (taperLength > 1e-6) {
                 const double edgeDist = std::min(distances[i], total - distances[i]);
                 const double t = std::clamp(edgeDist / taperLength, 0.0, 1.0);
                 factor *= 0.55 + 0.45 * t * t * (3.0 - 2.0 * t);
             }
         } else {
-            // Pluma estilográfica: fluida, rango expresivo real y colita fina al soltar rápido.
-            // Escribir rápido adelgaza hasta ~22%; despacio da trazo pleno (+4%).
-            const double pc = stroke.hasHardwarePressure
-                                  ? vividPressure(profiledPressure(sample.point.pressure, stroke.pressureProfile, stroke.pressureCurve))
-                                  : 0.60;
-            const double speedFactor = (1.0 - 0.22 * fast) * (1.0 + 0.04 * (1.0 - fast));
-            factor = stroke.hasHardwarePressure
-                         ? pressureMix(0.92, 0.22 + 1.16 * pc, stroke.pressureSensitivity) * speedFactor
-                         : 0.92 * speedFactor;
-            // Entrada: nace afinada, pero si apoyó despacio la tinta se acumula (ink pooling)
-            // en los primeros ~7 px mundo. Solo depende de distancias absolutas y de los
-            // primeros puntos, así que vivo == final.
+            // Pluma estilográfica: con lápiz de presión usa rango expresivo real, velocidad y
+            // acumulación inicial; con ratón/touchpad mantiene grosor limpio y uniforme sin
+            // bultos por jitter de timestamps.
+            if (stroke.hasHardwarePressure) {
+                const double pc = vividPressure(profiledPressure(sample.point.pressure, stroke.pressureProfile, stroke.pressureCurve));
+                const double speedFactor = (1.0 - 0.22 * fast) * (1.0 + 0.04 * (1.0 - fast));
+                factor = pressureMix(0.92, 0.22 + 1.16 * pc, stroke.pressureSensitivity) * speedFactor;
+            } else {
+                factor = 0.92;
+            }
+            // Entrada: nace afinada, pero si apoyó despacio (lápiz con presión) la tinta se acumula
+            // (ink pooling) en los primeros ~7 px mundo. Solo depende de distancias absolutas y de
+            // los primeros puntos, así que vivo == final.
             const double nibTaper = std::min(5.0, total * 0.20);
             const double poolL = std::min(7.0, total * 0.25);
             if (nibTaper > 1e-6) {
@@ -355,15 +360,52 @@ LiquidShape liquidShapeRange(const Stroke& stroke, qsizetype startPoint,
         }
         radii[i] = std::max(0.0005, stroke.size * factor / 2.0);
     }
-    // Pasadas [1 2 1]/4: quitan el temblor de la presión sin mover la forma (tiza conserva más rugosidad).
-    const int smoothPasses = (stroke.tool == ToolType::Pen && stroke.tipStyle == int(PenTip::Chalk)) ? 1 : 3;
-    for (int pass = 0; pass < smoothPasses && radii.size() > 2; ++pass) {
-        double prev = radii[0];
-        for (qsizetype i = 1; i + 1 < radii.size(); ++i) {
-            const double current = radii[i];
-            radii[i] = 0.25 * prev + 0.5 * current + 0.25 * radii[i + 1];
-            prev = current;
+    // Suavizado gaussiano invariante al zoom (en unidades de mundo) para quitar el temblor
+    // de presión/velocidad sin depender de la densidad de subdivisión por pixelScale.
+    if (radii.size() > 2) {
+        const bool isChalk = (stroke.tool == ToolType::Pen && stroke.tipStyle == int(PenTip::Chalk));
+        const double sigma = isChalk ? 0.75 : std::clamp(stroke.size * 0.55, 1.4, 2.4);
+        const double cutoff = sigma * 2.2;
+        const double invTwoSigmaSq = 0.5 / (sigma * sigma);
+        constexpr qsizetype kMaxHalfSteps = 48;
+        const qsizetype n = radii.size();
+        QVector<double> smoothed(n, 0.0);
+        smoothed[0] = radii[0];
+        smoothed[n - 1] = radii[n - 1];
+        for (qsizetype i = 1; i + 1 < n; ++i) {
+            const double di = distances[i];
+            const double maxD = cutoff;
+            if (maxD <= 1e-6) {
+                smoothed[i] = radii[i];
+                continue;
+            }
+            const double dsI = 0.5 * (distances[i + 1] - distances[i - 1]);
+            const double w0 = std::max(dsI, 1e-4);
+            double sum = radii[i] * w0;
+            double wSum = w0;
+            for (qsizetype j = i - 1, steps = 0; j >= 0 && steps < kMaxHalfSteps; --j, ++steps) {
+                const double dd = di - distances[j];
+                if (dd > maxD)
+                    break;
+                const double ds = (j > 0) ? 0.5 * (distances[j + 1] - distances[j - 1])
+                                          : (distances[1] - distances[0]);
+                const double w = std::exp(-dd * dd * invTwoSigmaSq) * std::max(ds, 1e-4);
+                sum += radii[j] * w;
+                wSum += w;
+            }
+            for (qsizetype j = i + 1, steps = 0; j < n && steps < kMaxHalfSteps; ++j, ++steps) {
+                const double dd = distances[j] - di;
+                if (dd > maxD)
+                    break;
+                const double ds = (j + 1 < n) ? 0.5 * (distances[j + 1] - distances[j - 1])
+                                              : (distances[n - 1] - distances[n - 2]);
+                const double w = std::exp(-dd * dd * invTwoSigmaSq) * std::max(ds, 1e-4);
+                sum += radii[j] * w;
+                wSum += w;
+            }
+            smoothed[i] = sum / wSum;
         }
+        radii = std::move(smoothed);
     }
     // Una línea más fina que ~0.8 px de pantalla se ve gris y sucia: se limita el radio mínimo,
     // excepto en la punta final de la colita rápida de Pluma para que remate fino.
@@ -1042,7 +1084,7 @@ void arrowHead(QPainter& painter, QPointF tip, QPointF previous, double size, QC
 
 namespace {
 
-constexpr qsizetype kLiveInkContextPoints = 6;
+constexpr qsizetype kLiveInkContextPoints = 12;
 
 // Índice en `shape.samples` que coincide exactamente con el punto fuente `ptIdx`.
 qsizetype sampleIndexForSourcePoint(const LiquidShape& shape, qsizetype winStart, qsizetype ptIdx) {

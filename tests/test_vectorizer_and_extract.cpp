@@ -384,6 +384,295 @@ private slots:
         for (const VectorizeLabelRegion& lr : res.labelRegions)
             QVERIFY(!lr.cleanCrop.isNull());
     }
+
+    void recoversSharpAcuteTriangleVertices() {
+        // Triángulo con vértice agudo (~22.1°) y trazos gruesos (4 px): sin intersección analítica,
+        // el adelgazamiento Zhang-Suen desplaza el vértice agudo en un cuello en Y.
+        QImage img(480, 320, QImage::Format_RGB32);
+        img.fill(Qt::white);
+        QPainter p(&img);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        p.setPen(QPen(Qt::black, 4.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        const QPointF A(60.0, 240.0);
+        const QPointF B(420.0, 240.0);
+        const QPointF C(380.0, 110.0);
+        p.drawPolygon(QPolygonF({A, B, C}));
+        p.end();
+
+        VectorizeOptions opts;
+        opts.promotePolygons = true;
+        opts.detectRightAngles = false;
+        const VectorizeResult res = vectorizeGeometryFromImage(img, QRectF(0, 0, 480, 320), opts);
+
+        const ShapeItem* tri = nullptr;
+        for (const ShapeItem& s : res.shapes) {
+            if (s.kind == ShapeKind::Triangle && s.vertices.size() == 3) {
+                tri = &s;
+                break;
+            }
+        }
+        QVERIFY2(tri != nullptr, "Expected acute triangle to be promoted to ShapeKind::Triangle");
+
+        const QPointF expected[3] = {A, B, C};
+        for (const QPointF& gt : expected) {
+            double bestErr = 1e9;
+            for (const QPointF& v : tri->vertices)
+                bestErr = std::min(bestErr, std::hypot(v.x() - gt.x(), v.y() - gt.y()));
+            QVERIFY2(bestErr < 3.5,
+                     qPrintable(QStringLiteral("Vertex (%1,%2) error too large: %3 px")
+                                    .arg(gt.x())
+                                    .arg(gt.y())
+                                    .arg(bestErr)));
+        }
+    }
+
+    void snapsCircleTangentAndInscribedChord() {
+        QImage img(480, 360, QImage::Format_RGB32);
+        img.fill(Qt::white);
+        QPainter p(&img);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        p.setPen(QPen(Qt::black, 3.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+
+        const QPointF O(240.0, 170.0);
+        const double R = 100.0;
+        p.drawEllipse(O, R, R);
+
+        // Recta tangente inferior horizontal en y = O.y + R
+        p.drawLine(QPointF(60.0, O.y() + R), QPointF(420.0, O.y() + R));
+
+        // Cuerda inscrita superior con ambos extremos sobre la circunferencia
+        const QPointF P1(O.x() + R * std::cos(-2.35), O.y() + R * std::sin(-2.35));
+        const QPointF P2(O.x() + R * std::cos(-0.55), O.y() + R * std::sin(-0.55));
+        p.drawLine(P1, P2);
+        p.end();
+
+        VectorizeOptions opts;
+        opts.detectRightAngles = false;
+        const VectorizeResult res = vectorizeGeometryFromImage(img, QRectF(0, 0, 480, 360), opts);
+
+        const ShapeItem* circle = nullptr;
+        for (const ShapeItem& s : res.shapes) {
+            if (s.kind == ShapeKind::Circle && s.vertices.size() >= 2) {
+                circle = &s;
+                break;
+            }
+        }
+        QVERIFY2(circle != nullptr, "Expected circle to be detected");
+        const QPointF c = circle->vertices[0];
+        const double r = std::hypot(circle->vertices[1].x() - c.x(), circle->vertices[1].y() - c.y());
+
+        bool foundExactTangent = false;
+        bool foundExactChord = false;
+        for (const ShapeItem& s : res.shapes) {
+            if (s.kind != ShapeKind::Line || s.vertices.size() < 2)
+                continue;
+            const QPointF a = s.vertices[0];
+            const QPointF b = s.vertices[1];
+            const double len = std::hypot(b.x() - a.x(), b.y() - a.y());
+            if (len < 30.0)
+                continue;
+            const double midY = 0.5 * (a.y() + b.y());
+            if (midY > c.y() + r * 0.7 && len > 200.0) {
+                const double distToLine = std::abs((b.x() - a.x()) * (c.y() - a.y()) -
+                                                   (b.y() - a.y()) * (c.x() - a.x())) / len;
+                if (std::abs(distToLine - r) < 1.0)
+                    foundExactTangent = true;
+            } else if (midY < c.y()) {
+                const double dA = std::hypot(a.x() - c.x(), a.y() - c.y());
+                const double dB = std::hypot(b.x() - c.x(), b.y() - c.y());
+                if (std::abs(dA - r) < 1.0 && std::abs(dB - r) < 1.0)
+                    foundExactChord = true;
+            }
+        }
+        QVERIFY2(foundExactTangent, "Expected tangent line to snap to exact d(O, L) = R");
+        QVERIFY2(foundExactChord, "Expected inscribed chord endpoints to snap onto exact circle rim");
+    }
+
+    void detectsSolidFilledRightAngleSquare() {
+        QImage img(420, 320, QImage::Format_RGB32);
+        img.fill(Qt::white);
+        QPainter p(&img);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        p.setPen(QPen(Qt::black, 3.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        // Base horizontal y segmento perpendicular formando un ángulo recto en (200, 240)
+        p.drawLine(QPointF(80.0, 240.0), QPointF(340.0, 240.0));
+        p.drawLine(QPointF(200.0, 240.0), QPointF(200.0, 80.0));
+        // Cuadradito 90° sólido relleno (■) encajado en la esquina superior derecha
+        p.fillRect(QRectF(200.0, 226.0, 14.0, 14.0), Qt::black);
+        p.end();
+
+        VectorizeOptions opts;
+        opts.detectRightAngles = true;
+        opts.detectAngleArcs = true;
+        const VectorizeResult res = vectorizeGeometryFromImage(img, QRectF(0, 0, 420, 320), opts);
+
+        int rightAngleCount = 0;
+        int angleMarkerCount = 0;
+        for (const ShapeItem& s : res.shapes) {
+            if (s.kind == ShapeKind::RightAngle)
+                ++rightAngleCount;
+            else if (s.kind == ShapeKind::AngleMarker)
+                ++angleMarkerCount;
+        }
+        QVERIFY2(rightAngleCount >= 1,
+                 qPrintable(QStringLiteral("Expected solid filled 90° square to be detected as RightAngle, got %1")
+                                .arg(rightAngleCount)));
+        QCOMPARE(angleMarkerCount, 0);
+    }
+
+    void doesNotDeskewCleanTriangleWithTiltedSecant() {
+        QImage img(480, 360, QImage::Format_RGB32);
+        img.fill(Qt::white);
+        QPainter p(&img);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        p.setPen(QPen(Qt::black, 3.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        // Triángulo limpio con base secante intencionalmente inclinada ~6.1° (no foto chueca)
+        const QPointF A(80.0, 250.0);
+        const QPointF B(380.0, 282.0);
+        const QPointF C(220.0, 90.0);
+        p.drawPolygon(QPolygonF({A, B, C}));
+        p.end();
+
+        VectorizeOptions opts;
+        opts.promotePolygons = true;
+        opts.detectRightAngles = false;
+        const VectorizeResult res = vectorizeGeometryFromImage(img, QRectF(0, 0, 480, 360), opts);
+
+        bool foundTiltedBase = false;
+        double measuredDeg = 0.0;
+        auto checkEdge = [&](const QPointF& u, const QPointF& v) {
+            const double minX = std::min(u.x(), v.x());
+            const double maxX = std::max(u.x(), v.x());
+            if (minX < 110.0 && maxX > 350.0) {
+                const QPointF leftPt = (u.x() <= v.x()) ? u : v;
+                const QPointF rightPt = (u.x() <= v.x()) ? v : u;
+                measuredDeg = std::atan2(rightPt.y() - leftPt.y(), rightPt.x() - leftPt.x()) * 180.0 / M_PI;
+                if (measuredDeg >= 4.0 && measuredDeg <= 8.5)
+                    foundTiltedBase = true;
+            }
+        };
+        for (const ShapeItem& s : res.shapes) {
+            if ((s.kind == ShapeKind::Triangle || s.kind == ShapeKind::Polyline) && s.vertices.size() >= 3) {
+                for (int i = 0; i < s.vertices.size(); ++i)
+                    checkEdge(s.vertices[i], s.vertices[(i + 1) % s.vertices.size()]);
+            } else if (s.kind == ShapeKind::Line && s.vertices.size() >= 2) {
+                checkEdge(s.vertices[0], s.vertices[1]);
+            }
+        }
+        QVERIFY2(foundTiltedBase,
+                 qPrintable(QStringLiteral("Expected ~6° tilted base NOT to be deskewed to horizontal (got %1°)")
+                                .arg(measuredDeg)));
+    }
+
+    void ignoresUnderlinedTitleAndVerticalOptionParentheses() {
+        QImage img(800, 620, QImage::Format_RGB32);
+        img.fill(Qt::white);
+        QPainter p(&img);
+        p.setRenderHint(QPainter::Antialiasing, true);
+
+        // Encabezado subrayado arriba (el subrayado NO debe detectarse como figura)
+        p.setPen(QColor(20, 20, 20));
+        p.setFont(QFont(QStringLiteral("Sans"), 18, QFont::Bold));
+        p.drawText(QPointF(140, 48), QStringLiteral("EJERCICIOS DE GEOMETRIA"));
+        p.setPen(QPen(Qt::black, 2.6, Qt::SolidLine, Qt::FlatCap));
+        p.drawLine(QPointF(140, 56), QPointF(540, 56));
+
+        // Columna vertical de alternativas a) b) c) d) e) (NO debe generar línea punteada ni figura)
+        p.setPen(QColor(25, 25, 25));
+        p.setFont(QFont(QStringLiteral("Sans"), 15));
+        p.drawText(QPointF(36, 160), QStringLiteral("a) 30°"));
+        p.drawText(QPointF(36, 200), QStringLiteral("b) 45°"));
+        p.drawText(QPointF(36, 240), QStringLiteral("c) 60°"));
+        p.drawText(QPointF(36, 280), QStringLiteral("d) 75°"));
+        p.drawText(QPointF(36, 320), QStringLiteral("e) 90°"));
+
+        // 2 triángulos geométricos distintos
+        p.setPen(QPen(Qt::black, 3.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.drawPolygon(QPolygonF({QPointF(260, 290), QPointF(500, 290), QPointF(380, 130)}));
+        p.drawPolygon(QPolygonF({QPointF(520, 550), QPointF(740, 550), QPointF(630, 380)}));
+        p.end();
+
+        VectorizeOptions opts;
+        opts.promotePolygons = true;
+        opts.detectRightAngles = false;
+        const VectorizeResult res = vectorizeGeometryFromImage(img, QRectF(0, 0, 800, 620), opts);
+
+        QCOMPARE(res.detectedDiagramRects.size(), 2);
+
+        bool foundTopTriangle = false;
+        bool foundBottomTriangle = false;
+        for (const ShapeItem& s : res.shapes) {
+            QVERIFY(!s.vertices.isEmpty());
+            double minX = 1e9, minY = 1e9, maxX = -1e9, maxY = -1e9;
+            for (const QPointF& v : s.vertices) {
+                minX = std::min(minX, v.x());
+                minY = std::min(minY, v.y());
+                maxX = std::max(maxX, v.x());
+                maxY = std::max(maxY, v.y());
+            }
+            QVERIFY2(minY >= 95.0,
+                     qPrintable(QStringLiteral("Unexpected shape in underlined header band: minY=%1").arg(minY)));
+            QVERIFY2(minX >= 200.0,
+                     qPrintable(QStringLiteral("Unexpected shape in vertical options column: minX=%1").arg(minX)));
+            const bool isTri = (s.kind == ShapeKind::Triangle) ||
+                               (s.kind == ShapeKind::Polyline && s.closed && s.vertices.size() == 3);
+            if (isTri) {
+                const double cy = 0.5 * (minY + maxY);
+                if (cy < 320.0)
+                    foundTopTriangle = true;
+                else
+                    foundBottomTriangle = true;
+            }
+        }
+        QVERIFY2(foundTopTriangle, "Expected top triangle to be cleanly vectorized");
+        QVERIFY2(foundBottomTriangle, "Expected bottom triangle to be cleanly vectorized");
+    }
+
+    void preservesCollinearRayTailsAndSplitsMultiIslands() {
+        QImage img(720, 480, QImage::Format_RGB32);
+        img.fill(Qt::white);
+        QPainter p(&img);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        p.setPen(QPen(Qt::black, 3.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+
+        // Isla 1 (arriba): triángulo con recta base que sobresale en colitas colineales (~22 px)
+        // a ambos lados de los vértices de la base (160, 180) y (360, 180)
+        p.drawLine(QPointF(138, 180), QPointF(382, 180));
+        p.drawLine(QPointF(160, 180), QPointF(260, 65));
+        p.drawLine(QPointF(360, 180), QPointF(260, 65));
+
+        // Isla 2 (abajo): circunferencia separada con diámetro horizontal
+        p.drawEllipse(QPointF(480, 360), 75, 75);
+        p.drawLine(QPointF(405, 360), QPointF(555, 360));
+        p.end();
+
+        VectorizeOptions opts;
+        opts.promotePolygons = true;
+        const VectorizeResult res = vectorizeGeometryFromImage(img, QRectF(0, 0, 720, 480), opts);
+
+        QCOMPARE(res.detectedDiagramRects.size(), 2);
+
+        double minBaseX = 1e9;
+        double maxBaseX = -1e9;
+        bool foundCircle = false;
+        for (const ShapeItem& s : res.shapes) {
+            if (s.kind == ShapeKind::Circle)
+                foundCircle = true;
+            for (const QPointF& v : s.vertices) {
+                if (std::abs(v.y() - 180.0) <= 12.0 && v.x() >= 120.0 && v.x() <= 400.0) {
+                    minBaseX = std::min(minBaseX, v.x());
+                    maxBaseX = std::max(maxBaseX, v.x());
+                }
+            }
+        }
+        QVERIFY2(foundCircle, "Expected second island's circle to be detected independently");
+        QVERIFY2(minBaseX <= 148.0,
+                 qPrintable(QStringLiteral("Left collinear ray tail was pruned (minBaseX=%1, expected <=148)")
+                                .arg(minBaseX)));
+        QVERIFY2(maxBaseX >= 372.0,
+                 qPrintable(QStringLiteral("Right collinear ray tail was pruned (maxBaseX=%1, expected >=372)")
+                                .arg(maxBaseX)));
+    }
 };
 
 QTEST_MAIN(TestVectorizerAndExtract)

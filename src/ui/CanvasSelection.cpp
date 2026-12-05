@@ -415,21 +415,37 @@ std::optional<std::pair<QImage, QRectF>> CanvasWidget::selectedPdfRegionCrop() c
 
 void CanvasWidget::insertExtractedContent(const QVector<ShapeItem>& shapes,
                                           const QVector<TextItem>& texts,
-                                          bool selectAsGroup) {
-    if (shapes.isEmpty() && texts.isEmpty())
+                                          bool groupSelection,
+                                          const QVector<ImageItem>& images,
+                                          const QVector<Stroke>& strokes) {
+    if (shapes.isEmpty() && texts.isEmpty() && images.isEmpty() && strokes.isEmpty())
         return;
     if (m_polylineActive)
         finishActivePolyline();
     pushUndoSnapshot(currentSnapshot());
-    const QString groupId = (selectAsGroup && (shapes.size() + texts.size()) > 1) ? freshId() : QString();
+    const int totalCount = shapes.size() + texts.size() + images.size() + strokes.size();
+    const bool assignGroup = groupSelection && totalCount > 1;
+    const QString groupId = assignGroup ? freshId() : QString();
+    QSet<QString> strokeIds;
     QSet<QString> shapeIds;
     QSet<QString> textIds;
+    QSet<QString> imageIds;
+    for (Stroke s : strokes) {
+        if (s.id.isEmpty())
+            s.id = freshId();
+        if (s.bounds.isEmpty())
+            s.bounds = computeBounds(s.points, strokeBoundsPadding(s));
+        if (assignGroup && s.groupId.isEmpty())
+            s.groupId = groupId;
+        m_doc.strokes().append(s);
+        strokeIds.insert(s.id);
+    }
     for (ShapeItem shape : shapes) {
         if (shape.id.isEmpty())
             shape.id = freshId();
         if (shape.bounds.isEmpty())
             shape.bounds = computeShapeBounds(shape);
-        if (!groupId.isEmpty() && shape.groupId.isEmpty())
+        if (assignGroup && shape.groupId.isEmpty())
             shape.groupId = groupId;
         m_doc.shapes().append(shape);
         attachNewShape(m_doc.shapes());
@@ -440,21 +456,34 @@ void CanvasWidget::insertExtractedContent(const QVector<ShapeItem>& shapes,
             item.id = freshId();
         if (item.bounds.isEmpty() && !item.text.isEmpty())
             item.bounds = computeTextWorldBounds(item);
-        if (!groupId.isEmpty() && item.groupId.isEmpty())
+        if (assignGroup && item.groupId.isEmpty())
             item.groupId = groupId;
         m_doc.texts().append(item);
         textIds.insert(item.id);
     }
+    for (ImageItem img : images) {
+        if (img.id.isEmpty())
+            img.id = freshId();
+        if (assignGroup && img.groupId.isEmpty())
+            img.groupId = groupId;
+        m_doc.images().append(img);
+        imageIds.insert(img.id);
+    }
     clearSelection();
-    if (!selectAsGroup && shapeIds.size() == 1 && textIds.isEmpty()) {
+    if (imageIds.size() == 1 && shapeIds.isEmpty() && textIds.isEmpty() && strokeIds.isEmpty()) {
+        m_selectedImageId = *imageIds.cbegin();
+    } else if (!groupSelection && shapeIds.size() == 1 && textIds.isEmpty() && imageIds.isEmpty() && strokeIds.isEmpty()) {
         m_selectedShapeId = *shapeIds.cbegin();
-    } else if (!selectAsGroup && textIds.size() == 1 && shapeIds.isEmpty()) {
+    } else if (!groupSelection && textIds.size() == 1 && shapeIds.isEmpty() && imageIds.isEmpty() && strokeIds.isEmpty()) {
         m_selectedTextId = *textIds.cbegin();
     } else {
+        m_selectedStrokeIds = strokeIds;
         m_selectedShapeIds = shapeIds;
         m_selectedTextIds = textIds;
-        m_lassoBounds = lassoSelectionBounds();
+        m_selectedImageIds = imageIds;
     }
+    if (hasLassoSelection())
+        m_lassoBounds = lassoSelectionBounds();
     if (m_tool != ToolType::Select)
         m_tool = ToolType::Lasso;
     updateCursorShape();

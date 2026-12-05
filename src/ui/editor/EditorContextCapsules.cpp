@@ -1879,7 +1879,7 @@ void EditorContextCapsule::syncFromCanvas() {
         });
         auto* vecBtn = new EditorChipButton(QStringLiteral("Vectorizar"), m_bottomCard);
         vecBtn->setIcon(QStringLiteral("vector"), QStringLiteral("editor"));
-        vecBtn->setToolTip(QStringLiteral("Vectorizar figura geométrica y etiquetas directo desde este recorte"));
+        vecBtn->setToolTip(QStringLiteral("Vectorizar solo figuras geométricas editables (vértices imantables, sin texto)"));
         vecBtn->applyEditorTheme(m_dark);
         connect(vecBtn, &EditorChipButton::clicked, this, &EditorContextCapsule::vectorizeRequested);
         auto* texBtn = new EditorChipButton(QStringLiteral("Extraer LaTeX"), m_bottomCard);
@@ -1984,7 +1984,7 @@ void EditorContextCapsule::syncFromCanvas() {
 
         auto* vecBtn = new EditorChipButton(QStringLiteral("Vectorizar"), m_bottomCard);
         vecBtn->setIcon(QStringLiteral("vector"), QStringLiteral("editor"));
-        vecBtn->setToolTip(QStringLiteral("Vectorizar figuras geométricas, sombreado y etiquetas"));
+        vecBtn->setToolTip(QStringLiteral("Vectorizar solo figuras geométricas editables (vértices imantables, sin texto)"));
         vecBtn->applyEditorTheme(m_dark);
         connect(vecBtn, &EditorChipButton::clicked, this, &EditorContextCapsule::vectorizeRequested);
         m_bottomLayout->addWidget(vecBtn);

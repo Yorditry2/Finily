@@ -361,6 +361,9 @@ bool trimPenHooks(Stroke& stroke, double zoom) {
 }
 
 bool taperPenFlick(Stroke& stroke, double zoom) {
+    if (!stroke.hasHardwarePressure) {
+        return false;
+    }
     auto& pts = stroke.points;
     if (pts.size() < 6 || zoom <= 0.0) {
         return false;
@@ -610,18 +613,25 @@ void InkSmoother::push(Stroke& stroke) {
             continue;
         }
 
-        // Proteger esquinas agudas reduciendo sigma según el giro entre entrante y saliente.
+        // Proteger esquinas agudas reduciendo sigma según el giro entre entrante y saliente,
+        // ignorando micro-escalones de 1-2 px (p. ej. escalera entera de ratón 0°/45°).
         double localSigma = m_sigma;
         const QPointF vIn = m_raw[i] - m_raw[i - 1];
         const QPointF vOut = m_raw[i + 1] - m_raw[i];
         const double lIn = std::hypot(vIn.x(), vIn.y());
         const double lOut = std::hypot(vOut.x(), vOut.y());
-        if (lIn > 1e-6 && lOut > 1e-6) {
+        const double minCornerStep = stroke.hasHardwarePressure
+            ? 1e-6
+            : (m_minStep > 0.0 ? m_minStep * 2.5 : 2.2);
+        if (lIn > minCornerStep && lOut > minCornerStep) {
             const double cosTheta = (vIn.x() * vOut.x() + vIn.y() * vOut.y()) / (lIn * lOut);
             if (cosTheta < 0.35) {
                 const double sharpness = std::clamp((0.35 - cosTheta) / 0.45, 0.0, 1.0);
                 localSigma *= (1.0 - 0.90 * sharpness);
             }
+        }
+        if (!stroke.hasHardwarePressure && m_minStep > 0.0) {
+            localSigma = std::max(localSigma, std::min(m_sigma, m_minStep * 0.85));
         }
         if (localSigma <= 1e-6) {
             pts[i].x = m_raw[i].x();

@@ -131,7 +131,9 @@ public:
     std::optional<std::pair<QImage, QRectF>> selectedPdfRegionCrop() const;
     void insertExtractedContent(const QVector<ShapeItem>& shapes,
                                 const QVector<TextItem>& texts,
-                                bool selectAsGroup = true);
+                                bool groupSelection = true,
+                                const QVector<ImageItem>& images = {},
+                                const QVector<Stroke>& strokes = {});
     bool hasSelectedText() const { return !m_selectedTextId.isEmpty(); }
     bool hasPdfRegionSelection() const { return !m_pdfRegionSelection.isEmpty(); }
     bool currentPageHasPdf() const;
@@ -504,6 +506,8 @@ private:
     QSize availableViewportSize() const {
         return QSize(std::max(240, width() - m_rightPanelInset), height());
     }
+    void paintStaticCacheRegion(QPainter& p, const QRectF& logicalRegion, const Viewport& vp, double dpr);
+    bool scrollStaticCacheToViewport();
     void rebuildStaticCache();
     void invalidateStaticCache();
     void finishTextEditor(bool accept);
@@ -821,8 +825,8 @@ private:
     void inkTracePaintEnd();
     void inkTraceEnd();
 
-    // Ritmo de cuadros durante el trazo (activo por defecto; FINILY_INK_PACING=immediate lo desactiva).
-    bool m_inkFramePacing = true;
+    // Ritmo de cuadros durante el trazo ("immediate" por defecto; FINILY_INK_PACING=frame lo activa).
+    bool m_inkFramePacing = false;
     qint64 m_inkLastPaintStartUs = 0;
     QRect m_inkPendingDirty;
     QTimer* m_inkPacingTimer = nullptr;
@@ -945,6 +949,7 @@ private:
 
     // Dual-layer backing cache for <0.5ms live drawing latency
     QImage m_staticCache;
+    QImage m_staticCacheScratch;
     Viewport m_cacheViewport;
     QImage m_hlBackground;
     QImage m_hlInk;

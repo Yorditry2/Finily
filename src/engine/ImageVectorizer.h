@@ -33,6 +33,7 @@ struct VectorizeLabelRegion {
 struct VectorizeResult {
     QVector<ShapeItem> shapes;
     QRectF detectedDiagramRect; // En coordenadas de píxeles de la imagen original
+    QVector<QRectF> detectedDiagramRects; // Tight boxes per separate figure island in original image pixel coords
     QVector<QRectF> textLabelRegions; // Cajas de etiquetas pequeñas (A, B, C, 30°, x) en px originales
     QVector<VectorizeLabelRegion> labelRegions; // Versión enriquecida con recorte limpio, color y rol
     qint64 elapsedMs = 0;

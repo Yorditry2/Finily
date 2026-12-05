@@ -1760,7 +1760,7 @@ void MainWindow::installShortcuts() {
 }
 
 void MainWindow::vectorizeSelectedImage() {
-    runImageExtraction(int(ImageExtractMode::GeometryWithLabels));
+    runImageExtraction(int(ImageExtractMode::GeometryOnly));
 }
 
 void MainWindow::extractLatexFromSelection() {
@@ -1850,9 +1850,12 @@ void MainWindow::runImageExtraction(int extractModeInt) {
     // Colocar el contenido extraído justo a la derecha conservando escala 1:1 exacta
     const QRectF targetRect = sourceWorldRect.translated(sourceWorldRect.width() + 28.0, 0.0);
 
+    const bool darkCanvas = m_canvas->isCurrentSheetDark();
+    const QColor neutralInk = darkCanvas ? QColor(QStringLiteral("#f8fafc")) : QColor(QStringLiteral("#1e293b"));
+
     ImageExtractOptions opts;
     opts.mode = mode;
-    opts.vectorize.inkColor = m_canvas->inkColor();
+    opts.vectorize.inkColor = neutralInk;
     opts.vectorize.strokeSize = m_canvas->strokeSize();
     opts.vectorize.detectRightAngles = true;
     opts.vectorize.promotePolygons = true;
@@ -1861,12 +1864,12 @@ void MainWindow::runImageExtraction(int extractModeInt) {
     opts.vectorize.detectAngleArcs = true;
     opts.vectorize.detectShadedRegions = true;
     opts.vectorize.preserveColors = true;
-    opts.vectorize.darkCanvas = m_canvas->isCurrentSheetDark();
-    opts.textColor = m_canvas->inkColor();
+    opts.vectorize.darkCanvas = darkCanvas;
+    opts.textColor = neutralInk;
     opts.plainFontFamily = std::clamp(readAppSetting(QStringLiteral("text/fontFamily"), 0).toInt(), 0, 9);
     opts.allowOcrLabels = mathOcr.isRuntimeAvailable() && mathOcr.isModelReady();
 
-    // Si es vectorización pura sin OCR disponible, ejecutar síncronamente (<40 ms)
+    // Si es vectorización geométrica pura sin OCR, ejecutar síncronamente (<40 ms)
     const bool runAsync = needsOcr || (mode == ImageExtractMode::GeometryWithLabels && opts.allowOcrLabels);
     if (!runAsync) {
         const ImageExtractResult res = extractContentFromImage(sourceImg, targetRect, opts);
@@ -1879,12 +1882,22 @@ void MainWindow::runImageExtraction(int extractModeInt) {
                                          : res.error);
             return;
         }
-        m_canvas->insertExtractedContent(res.shapes, res.texts, true);
+        const bool groupInserted = (res.shapes.size() + res.texts.size()) > 1;
+        m_canvas->insertExtractedContent(res.shapes, res.texts, groupInserted);
         if (m_toolbar) {
             m_toolbar->refreshFromCanvas();
-            m_toolbar->showToast(tr("Vectorizado: %1 figuras (%2 ms) ✓")
-                                     .arg(res.shapes.size())
-                                     .arg(res.elapsedMs));
+            QString msg;
+            if (!res.shapes.isEmpty() && !res.texts.isEmpty()) {
+                msg = tr("Vectorizado: %1 figuras + %2 etiquetas (%3 ms) ✓")
+                          .arg(res.shapes.size())
+                          .arg(res.texts.size())
+                          .arg(res.elapsedMs);
+            } else {
+                msg = tr("Vectorizado: %1 figuras (%2 ms) ✓")
+                          .arg(res.shapes.size())
+                          .arg(res.elapsedMs);
+            }
+            m_toolbar->showToast(msg);
         }
         return;
     }
@@ -1942,6 +1955,17 @@ void MainWindow::runImageExtraction(int extractModeInt) {
                         msg = tr("LaTeX extraído: %1 bloques (%2 ms) ✓")
                                   .arg(res.texts.size())
                                   .arg(res.elapsedMs);
+                    } else if (mode == ImageExtractMode::GeometryWithLabels) {
+                        if (!res.shapes.isEmpty() && !res.texts.isEmpty()) {
+                            msg = tr("Vectorizado: %1 figuras + %2 etiquetas (%3 ms) ✓")
+                                      .arg(res.shapes.size())
+                                      .arg(res.texts.size())
+                                      .arg(res.elapsedMs);
+                        } else {
+                            msg = tr("Vectorizado: %1 figuras (%2 ms) ✓")
+                                      .arg(res.shapes.size())
+                                      .arg(res.elapsedMs);
+                        }
                     } else if (!res.shapes.isEmpty() && !res.texts.isEmpty()) {
                         msg = tr("Listo: %1 figuras + %2 textos (%3 ms) ✓")
                                   .arg(res.shapes.size())

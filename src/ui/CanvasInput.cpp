@@ -1610,13 +1610,11 @@ void CanvasWidget::movePan(const QPointF& screen) {
     vp.x = m_panStartViewport.x() + delta.x();
     vp.y = m_panStartViewport.y() + delta.y();
     clampFiniteViewport();
-    if (!m_staticCacheDirty && !m_staticCache.isNull() && m_cacheViewport.zoom > 0.0
-        && !hasSelection() && !m_hasActiveStroke && !m_hasActiveShape && m_viewportSettleTimer) {
-        m_viewportSettleTimer->start(120);
+    if (m_viewportSettleTimer)
+        m_viewportSettleTimer->stop();
+    if (scrollStaticCacheToViewport()) {
         update();
     } else {
-        if (m_viewportSettleTimer)
-            m_viewportSettleTimer->stop();
         invalidateStaticCache();
     }
 }

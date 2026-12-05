@@ -12,10 +12,10 @@
 namespace finily {
 
 enum class ImageExtractMode {
-    GeometryOnly,       // Solo figuras geométricas vectorizadas (sin OCR)
-    GeometryWithLabels, // Figuras vectorizadas + etiquetas matemáticas (A, B, 2x, 30°) en LaTeX
-    LatexOnly,          // Extraer fórmulas / contenido de la imagen como bloques LaTeX vectoriales
-    FullProblem         // Digitalizar problema completo: enunciado + fórmulas + figura + etiquetas
+    GeometryOnly,       // 0: Solo figuras geométricas editables (sin texto ni alternativas)
+    GeometryWithLabels, // 1: Figuras editables + etiquetas matemáticas del diagrama
+    LatexOnly,          // 2: Extraer fórmulas / contenido de la imagen como bloques LaTeX vectoriales
+    FullProblem         // 3: Digitalizar problema completo: enunciado + fórmulas + figura + etiquetas
 };
 
 struct ImageExtractOptions {

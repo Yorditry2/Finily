@@ -1045,14 +1045,14 @@ private slots:
         QVERIFY(!taperPenFlick(dot, 1.0));
         QCOMPARE(dot.points.size(), 6);
 
-        // Un trazo rápido de Pluma (incluso con mouse / hasHardwarePressure=false) genera colita fina real.
-        Stroke flick;
-        flick.tool = ToolType::Pen;
-        flick.tipStyle = int(PenTip::Fountain);
-        flick.size = 4.0;
-        flick.color = Qt::white;
-        flick.hasHardwarePressure = false;
-        flick.points = {
+        // Con ratón (hasHardwarePressure=false) no se inyecta colita afilada sintética.
+        Stroke mouseFlick;
+        mouseFlick.tool = ToolType::Pen;
+        mouseFlick.tipStyle = int(PenTip::Fountain);
+        mouseFlick.size = 4.0;
+        mouseFlick.color = Qt::white;
+        mouseFlick.hasHardwarePressure = false;
+        mouseFlick.points = {
             {10.0, 30.0, 0.55, 0, 0.0, 0.0},
             {20.0, 30.0, 0.55, 8, 0.0, 0.0},
             {30.0, 30.0, 0.55, 16, 0.0, 0.0},
@@ -1061,6 +1061,13 @@ private slots:
             {80.0, 30.0, 0.55, 40, 0.0, 0.0},
             {100.0, 30.0, 0.55, 48, 0.0, 0.0},
         };
+        QVERIFY(!taperPenFlick(mouseFlick, 1.0));
+        QCOMPARE(mouseFlick.points.size(), 7);
+        QCOMPARE(mouseFlick.points.back().pressure, 0.55);
+
+        // Con lápiz de presión (hasHardwarePressure=true) un trazo rápido genera colita fina real.
+        Stroke flick = mouseFlick;
+        flick.hasHardwarePressure = true;
         QVERIFY(taperPenFlick(flick, 1.0));
         QVERIFY(flick.points.size() > 7);
         QCOMPARE(flick.points.back().pressure, 0.0);
@@ -1099,7 +1106,7 @@ private slots:
         s.tipStyle = int(PenTip::Fountain);
         s.size = 6.0;
         s.color = Qt::white;
-        s.hasHardwarePressure = false;
+        s.hasHardwarePressure = true;
         double x = 10.0;
         qint64 t = 0;
         for (int i = 0; i < 60; ++i) {
@@ -1238,6 +1245,74 @@ private slots:
         QVERIFY2(dirtyScreenW < 220.0,
                  qPrintable(QString("High-zoom dirty rect too wide in screen px: %1").arg(dirtyScreenW)));
         QVERIFY(dirtyWorld.contains(QPointF(stroke.points.back().x, stroke.points.back().y)));
+    }
+
+    void mouseFountainWithJitteryTimestampsStaysUniform() {
+        Stroke s;
+        s.tool = ToolType::Pen;
+        s.tipStyle = int(PenTip::Fountain);
+        s.size = 6.0;
+        s.color = Qt::white;
+        s.hasHardwarePressure = false;
+        qint64 t = 0;
+        for (int i = 0; i < 45; ++i) {
+            s.points.push_back({10.0 + i * 2.5, 30.0, 0.5, t, 0.0, 0.0});
+            // Alternating coalesced/quantized mouse intervals: 1 ms, 16 ms, 1 ms, 16 ms...
+            t += (i % 2 == 0) ? 1 : 16;
+        }
+
+        const QImage img = renderFountain(s);
+        double minW = std::numeric_limits<double>::max();
+        double maxW = 0.0;
+        for (int x = 25; x <= 105; ++x) {
+            const double w = columnWidth(img, x);
+            minW = std::min(minW, w);
+            maxW = std::max(maxW, w);
+        }
+        QVERIFY(minW > 4.0);
+        QVERIFY2(maxW / minW < 1.06,
+                 qPrintable(QString("Mouse fountain width oscillated: min=%1 max=%2 ratio=%3")
+                                .arg(minW)
+                                .arg(maxW)
+                                .arg(maxW / minW)));
+    }
+
+    void inkSmootherSmoothsMouseOnePxStaircase() {
+        Stroke live;
+        live.tool = ToolType::Pen;
+        live.hasHardwarePressure = false;
+
+        InkSmoother smoother;
+        smoother.reset(3.0, InkSmoother::kMaxRadius, InkSmoother::kMinStepPx);
+
+        double x = 0.0;
+        double y = 0.0;
+        qint64 t = 0;
+        smoother.add(live, {x, y, 0.5, t, 0.0, 0.0});
+        for (int step = 0; step < 30; ++step) {
+            if (step % 2 == 0)
+                x += 1.0;
+            else
+                y += 1.0;
+            t += 8;
+            smoother.add(live, {x, y, 0.5, t, 0.0, 0.0});
+        }
+
+        QCOMPARE(live.points.front().x, 0.0);
+        QCOMPARE(live.points.front().y, 0.0);
+        QCOMPARE(live.points.back().x, x);
+        QCOMPARE(live.points.back().y, y);
+
+        // Raw 1px staircase (0,0)->(1,0)->(1,1)->(2,1)... alternates symmetrically at
+        // perpendicular distance 0.5 / sqrt(2) ~= 0.3536 from its centerline x - y == 0.5.
+        // Interior smoothed points should collapse cleanly onto that centerline.
+        double maxDev = 0.0;
+        for (qsizetype i = 4; i + 4 < live.points.size(); ++i) {
+            const double dev = std::abs((live.points[i].x - live.points[i].y) - 0.5) / std::sqrt(2.0);
+            maxDev = std::max(maxDev, dev);
+        }
+        QVERIFY2(maxDev < 0.12,
+                 qPrintable(QString("1px mouse staircase not smoothed enough: maxDev=%1").arg(maxDev)));
     }
 };
 

@@ -92,6 +92,95 @@ QString sanitizeLabelLatex(const QString& raw) {
     return hasAlphaNumOrCmd ? s : QString();
 }
 
+bool isOptionListPrefix(const QString& raw) {
+    const QString s = raw.trimmed();
+    if (s.isEmpty())
+        return false;
+    static const QRegularExpression kOptionPrefix(
+        QStringLiteral(R"(^\s*\(?[a-eA-E1-9]\s*\))"));
+    if (kOptionPrefix.match(s).hasMatch())
+        return true;
+    static const QRegularExpression kInlineOptions(
+        QStringLiteral(R"(\b[a-eA-E]\s*\)\s*\d)"));
+    return kInlineOptions.match(s).hasMatch();
+}
+
+bool isStatementOrOptionText(const QString& raw) {
+    QString s = raw.trimmed();
+    if (s.isEmpty())
+        return false;
+    static const QRegularExpression kTextWrap(QStringLiteral(R"(\\text\s*\{([^{}]*)\})"));
+    s.replace(kTextWrap, QStringLiteral("\\1"));
+    s = s.trimmed();
+    if (isOptionListPrefix(s))
+        return true;
+    static const QRegularExpression kStatementWords(
+        QStringLiteral(R"(\b(?:calcular|calcule|hallar|halle|determinar|determine|encontrar|encuentre|triangulos?|triángulos?|problema|ejercicio|solucion|solución|respuesta|alternativas?|geometria|geometría)\b)"),
+        QRegularExpression::CaseInsensitiveOption);
+    return kStatementWords.match(s).hasMatch();
+}
+
+bool looksLikeShortAngleOrVarLabel(const QString& clean, bool insideAngleMarker) {
+    if (clean.isEmpty() || clean.size() > 14)
+        return false;
+    // 1-3 dígitos con indicador opcional de grado: "80°", "120°", "150°", "40°", "30o", "80^o"
+    static const QRegularExpression kDegNum(
+        QStringLiteral(R"(^\d{1,3}\s*(?:°|º|[oO]|\^\s*\{?\s*(?:o|O|\\circ)\s*\}?)?$)"));
+    if (kDegNum.match(clean).hasMatch())
+        return true;
+    // Variable simple con coeficiente e indicador opcional de grado: "x°", "xo", "x o", "2x°", "3x"
+    static const QRegularExpression kVarDeg(
+        QStringLiteral(R"(^[1-9]?\s*[a-zA-Z]\s*(?:°|º|[oO]|\^\s*\{?\s*(?:o|O|\\circ)\s*\}?)?$)"));
+    if (kVarDeg.match(clean).hasMatch())
+        return true;
+    // "x0" / "X 0" dentro de un marcador de ángulo suele ser "x°" mal leído
+    if (insideAngleMarker) {
+        static const QRegularExpression kXZero(QStringLiteral(R"(^[1-9]?\s*[xX]\s*0$)"));
+        if (kXZero.match(clean).hasMatch())
+            return true;
+    }
+    // Expresión lineal simple de ángulo: "x+10°", "2x-20°", "x+30o"
+    static const QRegularExpression kLinearDeg(
+        QStringLiteral(R"(^[0-9]*\s*[a-zA-Z]\s*[+-]\s*\d{1,3}\s*(?:°|º|[oO])?$)"));
+    return kLinearDeg.match(clean).hasMatch();
+}
+
+QString sanitizeAngleLabelLatex(const QString& raw, bool insideAngleMarker, bool nearAngle) {
+    QString s = raw.trimmed();
+    if (s.isEmpty())
+        return {};
+
+    // Normalizar símbolos de grado Unicode y exponentes ^o / ^{o} / ^{\circ} -> ^\circ
+    static const QRegularExpression kUnicodeDeg(QStringLiteral(R"(\^?\s*[°º])"));
+    s.replace(kUnicodeDeg, QStringLiteral("^\\circ"));
+    static const QRegularExpression kCaretO(QStringLiteral(R"(\^\s*\{?\s*(?:o|O|\\circ)\s*\}?)"));
+    s.replace(kCaretO, QStringLiteral("^\\circ"));
+
+    // Convertir 'o'/'O' final tras 1-3 dígitos (ej. "80o", "120o", "40 o") -> "80^\circ"
+    static const QRegularExpression kDigitsTrailingO(QStringLiteral(R"(^(\d{1,3})\s*[oO]$)"));
+    s.replace(kDigitsTrailingO, QStringLiteral("\\1^\\circ"));
+    static const QRegularExpression kExprDigitsTrailingO(QStringLiteral(R"(([+-]\s*\d{1,3})\s*[oO]$)"));
+    if (insideAngleMarker || nearAngle)
+        s.replace(kExprDigitsTrailingO, QStringLiteral("\\1^\\circ"));
+
+    // Convertir "xo", "x o", "X o", "2xo" (y "x0"/"X 0" si está en ángulo) -> "x^\circ" / "2x^\circ"
+    if (insideAngleMarker || nearAngle) {
+        static const QRegularExpression kXTrailingO(QStringLiteral(R"(^([1-9]?)\s*[xX]\s*[oO]$)"));
+        s.replace(kXTrailingO, QStringLiteral("\\1x^\\circ"));
+        static const QRegularExpression kXTrailingZero(QStringLiteral(R"(^([1-9]?)\s*[xX]\s*0$)"));
+        if (insideAngleMarker)
+            s.replace(kXTrailingZero, QStringLiteral("\\1x^\\circ"));
+    }
+
+    // Normalizar "X^\circ" -> "x^\circ" y quitar espacios antes de ^\circ
+    static const QRegularExpression kUpperXDeg(QStringLiteral(R"(^([1-9]?)\s*X\s*\^\\circ$)"));
+    s.replace(kUpperXDeg, QStringLiteral("\\1x^\\circ"));
+    static const QRegularExpression kSpaceBeforeCirc(QStringLiteral(R"(\s+\^\\circ)"));
+    s.replace(kSpaceBeforeCirc, QStringLiteral("^\\circ"));
+
+    return s.trimmed();
+}
+
 // Heurística rápida para decidir si un renglón reconocido como texto plano parece prosa real en español
 // (en cuyo caso conviene conservarlo como texto editable o combinado) vs fórmula pura (mejor en LaTeX).
 bool looksLikeNaturalProse(const QString& text) {
@@ -331,6 +420,10 @@ ImageExtractResult extractContentFromImage(const QImage& image,
         return result;
     }
 
+    const QColor txtColor = options.textColor.isValid()
+        ? options.textColor
+        : (options.vectorize.inkColor.isValid() ? options.vectorize.inkColor : QColor(QStringLiteral("#f8fafc")));
+
     const double mapX = targetRect.width() / double(image.width());
     const double mapY = targetRect.height() / double(image.height());
     auto pxRectToWorld = [&](const QRectF& r) -> QRectF {
@@ -339,10 +432,6 @@ ImageExtractResult extractContentFromImage(const QImage& image,
                       r.width() * mapX,
                       r.height() * mapY);
     };
-
-    const QColor txtColor = options.textColor.isValid()
-        ? options.textColor
-        : (options.vectorize.inkColor.isValid() ? options.vectorize.inkColor : QColor(QStringLiteral("#f8fafc")));
 
     auto& mathOcr = MathOcrEngine::instance();
     auto& hwOcr = HandwritingOcrEngine::instance();
@@ -431,21 +520,38 @@ ImageExtractResult extractContentFromImage(const QImage& image,
     result.detectedDiagramRect = vec.detectedDiagramRect;
 
     // 2a) Extraer etiquetas matemáticas dentro/cerca del diagrama (A, B, C, x, 30°, 2x+10°)
-    if (options.allowOcrLabels &&
-        (options.mode == ImageExtractMode::GeometryWithLabels || options.mode == ImageExtractMode::FullProblem) &&
-        !vec.shapes.isEmpty() && !vec.labelRegions.isEmpty() && (mathReady || hwReady)) {
-        const QRectF diag = vec.detectedDiagramRect;
-        const double padDiag = std::max(28.0, 0.22 * std::hypot(diag.width(), diag.height()));
-        const QRectF diagZone = diag.adjusted(-padDiag, -padDiag, padDiag, padDiag);
+    // Solo cuando se solicitan etiquetas explícitamente (GeometryWithLabels / FullProblem) y el OCR está listo.
+    const bool wantLabels =
+        (options.mode == ImageExtractMode::GeometryWithLabels || options.mode == ImageExtractMode::FullProblem);
+    if (wantLabels && options.allowOcrLabels && (mathReady || hwReady)
+        && !vec.shapes.isEmpty() && !vec.labelRegions.isEmpty()) {
+        QVector<QRectF> islands = vec.detectedDiagramRects;
+        if (islands.isEmpty() && vec.detectedDiagramRect.isValid())
+            islands.push_back(vec.detectedDiagramRect);
 
         QVector<VectorizeLabelRegion> labels;
+        QVector<QRectF> labelIslands;
         for (const VectorizeLabelRegion& lr : vec.labelRegions) {
-            if (!diagZone.intersects(lr.rectPx))
-                continue;
-            if (lr.rectPx.width() > diag.width() * 0.65 || lr.rectPx.height() > diag.height() * 0.45)
+            bool matched = false;
+            QRectF matchedIsland;
+            for (const QRectF& island : islands) {
+                if (!island.isValid() || island.width() <= 1.0 || island.height() <= 1.0)
+                    continue;
+                const double pad = std::clamp(0.08 * std::hypot(island.width(), island.height()), 12.0, 28.0);
+                const QRectF zone = island.adjusted(-pad, -pad, pad, pad);
+                if (zone.intersects(lr.rectPx) &&
+                    lr.rectPx.width() <= island.width() * 0.55 &&
+                    lr.rectPx.height() <= island.height() * 0.35) {
+                    matched = true;
+                    matchedIsland = island;
+                    break;
+                }
+            }
+            if (!matched)
                 continue;
             labels.push_back(lr);
-            if (labels.size() >= 18)
+            labelIslands.push_back(matchedIsland);
+            if (labels.size() >= 28)
                 break;
         }
 
@@ -461,7 +567,9 @@ ImageExtractResult extractContentFromImage(const QImage& image,
                                      (s[0] >= QLatin1Char('a') && s[0] <= QLatin1Char('z')));
         };
 
-        for (const VectorizeLabelRegion& lr : labels) {
+        for (int li = 0; li < labels.size(); ++li) {
+            const VectorizeLabelRegion& lr = labels[li];
+            const QRectF& islandRef = labelIslands[li];
             const QRectF& tb = lr.rectPx;
             const QImage baseCrop = !lr.cleanCrop.isNull()
                 ? lr.cleanCrop
@@ -469,96 +577,150 @@ ImageExtractResult extractContentFromImage(const QImage& image,
             if (baseCrop.isNull() || baseCrop.width() < 4 || baseCrop.height() < 6)
                 continue;
 
-            const double aspect = tb.width() / std::max(1.0, tb.height());
-            const bool compactSingleBox = (aspect >= 0.35 && aspect <= 1.55 && tb.height() <= diag.height() * 0.24);
-            const bool wideWordBox = (aspect >= 2.6);
-            const QImage crop = prepareCropForOcr(baseCrop, baseCrop.rect(), 56);
             const QColor labelCol = (options.vectorize.preserveColors && lr.semanticColor.isValid())
                 ? lr.semanticColor
                 : txtColor;
 
+            bool emittedText = false;
+            bool rejectedAsNoise = false;
+
+            const double aspect = tb.width() / std::max(1.0, tb.height());
+            const bool compactSingleBox = (aspect >= 0.35 && aspect <= 1.55 && tb.height() <= islandRef.height() * 0.24);
+            const bool shortNumericAngleBox = (aspect >= 0.45 && aspect <= 2.4 && tb.height() <= 48.0);
+            const bool wideWordBox = (aspect >= 2.6);
+            const QImage crop = prepareCropForOcr(baseCrop, baseCrop.rect(), 56);
+
+            bool hwTried = false;
+            HandwritingOcrResult cachedHw;
+            auto getHwOcr = [&]() -> const HandwritingOcrResult& {
+                if (!hwTried) {
+                    hwTried = true;
+                    cachedHw = hwOcr.recognizeLineImage(crop);
+                }
+                return cachedHw;
+            };
+
             // Palabras largas anotadas en el diagrama (ej. "tangente", "radio", "centro")
             if (wideWordBox && hwReady) {
-                const HandwritingOcrResult hr = hwOcr.recognizeLineImage(crop);
+                const HandwritingOcrResult& hr = getHwOcr();
                 if (hr.ok) {
                     const QString clean = cleanPunct(hr.text);
-                    if (clean.size() >= 4 && std::all_of(clean.cbegin(), clean.cend(), [](QChar ch) {
+                    if (isOptionListPrefix(clean) ||
+                        (options.mode == ImageExtractMode::GeometryWithLabels && isStatementOrOptionText(clean))) {
+                        rejectedAsNoise = true;
+                    } else if (clean.size() >= 4 && std::all_of(clean.cbegin(), clean.cend(), [](QChar ch) {
                             return ch.isLetter() || ch.isSpace();
                         })) {
                         // Misma tipografía de libro (MicroTeX) que las letras del diagrama, no la fuente activa.
                         result.texts.append(makeLatexItem(QStringLiteral("\\text{%1}").arg(clean.simplified()),
                                                           pxRectToWorld(tb), labelCol, 14.0, 38.0, false));
-                        continue;
+                        emittedText = true;
                     }
                 }
             }
 
-            QString latex;
-            // Para cajas compactas de 1 carácter (vértices A, B, C, D, M, O o incógnita x):
-            // probar PP-OCRv5 primero (mucho más fiel en letras sueltas que pix2text-mfr).
-            if (compactSingleBox && hwReady) {
-                const HandwritingOcrResult hr = hwOcr.recognizeLineImage(crop);
-                if (hr.ok) {
-                    const QString clean = cleanPunct(hr.text);
-                    if (clean.size() >= 1 && clean.size() <= 2) {
-                        bool allAlphaNum = true;
-                        for (QChar ch : clean) {
-                            if (!ch.isLetterOrNumber() && ch != QLatin1Char('\'')) {
-                                allAlphaNum = false;
-                                break;
-                            }
-                        }
-                        if (allAlphaNum)
+            if (!emittedText && !rejectedAsNoise) {
+                QString latex;
+                // Para cajas cortas numéricas/angulares (80°, 120°, 150°, 40°, x°) o de 1 carácter (A, B, C, x):
+                // probar PP-OCRv5 primero (mucho más fiel en ángulos y letras sueltas que pix2text-mfr,
+                // que tiende a alucinar \infty sobre 80°).
+                if ((shortNumericAngleBox || compactSingleBox) && hwReady) {
+                    const HandwritingOcrResult& hr = getHwOcr();
+                    if (hr.ok) {
+                        const QString clean = cleanPunct(hr.text);
+                        if (isOptionListPrefix(clean) ||
+                            (options.mode == ImageExtractMode::GeometryWithLabels && isStatementOrOptionText(clean))) {
+                            rejectedAsNoise = true;
+                        } else if (shortNumericAngleBox && looksLikeShortAngleOrVarLabel(clean, lr.insideAngleMarker)) {
                             latex = clean;
+                        } else if (compactSingleBox && clean.size() >= 1 && clean.size() <= 2) {
+                            bool allAlphaNum = true;
+                            for (QChar ch : clean) {
+                                if (!ch.isLetterOrNumber() && ch != QLatin1Char('\'')) {
+                                    allAlphaNum = false;
+                                    break;
+                                }
+                            }
+                            if (allAlphaNum)
+                                latex = clean;
+                        }
                     }
                 }
-            }
 
-            if (latex.isEmpty() && mathReady) {
-                const MathOcrResult mr = mathOcr.recognizeImageFast(crop);
-                if (mr.ok) {
-                    const QString clean = cleanPunct(sanitizeLabelLatex(mr.latex));
-                    // Rechazar basura multi-letra (ej. "Enc") en una caja pequeña de 1 solo carácter
-                    const bool looksLikeGarbage = compactSingleBox && aspect < 1.35 &&
-                                                  !clean.startsWith(QLatin1Char('\\')) && clean.size() >= 3;
-                    if (!looksLikeGarbage)
-                        latex = clean;
+                if (!rejectedAsNoise && latex.isEmpty() && mathReady) {
+                    const MathOcrResult mr = mathOcr.recognizeImageFast(crop);
+                    if (mr.ok) {
+                        const QString clean = cleanPunct(sanitizeLabelLatex(mr.latex));
+                        if (isOptionListPrefix(clean) ||
+                            (options.mode == ImageExtractMode::GeometryWithLabels && isStatementOrOptionText(clean))) {
+                            rejectedAsNoise = true;
+                        } else {
+                            // Rechazar alucinación \infty en etiquetas pequeñas o dentro de ángulos
+                            const bool isInftyHallucination =
+                                (lr.insideAngleMarker || shortNumericAngleBox) &&
+                                clean.contains(QStringLiteral("\\infty"));
+                            // Rechazar basura multi-letra (ej. "Enc") en una caja pequeña de 1 solo carácter
+                            const bool looksLikeGarbage = compactSingleBox && aspect < 1.35 &&
+                                                          !clean.startsWith(QLatin1Char('\\')) && clean.size() >= 3;
+                            if (!isInftyHallucination && !looksLikeGarbage)
+                                latex = clean;
+                        }
+                    }
                 }
-            }
 
-            if (latex.isEmpty() && hwReady) {
-                const HandwritingOcrResult hr = hwOcr.recognizeLineImage(crop);
-                if (hr.ok) {
-                    const QString clean = cleanPunct(sanitizeLabelLatex(hr.text));
-                    const bool looksLikeGarbage = compactSingleBox && aspect < 1.35 && clean.size() >= 3;
-                    if (!looksLikeGarbage)
-                        latex = clean;
+                if (!rejectedAsNoise && latex.isEmpty() && hwReady) {
+                    const HandwritingOcrResult& hr = getHwOcr();
+                    if (hr.ok) {
+                        const QString clean = cleanPunct(sanitizeLabelLatex(hr.text));
+                        if (isOptionListPrefix(clean) ||
+                            (options.mode == ImageExtractMode::GeometryWithLabels && isStatementOrOptionText(clean))) {
+                            rejectedAsNoise = true;
+                        } else {
+                            const bool looksLikeGarbage = compactSingleBox && aspect < 1.35 &&
+                                                          !looksLikeShortAngleOrVarLabel(clean, lr.insideAngleMarker) &&
+                                                          clean.size() >= 3;
+                            if (!looksLikeGarbage)
+                                latex = clean;
+                        }
+                    }
                 }
-            }
 
-            // Regla geométrica de vértices: una letra latina suelta junto a un vértice/punto/tangencia
-            // (y fuera del interior de un ángulo) se normaliza a MAYÚSCULA (ej. 'b' -> 'B', 'c' -> 'C').
-            if (lr.isVertexCandidate && isSingleLatinLetter(latex)) {
-                const QChar ch = latex[0];
-                if (ch.isLower() && ch != QLatin1Char('x') && ch != QLatin1Char('y') && ch != QLatin1Char('z'))
-                    latex = QString(ch.toUpper());
-            }
+                if (!rejectedAsNoise && !latex.isEmpty()) {
+                    // Rechazar alternativas (a), b), 1), ...) y encabezados/enunciados colados cerca del diagrama
+                    if (isOptionListPrefix(latex) ||
+                        (options.mode == ImageExtractMode::GeometryWithLabels && isStatementOrOptionText(latex))) {
+                        rejectedAsNoise = true;
+                    } else {
+                        // Normalizar etiquetas de ángulo (80° / 80o / 30^o -> 80^\circ, xo / x o -> x^\circ)
+                        latex = sanitizeAngleLabelLatex(latex, lr.insideAngleMarker, shortNumericAngleBox);
 
-            // Incógnita dentro de la abertura de un ángulo marcado: la x itálica pequeña suele leerse
-            // como 'r', 'c', 'rc', 'r c', 'X' o '×'. En esa posición la lectura geométrica es 'x'.
-            if (lr.insideAngleMarker && compactSingleBox) {
-                QString k = latex;
-                k.remove(QLatin1Char(' '));
-                static const QStringList kXLike = {QStringLiteral("x"), QStringLiteral("X"), QStringLiteral("r"),
-                                                   QStringLiteral("c"), QStringLiteral("rc"), QStringLiteral("re"),
-                                                   QStringLiteral("k"), QStringLiteral("\\times"), QStringLiteral("×"),
-                                                   QStringLiteral("\\chi"), QStringLiteral("\\varkappa")};
-                if (kXLike.contains(k))
-                    latex = QStringLiteral("x");
-            }
+                        // Regla geométrica de vértices: una letra latina suelta junto a un vértice/punto/tangencia
+                        // (y fuera del interior de un ángulo) se normaliza a MAYÚSCULA (ej. 'b' -> 'B', 'c' -> 'C').
+                        if (lr.isVertexCandidate && isSingleLatinLetter(latex)) {
+                            const QChar ch = latex[0];
+                            if (ch.isLower() && ch != QLatin1Char('x') && ch != QLatin1Char('y') && ch != QLatin1Char('z'))
+                                latex = QString(ch.toUpper());
+                        }
 
-            if (!latex.isEmpty()) {
-                result.texts.append(makeLatexItem(latex, pxRectToWorld(tb), labelCol, 14.0, 44.0, false));
+                        // Incógnita dentro de la abertura de un ángulo marcado: la x itálica pequeña suele leerse
+                        // como 'r', 'c', 'rc', 'r c', 'X' o '×'. En esa posición la lectura geométrica es 'x'.
+                        if (lr.insideAngleMarker && compactSingleBox) {
+                            QString k = latex;
+                            k.remove(QLatin1Char(' '));
+                            static const QStringList kXLike = {QStringLiteral("x"), QStringLiteral("X"), QStringLiteral("r"),
+                                                               QStringLiteral("c"), QStringLiteral("rc"), QStringLiteral("re"),
+                                                               QStringLiteral("k"), QStringLiteral("\\times"), QStringLiteral("×"),
+                                                               QStringLiteral("\\chi"), QStringLiteral("\\varkappa")};
+                            if (kXLike.contains(k))
+                                latex = QStringLiteral("x");
+                        }
+
+                        if (!latex.isEmpty()) {
+                            result.texts.append(makeLatexItem(latex, pxRectToWorld(tb), labelCol, 14.0, 44.0, false));
+                            emittedText = true;
+                        }
+                    }
+                }
             }
         }
     }

@@ -503,10 +503,13 @@ QRect filterGeometryComponents(std::vector<uint8_t>& mask,
                                bool darkCanvas,
                                const std::vector<uint8_t>& shadedZone,
                                QVector<Seg2D>& outDashedSegs,
-                               QVector<WorkLabelBox>* outLabels = nullptr) {
+                               QVector<WorkLabelBox>* outLabels = nullptr,
+                               QVector<QRect>* outDiagramIslands = nullptr) {
     outDashedSegs.clear();
     if (outLabels)
         outLabels->clear();
+    if (outDiagramIslands)
+        outDiagramIslands->clear();
     std::vector<int> labels(size_t(W) * size_t(H), 0);
     int nextLabel = 1;
 
@@ -600,9 +603,75 @@ QRect filterGeometryComponents(std::vector<uint8_t>& mask,
             (c.maxX <= 5 && bh > H * 0.35) || (c.minX >= W - 6 && bh > H * 0.35) ||
             (c.maxY <= 5 && bw > W * 0.35) || (c.minY >= H - 6 && bw > W * 0.35);
 
-        if (!isSolidBlob && !isBorderFrame && !isEdgeStrip && (isThinLine || (diag >= minDiag && c.area >= 24 && !isTextWord))) {
+        if (!isSolidBlob && !isBorderFrame && !isEdgeStrip
+            && (isThinLine || (diag >= minDiag && c.area >= 24 && !isTextWord))) {
             c.keep = true;
             maxKeptDiag = std::max(maxKeptDiag, diag);
+        }
+    }
+
+    // Filtro anti-subrayado: si una componente conservada es una barra horizontal fina con >= 4
+    // componentes pequeñas tipo texto justo encima (p. ej. "EJERCICIOS DE GEOMETRÍA"), descartarla.
+    bool droppedUnderline = false;
+    for (size_t i = 1; i < comps.size(); ++i) {
+        CompInfo& c = comps[i];
+        if (!c.keep)
+            continue;
+        const int bw = c.maxX - c.minX + 1;
+        const int bh = c.maxY - c.minY + 1;
+        const double fillRatio = double(c.area) / std::max(1.0, double(bw * bh));
+        const bool isIsolatedHeaderStrip = (bh >= 9 && bh <= 22 && bw >= std::max(72, bh * 6) && fillRatio >= 0.20);
+        if ((bh <= 10 && bw >= std::max(36, bh * 5)) || isIsolatedHeaderStrip) {
+            bool touchesOtherGeometry = false;
+            for (size_t j = 1; j < comps.size(); ++j) {
+                if (j == i || !comps[j].keep)
+                    continue;
+                const CompInfo& oc = comps[j];
+                const int hGap = std::max(0, std::max(oc.minX - c.maxX - 1, c.minX - oc.maxX - 1));
+                const int vGap = std::max(0, std::max(oc.minY - c.maxY - 1, c.minY - oc.maxY - 1));
+                if (hGap <= 10 && vGap <= 10) {
+                    touchesOtherGeometry = true;
+                    break;
+                }
+            }
+            if (touchesOtherGeometry)
+                continue;
+            if (isIsolatedHeaderStrip) {
+                c.keep = false;
+                droppedUnderline = true;
+                continue;
+            }
+            int textAbove = 0;
+            for (size_t j = 1; j < comps.size(); ++j) {
+                if (j == i)
+                    continue;
+                const CompInfo& tc = comps[j];
+                if (tc.keep)
+                    continue;
+                const int tbw = tc.maxX - tc.minX + 1;
+                const int tbh = tc.maxY - tc.minY + 1;
+                if (tbw >= 2 && tbw <= 34 && tbh >= 4 && tbh <= 34 && tc.area >= 5 &&
+                    tc.cy >= double(c.minY) - 30.0 && tc.cy <= double(c.minY) + 3.0 &&
+                    tc.cx >= double(c.minX) - 8.0 && tc.cx <= double(c.maxX) + 8.0) {
+                    ++textAbove;
+                    if (textAbove >= 4)
+                        break;
+                }
+            }
+            if (textAbove >= 4) {
+                c.keep = false;
+                droppedUnderline = true;
+            }
+        }
+    }
+    if (droppedUnderline) {
+        maxKeptDiag = 0.0;
+        for (size_t i = 1; i < comps.size(); ++i) {
+            if (!comps[i].keep)
+                continue;
+            const int bw = comps[i].maxX - comps[i].minX + 1;
+            const int bh = comps[i].maxY - comps[i].minY + 1;
+            maxKeptDiag = std::max(maxKeptDiag, std::hypot(double(bw), double(bh)));
         }
     }
 
@@ -673,6 +742,12 @@ QRect filterGeometryComponents(std::vector<uint8_t>& mask,
         }
     }
 
+    std::vector<uint8_t> compIsDash(comps.size(), 0);
+    struct DashedCandidate {
+        Seg2D seg;
+        QVector<size_t> compIds;
+    };
+    QVector<DashedCandidate> rawDashedSegs;
     if (dashCands.size() >= 4) {
         std::vector<bool> usedCand(size_t(dashCands.size()), false);
         for (int a = 0; a < dashCands.size(); ++a) {
@@ -859,121 +934,127 @@ QRect filterGeometryComponents(std::vector<uint8_t>& mask,
             }
 
             if (bestCount >= 4) {
-                for (int idx : bestRun)
+                QVector<size_t> runCompIds;
+                runCompIds.reserve(bestRun.size());
+                for (int idx : bestRun) {
                     usedCand[size_t(idx)] = true;
+                    runCompIds.push_back(dashCands[idx]);
+                }
                 bestStart.setX(std::clamp(bestStart.x(), 0.0, double(W - 1)));
                 bestStart.setY(std::clamp(bestStart.y(), 0.0, double(H - 1)));
                 bestEnd.setX(std::clamp(bestEnd.x(), 0.0, double(W - 1)));
                 bestEnd.setY(std::clamp(bestEnd.y(), 0.0, double(H - 1)));
-                outDashedSegs.push_back({bestStart, bestEnd, bestPat, LineEnding::None, {}});
-                dMinX = std::min({dMinX, int(std::floor(bestStart.x())), int(std::floor(bestEnd.x()))});
-                dMinY = std::min({dMinY, int(std::floor(bestStart.y())), int(std::floor(bestEnd.y()))});
-                dMaxX = std::max({dMaxX, int(std::ceil(bestStart.x())), int(std::ceil(bestEnd.x()))});
-                dMaxY = std::max({dMaxY, int(std::ceil(bestStart.y())), int(std::ceil(bestEnd.y()))});
+                rawDashedSegs.push_back({{bestStart, bestEnd, bestPat, LineEnding::None, {}}, std::move(runCompIds)});
             }
         }
-        // Marcar componentes consumidas por líneas discontinuas para no emitirlas como texto.
-        if (outLabels) {
-            std::vector<uint8_t> compIsDash(comps.size(), 0);
-            for (int k = 0; k < dashCands.size(); ++k) {
-                if (usedCand[size_t(k)])
-                    compIsDash[dashCands[k]] = 1;
-            }
-            struct CharCluster {
-                QRectF rect;
-                QVector<int> ids;
-            };
-            QVector<CharCluster> clusters;
-            for (size_t i = 1; i < comps.size(); ++i) {
-                const CompInfo& c = comps[i];
-                if (c.keep || compIsDash[i])
-                    continue;
-                const int bw = c.maxX - c.minX + 1;
-                const int bh = c.maxY - c.minY + 1;
-                if (c.area < 5 || bw < 2 || bh < 4 || bw > 64 || bh > 52)
-                    continue;
-                if (nearShadedZone(c.cx, c.cy))
-                    continue;
-                if (bw <= 7 && bh <= 7 && c.area <= 32)
-                    continue;
-                clusters.push_back({QRectF(c.minX, c.minY, bw, bh), {int(i)}});
-            }
-            bool merged = true;
-            while (merged) {
-                merged = false;
-                for (int i = 0; i < clusters.size() && !merged; ++i) {
-                    for (int j = i + 1; j < clusters.size() && !merged; ++j) {
-                        const QRectF& a = clusters[i].rect;
-                        const QRectF& b = clusters[j].rect;
-                        const double refH = std::max(a.height(), b.height());
-                        const double hGap = std::max(0.0, std::max(b.left() - a.right(), a.left() - b.right()));
-                        const double vGap = std::max(0.0, std::max(b.top() - a.bottom(), a.top() - b.bottom()));
-                        const double maxHGap = std::clamp(refH * 0.65, 4.0, 16.0);
-                        const double maxVGap = std::clamp(refH * 0.35, 2.0, 8.0);
-                        if (hGap <= maxHGap && vGap <= maxVGap) {
-                            clusters[i].rect = a.united(b);
-                            clusters[i].ids += clusters[j].ids;
-                            clusters.removeAt(j);
-                            merged = true;
-                        }
-                    }
+    }
+
+    // Agrupar SOLO componentes estructurales sólidas (keep) en islas de figura separadas
+    // (nunca permitir que segmentos discontinuos creen islas independientes).
+    QVector<QRect> islands;
+    for (size_t i = 1; i < comps.size(); ++i) {
+        const CompInfo& c = comps[i];
+        if (!c.keep)
+            continue;
+        islands.push_back(QRect(c.minX, c.minY, c.maxX - c.minX + 1, c.maxY - c.minY + 1));
+    }
+    const double maxIslandGap = std::clamp(0.015 * double(std::min(W, H)), 5.0, 10.0);
+    bool mergedIsland = true;
+    while (mergedIsland) {
+        mergedIsland = false;
+        for (int i = 0; i < islands.size() && !mergedIsland; ++i) {
+            for (int j = i + 1; j < islands.size() && !mergedIsland; ++j) {
+                const QRect& a = islands[i];
+                const QRect& b = islands[j];
+                const double hGap = std::max(0.0, std::max(double(b.left()) - double(a.right() + 1),
+                                                           double(a.left()) - double(b.right() + 1)));
+                const double vGap = std::max(0.0, std::max(double(b.top()) - double(a.bottom() + 1),
+                                                           double(a.top()) - double(b.bottom() + 1)));
+                if (hGap <= maxIslandGap && vGap <= maxIslandGap) {
+                    islands[i] = a.united(b);
+                    islands.removeAt(j);
+                    mergedIsland = true;
                 }
-            }
-            const bool hasRgb = !rgbWork.isNull() && rgbWork.width() == W && rgbWork.height() == H;
-            for (const CharCluster& cl : clusters) {
-                if (cl.rect.width() < 5.0 || cl.rect.height() < 8.0)
-                    continue;
-                const QRect ir = cl.rect.toAlignedRect().intersected(QRect(0, 0, W, H));
-                if (ir.width() < 4 || ir.height() < 6)
-                    continue;
-                constexpr int kPad = 8;
-                QImage clean(ir.width() + 2 * kPad, ir.height() + 2 * kPad, QImage::Format_RGB32);
-                clean.fill(Qt::white);
-                std::vector<int> rV, gV, bV;
-                for (int y = ir.top(); y <= ir.bottom(); ++y) {
-                    const int* lrow = labels.data() + size_t(y) * size_t(W);
-                    QRgb* dst = reinterpret_cast<QRgb*>(clean.scanLine(y - ir.top() + kPad));
-                    const QRgb* rgbRow = hasRgb ? reinterpret_cast<const QRgb*>(rgbWork.constScanLine(y)) : nullptr;
-                    for (int x = ir.left(); x <= ir.right(); ++x) {
-                        const int lb = lrow[x];
-                        if (lb > 0 && cl.ids.contains(lb)) {
-                            dst[x - ir.left() + kPad] = qRgb(16, 16, 16);
-                            if (rgbRow) {
-                                const QRgb px = rgbRow[x];
-                                rV.push_back(qRed(px));
-                                gV.push_back(qGreen(px));
-                                bV.push_back(qBlue(px));
-                            }
-                        }
-                    }
-                }
-                QColor semCol;
-                if (rV.size() >= 6) {
-                    const size_t mid = rV.size() / 2;
-                    std::nth_element(rV.begin(), rV.begin() + mid, rV.end());
-                    std::nth_element(gV.begin(), gV.begin() + mid, gV.end());
-                    std::nth_element(bV.begin(), bV.begin() + mid, bV.end());
-                    QColor raw(rV[mid], gV[mid], bV[mid]);
-                    int h = 0, s = 0, v = 0;
-                    raw.getHsv(&h, &s, &v);
-                    if (s >= 48) {
-                        if (darkCanvas) {
-                            v = std::max(v, 220);
-                            s = std::clamp(s, 110, 215);
-                        } else {
-                            v = std::min(v, 180);
-                            s = std::max(s, 125);
-                        }
-                        semCol = QColor::fromHsv(h, s, v);
-                    }
-                }
-                outLabels->push_back({cl.rect,
-                                     softenLabelCrop(clean, ir, kPad, rgbWork, labels, cl.ids,
-                                                     [&](int lb) { return comps[size_t(lb)].keep; }, W, H),
-                                     semCol});
             }
         }
-    } else if (outLabels) {
+    }
+    // Descartar islas puramente 1D/planas (barras horizontales/separadores) o diminutas
+    const int prevIslandCount = islands.size();
+    islands.erase(std::remove_if(islands.begin(), islands.end(), [](const QRect& isl) {
+        const bool isFlatBar = (isl.height() <= 10 && isl.width() > isl.height() * 6);
+        const bool isTiny = (std::max(isl.width(), isl.height()) < 28);
+        return isFlatBar || isTiny;
+    }), islands.end());
+    if (islands.size() != prevIslandCount) {
+        for (size_t i = 1; i < comps.size(); ++i) {
+            CompInfo& c = comps[i];
+            if (!c.keep)
+                continue;
+            const QRect cr(c.minX, c.minY, c.maxX - c.minX + 1, c.maxY - c.minY + 1);
+            bool covered = false;
+            for (const QRect& isl : islands) {
+                if (isl.intersects(cr)) {
+                    covered = true;
+                    break;
+                }
+            }
+            if (!covered)
+                c.keep = false;
+        }
+    }
+
+    // Recomputar caja global a partir de islas sólidas válidas
+    dMinX = W;
+    dMinY = H;
+    dMaxX = -1;
+    dMaxY = -1;
+    for (const QRect& isl : islands) {
+        dMinX = std::min(dMinX, isl.left());
+        dMinY = std::min(dMinY, isl.top());
+        dMaxX = std::max(dMaxX, isl.right());
+        dMaxY = std::max(dMaxY, isl.bottom());
+    }
+
+    // Conservar solo segmentos discontinuos anclados a <= 28 px de alguna isla sólida válida
+    // (evita que columnas verticales de paréntesis a) b) c) d) e) generen líneas punteadas falsas).
+    auto ptToRectDist = [](const QPointF& pt, const QRect& r) -> double {
+        const double dx = std::max(0.0, std::max(double(r.left()) - pt.x(), pt.x() - double(r.right())));
+        const double dy = std::max(0.0, std::max(double(r.top()) - pt.y(), pt.y() - double(r.bottom())));
+        return std::hypot(dx, dy);
+    };
+    for (const DashedCandidate& dc : rawDashedSegs) {
+        const QPointF mid = 0.5 * (dc.seg.a + dc.seg.b);
+        bool nearSolidIsland = false;
+        for (const QRect& isl : islands) {
+            if (ptToRectDist(dc.seg.a, isl) <= 28.0 ||
+                ptToRectDist(dc.seg.b, isl) <= 28.0 ||
+                ptToRectDist(mid, isl) <= 28.0) {
+                nearSolidIsland = true;
+                break;
+            }
+        }
+        if (!nearSolidIsland)
+            continue;
+        outDashedSegs.push_back(dc.seg);
+        for (size_t cid : dc.compIds)
+            compIsDash[cid] = 1;
+        dMinX = std::min({dMinX, int(std::floor(dc.seg.a.x())), int(std::floor(dc.seg.b.x()))});
+        dMinY = std::min({dMinY, int(std::floor(dc.seg.a.y())), int(std::floor(dc.seg.b.y()))});
+        dMaxX = std::max({dMaxX, int(std::ceil(dc.seg.a.x())), int(std::ceil(dc.seg.b.x()))});
+        dMaxY = std::max({dMaxY, int(std::ceil(dc.seg.a.y())), int(std::ceil(dc.seg.b.y()))});
+    }
+
+    std::sort(islands.begin(), islands.end(), [](const QRect& a, const QRect& b) {
+        const int overlapY = std::min(a.bottom(), b.bottom()) - std::max(a.top(), b.top());
+        const int minH = std::max(1, std::min(a.height(), b.height()));
+        if (overlapY > minH / 3)
+            return a.left() < b.left();
+        return a.top() < b.top();
+    });
+    if (outDiagramIslands)
+        *outDiagramIslands = islands;
+
+    if (outLabels) {
         struct CharCluster {
             QRectF rect;
             QVector<int> ids;
@@ -981,7 +1062,7 @@ QRect filterGeometryComponents(std::vector<uint8_t>& mask,
         QVector<CharCluster> clusters;
         for (size_t i = 1; i < comps.size(); ++i) {
             const CompInfo& c = comps[i];
-            if (c.keep)
+            if (c.keep || compIsDash[i])
                 continue;
             const int bw = c.maxX - c.minX + 1;
             const int bh = c.maxY - c.minY + 1;
@@ -1014,10 +1095,84 @@ QRect filterGeometryComponents(std::vector<uint8_t>& mask,
                 }
             }
         }
+
+        // Identificar columnas altas de texto/alternativas a la izquierda fuera de las islas
+        std::vector<bool> inLeftTextCol(size_t(clusters.size()), false);
+        const double maxLabelDist = std::clamp(0.05 * double(std::min(W, H)), 16.0, 34.0);
+        if (!islands.isEmpty()) {
+            auto outsideAllIslands = [&](const QRectF& r) {
+                for (const QRect& isl : islands) {
+                    if (r.intersects(QRectF(isl)))
+                        return false;
+                }
+                return true;
+            };
+            auto nearestIslandIdx = [&](const QRectF& r, double& outDist) {
+                double bestD = 1e9;
+                int bestIdx = -1;
+                for (int k = 0; k < islands.size(); ++k) {
+                    const QRect& isl = islands[k];
+                    const double dx = std::max(0.0, std::max(r.left() - double(isl.right() + 1),
+                                                             double(isl.left()) - r.right()));
+                    const double dy = std::max(0.0, std::max(r.top() - double(isl.bottom() + 1),
+                                                             double(isl.top()) - r.bottom()));
+                    const double d = std::hypot(dx, dy);
+                    if (d < bestD) {
+                        bestD = d;
+                        bestIdx = k;
+                    }
+                }
+                outDist = bestD;
+                return bestIdx;
+            };
+            for (int i = 0; i < clusters.size(); ++i) {
+                const QRectF& ri = clusters[i].rect;
+                double distI = 0.0;
+                const int nearI = nearestIslandIdx(ri, distI);
+                if (nearI < 0 || !outsideAllIslands(ri) || ri.right() > double(islands[nearI].left()) + 2.0)
+                    continue;
+                int alignedCount = 1;
+                double minY = ri.top(), maxY = ri.bottom();
+                for (int j = 0; j < clusters.size(); ++j) {
+                    if (i == j)
+                        continue;
+                    const QRectF& rj = clusters[j].rect;
+                    double distJ = 0.0;
+                    const int nearJ = nearestIslandIdx(rj, distJ);
+                    if (nearJ < 0 || !outsideAllIslands(rj) || rj.right() > double(islands[nearJ].left()) + 2.0)
+                        continue;
+                    const bool sameColX = std::abs(rj.left() - ri.left()) <= 28.0 ||
+                                          (std::min(ri.right(), rj.right()) - std::max(ri.left(), rj.left())) >= 6.0;
+                    if (sameColX) {
+                        ++alignedCount;
+                        minY = std::min(minY, rj.top());
+                        maxY = std::max(maxY, rj.bottom());
+                    }
+                }
+                if (alignedCount >= 3 && (maxY - minY) >= 48.0)
+                    inLeftTextCol[size_t(i)] = true;
+            }
+        }
+
         const bool hasRgb = !rgbWork.isNull() && rgbWork.width() == W && rgbWork.height() == H;
-        for (const CharCluster& cl : clusters) {
+        for (int ci = 0; ci < clusters.size(); ++ci) {
+            const CharCluster& cl = clusters[ci];
             if (cl.rect.width() < 5.0 || cl.rect.height() < 8.0)
                 continue;
+            if (!islands.isEmpty()) {
+                if (inLeftTextCol[size_t(ci)])
+                    continue;
+                double minDist = 1e9;
+                for (const QRect& isl : islands) {
+                    const double dx = std::max(0.0, std::max(cl.rect.left() - double(isl.right() + 1),
+                                                             double(isl.left()) - cl.rect.right()));
+                    const double dy = std::max(0.0, std::max(cl.rect.top() - double(isl.bottom() + 1),
+                                                             double(isl.top()) - cl.rect.bottom()));
+                    minDist = std::min(minDist, std::hypot(dx, dy));
+                }
+                if (minDist > maxLabelDist)
+                    continue;
+            }
             const QRect ir = cl.rect.toAlignedRect().intersected(QRect(0, 0, W, H));
             if (ir.width() < 4 || ir.height() < 6)
                 continue;
@@ -1063,9 +1218,9 @@ QRect filterGeometryComponents(std::vector<uint8_t>& mask,
                 }
             }
             outLabels->push_back({cl.rect,
-                                     softenLabelCrop(clean, ir, kPad, rgbWork, labels, cl.ids,
-                                                     [&](int lb) { return comps[size_t(lb)].keep; }, W, H),
-                                     semCol});
+                                  softenLabelCrop(clean, ir, kPad, rgbWork, labels, cl.ids,
+                                                  [&](int lb) { return comps[size_t(lb)].keep; }, W, H),
+                                  semCol});
         }
     }
 
@@ -1192,7 +1347,11 @@ struct SkeletonChain {
 };
 
 // Extrae cadenas ordenadas de píxeles entre extremos, uniones y lazos cerrados
-QVector<SkeletonChain> extractSkeletonChains(const std::vector<uint8_t>& skel, int W, int H, const QRect& roi) {
+QVector<SkeletonChain> extractSkeletonChains(const std::vector<uint8_t>& skel,
+                                             int W,
+                                             int H,
+                                             const QRect& roi,
+                                             int minLoopPts = 8) {
     QVector<SkeletonChain> chains;
     if (roi.isEmpty())
         return chains;
@@ -1395,7 +1554,7 @@ QVector<SkeletonChain> extractSkeletonChains(const std::vector<uint8_t>& skel, i
                 prev = cur;
                 cur = nextStep;
             }
-            if (ch.points.size() >= 8)
+            if (ch.points.size() >= minLoopPts)
                 chains.push_back(ch);
         }
     }
@@ -1680,15 +1839,24 @@ void extendSegmentsAlongInk(QVector<Seg2D>& segs,
     }
 }
 
-// Detecta marcas reales de ángulo recto (cuadradito 90°) consultando la tinta original
-// en cada esquina o T-junction de ~90° entre dos aristas. 100% general para cualquier orientación.
+// Detecta marcas reales de ángulo recto (cuadradito 90° hueco □ o sólido relleno ■)
+// consultando la tinta original en cada esquina, T-junction o cruce de ~90° entre dos aristas.
 QVector<std::array<QPointF, 3>> detectRightAngleMarks(const QVector<Seg2D>& segs,
                                                       const std::vector<uint8_t>& inkMask,
                                                       int W,
-                                                      int H) {
+                                                      int H,
+                                                      QVector<double>* outSquareSides = nullptr) {
     QVector<std::array<QPointF, 3>> marks;
+    if (outSquareSides)
+        outSquareSides->clear();
     if (segs.size() < 2)
         return marks;
+
+    auto inkExact = [&](const QPointF& pt) -> bool {
+        const int x = qRound(pt.x());
+        const int y = qRound(pt.y());
+        return x >= 0 && x < W && y >= 0 && y < H && inkMask[size_t(y * W + x)] != 0;
+    };
 
     auto inkAt = [&](const QPointF& pt) -> bool {
         const int cx = qRound(pt.x());
@@ -1715,7 +1883,7 @@ QVector<std::array<QPointF, 3>> detectRightAngleMarks(const QVector<Seg2D>& segs
         return double(hits) / double(kSamples);
     };
 
-    // Recopilar vértices candidatos (extremos y T-junctions) con todos los rayos salientes >= 22 px
+    // Recopilar vértices candidatos (extremos, T-junctions y cruces) con rayos salientes >= 20 px
     struct CornerRay {
         QPointF dir;
         double len = 0.0;
@@ -1732,9 +1900,24 @@ QVector<std::array<QPointF, 3>> detectRightAngleMarks(const QVector<Seg2D>& segs
         addVertex(s.a);
         addVertex(s.b);
     }
+    for (int i = 0; i < segs.size(); ++i) {
+        for (int j = i + 1; j < segs.size(); ++j) {
+            const QPointF r = segs[i].b - segs[i].a;
+            const QPointF q = segs[j].b - segs[j].a;
+            const double den = r.x() * q.y() - r.y() * q.x();
+            if (std::abs(den) < 1e-9)
+                continue;
+            const QPointF w = segs[j].a - segs[i].a;
+            const double t = (w.x() * q.y() - w.y() * q.x()) / den;
+            const double u = (w.x() * r.y() - w.y() * r.x()) / den;
+            if (t > -0.02 && t < 1.02 && u > -0.02 && u < 1.02)
+                addVertex(segs[i].a + r * t);
+        }
+    }
 
     constexpr double kHalfPi = std::numbers::pi * 0.5;
     constexpr double kRightTol = 15.0 * std::numbers::pi / 180.0;
+    constexpr double kSolidRightTol = 10.0 * std::numbers::pi / 180.0;
 
     for (const QPointF& v : vertices) {
         QVector<CornerRay> rays;
@@ -1768,6 +1951,7 @@ QVector<std::array<QPointF, 3>> detectRightAngleMarks(const QVector<Seg2D>& segs
         }
 
         double bestVertScore = 0.0;
+        double bestVertSide = 0.0;
         std::array<QPointF, 3> bestVertMark{};
         bool hasBestVertMark = false;
         for (int i = 0; i < rays.size(); ++i) {
@@ -1776,31 +1960,30 @@ QVector<std::array<QPointF, 3>> detectRightAngleMarks(const QVector<Seg2D>& segs
                 if (std::abs(ang - kHalfPi) > kRightTol)
                     continue;
 
-                const double maxD = std::min({28.0, rays[i].len * 0.45, rays[j].len * 0.45});
+                const double maxD = std::min({22.0, rays[i].len * 0.40, rays[j].len * 0.40});
                 double bestScore = 0.0;
                 double bestD = 0.0;
+                // 1) Cuadradito hueco □
                 for (double d = 8.0; d <= maxD; d += 2.0) {
                     const QPointF p1 = v + rays[i].dir * d;
                     const QPointF p2 = v + rays[j].dir * d;
                     const QPointF corner = v + (rays[i].dir + rays[j].dir) * d;
                     if (!inkAt(corner))
                         continue;
-                    // Comprobar 4 puntos interiores para descartar manchas sólidas sin rechazar
-                    // ángulos de 90° atravesados por una mediana/ceviana (como MP en ∠APB)
-                    const double offsets[4][2] = {{0.30, 0.30}, {0.65, 0.30}, {0.30, 0.65}, {0.65, 0.65}};
+                    // Comprobar 4 puntos interiores para descartar manchas sólidas y arcos curvos
+                    // (un arco curvo pasa por (0.71, 0.71), mientras que un □ hueco está vacío ahí).
+                    const double offsets[4][2] = {{0.30, 0.30}, {0.65, 0.30}, {0.30, 0.65}, {0.70, 0.70}};
                     int interiorInk = 0;
                     for (const auto& o : offsets) {
                         const QPointF ip = v + rays[i].dir * (o[0] * d) + rays[j].dir * (o[1] * d);
-                        const int ix = qRound(ip.x());
-                        const int iy = qRound(ip.y());
-                        if (ix >= 0 && ix < W && iy >= 0 && iy < H && inkMask[size_t(iy * W + ix)])
+                        if (inkExact(ip))
                             ++interiorInk;
                     }
-                    if (interiorInk >= 3)
+                    if (interiorInk >= 2)
                         continue;
                     const double s1 = lineSupport(p1, corner);
                     const double s2 = lineSupport(p2, corner);
-                    if (s1 >= 0.65 && s2 >= 0.65) {
+                    if (s1 >= 0.78 && s2 >= 0.78) {
                         const double score = s1 + s2;
                         if (score > bestScore) {
                             bestScore = score;
@@ -1808,49 +1991,126 @@ QVector<std::array<QPointF, 3>> detectRightAngleMarks(const QVector<Seg2D>& segs
                         }
                     }
                 }
+
+                // 2) Cuadradito sólido relleno ■ (esquina 80°..100°, relleno >= 65% y anillo exterior < 25%)
+                if (bestD <= 0.0 && std::abs(ang - kHalfPi) <= kSolidRightTol) {
+                    const double maxSolid = std::min({24.0, rays[i].len * 0.45, rays[j].len * 0.45});
+                    for (double s = maxSolid; s >= 6.0; s -= 1.5) {
+                        int inHits = 0;
+                        constexpr int kGrid = 5;
+                        for (int gy = 0; gy < kGrid; ++gy) {
+                            const double fy = 0.15 + 0.70 * double(gy) / double(kGrid - 1);
+                            for (int gx = 0; gx < kGrid; ++gx) {
+                                const double fx = 0.15 + 0.70 * double(gx) / double(kGrid - 1);
+                                const QPointF ip = v + rays[i].dir * (fx * s) + rays[j].dir * (fy * s);
+                                if (inkExact(ip))
+                                    ++inHits;
+                            }
+                        }
+                        const double fillFrac = double(inHits) / double(kGrid * kGrid);
+                        if (fillFrac < 0.65)
+                            continue;
+
+                        static constexpr double outerPts[15][2] = {
+                            {0.35, 1.35}, {0.65, 1.35}, {0.95, 1.35},
+                            {0.35, 1.65}, {0.65, 1.65}, {0.95, 1.65},
+                            {1.35, 0.35}, {1.35, 0.65}, {1.35, 0.95},
+                            {1.65, 0.35}, {1.65, 0.65}, {1.65, 0.95},
+                            {1.35, 1.35}, {1.60, 1.60}, {1.85, 1.85}
+                        };
+                        int outHits = 0;
+                        int outTotal = 0;
+                        for (const auto& op : outerPts) {
+                            const QPointF pt = v + rays[i].dir * (op[0] * s) + rays[j].dir * (op[1] * s);
+                            const int px = qRound(pt.x());
+                            const int py = qRound(pt.y());
+                            if (px >= 0 && px < W && py >= 0 && py < H) {
+                                ++outTotal;
+                                if (inkMask[size_t(py * W + px)])
+                                    ++outHits;
+                            }
+                        }
+                        if (outTotal >= 6 && double(outHits) / double(outTotal) < 0.25) {
+                            bestScore = 1.6 + fillFrac * 0.4;
+                            bestD = s;
+                            break;
+                        }
+                    }
+                }
+
                 if (bestD > 0.0 && bestScore > bestVertScore) {
                     // Usar los extremos reales de los brazos (igual que ShapeKind::RightAngle al dibujarlo en Finily),
                     // para que shapePath calcule el tamaño estándar (hasta 22 px) y attachNewShape lo enlace a las aristas.
                     const QPointF arm1 = v + rays[i].dir * rays[i].len;
                     const QPointF arm2 = v + rays[j].dir * rays[j].len;
                     bestVertScore = bestScore;
+                    bestVertSide = bestD;
                     bestVertMark = {arm1, v, arm2};
                     hasBestVertMark = true;
                 }
             }
         }
-        if (hasBestVertMark)
+        if (hasBestVertMark) {
             marks.push_back(bestVertMark);
+            if (outSquareSides)
+                outSquareSides->push_back(bestVertSide);
+        }
     }
     return marks;
 }
 
 // Calcula el ángulo de inclinación residual (en radianes) de una foto chueca
-// a partir de los segmentos casi horizontales o casi verticales (ponderado por longitud).
+// exigiendo consenso sólido (>= 3 segmentos largos concordantes dentro de ±1.2° de la mediana)
+// para jamás rotar capturas digitales limpias con secantes intencionalmente inclinadas.
 double estimateDeskewAngleRad(const QVector<Seg2D>& segs) {
-    constexpr double kMaxTiltRad = 8.5 * std::numbers::pi / 180.0;
+    constexpr double kCandMaxRad = 8.5 * std::numbers::pi / 180.0;
+    constexpr double kMinTiltRad = 0.8 * std::numbers::pi / 180.0;
+    constexpr double kMaxTiltRad = 6.5 * std::numbers::pi / 180.0;
+    constexpr double kAgreeRad = 1.2 * std::numbers::pi / 180.0;
     constexpr double kHalfPi = std::numbers::pi * 0.5;
-    double weightedSum = 0.0;
-    double totalWeight = 0.0;
 
+    struct SkewCand {
+        double err = 0.0;
+        double len = 0.0;
+    };
+    QVector<SkewCand> cands;
     for (const Seg2D& s : segs) {
         const double len = ptDist(s.a, s.b);
-        if (len < 28.0)
+        if (len < 45.0)
             continue;
         const double ang = std::atan2(s.b.y() - s.a.y(), s.b.x() - s.a.x());
-        // Distancia angular al múltiplo de 90° más cercano
         const double nearestAxis = std::round(ang / kHalfPi) * kHalfPi;
         const double err = ang - nearestAxis;
-        if (std::abs(err) <= kMaxTiltRad) {
-            weightedSum += err * len;
-            totalWeight += len;
+        if (std::abs(err) <= kCandMaxRad)
+            cands.push_back({err, len});
+    }
+    if (cands.size() < 2)
+        return 0.0;
+
+    std::vector<double> errs;
+    errs.reserve(size_t(cands.size()));
+    for (const SkewCand& c : cands)
+        errs.push_back(c.err);
+    std::sort(errs.begin(), errs.end());
+    const double medianSkew = errs[errs.size() / 2];
+    if (std::abs(medianSkew) < kMinTiltRad || std::abs(medianSkew) > kMaxTiltRad)
+        return 0.0;
+
+    int inliers = 0;
+    double weightedSum = 0.0;
+    double totalWeight = 0.0;
+    for (const SkewCand& c : cands) {
+        if (std::abs(c.err - medianSkew) <= kAgreeRad) {
+            ++inliers;
+            weightedSum += c.err * c.len;
+            totalWeight += c.len;
         }
     }
-    if (totalWeight < 40.0)
+    if (inliers < 2 || inliers * 2 < cands.size() || totalWeight < 110.0)
         return 0.0;
+
     const double skew = weightedSum / totalWeight;
-    constexpr double kMinTiltRad = 0.45 * std::numbers::pi / 180.0;
-    return (std::abs(skew) >= kMinTiltRad) ? skew : 0.0;
+    return (std::abs(skew) >= kMinTiltRad && std::abs(skew) <= kMaxTiltRad) ? skew : 0.0;
 }
 
 QPointF rotatePointAround(const QPointF& pt, const QPointF& pivot, double cosA, double sinA) {
@@ -2018,6 +2278,7 @@ void cleanAndSnapSegments(QVector<Seg2D>& segs,
     auto pruneDanglingSpurs = [&]() -> bool {
         bool removedAny = false;
         bool loop = true;
+        constexpr double kCollinearTailTol = 18.0 * std::numbers::pi / 180.0;
         while (loop) {
             loop = false;
             for (int i = segs.size() - 1; i >= 0; --i) {
@@ -2025,6 +2286,27 @@ void cleanAndSnapSegments(QVector<Seg2D>& segs,
                 const int da = degreeAt(segs[i].a);
                 const int db = degreeAt(segs[i].b);
                 if (((da == 1 && db >= 2) || (db == 1 && da >= 2)) && len < maxSpurLen) {
+                    const QPointF shared = (da >= 2) ? segs[i].a : segs[i].b;
+                    const QPointF freePt = (da >= 2) ? segs[i].b : segs[i].a;
+                    bool isCollinearRayTail = false;
+                    for (int j = 0; j < segs.size(); ++j) {
+                        if (j == i)
+                            continue;
+                        QPointF otherPt;
+                        if (ptDist(segs[j].a, shared) < 3.0)
+                            otherPt = segs[j].b;
+                        else if (ptDist(segs[j].b, shared) < 3.0)
+                            otherPt = segs[j].a;
+                        else
+                            continue;
+                        if (ptDist(shared, otherPt) >= 24.0 &&
+                            angleBetweenDirs(freePt - shared, shared - otherPt) <= kCollinearTailTol) {
+                            isCollinearRayTail = true;
+                            break;
+                        }
+                    }
+                    if (isCollinearRayTail)
+                        continue;
                     segs.removeAt(i);
                     removedAny = true;
                     loop = true;
@@ -2610,6 +2892,285 @@ void refinePolylineSubpixel(const QVector<QPointF>& chain, QVector<QPointF>& pol
     poly = std::move(refined);
 }
 
+// Reajuste analítico de vértices sobre la tinta limpia interior (excluye los cuellos en Y
+// producidos por el adelgazamiento Zhang-Suen en ángulos agudos y uniones gruesas):
+// 1) Ajusta por PCA la recta infinita (nx, ny, d) de cada segmento sólido (>= 24 px) usando
+//    únicamente píxeles de tinta del tramo interior 18%..82% en una banda de ±3.5 px.
+// 2) Resuelve cada vértice compartido (grado >= 2) como intersección exacta por mínimos cuadrados
+//    min_V sum_k (n_k · V - d_k)^2 (ecuaciones normales 2x2 A^T A V = A^T b).
+// 3) En uniones en T (extremo de i sobre el interior de j), intersecta las rectas reajustadas.
+void refineVerticesByAnalyticalIntersection(QVector<Seg2D>& segs,
+                                            const std::vector<uint8_t>& rawInkMask,
+                                            int W,
+                                            int H,
+                                            double snapRadius) {
+    if (segs.isEmpty() || W <= 0 || H <= 0 || rawInkMask.size() != size_t(W) * size_t(H))
+        return;
+
+    struct RefittedLine {
+        bool valid = false;
+        double nx = 0.0;
+        double ny = 0.0;
+        double d = 0.0;
+    };
+
+    constexpr double kMaxAngleChangeRad = 7.0 * std::numbers::pi / 180.0;
+    constexpr double kPerpBand = 3.5;
+    constexpr double kMinSin = 0.22; // ~12.7°
+    const double maxMove = std::max(10.0, snapRadius * 1.1);
+
+    QVector<RefittedLine> lines(segs.size());
+    for (int i = 0; i < segs.size(); ++i) {
+        const Seg2D& s = segs[i];
+        if (s.pattern != LinePattern::Solid)
+            continue;
+        const double len = ptDist(s.a, s.b);
+        if (len < 24.0)
+            continue;
+        const QPointF u = (s.b - s.a) / len;
+        const QPointF n0(-u.y(), u.x());
+        const double sMin = 0.18 * len;
+        const double sMax = 0.82 * len;
+        const QPointF p0 = s.a + u * sMin;
+        const QPointF p1 = s.a + u * sMax;
+        const QPointF mid = 0.5 * (p0 + p1);
+
+        const int x0 = std::max(0, int(std::floor(std::min(p0.x(), p1.x()) - (kPerpBand + 1.0))));
+        const int x1 = std::min(W - 1, int(std::ceil(std::max(p0.x(), p1.x()) + (kPerpBand + 1.0))));
+        const int y0 = std::max(0, int(std::floor(std::min(p0.y(), p1.y()) - (kPerpBand + 1.0))));
+        const int y1 = std::min(H - 1, int(std::ceil(std::max(p0.y(), p1.y()) + (kPerpBand + 1.0))));
+
+        double sumX = 0.0, sumY = 0.0;
+        double sumXX = 0.0, sumYY = 0.0, sumXY = 0.0;
+        int count = 0;
+        for (int y = y0; y <= y1; ++y) {
+            const uint8_t* row = rawInkMask.data() + size_t(y) * size_t(W);
+            for (int x = x0; x <= x1; ++x) {
+                if (!row[x])
+                    continue;
+                const double dxA = double(x) - s.a.x();
+                const double dyA = double(y) - s.a.y();
+                const double projS = dxA * u.x() + dyA * u.y();
+                if (projS < sMin || projS > sMax)
+                    continue;
+                const double perp = dxA * n0.x() + dyA * n0.y();
+                if (std::abs(perp) > kPerpBand)
+                    continue;
+                const double rx = double(x) - mid.x();
+                const double ry = double(y) - mid.y();
+                sumX += rx;
+                sumY += ry;
+                sumXX += rx * rx;
+                sumYY += ry * ry;
+                sumXY += rx * ry;
+                ++count;
+            }
+        }
+        if (count < 12)
+            continue;
+
+        const double invN = 1.0 / double(count);
+        const double mx = sumX * invN;
+        const double my = sumY * invN;
+        const double cxx = sumXX * invN - mx * mx;
+        const double cyy = sumYY * invN - my * my;
+        const double cxy = sumXY * invN - mx * my;
+        const double tr = cxx + cyy;
+        const double diff = cxx - cyy;
+        const double disc = std::sqrt(std::max(0.0, diff * diff + 4.0 * cxy * cxy));
+        const double lam1 = 0.5 * (tr + disc);
+        const double lam2 = std::max(0.0, 0.5 * (tr - disc));
+        const double rms = std::sqrt(lam2);
+        if (rms >= 2.2 || lam1 <= 4.0 * std::max(lam2, 1e-4))
+            continue;
+
+        const double ang = 0.5 * std::atan2(2.0 * cxy, diff);
+        const double dirX = std::cos(ang);
+        const double dirY = std::sin(ang);
+        const double dot = std::clamp(std::abs(dirX * u.x() + dirY * u.y()), 0.0, 1.0);
+        if (std::acos(dot) >= kMaxAngleChangeRad)
+            continue;
+
+        const double nx = -dirY;
+        const double ny = dirX;
+        const double meanX = mid.x() + mx;
+        const double meanY = mid.y() + my;
+        lines[i] = RefittedLine{true, nx, ny, nx * meanX + ny * meanY};
+    }
+
+    // 1) Agrupar extremos en vértices compartidos (radio 2.5 px)
+    struct EndpointRef {
+        int segIdx = -1;
+        int endIdx = 0; // 0 = a, 1 = b
+    };
+    struct VertexCluster {
+        QPointF pos;
+        QVector<EndpointRef> refs;
+    };
+    QVector<VertexCluster> clusters;
+    for (int i = 0; i < segs.size(); ++i) {
+        for (int endIdx = 0; endIdx < 2; ++endIdx) {
+            const QPointF p = (endIdx == 0) ? segs[i].a : segs[i].b;
+            int found = -1;
+            double bestD = 2.5;
+            for (int ci = 0; ci < clusters.size(); ++ci) {
+                const double d = ptDist(p, clusters[ci].pos);
+                if (d < bestD) {
+                    bestD = d;
+                    found = ci;
+                }
+            }
+            if (found >= 0) {
+                const int n = clusters[found].refs.size();
+                clusters[found].pos = QPointF((clusters[found].pos.x() * n + p.x()) / double(n + 1),
+                                              (clusters[found].pos.y() * n + p.y()) / double(n + 1));
+                clusters[found].refs.push_back({i, endIdx});
+            } else {
+                clusters.push_back({p, {{i, endIdx}}});
+            }
+        }
+    }
+
+    // 2) Intersección analítica exacta por mínimos cuadrados en cada vértice de grado >= 2
+    for (VertexCluster& vc : clusters) {
+        if (vc.refs.size() < 2)
+            continue;
+
+        QVector<int> activeLines;
+        for (const EndpointRef& r : vc.refs) {
+            if (lines[r.segIdx].valid && !activeLines.contains(r.segIdx))
+                activeLines.push_back(r.segIdx);
+        }
+        // Si el vértice compartido cae además sobre el interior de otro segmento (unión en T múltiple),
+        // incluir su recta reajustada para anclar el vértice exactamente sobre la base.
+        for (int j = 0; j < segs.size(); ++j) {
+            if (!lines[j].valid || activeLines.contains(j))
+                continue;
+            double t = 0.0;
+            if (ptToSegDist(vc.pos, segs[j].a, segs[j].b, &t) <= 4.0 && t > 0.04 && t < 0.96)
+                activeLines.push_back(j);
+        }
+        if (activeLines.size() < 2)
+            continue;
+
+        bool wellConditioned = false;
+        for (int a = 0; a < activeLines.size() && !wellConditioned; ++a) {
+            const RefittedLine& la = lines[activeLines[a]];
+            for (int b = a + 1; b < activeLines.size(); ++b) {
+                const RefittedLine& lb = lines[activeLines[b]];
+                const double sinAng = std::abs(la.nx * lb.ny - la.ny * lb.nx);
+                if (sinAng >= kMinSin) {
+                    wellConditioned = true;
+                    break;
+                }
+            }
+        }
+        if (!wellConditioned)
+            continue;
+
+        double a00 = 0.0, a01 = 0.0, a11 = 0.0;
+        double b0 = 0.0, b1 = 0.0;
+        for (int sIdx : activeLines) {
+            const RefittedLine& ln = lines[sIdx];
+            a00 += ln.nx * ln.nx;
+            a01 += ln.nx * ln.ny;
+            a11 += ln.ny * ln.ny;
+            b0 += ln.nx * ln.d;
+            b1 += ln.ny * ln.d;
+        }
+        const double det = a00 * a11 - a01 * a01;
+        if (det < 0.04)
+            continue;
+        const double vx = (a11 * b0 - a01 * b1) / det;
+        const double vy = (-a01 * b0 + a00 * b1) / det;
+        if (!std::isfinite(vx) || !std::isfinite(vy))
+            continue;
+        if (vx < 0.0 || vx > double(W - 1) || vy < 0.0 || vy > double(H - 1))
+            continue;
+
+        const QPointF vNew(vx, vy);
+        if (ptDist(vNew, vc.pos) > maxMove)
+            continue;
+
+        // Evitar colapsar cualquier segmento incidente
+        bool collapses = false;
+        for (const EndpointRef& r : vc.refs) {
+            const QPointF other = (r.endIdx == 0) ? segs[r.segIdx].b : segs[r.segIdx].a;
+            if (ptDist(vNew, other) < 8.0) {
+                collapses = true;
+                break;
+            }
+        }
+        if (collapses)
+            continue;
+
+        vc.pos = vNew;
+        for (const EndpointRef& r : vc.refs) {
+            if (r.endIdx == 0)
+                segs[r.segIdx].a = vNew;
+            else
+                segs[r.segIdx].b = vNew;
+        }
+    }
+
+    // 3) Uniones en T (extremo de grado 1 sobre el interior de otro segmento) y proyección suave
+    //    de extremos libres sobre su propia recta reajustada.
+    for (const VertexCluster& vc : clusters) {
+        if (vc.refs.size() != 1)
+            continue;
+        const int i = vc.refs[0].segIdx;
+        const int endIdx = vc.refs[0].endIdx;
+        if (!lines[i].valid)
+            continue;
+        QPointF& p = (endIdx == 0) ? segs[i].a : segs[i].b;
+        const QPointF other = (endIdx == 0) ? segs[i].b : segs[i].a;
+
+        bool resolvedT = false;
+        double bestDistT = 4.5;
+        QPointF bestV;
+        for (int j = 0; j < segs.size(); ++j) {
+            if (j == i || !lines[j].valid)
+                continue;
+            double t = 0.0;
+            const double dSeg = ptToSegDist(p, segs[j].a, segs[j].b, &t);
+            if (dSeg > bestDistT || t <= 0.04 || t >= 0.96)
+                continue;
+            const RefittedLine& li = lines[i];
+            const RefittedLine& lj = lines[j];
+            const double det = li.nx * lj.ny - li.ny * lj.nx;
+            if (std::abs(det) < kMinSin)
+                continue;
+            const double vx = (li.d * lj.ny - li.ny * lj.d) / det;
+            const double vy = (li.nx * lj.d - li.d * lj.nx) / det;
+            if (!std::isfinite(vx) || !std::isfinite(vy))
+                continue;
+            if (vx < 0.0 || vx > double(W - 1) || vy < 0.0 || vy > double(H - 1))
+                continue;
+            const QPointF cand(vx, vy);
+            double tCand = 0.0;
+            ptToSegDist(cand, segs[j].a, segs[j].b, &tCand);
+            if (ptDist(cand, p) <= maxMove && ptDist(cand, other) >= 8.0 && tCand > 0.02 && tCand < 0.98) {
+                bestDistT = dSeg;
+                bestV = cand;
+                resolvedT = true;
+            }
+        }
+        if (resolvedT) {
+            p = bestV;
+        } else {
+            const RefittedLine& li = lines[i];
+            const double signedOff = li.nx * p.x() + li.ny * p.y() - li.d;
+            if (std::abs(signedOff) <= 3.5) {
+                const QPointF proj(p.x() - signedOff * li.nx, p.y() - signedOff * li.ny);
+                if (proj.x() >= 0.0 && proj.x() <= double(W - 1) && proj.y() >= 0.0 && proj.y() <= double(H - 1)
+                    && ptDist(proj, other) >= 8.0) {
+                    p = proj;
+                }
+            }
+        }
+    }
+}
+
 struct EllipseFit {
     bool valid = false;
     QPointF center;
@@ -2893,6 +3454,222 @@ void regularizeNearParallelSegments(QVector<Seg2D>& segs) {
                 target.a = mid - aligned * 0.5;
                 target.b = mid + aligned * 0.5;
             }
+        }
+    }
+}
+
+// Embellecedor global de restricciones geométricas (proyección iterativa de restricciones, 4 pasadas):
+// a) Colinealidad exacta de bases partidas (A—D—C con ceviana en D).
+// b) Incidencia exacta sobre circunferencias (cuerdas, diámetros, inscritos) y tangencia exacta d(O, L) = R.
+// c) Ortogonalidad exacta de 90° en vértices con marca de ángulo recto detectada.
+void beautifyGeometryConstraints(QVector<Seg2D>& segs,
+                                 const QVector<CircleRecord>& circles,
+                                 QVector<std::array<QPointF, 3>>& rightAngleMarks) {
+    if (segs.isEmpty())
+        return;
+
+    // Construir grafo de vértices compartidos (radio 2.5 px) para mantener conectividad exacta
+    QVector<QPointF> verts;
+    auto vertIdx = [&](const QPointF& p) -> int {
+        for (int i = 0; i < verts.size(); ++i) {
+            if (ptDist(verts[i], p) < 2.5)
+                return i;
+        }
+        verts.push_back(p);
+        return int(verts.size()) - 1;
+    };
+    QVector<QPair<int, int>> edges;
+    edges.reserve(segs.size());
+    for (const Seg2D& s : segs)
+        edges.push_back({vertIdx(s.a), vertIdx(s.b)});
+
+    QVector<QVector<int>> adjEdges(verts.size());
+    for (int ei = 0; ei < edges.size(); ++ei) {
+        adjEdges[edges[ei].first].push_back(ei);
+        adjEdges[edges[ei].second].push_back(ei);
+    }
+
+    constexpr double kCollinearRad = 3.5 * std::numbers::pi / 180.0;
+    constexpr double kRightTolRad = 5.0 * std::numbers::pi / 180.0;
+    constexpr double kHalfPi = std::numbers::pi * 0.5;
+    constexpr double kAxisFixedRad = 1.5 * std::numbers::pi / 180.0;
+    constexpr int kIters = 4;
+
+    auto isNearHV = [&](const QPointF& d) -> bool {
+        const double angH = std::atan2(std::abs(d.y()), std::abs(d.x()));
+        return (angH <= kAxisFixedRad || std::abs(angH - kHalfPi) <= kAxisFixedRad);
+    };
+
+    for (int iter = 0; iter < kIters; ++iter) {
+        // (a) Colinealidad exacta de bases partidas (A—D—C)
+        for (int dIdx = 0; dIdx < verts.size(); ++dIdx) {
+            const auto& inc = adjEdges[dIdx];
+            if (inc.size() < 2)
+                continue;
+            bool snapped = false;
+            for (int p = 0; p < inc.size() && !snapped; ++p) {
+                const int e1 = inc[p];
+                const int aIdx = (edges[e1].first == dIdx) ? edges[e1].second : edges[e1].first;
+                for (int q = p + 1; q < inc.size(); ++q) {
+                    const int e2 = inc[q];
+                    const int cIdx = (edges[e2].first == dIdx) ? edges[e2].second : edges[e2].first;
+                    if (aIdx == cIdx)
+                        continue;
+                    const QPointF A = verts[aIdx];
+                    const QPointF D = verts[dIdx];
+                    const QPointF C = verts[cIdx];
+                    if (ptDist(A, D) < 12.0 || ptDist(D, C) < 12.0)
+                        continue;
+                    if (angleBetweenDirs(D - A, C - D) >= kCollinearRad)
+                        continue;
+                    double t = 0.0;
+                    const double dev = ptToSegDist(D, A, C, &t);
+                    if (dev < 3.5 && t > 0.03 && t < 0.97) {
+                        verts[dIdx] = A + (C - A) * t;
+                        snapped = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        // (b) Incidencia sobre borde de circunferencia y tangencia exacta d(O, L) = R
+        for (const CircleRecord& c : circles) {
+            const double R = c.radius;
+            if (R < 8.0)
+                continue;
+            const QPointF O = c.center;
+            const double rimTol = std::max(4.0, 0.045 * R);
+            const double tangTol = std::max(3.5, 0.04 * R);
+
+            // b1) Proyectar vértices cercanos al borde exactamente sobre la circunferencia de radio R
+            for (int vi = 0; vi < verts.size(); ++vi) {
+                const double d = ptDist(verts[vi], O);
+                if (d > 4.0 && std::abs(d - R) <= rimTol)
+                    verts[vi] = O + (verts[vi] - O) * (R / d);
+            }
+
+            // b2) Ajustar rectas casi tangentes para lograr d(O, L) == R exactamente
+            for (const auto& e : edges) {
+                const QPointF A = verts[e.first];
+                const QPointF B = verts[e.second];
+                const double len = ptDist(A, B);
+                if (len < 16.0)
+                    continue;
+                // No confundir una cuerda (ambos extremos sobre la circunferencia) con una tangente
+                const double dA = ptDist(A, O);
+                const double dB = ptDist(B, O);
+                if (std::abs(dA - R) <= rimTol && std::abs(dB - R) <= rimTol)
+                    continue;
+                if (std::max(dA, dB) < R - 2.0)
+                    continue;
+
+                const QPointF dir = (B - A) / len;
+                const double s = (O.x() - A.x()) * dir.x() + (O.y() - A.y()) * dir.y();
+                if (s < -6.0 || s > len + 6.0)
+                    continue;
+                const QPointF foot = A + dir * s;
+                const QPointF toFoot = foot - O;
+                const double distToLine = std::hypot(toFoot.x(), toFoot.y());
+                if (distToLine < 1e-3)
+                    continue;
+                const double err = distToLine - R;
+                if (std::abs(err) <= tangTol) {
+                    const QPointF normal = toFoot / distToLine;
+                    const QPointF delta = normal * (R - distToLine);
+                    verts[e.first] += delta;
+                    verts[e.second] += delta;
+                }
+            }
+        }
+
+        // (c) Ortogonalidad exacta de 90° en marcas de ángulo recto detectadas
+        for (const auto& mark : rightAngleMarks) {
+            int vIdx = -1;
+            double bestVD = 6.0;
+            for (int vi = 0; vi < verts.size(); ++vi) {
+                const double d = ptDist(verts[vi], mark[1]);
+                if (d < bestVD) {
+                    bestVD = d;
+                    vIdx = vi;
+                }
+            }
+            if (vIdx < 0 || adjEdges[vIdx].size() < 2)
+                continue;
+
+            const QPointF mDir1 = mark[0] - mark[1];
+            const QPointF mDir2 = mark[2] - mark[1];
+            int bestE1 = -1, bestE2 = -1;
+            double bestAng1 = 12.0 * std::numbers::pi / 180.0;
+            double bestAng2 = 12.0 * std::numbers::pi / 180.0;
+            for (int ei : adjEdges[vIdx]) {
+                const int oIdx = (edges[ei].first == vIdx) ? edges[ei].second : edges[ei].first;
+                const QPointF d = verts[oIdx] - verts[vIdx];
+                if (std::hypot(d.x(), d.y()) < 12.0)
+                    continue;
+                const double a1 = angleBetweenDirs(d, mDir1);
+                if (a1 < bestAng1) {
+                    bestAng1 = a1;
+                    bestE1 = ei;
+                }
+                const double a2 = angleBetweenDirs(d, mDir2);
+                if (a2 < bestAng2) {
+                    bestAng2 = a2;
+                    bestE2 = ei;
+                }
+            }
+            if (bestE1 < 0 || bestE2 < 0 || bestE1 == bestE2)
+                continue;
+
+            const int o1 = (edges[bestE1].first == vIdx) ? edges[bestE1].second : edges[bestE1].first;
+            const int o2 = (edges[bestE2].first == vIdx) ? edges[bestE2].second : edges[bestE2].first;
+            const QPointF d1 = verts[o1] - verts[vIdx];
+            const QPointF d2 = verts[o2] - verts[vIdx];
+            const double l1 = std::hypot(d1.x(), d1.y());
+            const double l2 = std::hypot(d2.x(), d2.y());
+            if (l1 < 12.0 || l2 < 12.0)
+                continue;
+            const double ang = angleBetweenDirs(d1, d2);
+            if (std::abs(ang - kHalfPi) > kRightTolRad || std::abs(ang - kHalfPi) <= 1e-4)
+                continue;
+
+            const double fixScore1 = (isNearHV(d1) ? 2.0 : 0.0) + (adjEdges[o1].size() >= 2 ? 1.0 : 0.0) + (l1 >= l2 ? 0.5 : 0.0);
+            const double fixScore2 = (isNearHV(d2) ? 2.0 : 0.0) + (adjEdges[o2].size() >= 2 ? 1.0 : 0.0) + (l2 > l1 ? 0.5 : 0.0);
+            const bool fixFirst = (fixScore1 >= fixScore2);
+            const QPointF fixedDir = fixFirst ? (d1 / l1) : (d2 / l2);
+            const QPointF moveDir = fixFirst ? (d2 / l2) : (d1 / l1);
+            const int moveIdx = fixFirst ? o2 : o1;
+            const double moveLen = fixFirst ? l2 : l1;
+
+            const QPointF perpA(-fixedDir.y(), fixedDir.x());
+            const QPointF perp = (perpA.x() * moveDir.x() + perpA.y() * moveDir.y() >= 0.0) ? perpA : -perpA;
+            const QPointF newPt = verts[vIdx] + perp * moveLen;
+            if (ptDist(newPt, verts[moveIdx]) <= 8.0)
+                verts[moveIdx] = newPt;
+        }
+    }
+
+    for (int i = 0; i < segs.size(); ++i) {
+        segs[i].a = verts[edges[i].first];
+        segs[i].b = verts[edges[i].second];
+    }
+
+    // Sincronizar vértice de las marcas de ángulo recto con los vértices embellecidos
+    for (auto& mark : rightAngleMarks) {
+        int bestV = -1;
+        double bestD = 6.0;
+        for (int vi = 0; vi < verts.size(); ++vi) {
+            const double d = ptDist(verts[vi], mark[1]);
+            if (d < bestD) {
+                bestD = d;
+                bestV = vi;
+            }
+        }
+        if (bestV >= 0) {
+            const QPointF shift = verts[bestV] - mark[1];
+            mark[0] += shift;
+            mark[1] = verts[bestV];
+            mark[2] += shift;
         }
     }
 }
@@ -3400,7 +4177,7 @@ QVector<std::array<QPointF, 3>> detectAngleArcMarks(const QVector<SkeletonChain>
             // Saltar vértices que ya tienen marca de 90°
             bool hasRA = false;
             for (const auto& ra : existingRightAngles) {
-                if (ptDist(ra[1], v) < 6.0) {
+                if (ptDist(ra[1], v) < 10.0) {
                     hasRA = true;
                     break;
                 }
@@ -3531,7 +4308,7 @@ QVector<InkAngleArc> detectVertexAngleArcsOnInk(const QVector<Seg2D>& segs,
     for (const QPointF& v : vertices) {
         bool hasRA = false;
         for (const auto& ra : existingRightAngles) {
-            if (ptDist(ra[1], v) < 6.0) {
+            if (ptDist(ra[1], v) < 10.0) {
                 hasRA = true;
                 break;
             }
@@ -3717,9 +4494,12 @@ QVector<QPointF> extractShadedSeedPoints(const std::vector<uint8_t>& coreMask, i
 
 } // namespace
 
-VectorizeResult vectorizeGeometryFromImage(const QImage& image,
-                                           const QRectF& targetRect,
-                                           const VectorizeOptions& options) {
+namespace {
+
+VectorizeResult vectorizeGeometryInternal(const QImage& image,
+                                          const QRectF& targetRect,
+                                          const VectorizeOptions& options,
+                                          bool allowIslandSplit) {
     QElapsedTimer timer;
     timer.start();
 
@@ -3727,18 +4507,21 @@ VectorizeResult vectorizeGeometryFromImage(const QImage& image,
     if (image.isNull() || targetRect.width() <= 1.0 || targetRect.height() <= 1.0)
         return result;
 
-    // 1) Normalizar resolución de trabajo a [480..800] px:
+    // 1) Normalizar resolución de trabajo:
     //    - Encoge fotos grandes (>800 px) para velocidad (<40 ms).
-    //    - Reescalado suave + realce ligero en capturas pequeñas (<440 px) para no empastar tangencias ni arcos.
+    //    - En recortes aislados (!allowIslandSplit) sube el mínimo a 560 px (hasta 3.0×) para
+    //      preservar puntas de flecha, cuadraditos 90° y arcos de ángulo con máxima nitidez.
     QImage work = image;
     constexpr int kMaxWorkDim = 800;
-    constexpr int kMinWorkDim = 480;
+    const int kMinWorkDim = 480;
+    const int kUpscaleTrigger = 440;
+    const double kMaxUpScale = 2.5;
     bool wasUpscaled = false;
     const int maxSide = std::max(work.width(), work.height());
     if (maxSide > kMaxWorkDim) {
         work = work.scaled(kMaxWorkDim, kMaxWorkDim, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-    } else if (maxSide < 440 && maxSide >= 64) {
-        const double upScale = std::min(2.5, double(kMinWorkDim) / double(maxSide));
+    } else if (maxSide < kUpscaleTrigger && maxSide >= 48) {
+        const double upScale = std::min(kMaxUpScale, double(kMinWorkDim) / double(maxSide));
         work = work.scaled(std::max(1, qRound(work.width() * upScale)),
                            std::max(1, qRound(work.height() * upScale)),
                            Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
@@ -3786,11 +4569,87 @@ VectorizeResult vectorizeGeometryFromImage(const QImage& image,
 
     QVector<Seg2D> dashedSegs;
     QVector<WorkLabelBox> workLabels;
+    QVector<QRect> workIslands;
     const QRect diagRoi = filterGeometryComponents(
-        mask, W, H, rgbWork, options.darkCanvas, shadedZone, dashedSegs, &workLabels);
+        mask, W, H, rgbWork, options.darkCanvas, shadedZone, dashedSegs, &workLabels, &workIslands);
 
     const double origScaleX = double(image.width()) / double(W);
     const double origScaleY = double(image.height()) / double(H);
+
+    // 2b) Si la hoja contiene >= 2 islas de figura separadas (p. ej. 2 ejercicios en la misma captura),
+    //     vectorizar cada isla de forma independiente para que cada una tenga su propio snapRadius,
+    //     diagRoiLen y precisión geométrica/de etiquetas sin contaminar a las demás.
+    if (allowIslandSplit && workIslands.size() >= 2) {
+        const QRect imgBounds = image.rect();
+        QVector<QRect> coreRects;
+        coreRects.reserve(workIslands.size());
+        for (const QRect& isl : workIslands) {
+            const int x0 = int(std::floor(isl.left() * origScaleX));
+            const int y0 = int(std::floor(isl.top() * origScaleY));
+            const int x1 = int(std::ceil((isl.right() + 1) * origScaleX)) - 1;
+            const int y1 = int(std::ceil((isl.bottom() + 1) * origScaleY)) - 1;
+            coreRects.push_back(QRect(QPoint(x0, y0), QPoint(x1, y1)).intersected(imgBounds));
+        }
+
+        const double worldScaleX = targetRect.width() / double(image.width());
+        const double worldScaleY = targetRect.height() / double(image.height());
+
+        for (int i = 0; i < coreRects.size(); ++i) {
+            const QRect& core = coreRects[i];
+            if (core.width() < 4 || core.height() < 4)
+                continue;
+            const int pad = std::max(14, int(0.08 * double(std::min(core.width(), core.height()))));
+            QRect cropPx = core.adjusted(-pad, -pad, pad, pad).intersected(imgBounds);
+
+            // Evitar solapar el núcleo de otra isla
+            for (int j = 0; j < coreRects.size(); ++j) {
+                if (j == i || !cropPx.intersects(coreRects[j]))
+                    continue;
+                const QRect& other = coreRects[j];
+                if (core.bottom() < other.top())
+                    cropPx.setBottom(std::min(cropPx.bottom(), other.top() - 1));
+                else if (core.top() > other.bottom())
+                    cropPx.setTop(std::max(cropPx.top(), other.bottom() + 1));
+                else if (core.right() < other.left())
+                    cropPx.setRight(std::min(cropPx.right(), other.left() - 1));
+                else if (core.left() > other.right())
+                    cropPx.setLeft(std::max(cropPx.left(), other.right() + 1));
+            }
+            if (cropPx.width() < 4 || cropPx.height() < 4)
+                continue;
+
+            const QRectF subTargetRect(targetRect.left() + cropPx.left() * worldScaleX,
+                                       targetRect.top() + cropPx.top() * worldScaleY,
+                                       cropPx.width() * worldScaleX,
+                                       cropPx.height() * worldScaleY);
+            VectorizeResult subRes =
+                vectorizeGeometryInternal(image.copy(cropPx), subTargetRect, options, /*allowIslandSplit=*/false);
+
+            result.shapes += subRes.shapes;
+            const QPointF offset(double(cropPx.left()), double(cropPx.top()));
+            const QRectF shiftedDiag = subRes.detectedDiagramRect.isEmpty()
+                                           ? QRectF(core)
+                                           : subRes.detectedDiagramRect.translated(offset);
+            result.detectedDiagramRects.push_back(shiftedDiag);
+            result.detectedDiagramRect = result.detectedDiagramRect.isEmpty()
+                                             ? shiftedDiag
+                                             : result.detectedDiagramRect.united(shiftedDiag);
+            for (const QRectF& tr : subRes.textLabelRegions)
+                result.textLabelRegions.push_back(tr.translated(offset));
+            for (VectorizeLabelRegion& lr : subRes.labelRegions) {
+                lr.rectPx.translate(offset);
+                result.labelRegions.push_back(std::move(lr));
+            }
+        }
+        result.elapsedMs = timer.elapsed();
+        return result;
+    }
+
+    result.detectedDiagramRects.reserve(workIslands.size());
+    for (const QRect& isl : workIslands) {
+        result.detectedDiagramRects.push_back(QRectF(isl.left() * origScaleX, isl.top() * origScaleY,
+                                                     isl.width() * origScaleX, isl.height() * origScaleY));
+    }
     result.textLabelRegions.reserve(workLabels.size());
     for (const WorkLabelBox& lb : workLabels) {
         result.textLabelRegions.push_back(QRectF(lb.rect.left() * origScaleX, lb.rect.top() * origScaleY,
@@ -4007,6 +4866,7 @@ VectorizeResult vectorizeGeometryFromImage(const QImage& image,
     const double diagramDiag = std::hypot(double(diagRoi.width()), double(diagRoi.height()));
     const double snapRadius = std::clamp(0.020 * minDim, 7.0, 15.0);
     cleanAndSnapSegments(rawSegs, snapRadius, diagramDiag, rawInkMask, W, H);
+    refineVerticesByAnalyticalIntersection(rawSegs, rawInkMask, W, H, snapRadius);
 
     // Muestrear color semántico de cada segmento antes de enderezar (sobre coordenadas originales de work)
     for (Seg2D& s : rawSegs)
@@ -4021,8 +4881,38 @@ VectorizeResult vectorizeGeometryFromImage(const QImage& image,
         detectSegmentArrowheads(rawSegs, circleRecs, rawInkMask, W, H);
 
     QVector<std::array<QPointF, 3>> rightAngleMarks;
-    if (options.detectRightAngles)
-        rightAngleMarks = detectRightAngleMarks(rawSegs, rawInkMask, W, H);
+    QVector<double> rightAngleSides;
+    if (options.detectRightAngles) {
+        rightAngleMarks = detectRightAngleMarks(rawSegs, rawInkMask, W, H, &rightAngleSides);
+        // Eliminar segmentos residuales cortos dentro de cada cuadradito de 90° detectado (hueco o sólido)
+        // para que un □ grande jamás se convierta en aristas estructurales / rombo sobre la etiqueta.
+        for (int mi = 0; mi < rightAngleMarks.size() && mi < rightAngleSides.size(); ++mi) {
+            const double side = rightAngleSides[mi];
+            if (side <= 0.0)
+                continue;
+            const QPointF v = rightAngleMarks[mi][1];
+            const QPointF d1 = rightAngleMarks[mi][0] - v;
+            const QPointF d2 = rightAngleMarks[mi][2] - v;
+            const double l1 = std::hypot(d1.x(), d1.y());
+            const double l2 = std::hypot(d2.x(), d2.y());
+            if (l1 < 1e-6 || l2 < 1e-6)
+                continue;
+            const QPointF u1 = d1 / l1;
+            const QPointF u2 = d2 / l2;
+            const double maxRemLen = side * 1.55;
+            const double boxMax = std::max(side * 1.15, side + 3.5);
+            for (int si = rawSegs.size() - 1; si >= 0; --si) {
+                const double slen = ptDist(rawSegs[si].a, rawSegs[si].b);
+                if (slen > maxRemLen)
+                    continue;
+                const QPointF mid = 0.5 * (rawSegs[si].a + rawSegs[si].b) - v;
+                const double c1 = mid.x() * u1.x() + mid.y() * u1.y();
+                const double c2 = mid.x() * u2.x() + mid.y() * u2.y();
+                if (c1 >= -3.0 && c1 <= boxMax && c2 >= -3.0 && c2 <= boxMax)
+                    rawSegs.removeAt(si);
+            }
+        }
+    }
 
     // 5b') Arcos de ángulo detectados directamente sobre la tinta desde cada vértice (robusto a
     // circunferencias que los cruzan y a ángulos agudos). Elimina cuerdas falsas que el esqueleto
@@ -4085,10 +4975,11 @@ VectorizeResult vectorizeGeometryFromImage(const QImage& image,
             sd = rotatePointAround(sd, pivot, cosA, sinA);
     }
 
-    // 5d) Regularización ortogonal (±3.5°) y de paralelismo suave (±2.2°) + re-anclaje a círculos
+    // 5d) Regularización ortogonal (±3.5°), paralelismo suave (±2.2°), re-anclaje a círculos y embellecimiento global
     regularizeNearOrthogonalSegments(rawSegs);
     regularizeNearParallelSegments(rawSegs);
     snapSegmentsToCircles(rawSegs, circleRecs, 4.5);
+    beautifyGeometryConstraints(rawSegs, circleRecs, rightAngleMarks);
 
     // 5e) Rescatar arcos de ángulo (α, θ) ya con los segmentos enderezados
     QVector<std::array<QPointF, 3>> angleArcMarks;
@@ -4813,6 +5704,14 @@ VectorizeResult vectorizeGeometryFromImage(const QImage& image,
 
     result.elapsedMs = timer.elapsed();
     return result;
+}
+
+} // namespace
+
+VectorizeResult vectorizeGeometryFromImage(const QImage& image,
+                                           const QRectF& targetRect,
+                                           const VectorizeOptions& options) {
+    return vectorizeGeometryInternal(image, targetRect, options, /*allowIslandSplit=*/true);
 }
 
 } // namespace finily

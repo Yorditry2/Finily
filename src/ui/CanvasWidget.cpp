@@ -212,8 +212,7 @@ CanvasWidget::CanvasWidget(QWidget* parent)
     setFocusPolicy(Qt::StrongFocus);
     m_inkTraceEnabled = qEnvironmentVariableIntValue("FINILY_INK_TRACE") != 0;
     const QByteArray inkPacingEnv = qgetenv("FINILY_INK_PACING");
-    m_inkFramePacing = inkPacingEnv.isEmpty()
-        || (inkPacingEnv != "immediate" && inkPacingEnv != "0");
+    m_inkFramePacing = (inkPacingEnv == "frame" || inkPacingEnv == "1");
     // Lienzo GPU opcional (FINILY_GPU_CANVAS=1 o ajuste render/gpuCanvas). Se crea aquí,
     // antes de mostrar la ventana, para que Qt componga la ventana vía RHI desde el inicio.
     setupGpuCanvas();
@@ -2088,9 +2087,16 @@ void CanvasWidget::wheelEvent(QWheelEvent* event) {
     vp.x += scrollDelta.x();
     vp.y += scrollDelta.y();
     clampFiniteViewport();
-    if (!m_staticCacheDirty && !m_staticCache.isNull() && m_cacheViewport.zoom > 0.0
-        && !hasSelection() && !m_hasActiveStroke && !m_hasActiveShape && m_viewportSettleTimer) {
-        m_viewportSettleTimer->start(90);
+    if (scrollStaticCacheToViewport()) {
+        if (m_viewportSettleTimer) {
+            const bool hasFractionalRemainder =
+                std::abs(vp.x - m_cacheViewport.x) > 1e-3
+                || std::abs(vp.y - m_cacheViewport.y) > 1e-3;
+            if (hasFractionalRemainder)
+                m_viewportSettleTimer->start(90);
+            else
+                m_viewportSettleTimer->stop();
+        }
         update();
     } else {
         if (m_viewportSettleTimer)
