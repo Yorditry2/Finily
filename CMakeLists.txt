@@ -89,7 +89,35 @@ target_include_directories(finily_engine PUBLIC src)
 target_link_libraries(finily_engine PUBLIC Qt6::Core Qt6::Gui Qt6::Network Qt6::Pdf Qt6::Svg)
 target_link_libraries(finily_engine PRIVATE finily_microtex)
 
+add_library(finily_welcome STATIC
+    src/ui/welcome/WelcomeArt.cpp
+    src/ui/welcome/WelcomeButton.cpp
+    src/ui/welcome/WelcomeDrawing.cpp
+    src/ui/welcome/WelcomeScenes.cpp
+    src/ui/welcome/WelcomeWidget.cpp
+)
+target_link_libraries(finily_welcome PUBLIC Qt6::Widgets)
+target_include_directories(finily_welcome PUBLIC src)
+qt_add_resources(finily_welcome "finily_welcome_art"
+    PREFIX "/bienvenida"
+    BASE "branding/bienvenida"
+    FILES
+        branding/bienvenida/a/app-o.png
+        branding/bienvenida/a/app.png
+        branding/bienvenida/a/azul.png
+        branding/bienvenida/a/boli.png
+        branding/bienvenida/a/cuad0.png
+        branding/bienvenida/a/cuad1.png
+        branding/bienvenida/a/cuad2.png
+        branding/bienvenida/a/cuad3.png
+        branding/bienvenida/a/cuad4.png
+        branding/bienvenida/a/elem2.png
+        branding/bienvenida/a/pluma.png
+        branding/bienvenida/a/resal.png
+)
+
 set(FINILY_APP_SOURCES
+    src/ui/welcome/WelcomeStartup.cpp
     src/main.cpp
     src/ui/CanvasWidget.h
     src/ui/CanvasWidgetInternal.h
@@ -217,7 +245,7 @@ set(FINILY_APP_SOURCES
 )
 
 add_executable(finily ${FINILY_APP_SOURCES})
-target_link_libraries(finily PRIVATE finily_engine Qt6::Widgets)
+target_link_libraries(finily PRIVATE finily_engine finily_welcome Qt6::Widgets)
 # Lienzo GPU opcional (FINILY_GPU_CANVAS=1).
 find_package(Qt6 REQUIRED COMPONENTS OpenGL OpenGLWidgets)
 target_link_libraries(finily PRIVATE Qt6::OpenGL Qt6::OpenGLWidgets)
@@ -255,6 +283,17 @@ endif()
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/finily-version.txt" "${PROJECT_VERSION}\n")
 
 if(WIN32)
+    add_executable(finily-setup-ui WIN32 windows/InstallerWindow.cpp windows/finily.rc)
+    target_link_libraries(finily-setup-ui PRIVATE finily_welcome Qt6::Svg user32)
+    qt_add_resources(finily-setup-ui "finily_setup_logo"
+        PREFIX "/setup" BASE "branding" FILES branding/finily-logo-b1.svg)
+    qt_add_resources(finily-setup-ui "finily_setup_font"
+        PREFIX "/setup" BASE "resources/fonts" FILES resources/fonts/InterVariable.ttf)
+    if(MSVC)
+        target_compile_options(finily-setup-ui PRIVATE /utf-8)
+    else()
+        target_compile_options(finily-setup-ui PRIVATE -Wall -Wextra)
+    endif()
     target_sources(finily PRIVATE windows/finily.rc)
     set_target_properties(finily PROPERTIES WIN32_EXECUTABLE TRUE)
     install(TARGETS finily RUNTIME DESTINATION .)
@@ -274,9 +313,11 @@ endif()
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(finily_engine PRIVATE -Wall -Wextra)
     target_compile_options(finily PRIVATE -Wall -Wextra)
+    target_compile_options(finily_welcome PRIVATE -Wall -Wextra)
 elseif(MSVC)
     target_compile_options(finily_engine PRIVATE /utf-8)
     target_compile_options(finily PRIVATE /utf-8)
+    target_compile_options(finily_welcome PRIVATE /utf-8)
 endif()
 
 if(FINILY_BUILD_TESTS)
@@ -317,4 +358,7 @@ if(FINILY_BUILD_TESTS)
     target_sources(test_canvas_paint PRIVATE $<FILTER:$<TARGET_OBJECTS:finily>,EXCLUDE,/src/main\\.cpp|/src/dev/>)
     get_target_property(FINILY_APP_LIBS finily LINK_LIBRARIES)
     target_link_libraries(test_canvas_paint PRIVATE ${FINILY_APP_LIBS})
+    finily_add_test(test_welcome tests/test_welcome.cpp)
+    target_sources(test_welcome PRIVATE $<FILTER:$<TARGET_OBJECTS:finily>,EXCLUDE,/src/main\.cpp|/src/dev/>)
+    target_link_libraries(test_welcome PRIVATE ${FINILY_APP_LIBS})
 endif()

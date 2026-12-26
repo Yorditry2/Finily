@@ -30,6 +30,7 @@ public:
 
 signals:
     void openDocsModeChanged(int mode);
+    void welcomeRequested();
     void themeModeChanged(int mode); // 0 claro, 1 oscuro (ThemeLight/ThemeDark)
     void padActionsChanged();
     void toolKeysChanged();

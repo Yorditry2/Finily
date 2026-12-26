@@ -56,17 +56,16 @@ inline double pointDistance(const QPointF& a, const QPointF& b) {
 }
 
 inline std::unique_ptr<QSettings> appSettings() {
-    return std::make_unique<QSettings>(QStringLiteral("Finily"), QStringLiteral("Finily"));
+    return std::make_unique<QSettings>(QSettings::defaultFormat(), QSettings::UserScope,
+                                       QStringLiteral("Finily"), QStringLiteral("Finily"));
 }
 
 inline QVariant readAppSetting(const QString& key, const QVariant& defaultValue = {}) {
-    QSettings settings(QStringLiteral("Finily"), QStringLiteral("Finily"));
-    return settings.value(key, defaultValue);
+    return appSettings()->value(key, defaultValue);
 }
 
 inline void writeAppSetting(const QString& key, const QVariant& value) {
-    QSettings settings(QStringLiteral("Finily"), QStringLiteral("Finily"));
-    settings.setValue(key, value);
+    appSettings()->setValue(key, value);
 }
 
 inline TabletAction tabletActionFrom(const QVariant& saved, TabletAction fallback) {
@@ -76,8 +75,7 @@ inline TabletAction tabletActionFrom(const QVariant& saved, TabletAction fallbac
 }
 
 inline void removeAppSetting(const QString& key) {
-    QSettings settings(QStringLiteral("Finily"), QStringLiteral("Finily"));
-    settings.remove(key);
+    appSettings()->remove(key);
 }
 
 // Calibración de presión del usuario (ajustes): "ink/customPressure/{enabled,min,max,gamma}".

@@ -1,4 +1,5 @@
 #include "ui/MainWindow.h"
+#include "ui/welcome/WelcomeStartup.h"
 #include "ui/editor/EditorChrome.h"
 
 #include "core/FontCatalog.h"
@@ -108,17 +109,21 @@ int main(int argc, char* argv[]) {
     AppFontKeeper fontKeeper(uiFont);
     app.installEventFilter(&fontKeeper);
 
+    const QString path = QApplication::arguments().value(1);
+    const bool openingFile = !path.isEmpty() && QFileInfo::exists(path);
+    bool firstLaunch = false;
+#ifdef FINILY_DEV_SNAPSHOTS
+    if (qEnvironmentVariableIsEmpty("FINILY_SNAPSHOT") && qEnvironmentVariableIsEmpty("FINILY_BENCH")
+        && qEnvironmentVariableIsEmpty("FINILY_SAVE_CHECK") && qEnvironmentVariableIsEmpty("FINILY_SPLIT_CHECK"))
+#endif
+        firstLaunch = finily::welcome::consumeFirstLaunch();
+
     finily::MainWindow window;
     window.show();
-
-    // Doble clic en un .finily / .pdf (o 'finily archivo.finily'): abrir directo
-    // en el editor; sin argumento, arranca limpio en la biblioteca.
-    const QStringList arguments = QApplication::arguments();
-    if (arguments.size() > 1) {
-        const QString path = arguments.value(1);
-        if (!path.isEmpty() && QFileInfo::exists(path))
-            window.openInitialFile(path);
-    }
+    if (openingFile)
+        window.openInitialFile(path);
+    else if (firstLaunch)
+        window.showWelcome();
 
 #ifdef FINILY_DEV_SNAPSHOTS
     // Solo desarrollo: FINILY_SNAPSHOT=archivo.png guarda una captura de la

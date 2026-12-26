@@ -41,6 +41,7 @@ class MainWindow : public QMainWindow {
 public:
     MainWindow();
     ~MainWindow() override;
+    void showWelcome();
 
     // Abre un archivo recibido por CLI (.finily o .pdf) y va directo al editor;
     // si no hay archivo válido, arranca limpio en la pantalla de inicio.
@@ -122,6 +123,7 @@ private:
     void updateWindowTitle();
     void showEditorPage();
     void showHomePage();
+    bool saveAndShowHome();
     void startUpdateInstall();
     void syncActiveTabFromCanvas(bool leaving = false); // leaving: otro documento va a ocupar el lienzo
     void syncTabBarUi();

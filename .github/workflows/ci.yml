@@ -40,6 +40,7 @@ jobs:
           msystem: UCRT64
           update: true
           install: >-
+            mingw-w64-ucrt-x86_64-nsis
             mingw-w64-ucrt-x86_64-gcc
             mingw-w64-ucrt-x86_64-cmake
             mingw-w64-ucrt-x86_64-ninja
@@ -110,8 +111,12 @@ jobs:
           }
           cmake --install build-windows --prefix build-windows/stage
           windeployqt --release --no-translations --no-compiler-runtime --no-system-d3d-compiler --no-system-dxc-compiler build-windows/stage/finily.exe
-          cmake "-DSTAGE=build-windows/stage" "-DUCRT=$ucrt" "-DOBJDUMP=$ucrt/bin/objdump.exe" "-DORT_DIR=ort-windows" -P windows/Stage-Runtime.cmake
+          cmake "-DSTAGE=build-windows/stage" "-DUCRT=$ucrt" "-DOBJDUMP=$ucrt/bin/objdump.exe" "-DORT_DIR=ort-windows" `
+            "-DWELCOME_EXE=build-windows/finily-setup-ui.exe" "-DWELCOME_STAGE=build-windows/installer-ui" -P windows/Stage-Runtime.cmake
           $required = @(
+            'build-windows/installer-ui/finily-setup-ui.exe',
+            'build-windows/installer-ui/Qt6Widgets.dll',
+            'build-windows/installer-ui/platforms/qwindows.dll',
             'build-windows/stage/finily.exe',
             'build-windows/stage/Qt6Network.dll',
             'build-windows/stage/Qt6OpenGL.dll',
@@ -143,3 +148,49 @@ jobs:
           if ($ocrOut -match 'ONNX Runtime no disponible') {
             throw "Bundled onnxruntime.dll failed to load on Windows!"
           }
+
+      - name: Build and try the Windows installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ucrt = "${{ steps.msys2.outputs.msys2-location }}\ucrt64"
+          $root = (Get-Location).Path
+          $setup = "$root\build-windows\Finily-Setup-x64.exe"
+          $version = (Get-Content build-windows/finily-version.txt -TotalCount 1).Trim()
+          & "$ucrt\bin\makensis.exe" /INPUTCHARSET UTF8 "/DPAYLOAD_DIR=$root\build-windows\stage" "/DWELCOME_DIR=$root\build-windows\installer-ui" "/DSETUP_FILE=$setup" "/DFINILY_VERSION=$version" windows/Finily.nsi
+          if ($LASTEXITCODE -ne 0) { throw 'makensis failed' }
+
+          # Sin las DLL de MSYS2 en el PATH, como en el equipo de un usuario.
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $window = Start-Process $setup -PassThru
+          $ui = $null
+          foreach ($i in 1..40) {
+            Start-Sleep -Milliseconds 500
+            $ui = Get-Process finily-setup-ui -ErrorAction SilentlyContinue
+            if ($ui -and $ui.MainWindowHandle -ne 0) { break }
+          }
+          if (-not $ui) { throw 'The installer window did not open' }
+          Start-Sleep 2
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $area = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $image = New-Object System.Drawing.Bitmap $area.Width, $area.Height
+          [System.Drawing.Graphics]::FromImage($image).CopyFromScreen(0, 0, 0, 0, $image.Size)
+          $image.Save("$root\build-windows\instalador.png")
+          Stop-Process -Force -Id $ui.Id, $window.Id
+          Start-Sleep 2
+
+          foreach ($round in 'install', 'update') {
+            $run = Start-Process $setup -ArgumentList '/S' -PassThru
+            if (-not $run.WaitForExit(120000)) { throw "Silent $round timed out" }
+            if ($run.ExitCode -ne 0) { throw "Silent $round failed: $($run.ExitCode)" }
+            if (-not (Test-Path "$env:LOCALAPPDATA\Programs\Finily\app\finily.exe")) { throw "Missing finily.exe after $round" }
+          }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Finily-Setup-x64-prueba
+          path: |
+            build-windows/Finily-Setup-x64.exe
+            build-windows/instalador.png
+          retention-days: 14

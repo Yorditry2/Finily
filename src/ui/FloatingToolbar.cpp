@@ -412,6 +412,7 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
     connect(m_confirm, &ConfirmDialog::visibilityChanged, this, [this] { updateOverlayMask(); });
 
     m_settingsModal = new EditorSettingsModal(this);
+    connect(m_settingsModal, &EditorSettingsModal::welcomeRequested, this, &FloatingToolbar::welcomeRequested);
     connect(m_settingsModal, &EditorSettingsModal::themeModeChanged, this, [this] {
         m_cachedThemeMode = -1; // que se relea el modo guardado ya, sin esperar al temporizador
         refreshFromCanvas();

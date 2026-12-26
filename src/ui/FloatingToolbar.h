@@ -129,6 +129,7 @@ signals:
     void toolKeysChanged();
     void selectionToOtherSideRequested();
     void homeRequested();
+    void welcomeRequested();
     void renameRequested(const QString& newName);
     void openNotebookInNewTabRequested(const QString& filePath);
     void switchTabRequested(int index);

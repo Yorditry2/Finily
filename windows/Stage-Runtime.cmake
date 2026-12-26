@@ -111,3 +111,24 @@ foreach(required_file IN LISTS required_stage_files)
         message(FATAL_ERROR "Missing staged Windows runtime file: ${required_file}")
     endif()
 endforeach()
+
+# The temporary welcome process uses Qt Widgets and Svg. Stage only the DLLs
+# it and the Windows platform plugin import, independently of the payload.
+if(DEFINED WELCOME_STAGE)
+    file(MAKE_DIRECTORY "${WELCOME_STAGE}/platforms")
+    file(COPY "${WELCOME_EXE}" DESTINATION "${WELCOME_STAGE}")
+    file(COPY "${STAGE}/platforms/qwindows.dll" DESTINATION "${WELCOME_STAGE}/platforms")
+    file(GET_RUNTIME_DEPENDENCIES
+        EXECUTABLES "${WELCOME_STAGE}/finily-setup-ui.exe"
+        LIBRARIES "${WELCOME_STAGE}/platforms/qwindows.dll"
+        DIRECTORIES "${STAGE}" "${UCRT}/bin"
+        PRE_EXCLUDE_REGEXES "^api-ms-" "^ext-ms-"
+        POST_EXCLUDE_REGEXES "[/\\\\][Ss][Yy][Ss][Tt][Ee][Mm]32[/\\\\]"
+        RESOLVED_DEPENDENCIES_VAR welcome_dependencies
+        UNRESOLVED_DEPENDENCIES_VAR welcome_unresolved
+    )
+    if(welcome_unresolved)
+        message(FATAL_ERROR "Missing welcome UI runtime DLLs: ${welcome_unresolved}")
+    endif()
+    file(COPY ${welcome_dependencies} DESTINATION "${WELCOME_STAGE}")
+endif()

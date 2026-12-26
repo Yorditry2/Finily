@@ -15,16 +15,14 @@ InstallDir "$LOCALAPPDATA\Programs\Finily"
 !define MUI_ICON "finily.ico"
 !define MUI_UNICON "finily.ico"
 
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW WelcomeProgress
+!define MUI_PAGE_CUSTOMFUNCTION_LEAVE WelcomeProgressLeave
 !insertmacro MUI_PAGE_INSTFILES
-!define MUI_FINISHPAGE_TITLE "Instalación completada"
-!define MUI_FINISHPAGE_TEXT "Finily está listo. Puedes abrirlo desde el menú Inicio."
-!define MUI_FINISHPAGE_BUTTON "Finalizar"
-!define MUI_FINISHPAGE_RUN "$INSTDIR\app\finily.exe"
-!define MUI_FINISHPAGE_RUN_TEXT "Abrir Finily ahora"
-!insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "Spanish"
+
+!include /CHARSET=UTF8 "InstallerUI.nsh"
 
 !macro DefineMaintenanceChecks Prefix
 Function ${Prefix}LockMaintenance
@@ -51,7 +49,7 @@ Function ${Prefix}WaitForFinily
             Sleep 250
             Goto check
         ${EndIf}
-        MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Los archivos de Finily están en uso o bloqueados. Guarda tu trabajo, cierra Finily y pulsa Reintentar, o cancela." /SD IDCANCEL IDRETRY check
+        MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION|MB_SETFOREGROUND "Los archivos de Finily están en uso o bloqueados. Guarda tu trabajo, cierra Finily y pulsa Reintentar, o cancela." /SD IDCANCEL IDRETRY check
         SetErrorLevel 2
         Quit
     ${EndIf}
@@ -68,8 +66,11 @@ Function .onInit
         MessageBox MB_ICONSTOP "Finily requiere Windows de 64 bits."
         Abort
     ${EndIf}
+    StrCpy $WelcomeProcess 0
     Call LockMaintenance
     Call WaitForFinily
+    IfSilent +2
+    Call StartWelcomeUI
 FunctionEnd
 
 Function un.onInit
@@ -135,6 +136,7 @@ Section "Finily"
     Rename "${APP_BACKUP}" "$INSTDIR\app"
 
     failed:
+    Call RestoreNativeUI
     SetOutPath "$INSTDIR"
     RMDir /r "${APP_STAGE}"
     MessageBox MB_ICONSTOP "No se pudo completar la instalación de Finily. Revisa el espacio libre y los permisos, y vuelve a ejecutar el instalador." /SD IDOK
@@ -142,11 +144,13 @@ Section "Finily"
     Abort
 
     registrationFailed:
+    Call RestoreNativeUI
     MessageBox MB_ICONSTOP "Finily se copió. Vuelve a ejecutar el instalador para completar el registro y el acceso directo." /SD IDOK
     SetErrorLevel 2
     Abort
 
     done:
+    SetAutoClose true
 SectionEnd
 
 Section "Uninstall"

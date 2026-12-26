@@ -12,6 +12,7 @@
 #include "ui/home/HomeMotion.h"
 #include "ui/SplitReferencePane.h"
 #include "ui/WacomPadListener.h"
+#include "ui/welcome/WelcomeWidget.h"
 #include "ui/Notices.h"
 #include "ui/editor/EditorSidePanels.h"
 
@@ -272,34 +273,16 @@ void MainWindow::setupToolbarConnections() {
     connect(m_toolbar, &FloatingToolbar::openPageInSplitRequested, this, &MainWindow::openPageInSplitView);
     connect(m_toolbar, &FloatingToolbar::selectionToOtherSideRequested, this, &MainWindow::sendSelectionToOtherSide);
     connect(m_toolbar, &FloatingToolbar::exportPageImageRequested, this, &MainWindow::exportCurrentPageImage);
+    connect(m_toolbar, &FloatingToolbar::welcomeRequested, this, [this] {
+        if (saveAndShowHome())
+            showWelcome();
+    });
     connect(m_toolbar, &FloatingToolbar::padActionsChanged, this, &MainWindow::reloadPadActions);
     if (m_canvas) {
         connect(m_canvas, &CanvasWidget::tabletActionTriggered, this, &MainWindow::executeTabletAction);
     }
 
-    // Botón 'Inicio' de la pill: guardar solo si hubo cambios y volver a la biblioteca.
-    connect(m_toolbar, &FloatingToolbar::homeRequested, this, [this] {
-        if (!m_canvas)
-            return;
-        materializeEphemeralTabIfNeeded();
-        bool needsLibraryRefresh = true;
-        if (isActiveTabEmptyEphemeral()) {
-            discardActiveEphemeralTab();
-        } else if (!m_canvas->currentFilePath().isEmpty()) {
-            if (m_canvas->hasUnsavedChanges()) {
-                if (!m_canvas->saveToFile(m_canvas->currentFilePath()))
-                    return;
-            } else {
-                needsLibraryRefresh = false;
-            }
-        } else {
-            m_canvas->saveAutosave();  // programa el autoguardado
-            m_canvas->flushAutosave(); // y lo escribe ya antes de salir
-        }
-        if (needsLibraryRefresh && m_homeScreen)
-            m_homeScreen->refreshLibrary();
-        showHomePage();
-    });
+    connect(m_toolbar, &FloatingToolbar::homeRequested, this, &MainWindow::saveAndShowHome);
 
     connect(m_toolbar, &FloatingToolbar::renameRequested, this, [this](const QString& rawName) {
         if (!m_canvas || !m_toolbar)
@@ -1002,6 +985,47 @@ void MainWindow::showEditorPage() {
         m_toolbar->refreshFromCanvas();
     }
     updateWindowTitle();
+}
+
+bool MainWindow::saveAndShowHome() {
+    if (!m_canvas)
+        return false;
+    materializeEphemeralTabIfNeeded();
+    bool needsLibraryRefresh = true;
+    if (isActiveTabEmptyEphemeral()) {
+        discardActiveEphemeralTab();
+    } else if (!m_canvas->currentFilePath().isEmpty()) {
+        if (m_canvas->hasUnsavedChanges()) {
+            if (!m_canvas->saveToFile(m_canvas->currentFilePath()))
+                return false;
+        } else {
+            needsLibraryRefresh = false;
+        }
+    } else {
+        m_canvas->saveAutosave();  // programa el autoguardado
+        m_canvas->flushAutosave(); // y lo escribe ya antes de salir
+    }
+    if (needsLibraryRefresh && m_homeScreen)
+        m_homeScreen->refreshLibrary();
+    showHomePage();
+    return true;
+}
+
+void MainWindow::showWelcome() {
+    if (qobject_cast<welcome::WelcomeWidget*>(m_stack->currentWidget()))
+        return;
+    const Qt::WindowStates previous = windowState();
+    auto* tour = new welcome::WelcomeWidget(m_stack);
+    connect(tour, &welcome::WelcomeWidget::finished, this, [this, tour, previous] {
+        showHomePage();
+        m_stack->removeWidget(tour);
+        tour->deleteLater();
+        setWindowState(previous);
+    });
+    m_stack->addWidget(tour);
+    m_stack->setCurrentWidget(tour);
+    showFullScreen();
+    tour->start();
 }
 
 void MainWindow::showHomePage() {

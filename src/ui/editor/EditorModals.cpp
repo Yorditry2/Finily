@@ -313,6 +313,7 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
                  {QStringLiteral("Solo el actual"), QStringLiteral("Todos")},
                  std::clamp(readAppSetting(QStringLiteral("toolbar/openDocsMode"), 0).toInt(), 0, 1));
         note(QStringLiteral("Con «Solo el actual», toca el nombre para cambiar de documento. Con doble clic le pones otro nombre."));
+        rows.append({Row::Action, QStringLiteral("welcome"), QStringLiteral("Ver bienvenida")});
     } else if (m_section == QLatin1String("atajos")) {
         title(QStringLiteral("Herramientas"));
         for (int i = 0; i < shortcuts::kToolCount; ++i) {
@@ -359,7 +360,10 @@ void EditorSettingsModal::rebuild(bool keepScroll) {
 }
 
 void EditorSettingsModal::onTapped(const QString& id) {
-    if (id.startsWith(QLatin1String("act"))) {
+    if (id == QLatin1String("welcome")) {
+        closeSheet();
+        emit welcomeRequested();
+    } else if (id.startsWith(QLatin1String("act"))) {
         setButtonAction(m_button, TabletAction(id.mid(3).toInt()));
         goBack();
     } else if (id == QLatin1String("keysReset")) {
