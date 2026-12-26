@@ -9,6 +9,7 @@
 #include "engine/LibraryStore.h"
 #include "ui/UiIcons.h"
 
+#include <QApplication>
 #include <QHelpEvent>
 #include <QVariantAnimation>
 #include <QEventLoop>

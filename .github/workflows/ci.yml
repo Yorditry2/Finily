@@ -20,7 +20,7 @@ jobs:
         run: cmake -B build -G Ninja -DFINILY_BUILD_TESTS=ON
 
       - name: Build
-        run: cmake --build build
+        run: cmake --build build -- -k 0
 
       - name: Run unit tests
         run: QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure
@@ -55,7 +55,7 @@ jobs:
           $ucrt = "${{ steps.msys2.outputs.msys2-location }}\ucrt64"
           $env:PATH = "$ucrt\bin;$env:PATH"
           cmake -S . -B build-windows -G Ninja -DCMAKE_BUILD_TYPE=Release -DFINILY_BUILD_TESTS=ON "-DCMAKE_PREFIX_PATH=$ucrt" "-DCMAKE_CXX_COMPILER=$ucrt/bin/g++.exe" "-DCMAKE_MAKE_PROGRAM=$ucrt/bin/ninja.exe"
-          cmake --build build-windows
+          cmake --build build-windows -- -k 0
 
       - name: Run unit tests
         shell: pwsh

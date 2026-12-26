@@ -1,5 +1,6 @@
 #include "engine/LibraryStore.h"
 
+#include "core/Utils.h"
 #include "engine/DocumentSerializer.h"
 
 #include <QDir>
