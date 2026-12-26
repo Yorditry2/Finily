@@ -7,8 +7,8 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QHash>
-#include <QJsonArray>
 #include <QJsonValue>
+#include <QSet>
 
 #include <algorithm>
 #include <chrono>
@@ -27,20 +27,66 @@ constexpr int kMaxFullPageHistoryEntries = 12;
 constexpr qsizetype kMinUndoEntriesForBudget = 5;
 constexpr qint64 kMaxUndoBytes = 128LL * 1024 * 1024;
 
-qint64 estimateSnapshotBytes(const DocumentSnapshot& snap) {
-    qint64 total = 0;
-    for (const auto& s : snap.strokes)
-        total += qint64(s.points.size()) * qint64(sizeof(StrokePoint)) + 128;
-    for (const auto& sh : snap.shapes)
-        total += qint64(sh.vertices.size()) * qint64(sizeof(QPointF)) + 128;
-    for (const auto& img : snap.images) {
-        if (!img.image.isNull())
-            total += img.image.sizeInBytes();
-        total += img.animatedBytes.size() + 128;
+// Lo que un estado del cuaderno mantiene en memoria. Las copias de Qt comparten los datos mientras
+// nadie los cambie, así que una foto que sigue en la hoja no ocupa nada más en el historial.
+class SharedData {
+public:
+    // Primero lo que se va a medir: las listas que sigan iguales no hace falta recorrerlas por dentro.
+    template <typename Page>
+    void compareWith(const Page& page) {
+        visit(page, [this](quintptr key, qint64) { m_measured.insert(key); return false; });
     }
-    total += qint64(snap.texts.size()) * 256 + qint64(snap.noteAnchors.size()) * 128;
-    return total;
-}
+
+    template <typename Page>
+    void add(const Page& page) {
+        visit(page, [this](quintptr key, qint64) { m_seen.insert(key); return !m_measured.contains(key); });
+    }
+
+    // Bytes de `page` que nadie más conserva.
+    template <typename Page>
+    qint64 bytesOnlyIn(const Page& page) {
+        qint64 total = 0;
+        visit(page, [&](quintptr key, qint64 bytes) {
+            if (m_seen.contains(key))
+                return false;
+            m_seen.insert(key);
+            total += bytes;
+            return true;
+        });
+        return total;
+    }
+
+private:
+    // `fn` recibe cada bloque de memoria y dice si hay que mirar lo que contiene.
+    template <typename Page, typename Fn>
+    static void visit(const Page& page, Fn&& fn) {
+        auto block = [&fn](const auto& list) {
+            return !list.isEmpty()
+                && fn(quintptr(list.constData()), qint64(list.size()) * qint64(sizeof(*list.constData())));
+        };
+        if (block(page.strokes)) {
+            for (const auto& stroke : page.strokes)
+                block(stroke.points);
+        }
+        if (block(page.shapes)) {
+            for (const auto& shape : page.shapes)
+                block(shape.vertices);
+        }
+        if (block(page.images)) {
+            for (const auto& item : page.images) {
+                if (!item.image.isNull())
+                    fn(quintptr(item.image.constBits()), item.image.sizeInBytes());
+                block(item.animatedBytes);
+                block(item.pngBytes);
+            }
+        }
+        block(page.texts);
+        block(page.noteAnchors);
+    }
+
+    QSet<quintptr> m_measured;
+    QSet<quintptr> m_seen;
+};
 
 bool pageHasVisibleContent(const PageData& page) {
     return !page.strokes.isEmpty() || !page.shapes.isEmpty()
@@ -352,19 +398,42 @@ void NotebookDocument::configureBlank(ThemeId theme, BackgroundTemplate tpl, Pag
     resetNew(initialViewport);
 }
 
-qint64 NotebookDocument::estimateEntryBytes(const HistoryEntry& entry) {
-    if (entry.isStrokeAppend) {
-        if (entry.deltaStroke.has_value())
-            return qint64(entry.deltaStroke->points.size()) * qint64(sizeof(StrokePoint)) + 128;
-        return std::max<qint64>(128, entry.estimatedBytes);
+// Lo que ocupa una entrada del historial, descontando lo que comparte con el estado que la siguió:
+// `current` si es de la hoja abierta (puede ir por delante de m_pages), o m_pages si no.
+qint64 NotebookDocument::entryBytes(const HistoryEntry& entry, const DocumentSnapshot* current) const {
+    if (entry.isStrokeAppend)
+        return qint64(sizeof(HistoryEntry)); // el trazo está en la hoja, no aquí
+    SharedData kept;
+    auto keep = [&](int index) {
+        if (current && index == m_currentPageIndex)
+            kept.add(*current);
+        else if (index >= 0 && index < m_pages.size())
+            kept.add(m_pages.at(index));
+    };
+    qint64 total = qint64(sizeof(HistoryEntry));
+    if (entry.pages.isEmpty()) {
+        kept.compareWith(entry.content);
+        keep(entry.pageIndex);
+        return total + kept.bytesOnlyIn(entry.content);
     }
-    if (!entry.pages.isEmpty()) {
-        qint64 total = 0;
-        for (const auto& p : entry.pages)
-            total += estimateSnapshotBytes({p.strokes, p.shapes, p.images, p.texts, p.noteAnchors});
-        return total;
-    }
-    return estimateSnapshotBytes(entry.content);
+    for (const auto& page : entry.pages)
+        kept.compareWith(page);
+    for (int i = 0; i < m_pages.size(); ++i)
+        keep(i);
+    for (const auto& page : entry.pages)
+        total += kept.bytesOnlyIn(page);
+    return total;
+}
+
+// La última entrada comparte casi todo con la hoja hasta que llega la siguiente: entonces se sabe
+// qué guarda ella sola.
+void NotebookDocument::settleNewestUndo(const DocumentSnapshot* current) {
+    if (m_undoStack.isEmpty())
+        return;
+    HistoryEntry& newest = m_undoStack.last();
+    const qint64 bytes = entryBytes(newest, current);
+    m_undoTotalBytes += bytes - newest.estimatedBytes;
+    newest.estimatedBytes = bytes;
 }
 
 void NotebookDocument::enforceUndoBudget() {
@@ -381,11 +450,10 @@ void NotebookDocument::enforceUndoBudget() {
 }
 
 void NotebookDocument::pushUndoSnapshot(const DocumentSnapshot& before) {
+    settleNewestUndo(&before);
     HistoryEntry entry;
     entry.pageIndex = m_currentPageIndex;
     entry.content = before;
-    entry.estimatedBytes = estimateEntryBytes(entry);
-    m_undoTotalBytes += entry.estimatedBytes;
     m_undoStack.append(std::move(entry));
     enforceUndoBudget();
     m_redoStack.clear();
@@ -397,13 +465,12 @@ void NotebookDocument::pushUndoSnapshot(const DocumentSnapshot& before) {
 
 void NotebookDocument::appendStrokeWithUndo(Stroke stroke) {
     ensureValidState();
+    settleNewestUndo();
     HistoryEntry entry;
     entry.pageIndex = m_currentPageIndex;
     entry.isStrokeAppend = true;
     entry.appendedStrokeId = stroke.id;
-    entry.estimatedBytes = qint64(stroke.points.size()) * qint64(sizeof(StrokePoint)) + 128;
     currentPage().strokes.append(std::move(stroke));
-    m_undoTotalBytes += entry.estimatedBytes;
     m_undoStack.append(std::move(entry));
     enforceUndoBudget();
     m_redoStack.clear();
@@ -433,11 +500,10 @@ void NotebookDocument::pushPageHistory() {
         m_undoStack.remove(0, truncateAt + 1);
     }
 
+    settleNewestUndo();
     HistoryEntry entry;
     entry.pageIndex = m_currentPageIndex;
     entry.pages = m_pages;
-    entry.estimatedBytes = estimateEntryBytes(entry);
-    m_undoTotalBytes += entry.estimatedBytes;
     m_undoStack.append(std::move(entry));
     enforceUndoBudget();
     m_redoStack.clear();
@@ -461,7 +527,6 @@ NotebookDocument::HistoryRestoreResult NotebookDocument::restoreHistoryEntry(
     if (structureChanged) {
         reverse.pageIndex = m_currentPageIndex;
         reverse.pages = std::move(m_pages);
-        reverse.estimatedBytes = estimateEntryBytes(reverse);
         m_pages = std::move(entry.pages);
         if (m_pages.isEmpty())
             m_pages.append(PageData{});
@@ -472,7 +537,6 @@ NotebookDocument::HistoryRestoreResult NotebookDocument::restoreHistoryEntry(
         reverse.pageIndex = targetIndex;
         reverse.isStrokeAppend = true;
         reverse.appendedStrokeId = entry.appendedStrokeId;
-        reverse.estimatedBytes = entry.estimatedBytes;
         if (entry.deltaStroke.has_value()) {
             page.strokes.append(std::move(*entry.deltaStroke));
         } else {
@@ -500,7 +564,6 @@ NotebookDocument::HistoryRestoreResult NotebookDocument::restoreHistoryEntry(
         reverse.content = {std::move(page.strokes), std::move(page.shapes),
                            std::move(page.images), std::move(page.texts),
                            std::move(page.noteAnchors)};
-        reverse.estimatedBytes = estimateEntryBytes(reverse);
         page.strokes = std::move(entry.content.strokes);
         page.shapes = std::move(entry.content.shapes);
         page.images = std::move(entry.content.images);
@@ -512,7 +575,7 @@ NotebookDocument::HistoryRestoreResult NotebookDocument::restoreHistoryEntry(
 
     destination.append(std::move(reverse));
     if (!fromUndo) {
-        m_undoTotalBytes += destination.back().estimatedBytes;
+        settleNewestUndo();
         enforceUndoBudget();
     }
     m_currentPageIndex = std::clamp(entry.pageIndex, 0, int(m_pages.size()) - 1);
@@ -580,15 +643,14 @@ bool NotebookDocument::loadFromFile(const QString& path, DocumentToolSettings* o
         return false;
 
     QVector<PageData> loadedPages;
-    QHash<QString, QVector<ImageItem>> pdfSources;
     if (root.value("version").toInt() == 5) {
         const QJsonArray arr = root.value("pages").toArray();
         loadedPages.reserve(arr.size());
         const auto images = decodePageImages(arr);
         for (qsizetype i = 0; i < arr.size(); ++i)
-            loadedPages.append(deserializePage(arr.at(i).toObject(), pdfSources, images.at(i)));
+            loadedPages.append(deserializePage(arr.at(i).toObject(), images.at(i)));
     } else {
-        loadedPages.append(deserializePage(root, pdfSources, decodePageImages({root}).first()));
+        loadedPages.append(deserializePage(root, decodePageImages({root}).first()));
     }
     if (loadedPages.isEmpty())
         loadedPages.append(PageData{});
@@ -686,6 +748,7 @@ NotebookDocument::AutosaveJob NotebookDocument::prepareAutosave(
         active.shapes = currentPageOverride->shapes;
         active.images = currentPageOverride->images;
         active.texts = currentPageOverride->texts;
+        active.noteAnchors = currentPageOverride->noteAnchors;
     }
     job.writeNotebook = !job.notebookFile.isEmpty() && (isDirty() || forceNotebook);
     job.coverStillValid = !m_coverThumbDirty;
@@ -724,9 +787,9 @@ bool NotebookDocument::executeAutosaveJob(AutosaveJob job) {
     if (!job.autosaveFile.isEmpty())
         QDir().mkpath(QFileInfo(job.autosaveFile).absolutePath());
 
-    // Serializar las páginas una sola vez y reutilizar el arreglo JSON para ambos destinos.
-    QJsonArray serializedPages;
-    const bool serializedOk = serializePagesArray(job.pages, serializedPages);
+    // Las páginas se pasan a texto una sola vez y ese texto sirve para ambos destinos.
+    SerializedPages serializedPages;
+    const bool serializedOk = serializePages(job.pages, serializedPages);
 
     bool notebookSaved = true;
     if (job.writeNotebook) {

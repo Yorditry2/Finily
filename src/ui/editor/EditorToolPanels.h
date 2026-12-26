@@ -82,8 +82,9 @@ public:
     static int figureOf(const CanvasWidget* canvas); // -1: ninguna de la tabla
     static QString figureName(int figure);
     static QString figureIcon(int figure);
-    // Las últimas usadas, cada una siempre en su sitio: una nueva ocupa el de la que lleva más sin usarse.
-    const QVector<int>& quickFigures() const { return m_quick; }
+    // Las que más se usan, cada una siempre en su sitio: una nueva entra cuando supera a la menos usada.
+    // `figure` sale siempre, aunque no sea de ellas: es la que se está dibujando.
+    QVector<int> quickFiguresWith(int figure) const;
     static int figureCount();
     QPointF showFigure(int figure); // la deja a la vista y dice dónde está
     void applyEditorTheme(bool dark) override;
@@ -99,9 +100,9 @@ protected:
 private:
     void applyFamilyVariantToCanvas(int family, int varVal);
     void remember(int figure);
+    int leastUsed(const QVariantMap& counts) const;
 
     QVector<int> m_quick; // sus sitios en la barra
-    QVector<int> m_lastUsed; // las mismas, de la más reciente a la más antigua
 
     QPointer<CanvasWidget> m_canvas;
     FigureList* m_list = nullptr;

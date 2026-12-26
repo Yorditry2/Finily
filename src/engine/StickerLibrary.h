@@ -14,15 +14,14 @@
 namespace finily {
 
 enum class StickerStyle {
-    CleanWithTitle = 0, // Estilo A: esquema limpio + título breve arriba + fórmula abajo
-    Card = 1,           // Estilo B: mini-pizarra / ficha con recuadro sutil, título y separador
-    DiagramOnly = 2     // Solo dibujo vectorial sin título ni fórmula
+    CleanWithTitle = 0, // esquema limpio + título breve arriba + fórmula abajo
+    DiagramOnly = 1     // Solo dibujo vectorial sin título ni fórmula
 };
 
 struct StickerTemplate {
     QString id;
     QString title;
-    QString category; // "Triángulos", "Notables", "Congruencia", "Circunferencia", "Métricas", "Áreas", "Mis ★"
+    QString category; // "Física", "Mis ★"…
     QStringList keywords;
     QString formula;
     bool isCustom = false;
@@ -40,14 +39,8 @@ struct InstantiatedSticker {
     QString title;
 };
 
-QStringList stickerCategories();
 QVector<StickerTemplate> allStickerTemplates();
 std::optional<StickerTemplate> findStickerTemplate(const QString& id);
-
-// Curso al que pertenece una plantilla en el panel Fórmulas (vacío = no aparece: Biología, Mis ★).
-QString stickerCourse(const StickerTemplate& tpl);
-// Cursos que tienen al menos una ficha, en orden fijo.
-QStringList formulaCourses();
 
 InstantiatedSticker instantiateSticker(const StickerTemplate& tpl,
                                        const QPointF& centerWorld,

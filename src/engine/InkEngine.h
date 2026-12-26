@@ -76,9 +76,6 @@ int strokeDetailBucket(double zoom);
 void prepareStrokePaths(const QVector<const Stroke*>& strokes, double zoom);
 // Olvida el contorno guardado del trazo; drawStroke lo rehace igual cuando haga falta.
 void dropStrokePathCache(const Stroke& stroke);
-// Pinta únicamente un tramo recién emitido (2..13 puntos) sobre la capa incremental en vivo.
-void drawIncrementalStrokeSegment(QPainter& painter, const Stroke& stroke,
-                                  const QVector<StrokePoint>& segment, double zoom);
 // Grosor relativo (0..~1.25) que da cada perfil a una presión cruda [0,1].
 double inkPressureFactor(double pressure, PressureProfile profile);
 void drawBackgroundTemplate(QPainter& painter, BackgroundTemplate tpl, const ThemeConfig& theme,

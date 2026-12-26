@@ -191,7 +191,6 @@ private:
     static QHash<QString, QVector<QImage>> folderSheets(const QVector<NotebookMeta>& docs,
                                                         const QVector<FolderMeta>& folders);
     ObjectCard* hoveredCard() const;
-    FolderCard* folderCardFor(const QString& relativePath) const;
     NotebookCard* notebookCardFor(const QString& filePath) const;
 
     void applyTheme();

@@ -36,11 +36,6 @@ void EditorPillButton::setText(const QString& text) {
     update();
 }
 
-void EditorPillButton::setAccent(bool accent) {
-    m_accent = accent;
-    update();
-}
-
 void EditorPillButton::setActive(bool active) {
     m_active = active;
     setCursor(active ? Qt::PointingHandCursor : Qt::ArrowCursor);

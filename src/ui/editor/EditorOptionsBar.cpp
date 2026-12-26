@@ -618,10 +618,7 @@ EditorOptionsBar::Items EditorOptionsBar::shapeItems(bool roomy) {
     const SelectionStyle style = m_canvas->hasSelection() ? m_canvas->selectionStyle() : SelectionStyle{};
     const int now = EditorShapesPanel::figureOf(m_canvas);
     Items items, figures;
-    // La que se va a dibujar siempre está a la vista, aunque no sea de las últimas usadas.
-    QVector<int> quick = m_shapes->quickFigures();
-    if (now >= 0 && !quick.contains(now))
-        quick.last() = now;
+    QVector<int> quick = m_shapes->quickFiguresWith(now);
     if (!roomy && vertical() && height() < 700)
         quick = {now >= 0 ? now : quick.first()};
     for (const int figure : std::as_const(quick))

@@ -11,6 +11,7 @@
 #include <QVector>
 #include <QWidget>
 
+#include <array>
 #include <functional>
 
 class QShortcut;
@@ -30,6 +31,8 @@ class HomeMenu;
 class EditorEdgeMarkCapsule;
 class EditorElementsPanel;
 class EditorExportSheet;
+class EditorPackSheet;
+class EditorSheet;
 class EditorEraserPanel;
 class EditorOptionsBar;
 class EditorPageCapsule;
@@ -81,6 +84,8 @@ public:
     void searchElements();
     void closeElements();
     void startInlineRenameActiveTab();
+    void setDockMode(ToolbarDockMode mode);    // dónde va la barra de herramientas
+    void setOptionsMode(ToolbarDockMode mode); // y la de lápices y opciones
     void openSettingsModal(const QString& section = QStringLiteral("lapiz"));
     bool hasModalOpen() const;
     void closeOpenModal();
@@ -99,7 +104,6 @@ public:
 
     void showToast(const QString& message, bool withUndo = false);
     // Etiqueta flotante propia para controles de otros widgets (anclaje en coords. del contenedor).
-    void showTooltipAt(const QString& text, const QRect& anchorInContainer, bool preferAbove = false);
     void setUpdateAvailable(const QString& version);
     void setSplitViewOpen(bool open);
     void setSplitBounds(int leftOffsetPx, int rightWidthPx);
@@ -145,6 +149,7 @@ protected:
     void resizeEvent(QResizeEvent* event) override;
     void showEvent(QShowEvent* event) override;
     void tabletEvent(QTabletEvent* event) override;
+    void followPointer(QEvent* event);
     bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
@@ -152,7 +157,6 @@ private:
     void probeSheets();
 #endif
 
-    void setDockMode(ToolbarDockMode mode);
     void setOpenDocsMode(int mode);
     void openDocsPopover(const QRect& anchorRect);
     void applyThemeToAll(bool dark);
@@ -227,6 +231,9 @@ private:
     ConfirmDialog* m_confirm = nullptr;
     EditorSettingsModal* m_settingsModal = nullptr;
     EditorExportSheet* m_exportSheet = nullptr;
+    EditorPackSheet* m_packSheet = nullptr;
+    std::array<EditorSheet*, 3> sheets() const;
+    bool sheetOpen() const;
 
     QWidget* m_openPopover = nullptr;
     QRect m_openPopoverAnchor;

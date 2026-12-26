@@ -255,11 +255,6 @@ QStringList LibraryStore::favoriteKeys() {
     return out;
 }
 
-QStringList LibraryStore::favoriteKeysInDirectory(const QString& rootDir) {
-    QMutexLocker locker(&metadataMutex());
-    return loadIndexUnlocked(cleanAbsPath(rootDir)).favorites;
-}
-
 bool LibraryStore::isDocumentFavorite(const QString& absPath) {
     QMutexLocker locker(&metadataMutex());
     const QString root = owningRoot(absPath);

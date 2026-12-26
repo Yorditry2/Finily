@@ -599,9 +599,6 @@ void CanvasWidget::finishAutoGeometry(const ShapeItem& pulseShape) {
     m_pdfHighlightLatched = false;
     m_activePdfHighlightRects.clear();
     m_liveInk.reset(m_liveInkLayer);
-    m_useIncrementalBezier = false;
-    m_bezierBuilder.reset();
-    clearIncrementalLayer();
     m_lastLiveDirtyRect = {};
     m_holdTimer->stop();
     m_shapePulseAnimation->stop();
@@ -783,9 +780,6 @@ void CanvasWidget::triggerHoldToShape() {
     }
 
     m_liveInk.reset(m_liveInkLayer);
-    m_useIncrementalBezier = false;
-    m_bezierBuilder.reset();
-    clearIncrementalLayer();
     m_lastLiveDirtyRect = {};
     m_activeShape = *recognized;
     m_hasActiveShape = true;

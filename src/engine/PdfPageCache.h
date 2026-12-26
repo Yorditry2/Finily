@@ -41,7 +41,6 @@ public:
     // conserva siempre a su resolución exacta, aunque ella sola pase del tope.
     struct Limits {
         qint64 bytes = 0;
-        int thumbs = 0;
     };
     static Limits limitsFor(qint64 totalMemoryBytes);
 
@@ -58,10 +57,6 @@ public:
     // Devuelve una vista general de página completa ya renderizada (hasta ~1600 px) si existe,
     // para evitar huecos o bordes bruscos al alejar el zoom tras una vista recortada en alta resolución.
     QImage cachedOverview(const QString& path, int page) const;
-
-    // Devuelve una miniatura cacheada si ya existe; si no, la encola en segundo plano
-    // (sin bloquear la UI) y emite `thumbnailRendered(path, page)` al terminar.
-    QImage requestThumbnail(const QString& path, int page, QSize size);
 
     // Render síncrono y sin caché (exportación). Nula si falla.
     static QImage renderSync(const QString& path, int page, QSize size);
@@ -87,7 +82,6 @@ public:
 
 signals:
     void pageRendered(const QString& path, int page);
-    void thumbnailRendered(const QString& path, int page);
 
 private:
     PdfPageCache();

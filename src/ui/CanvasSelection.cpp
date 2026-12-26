@@ -42,9 +42,7 @@
 #include <QtMath>
 
 #include <algorithm>
-#include <chrono>
 #include <cmath>
-#include <future>
 #include <thread>
 
 namespace finily {
@@ -1041,14 +1039,14 @@ bool CanvasWidget::insertLatexFormula(const QString& latex, const QPointF* scree
     return true;
 }
 
-bool CanvasWidget::insertSeal(const QString& text, const QColor& color, int style) {
+bool CanvasWidget::insertSeal(const QString& text, const QColor& color) {
     if (m_mode != InteractionMode::None)
         return false;
     if (m_polylineActive)
         finishActivePolyline();
     const QPointF centerWorld = screenToWorld(QPointF(width() * 0.5, height() * 0.5));
     const double scale = std::clamp(1.0 / std::max(0.25, m_doc.viewport().zoom), 0.65, 1.8);
-    const InstantiatedSticker inst = instantiateSeal(text, color, static_cast<SealStyle>(style), centerWorld,
+    const InstantiatedSticker inst = instantiateSeal(text, color, centerWorld,
                                                      effectiveThemeConfig(m_doc.themeId(), m_doc.customBackground()), scale);
     appendInstantiated(inst);
     return true;
@@ -1144,8 +1142,7 @@ bool CanvasWidget::pasteFromClipboard(std::optional<QPointF> at) {
         const auto document = QJsonDocument::fromJson(mime->data(objectMimeType));
         if (!document.isObject())
             return false;
-        QHash<QString, QVector<ImageItem>> pdfSources;
-        const auto items = deserializePage(document.object(), pdfSources);
+        const auto items = deserializePage(document.object());
         const DocumentSnapshot source{items.strokes, items.shapes, items.images, items.texts, {}};
         QSet<QString> ids;
         QRectF bounds;
@@ -1245,72 +1242,6 @@ bool CanvasWidget::importPdfFile(const QString& path, bool newNotebook) {
     afterPageLoaded(true);
     emit toastRequested(tr("PDF importado · %1 páginas").arg(imported.size()));
     return true;
-}
-
-bool CanvasWidget::exportToPdf(const QString& path) {
-    finishTextEditor(true);
-    if (m_polylineActive)
-        finishActivePolyline();
-    if (m_mode != InteractionMode::None)
-        return false;
-    const bool saved = m_doc.exportToPdf(path);
-    if (saved)
-        emit toastRequested(QStringLiteral("PDF exportado ✓"));
-    return saved;
-}
-
-void CanvasWidget::exportToPdfAsync(const QString& path, std::function<void(bool)> done) {
-    finishTextEditor(true);
-    if (m_polylineActive)
-        finishActivePolyline();
-    if (m_mode != InteractionMode::None || path.isEmpty()) {
-        if (done)
-            done(false);
-        return;
-    }
-    if (m_pdfExportFuture.valid()) {
-        if (m_pdfExportFuture.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
-            emit toastRequested(QStringLiteral("Ya hay una exportación de PDF en curso"));
-            if (done)
-                done(false);
-            return;
-        }
-        m_pdfExportFuture.get();
-    }
-
-    waitForAutosave();
-    QVector<PageData> pagesCopy = m_doc.pages();
-    pagesCopy.detach();
-    for (auto& page : pagesCopy)
-        page.strokes.detach();
-
-    const ThemeConfig theme = effectiveThemeConfig(m_doc.themeId(), m_doc.customBackground());
-    const BackgroundTemplate tpl = m_doc.defaultTemplate();
-    const PageFormat fmt = m_doc.pageFormat();
-    const double tplScale = m_doc.templateScale();
-
-    emit toastRequested(QStringLiteral("Exportando PDF…"));
-    QPointer<CanvasWidget> guard(this);
-    auto alive = m_alive;
-    m_pdfExportFuture = std::async(
-        std::launch::async,
-        [this, alive, guard, path, pagesCopy = std::move(pagesCopy), theme, tpl, fmt, tplScale,
-         done = std::move(done)]() mutable {
-            const bool ok = exportPagesToPdf(path, pagesCopy, theme, tpl, fmt, tplScale);
-            if (!alive->load())
-                return;
-            QMetaObject::invokeMethod(
-                this,
-                [guard, ok, done = std::move(done)]() mutable {
-                    if (!guard)
-                        return;
-                    emit guard->toastRequested(ok ? QStringLiteral("PDF exportado ✓")
-                                                  : QStringLiteral("No se pudo exportar el PDF"));
-                    if (done)
-                        done(ok);
-                },
-                Qt::QueuedConnection);
-        });
 }
 
 ShapeFamily CanvasWidget::selectedShapeFamily(int* outVariant) const {
@@ -1785,19 +1716,6 @@ bool CanvasWidget::selectedImageIsFavoriteSticker() const {
     return false;
 }
 
-bool CanvasWidget::selectedImageIsLocked() const {
-    const QString targetId = !m_selectedImageId.isEmpty()
-        ? m_selectedImageId
-        : (m_selectedImageIds.size() == 1 ? *m_selectedImageIds.cbegin() : QString());
-    if (targetId.isEmpty())
-        return false;
-    for (const ImageItem& img : m_doc.images()) {
-        if (img.id == targetId)
-            return img.locked;
-    }
-    return false;
-}
-
 bool CanvasWidget::hasSelectedHighlighter() const {
     const auto& strokes = m_doc.strokes();
     return std::any_of(strokes.cbegin(), strokes.cend(), [this](const Stroke& s) {
@@ -2086,24 +2004,6 @@ void CanvasWidget::copySelectedLatex() {
             return;
         }
     }
-}
-
-bool CanvasWidget::isSelectionBaseLayer() const {
-    const QSet<QString> ids = selectedItemIds();
-    if (ids.isEmpty())
-        return false;
-    bool found = false;
-    auto inspect = [&](const auto& items) {
-        for (const auto& item : items) {
-            if (!ids.contains(item.id))
-                continue;
-            found = true;
-            if (!item.baseLayer)
-                return false;
-        }
-        return true;
-    };
-    return inspect(m_doc.shapes()) && inspect(m_doc.texts()) && inspect(m_doc.images()) && found;
 }
 
 bool CanvasWidget::isPresentationDocument() const {

@@ -300,13 +300,13 @@ CanvasWidget::CanvasWidget(QWidget* parent)
             });
 
     // Autoguardado diferido: se agrupan los cambios y se escribe 3.5 s después
-    // del último, nunca en mitad de un trazo (evita picos continuos en clase/Meet).
+    // del último, nunca en mitad de un trazo (evita picos continuos en clase/Meet). Si no hay
+    // pausas, a los 30 s se guarda entre dos trazos.
     m_autosaveTimer = new QTimer(this);
     m_autosaveTimer->setSingleShot(true);
-    m_autosaveTimer->setInterval(3500);
     connect(m_autosaveTimer, &QTimer::timeout, this, [this] {
         if (m_mode != InteractionMode::None) {
-            m_autosaveTimer->start(m_saveRequested ? 200 : 3500);
+            m_autosaveTimer->start(m_saveRequested ? 200 : std::max(200, autosaveDelay())); // al acabar el trazo
             return;
         }
         writeAutosaveNow();
@@ -362,8 +362,6 @@ CanvasWidget::~CanvasWidget() {
     finishTextEditor(false);
     m_autosaveTimer->stop();
     waitForAutosave();
-    if (m_pdfExportFuture.valid())
-        m_pdfExportFuture.wait();
     writeAutosaveNow(false);
     waitForCoverThumbnails();
 }

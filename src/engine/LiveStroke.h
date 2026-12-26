@@ -60,49 +60,4 @@ private:
     double m_minStep = 0;
     int m_radius = kMaxRadius;
 };
-
-// Constructor incremental de trazo híbrido (OpenBoard UBGraphicsStroke + Xournal++ Deadzone):
-// - Acepta puntos de control separados por >= minDistWorld (o antes si detecta una esquina aguda >90°).
-// - Emite curvas Bézier cuadráticas C1 entre puntos medios mid(p0,p1) -> ctrl(p1) -> mid(p1,p2).
-// - Estrictamente append-only: ningún punto ya emitido vuelve a moverse ("cero efecto gusano").
-// - Mantiene la punta viva exacta (`liveTip`) para dibujar el micro-tramo temporal sin retraso.
-class MidpointBezierStrokeBuilder {
-public:
-    void reset();
-    // velocitySigmaPxMs > 0 activa el pre-filtro causal VelocityGaussian de Xournal++
-    // (0 retraso a velocidad normal/alta; suaviza temblor lento en pantalla).
-    void begin(Stroke& stroke, const StrokePoint& p0, double minDistWorld, double maxSubstepWorld,
-               double zoom = 1.0, double velocitySigmaPxMs = 0.0);
-    // Devuelve true si se emitió un nuevo segmento Bézier cerrado (volcado en outNewSegment).
-    bool move(Stroke& stroke, const StrokePoint& pt, QVector<StrokePoint>* outNewSegment = nullptr);
-    void finish(Stroke& stroke, const StrokePoint& endPt, QVector<StrokePoint>* outNewSegment = nullptr);
-
-    bool active() const { return m_active; }
-    bool hasLiveTip() const { return m_hasLiveTip; }
-    const StrokePoint& lastCommittedPoint() const { return m_lastCommitted; }
-    const StrokePoint& liveTip() const { return m_liveTip; }
-
-private:
-    struct VelSample {
-        StrokePoint pt;
-        double screenVelPxMs = 0.0;
-    };
-    StrokePoint filterVelocityGaussian(const StrokePoint& raw);
-    static StrokePoint mixPoint(const StrokePoint& a, const StrokePoint& b, double t);
-    void emitSubdividedLine(Stroke& stroke, const StrokePoint& a, const StrokePoint& b,
-                            QVector<StrokePoint>* outNewSegment) const;
-    void emitQuadBezier(Stroke& stroke, const StrokePoint& startMid, const StrokePoint& ctrl,
-                        const StrokePoint& endMid, QVector<StrokePoint>* outNewSegment) const;
-
-    QVector<StrokePoint> m_controlPoints;
-    QVector<VelSample> m_velHistory;
-    StrokePoint m_lastCommitted;
-    StrokePoint m_liveTip;
-    double m_minDist = 0.0;
-    double m_maxSubstep = 1.5;
-    double m_zoom = 1.0;
-    double m_twoSigmaV2 = 0.0;
-    bool m_active = false;
-    bool m_hasLiveTip = false;
-};
 } // namespace finily

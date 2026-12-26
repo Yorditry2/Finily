@@ -2,6 +2,7 @@
 
 #include "engine/StickerLibrary.h"
 #include "ui/editor/EditorTheme.h"
+#include "ui/editor/MediaPacks.h"
 
 #include <QHash>
 #include <QImage>
@@ -43,6 +44,7 @@ public:
     void search(const QString& text); // como escribir en el buscador
     void focusSearch();
     void syncFromCanvas();
+    void showPack(PackKind kind, const QString& name); // recién creado o cambiado
     void applyEditorTheme(bool dark) override;
     // Dónde poner lo que se inserta (en el lienzo), para que el panel no lo tape. `nth` cuenta los ya puestos.
     void setDropPoint(std::function<QPointF(int nth)> fn);
@@ -52,6 +54,7 @@ signals:
     void closeRequested();
     void writeRequested();
     void imageRequested();
+    void packRequested(PackKind kind, const MediaPack& pack); // crear (sin nombre) o editar
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -61,19 +64,16 @@ protected:
     void mouseReleaseEvent(QMouseEvent* event) override;
 
 private:
-    struct Pack {
-        QString name;
-        QStringList files; // rutas completas
-    };
     static constexpr int kTabCount = 4, kCloseHit = kTabCount, kStoreHit = kTabCount + 1;
 
-    QString packsRootDir() const;
     void loadPacks();
     void toggleFavoriteSticker(const QString& path);
-    void importPackDialog();
+    void addToPack(PackKind kind, const QString& name);
+    QVector<MediaPack> findImages(const QString& query) const;
     void setStore(bool on);
     void rebuild();
     void rebuildStickers(QVector<ElementItem>& items, qreal& y);
+    void rebuildImages(QVector<ElementItem>& items, qreal& y);
     void rebuildSeals(QVector<ElementItem>& items, qreal& y);
     void rebuildStore(QVector<ElementItem>& items, qreal& y);
     void rebuildStrips();
@@ -85,6 +85,7 @@ private:
     void createSeal();
     bool place(const std::function<bool()>& insert);
     void useItem(const ElementItem& item);
+    void useSticker(const QString& path);
     void openItemMenu(const ElementItem& item, const QRect& rectInPanel);
     QString sealThumbKey(const QString& text, const QColor& color) const;
     QPixmap makeThumb(const QString& key);
@@ -98,9 +99,10 @@ private:
     Tab m_tab = Formulas;
     bool m_store = false;
     int m_hover = -1;
-    int m_sealStyle = 0;
 
-    QVector<Pack> m_packs;
+    QVector<MediaPack> m_stickers;
+    QVector<MediaPack> m_images;
+    QStringList m_loose; // imágenes sueltas que trajo hace poco
     QStringList m_favorites;
     QStringList m_recents;
     QHash<QString, bool> m_animated; // ruta -> se mueve
@@ -109,10 +111,9 @@ private:
     qreal m_jumpTarget = -1.0;
 
     EditorSearchField* m_search = nullptr;
-    EditorLibraryPage* m_library = nullptr; // Fórmulas, Imágenes y lo encontrado
-    ElementsView* m_view = nullptr;         // Stickers, Sellos y Tienda
+    EditorLibraryPage* m_library = nullptr; // Fórmulas y lo encontrado
+    ElementsView* m_view = nullptr;         // Stickers, Sellos, Imágenes y Tienda
     ElementsStrip* m_dock = nullptr;        // paquetes de stickers
-    EditorSegControl* m_sealStyles = nullptr;
     EditorSearchField* m_newSeal = nullptr;
     EditorIconButton* m_newSealBtn = nullptr;
     std::unique_ptr<ElementsThumbs> m_thumbs;

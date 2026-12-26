@@ -503,8 +503,16 @@ bool CanvasWidget::saveInBackground() {
     return true;
 }
 
+int CanvasWidget::autosaveDelay() const {
+    constexpr qint64 kPauseMs = 3500;
+    constexpr qint64 kMaxWaitMs = 30000;
+    return int(std::clamp<qint64>(kMaxWaitMs - m_unsavedSince.elapsed(), 0, kPauseMs));
+}
+
 void CanvasWidget::saveAutosave() {
-    m_autosaveTimer->start(3500);
+    if (!m_autosaveTimer->isActive())
+        m_unsavedSince.start();
+    m_autosaveTimer->start(autosaveDelay());
 }
 
 void CanvasWidget::cancelPendingAutosave() {

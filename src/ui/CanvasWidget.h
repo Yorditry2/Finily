@@ -24,7 +24,6 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
-#include <future>
 #include <memory>
 #include <optional>
 
@@ -107,7 +106,6 @@ public:
     void update(const QRegion& region);
     void update(int x, int y, int w, int h) { update(QRect(x, y, w, h)); }
     // "gpu" o "raster" (para trazas y pruebas).
-    bool gpuCanvasActive() const { return m_gpuSurface != nullptr; }
     QString renderBackendName() const;
 
     // State getters
@@ -125,7 +123,6 @@ public:
     void setQuadVariant(int variant) { m_quadVariant = std::clamp(variant, 0, 7); emit stateChanged(); }
     int solidKind() const { return m_solidKind; }
     void setSolidKind(int kind) { m_solidKind = std::clamp(kind, 0, kLastSolidKind); emit stateChanged(); }
-    QString congruenceMarkSpec() const { return m_congruenceMarkSpec; }
     void setCongruenceMarkSpec(const QString& spec) { m_congruenceMarkSpec = spec; emit stateChanged(); }
     bool isSelectionLocked() const;
     void toggleLockSelection();
@@ -287,7 +284,6 @@ public:
     bool selectedImageIsAnimated() const;
     bool selectedImageAnimatedPaused() const;
     bool selectedImageIsFavoriteSticker() const;
-    bool selectedImageIsLocked() const;
     void toggleSelectedImageAnimatedPaused();
     bool selectedImageRounded() const;
     bool hasSelectedHighlighter() const;
@@ -299,7 +295,6 @@ public:
     bool isCroppingImage() const { return !m_cropImageId.isEmpty(); }
     InlineTextState inlineTextState() const;
     bool setInlineTextStyle(int familyIdx, double fontSize, bool bold, bool italic);
-    bool isSelectionBaseLayer() const;
     bool isPresentationDocument() const;
     bool isCurrentSheetDark() const;
     bool hasSelectedAxes() const;
@@ -308,7 +303,7 @@ public:
     void createTableShape(int rows, int cols);
     bool insertStickerTemplate(const QString& stickerId, StickerStyle style, const QPointF* screenDrop = nullptr);
     bool insertLatexFormula(const QString& latex, const QPointF* screenDrop = nullptr);
-    bool insertSeal(const QString& text, const QColor& color, int style);
+    bool insertSeal(const QString& text, const QColor& color);
     QColor inkColor() const { return m_color; }
     double strokeSize() const { return m_size; }
     LinePattern linePattern() const { return m_linePattern; }
@@ -413,8 +408,6 @@ public:
     void openContextMenu(const QPointF& screenPos);
     bool importImageFile(const QString& filePath);
     bool importPdfFile(const QString& filePath, bool newNotebook = false);
-    bool exportToPdf(const QString& filePath);
-    void exportToPdfAsync(const QString& filePath, std::function<void(bool)> done = {});
     QImage renderCurrentPageImage(const QSize& targetSize = {}) const;
     bool exportCurrentPageToPng(const QString& filePath, const QSize& targetSize = {}) const;
 
@@ -448,7 +441,6 @@ public:
     bool movePages(QVector<int> indices, int destination);
     void duplicatePages(QVector<int> indices);
     bool copyPages(QVector<int> indices);
-    bool hasCopiedPages() const { return !m_copiedPages.isEmpty(); }
     void deletePages(QVector<int> indices);
     void nextPage();
     void prevPage();
@@ -721,9 +713,10 @@ private:
     NotebookDocument m_doc;
     QVector<PageData> m_copiedPages;
     QTimer* m_autosaveTimer = nullptr;
+    QElapsedTimer m_unsavedSince; // primer cambio que aún espera al autoguardado
+    int autosaveDelay() const;
     BackgroundSave m_backgroundSave;
     bool m_saveRequested = false; // Ctrl+S llegó con otro guardado en marcha: va justo después
-    std::future<void> m_pdfExportFuture;
     std::shared_ptr<std::atomic_bool> m_alive = std::make_shared<std::atomic_bool>(true);
     void syncAnimatedImagePlayers();
     QImage animatedFrameFor(const ImageItem& image) const;
@@ -1034,13 +1027,9 @@ private:
     // (paintEvent) y el GPU (GpuCanvasSurface compone en su espejo CPU y sube el rect sucio).
     struct PaintTraceScope;
     void composeFrame(QPainter& p, const QRect& dirty);
-    bool fastViewportActive() const;
-    bool cacheHoldsSelection() const;
-    QColor canvasClearColor() const;
     void setupGpuCanvas();
     void fallbackToRaster(const QString& reason);
     GpuCanvasSurface* m_gpuSurface = nullptr; // null = raster
-    quint64 m_staticCacheGeneration = 0;      // cambia con el contenido de m_staticCache
 
     // Dual-layer backing cache for <0.5ms live drawing latency
     QImage m_staticCache;
@@ -1050,12 +1039,6 @@ private:
     QImage m_hlInk;
     LiveInkRenderer m_liveInk;
     InkSmoother m_inkSmoother;
-    MidpointBezierStrokeBuilder m_bezierBuilder;
-    bool m_useIncrementalBezier = false;
-    QRect m_incrementalLayerDirty;
-    QRect m_lastTempTipDirty;
-    void clearIncrementalLayer();
-    QRect paintIncrementalSegmentToLayer(const QVector<StrokePoint>& seg);
     QImage m_liveInkLayer;
     bool m_staticCacheDirty = true;
     // Al arrastrar una selección su tinta no cambia: se dibuja una vez en esta capa y luego

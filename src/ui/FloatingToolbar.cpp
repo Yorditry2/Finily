@@ -11,6 +11,7 @@
 #include "ui/editor/EditorColorPopover.h"
 #include "ui/editor/EditorEdgeMarkCapsule.h"
 #include "ui/editor/EditorExportSheet.h"
+#include "ui/editor/EditorPackSheet.h"
 #include "ui/editor/EditorModals.h"
 #include "ui/editor/EditorOptionsBar.h"
 #include "ui/editor/EditorPagesPopover.h"
@@ -411,13 +412,6 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
     connect(m_confirm, &ConfirmDialog::visibilityChanged, this, [this] { updateOverlayMask(); });
 
     m_settingsModal = new EditorSettingsModal(this);
-    connect(m_settingsModal, &EditorSettingsModal::optionsModeChanged, this, [this](ToolbarDockMode mode) {
-        m_optionsMode = mode;
-        writeAppSetting(QStringLiteral("toolbar/optionsMode"), int(mode));
-        closeTransientPopovers();
-        refreshFromCanvas();
-    });
-    connect(m_settingsModal, &EditorSettingsModal::dockModeChanged, this, &FloatingToolbar::setDockMode);
     connect(m_settingsModal, &EditorSettingsModal::themeModeChanged, this, [this] {
         m_cachedThemeMode = -1; // que se relea el modo guardado ya, sin esperar al temporizador
         refreshFromCanvas();
@@ -429,7 +423,16 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
 
     m_exportSheet = new EditorExportSheet(m_canvas, this);
     connect(m_exportSheet, &EditorExportSheet::message, this, [this](const QString& text) { showToast(text); });
-    for (EditorSheet* sheet : {static_cast<EditorSheet*>(m_settingsModal), static_cast<EditorSheet*>(m_exportSheet)}) {
+    m_packSheet = new EditorPackSheet(this);
+    connect(m_packSheet, &EditorPackSheet::message, this, [this](const QString& text) { showToast(text); });
+    connect(m_packSheet, &EditorPackSheet::saved, m_elementsPanel, &EditorElementsPanel::showPack);
+    connect(m_packSheet, &EditorPackSheet::removed, m_elementsPanel, &EditorElementsPanel::syncFromCanvas);
+    connect(m_elementsPanel, &EditorElementsPanel::packRequested, this, [this](PackKind kind, const MediaPack& pack) {
+        m_packSheet->setGeometry(rect());
+        m_packSheet->openPack(kind, pack);
+        updateOverlayMask();
+    });
+    for (EditorSheet* sheet : sheets()) {
         connect(sheet, &EditorSheet::closed, this, [this] {
             if (m_canvas)
                 m_canvas->setFocus();
@@ -464,6 +467,10 @@ void FloatingToolbar::connectBar(EditorBar* bar) {
     connect(bar, &EditorBar::tooltipRequested, this, [this](const QString& text, const QRect& anchor, bool above, bool beside) {
         m_tooltipPill->scheduleShow(text, anchor, above, beside);
     });
+    // Con su ventanita abierta sigue despierta.
+    bar->setStaysAwake([this, bar] {
+        return m_openPopover && m_openPopover->isVisible() && bar->geometry().contains(m_openPopoverAnchor.center());
+    });
     connect(bar, &EditorBar::moving, this, [this, bar](const QPoint& at) {
         closeTransientPopovers();
         m_dockHint->setGeometry(sideHint(sideAt(at)));
@@ -474,10 +481,7 @@ void FloatingToolbar::connectBar(EditorBar* bar) {
     connect(bar, &EditorBar::docked, this, [this, bar](const QPoint& at) {
         m_dockHint->hide();
         const QPoint from = bar->pos();
-        const ToolbarDockMode side = sideAt(at);
-        (bar == m_toolsBar ? m_dockMode : m_optionsMode) = side;
-        writeAppSetting(bar == m_toolsBar ? QStringLiteral("toolbar/dockMode") : QStringLiteral("toolbar/optionsMode"), int(side));
-        refreshFromCanvas();
+        bar == m_toolsBar ? setDockMode(sideAt(at)) : setOptionsMode(sideAt(at));
         auto* settle = new QPropertyAnimation(bar, "pos", bar);
         settle->setDuration(tokens::motion::Travel);
         settle->setEasingCurve(tokens::motion::glide());
@@ -512,8 +516,23 @@ void FloatingToolbar::setDockMode(ToolbarDockMode mode) {
     m_dockMode = mode;
     writeAppSetting(QStringLiteral("toolbar/dockMode"), int(mode));
     closeTransientPopovers();
-
     refreshFromCanvas();
+}
+
+void FloatingToolbar::setOptionsMode(ToolbarDockMode mode) {
+    m_optionsMode = mode;
+    writeAppSetting(QStringLiteral("toolbar/optionsMode"), int(mode));
+    closeTransientPopovers();
+    refreshFromCanvas();
+}
+
+std::array<EditorSheet*, 3> FloatingToolbar::sheets() const {
+    return {m_settingsModal, m_exportSheet, m_packSheet};
+}
+
+bool FloatingToolbar::sheetOpen() const {
+    const auto all = sheets();
+    return std::any_of(all.cbegin(), all.cend(), [](const EditorSheet* sheet) { return sheet && sheet->isVisible(); });
 }
 
 void FloatingToolbar::setOpenDocsMode(int mode) {
@@ -613,14 +632,13 @@ void FloatingToolbar::openSettingsModal(const QString& section) {
     closeTransientPopovers();
     closeElements();
     m_settingsModal->setGeometry(rect());
-    m_settingsModal->syncFromCanvas(m_canvas, m_dockMode);
+    m_settingsModal->syncFromCanvas(m_canvas);
     m_settingsModal->openSection(section);
     updateOverlayMask();
 }
 
 bool FloatingToolbar::hasModalOpen() const {
-    return (m_settingsModal && m_settingsModal->isVisible())
-        || (m_exportSheet && m_exportSheet->isVisible())
+    return sheetOpen()
         || (m_pagesViewer && m_pagesViewer->isVisible())
         || (m_confirm && m_confirm->isVisible());
 }
@@ -647,8 +665,9 @@ void FloatingToolbar::closeOpenModal() {
             m_settingsModal->closeSheet();
         return;
     }
-    if (m_exportSheet && m_exportSheet->isVisible())
-        m_exportSheet->closeSheet();
+    for (EditorSheet* sheet : sheets())
+        if (sheet && sheet->isVisible())
+            sheet->closeSheet();
 }
 
 bool FloatingToolbar::handleEscape() {
@@ -704,15 +723,6 @@ void FloatingToolbar::setDocumentTitle(const QString&, bool) {
     // El título vive ahora en cada pestaña de Fila 1.
 }
 
-void FloatingToolbar::showTooltipAt(const QString& text, const QRect& anchorInContainer, bool preferAbove) {
-    if (!m_tooltipPill)
-        return;
-    if (text.isEmpty())
-        m_tooltipPill->hideTooltip();
-    else
-        m_tooltipPill->scheduleShow(text, anchorInContainer.translated(-pos()), preferAbove);
-}
-
 void FloatingToolbar::setUpdateAvailable(const QString& version) {
     m_availableUpdateVersion = version;
 }
@@ -744,8 +754,8 @@ void FloatingToolbar::applyThemeToAll(bool dark) {
     if (m_tooltipPill)
         m_tooltipPill->applyEditorTheme(dark);
     m_confirm->applyTheme(dark);
-    m_settingsModal->applyEditorTheme(dark);
-    m_exportSheet->applyEditorTheme(dark);
+    for (EditorSheet* sheet : sheets())
+        sheet->applyEditorTheme(dark);
     window()->setProperty("finilyDark", m_darkUi);
 }
 
@@ -1154,10 +1164,9 @@ void FloatingToolbar::positionAll() {
     m_toast->setArea(QRect(m_splitLeftOffset, 0, activeRight - m_splitLeftOffset, toastBottom));
     if (m_confirm->isVisible())
         m_confirm->setGeometry(rect());
-    if (m_settingsModal->isVisible())
-        m_settingsModal->setGeometry(rect());
-    if (m_exportSheet->isVisible())
-        m_exportSheet->setGeometry(rect());
+    for (EditorSheet* sheet : sheets())
+        if (sheet->isVisible())
+            sheet->setGeometry(rect());
 
     updateOverlayMask();
     if (const int h = topBarHeight(); h != m_lastTopBarHeight) {
@@ -1171,7 +1180,7 @@ void FloatingToolbar::updateOverlayMask() {
         return;
     m_updatingMask = true;
 
-    const bool fullCover = m_settingsModal->isVisible() || m_exportSheet->isVisible() ||
+    const bool fullCover = sheetOpen() ||
         (m_pagesViewer && m_pagesViewer->isVisible()) ||
         m_confirm->isVisible() || m_dropdownMenu->isVisible() || m_sheetMenu->isVisible();
 
@@ -1303,6 +1312,23 @@ void FloatingToolbar::tabletEvent(QTabletEvent* event) {
     event->ignore();
 }
 
+// Al acercarse el cursor, la barra de abajo despierta antes de llegar a ella; escribiendo cerca, no.
+void FloatingToolbar::followPointer(QEvent* event) {
+    const QEvent::Type type = event->type();
+    const bool press = type == QEvent::MouseButtonPress || type == QEvent::TabletPress;
+    if (!press && type != QEvent::MouseMove && type != QEvent::TabletMove)
+        return;
+    constexpr int kNear = 48;
+    const bool drawing = press || static_cast<QSinglePointEvent*>(event)->buttons() != Qt::NoButton;
+    const QPoint at = mapFromGlobal(m_canvas->mapToGlobal(pointerPos(event).toPoint()));
+    for (EditorBar* bar : {static_cast<EditorBar*>(m_toolsBar), static_cast<EditorBar*>(m_optionsBar)}) {
+        if (!drawing && bar->geometry().adjusted(-kNear, -kNear, kNear, kNear).contains(at))
+            bar->wake();
+        else
+            bar->rest();
+    }
+}
+
 bool FloatingToolbar::eventFilter(QObject* watched, QEvent* event) {
     if (event->type() == QEvent::ChildAdded) {
         auto* ce = static_cast<QChildEvent*>(event);
@@ -1338,6 +1364,7 @@ bool FloatingToolbar::eventFilter(QObject* watched, QEvent* event) {
         }
     }
     if (watched == m_canvas) {
+        followPointer(event);
         if (m_dropper && (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::TabletPress)) {
             const auto picked = std::exchange(m_dropper, {});
             const QPoint at = pointerPos(event).toPoint();
@@ -1464,14 +1491,14 @@ void FloatingToolbar::probeSheets() {
         flips("calc", [this] { return m_canvas->smartCalcEnabled(); });
         flips("calc", [this] { return m_canvas->smartCalcEnabled(); });
     }
-    m_settingsModal->openSection(QStringLiteral("barra"));
+    m_settingsModal->openSection(QStringLiteral("apariencia"));
     for (EditorSegControl* now : form->findChildren<EditorSegControl*>())
-        if (now->isVisible() && now->width() > 300 && (seg->width() <= 300 || now->y() < seg->y()))
+        if (now->isVisible() && now->y() > (seg->isVisible() ? seg->y() : -1))
             seg = now;
     tap(seg, QPointF(seg->width() - 12.0, 17.0));
-    check("barra a la derecha", m_dockMode == ToolbarDockMode::Right && m_settingsModal->isVisible());
+    check("documentos abiertos: todos", m_openDocsMode == 1);
     tap(seg, QPointF(12.0, 17.0));
-    check("barra arriba", m_dockMode == ToolbarDockMode::Top);
+    check("documentos abiertos: solo el actual", m_openDocsMode == 0);
     m_settingsModal->openSection(QStringLiteral("atajos"));
     const auto press = [this](int key, const QString& text) {
         QKeyEvent down(QEvent::KeyPress, key, Qt::NoModifier, text);

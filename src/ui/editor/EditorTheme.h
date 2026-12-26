@@ -113,6 +113,7 @@ public:
 protected:
     void paintEvent(QPaintEvent* event) override;
     void tabletEvent(QTabletEvent* event) override;
+    void paintCard(QPainter& p) const;
 
     EditorPalette m_pal;
     bool m_dark = false;
@@ -172,7 +173,6 @@ public:
     void setIcon(const QString& name, const QString& pack = QStringLiteral("ui"));
     void setActive(bool active);
     void setDanger(bool danger);
-    void setEnabledState(bool enabled);
     void setIconSizePx(qreal px);
     void applyEditorTheme(bool dark);
 
@@ -297,7 +297,6 @@ public:
     void setRange(double minVal, double maxVal, double step = 1.0);
     void setValue(double value);
     double value() const { return m_value; }
-    bool isDragging() const { return m_dragging; }
     void setFillColor(const QColor& color); // sin color: acento
     void applyEditorTheme(bool dark);
 

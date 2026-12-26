@@ -25,7 +25,6 @@ public:
     void setMeta(const NotebookMeta& meta);
 
     bool matchesSearch(const QString& needle) const;
-    bool matchesFilter(int filter) const;
 
 signals:
     void openRequested(const QString& filePath);

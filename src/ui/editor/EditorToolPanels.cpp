@@ -2,6 +2,7 @@
 
 #include "core/FontCatalog.h"
 #include "core/ShapeProtocols.h"
+#include "core/UsageRank.h"
 #include "core/Utils.h"
 #include "engine/InkEngine.h"
 #include "ui/CanvasWidget.h"
@@ -26,12 +27,6 @@ void paintPanelSwitch(QPainter& p, const QRectF& r, bool on, const EditorPalette
     p.drawRoundedRect(r, r.height() * 0.5, r.height() * 0.5);
     const qreal kr = r.height() * 0.5 - 2.0;
     paintEditorKnob(p, QPointF(on ? r.right() - 2.0 - kr : r.left() + 2.0 + kr, r.center().y()), kr);
-}
-
-void paintPanelLabel(QPainter& p, const QRectF& r, const QString& text, const EditorPalette& pal) {
-    p.setFont(editorFont(15.0, QFont::Normal));
-    p.setPen(pal.text2);
-    p.drawText(r, Qt::AlignLeft | Qt::AlignVCenter, text);
 }
 
 } // namespace
@@ -249,11 +244,7 @@ EditorTextPanel::EditorTextPanel(CanvasWidget* canvas, QWidget* parent)
         m_family = font;
         applyStyle();
         // Se guarda por nombre: los números podrían cambiar cuando haya más letras.
-        QStringList ids = readAppSetting(kRecentFontsKey).toStringList();
-        const QString id = QString::fromLatin1(bundledFontAt(font).id);
-        ids.removeAll(id);
-        ids.prepend(id);
-        writeAppSetting(kRecentFontsKey, QStringList(ids.mid(0, 3)));
+        recordUse(kRecentFontsKey, QString::fromLatin1(bundledFontAt(font).id), 3);
         m_list->setCurrent(font);
     };
 }
@@ -261,7 +252,7 @@ EditorTextPanel::EditorTextPanel(CanvasWidget* canvas, QWidget* parent)
 QVector<int> EditorTextPanel::recentFonts() const {
     QVector<int> out;
     const auto& fonts = bundledFonts();
-    for (const QString& id : readAppSetting(kRecentFontsKey).toStringList())
+    for (const QString& id : frequentItems(kRecentFontsKey, 3))
         for (int i = 0; i < fonts.size(); ++i)
             if (id == QLatin1String(fonts.at(i).id))
                 out.append(i);

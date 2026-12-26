@@ -349,6 +349,10 @@ void EditorGlassCard::paintEvent(QPaintEvent*) {
     if (width() < 2 || height() < 2)
         return;
     QPainter p(this);
+    paintCard(p);
+}
+
+void EditorGlassCard::paintCard(QPainter& p) const {
     p.setRenderHint(QPainter::Antialiasing, true);
     p.setBrush(m_grouped ? m_pal.grouped : m_pal.panel);
     p.setPen(QPen(m_pal.border, 1.0));
@@ -513,12 +517,6 @@ void EditorIconButton::setActive(bool active) {
 
 void EditorIconButton::setDanger(bool danger) {
     m_danger = danger;
-    update();
-}
-
-void EditorIconButton::setEnabledState(bool enabled) {
-    m_enabled = enabled;
-    setCursor(enabled ? Qt::PointingHandCursor : Qt::ArrowCursor);
     update();
 }
 

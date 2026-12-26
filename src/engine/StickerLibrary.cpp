@@ -5,7 +5,7 @@
 #include "engine/GeometryEngine.h"
 #include "engine/DocumentSerializer.h"
 #include "engine/InkEngine.h"
-#include "engine/StickerCatalogInternal.h"
+#include "engine/StickerCatalog.h"
 
 #include <QDateTime>
 #include <QDir>
@@ -66,9 +66,7 @@ TextItem makeBannerText(const QString& text,
 
 QVector<StickerTemplate> buildBuiltinTemplates() {
     QVector<StickerTemplate> list;
-    list.reserve(sticker_detail::kBuiltinStickerCount);
-    sticker_detail::appendGeometryStickers(list);
-    sticker_detail::appendScienceStickers(list);
+    appendPhysicsStickers(list);
     return list;
 }
 
@@ -460,22 +458,6 @@ QRectF unionContentBounds(const QVector<ShapeItem>& shapes,
 
 } // namespace
 
-QStringList stickerCategories() {
-    return {
-        QStringLiteral("Todos"),
-        QStringLiteral("Triángulos"),
-        QStringLiteral("Notables"),
-        QStringLiteral("Congruencia"),
-        QStringLiteral("Circunferencia"),
-        QStringLiteral("Métricas"),
-        QStringLiteral("Áreas"),
-        QStringLiteral("Física"),
-        QStringLiteral("Química"),
-        QStringLiteral("Biología"),
-        QStringLiteral("Mis ★"),
-    };
-}
-
 QVector<StickerTemplate> allStickerTemplates() {
     const QVector<StickerTemplate>& builtins = builtinTemplates();
     const QVector<StickerTemplate> customs = cachedCustomTemplates();
@@ -484,35 +466,6 @@ QVector<StickerTemplate> allStickerTemplates() {
     result.append(builtins);
     result.append(customs);
     return result;
-}
-
-QString stickerCourse(const StickerTemplate& tpl) {
-    static const QStringList geometria = {QStringLiteral("Triángulos"), QStringLiteral("Notables"),
-                                          QStringLiteral("Congruencia"), QStringLiteral("Circunferencia"),
-                                          QStringLiteral("Métricas"), QStringLiteral("Áreas")};
-    if (tpl.isCustom)
-        return {};
-    if (geometria.contains(tpl.category))
-        return QStringLiteral("Geometría");
-    if (tpl.category == QStringLiteral("Física") || tpl.category == QStringLiteral("Química"))
-        return tpl.category;
-    return {};
-}
-
-QStringList formulaCourses() {
-    static const QStringList order = {QStringLiteral("Aritmética"), QStringLiteral("Álgebra"),
-                                      QStringLiteral("Geometría"), QStringLiteral("Trigonometría"),
-                                      QStringLiteral("Razonamiento Matemático"), QStringLiteral("Física"),
-                                      QStringLiteral("Química")};
-    QStringList out;
-    const auto all = allStickerTemplates();
-    for (const QString& c : order) {
-        const bool has = std::any_of(all.cbegin(), all.cend(),
-                                     [&](const StickerTemplate& t) { return stickerCourse(t) == c; });
-        if (has)
-            out.append(c);
-    }
-    return out;
 }
 
 std::optional<StickerTemplate> findStickerTemplate(const QString& id) {
@@ -602,8 +555,8 @@ InstantiatedSticker instantiateSticker(const StickerTemplate& tpl,
     }
 
     const QRectF diagramBounds = unionContentBounds(out.shapes, out.strokes, out.texts);
-    const QColor mainInk = resolveSemanticColor(sticker_detail::kInkMain, theme, false);
-    const QColor accent1 = resolveSemanticColor(sticker_detail::kAccent1, theme, false);
+    const QColor mainInk = resolveSemanticColor(QColor(QStringLiteral("#f8fafc")), theme, false);
+    const QColor accent1 = resolveSemanticColor(QColor(QStringLiteral("#38bdf8")), theme, false);
 
     // 2. Decoración según estilo
     if (style == StickerStyle::CleanWithTitle) {
@@ -614,64 +567,6 @@ InstantiatedSticker instantiateSticker(const StickerTemplate& tpl,
         if (!tpl.formula.isEmpty()) {
             out.texts.append(makeBannerText(tpl.formula, mainInk, 13.5 * sc, diagramBounds.center().x(),
                                             diagramBounds.bottom() + 9.0 * sc, false));
-        }
-    } else if (style == StickerStyle::Card) {
-        double topY = diagramBounds.top();
-        double bottomY = diagramBounds.bottom();
-        double minX = diagramBounds.left();
-        double maxX = diagramBounds.right();
-
-        if (!tpl.title.isEmpty()) {
-            const TextItem titleItem = makeBannerText(tpl.title, mainInk, 13.0 * sc,
-                                                      diagramBounds.center().x(), topY - 9.0 * sc, true);
-            out.texts.append(titleItem);
-            topY = titleItem.bounds.top();
-            minX = std::min(minX, titleItem.bounds.left());
-            maxX = std::max(maxX, titleItem.bounds.right());
-        }
-
-        const bool hasFormula = !tpl.formula.isEmpty();
-        const double sepY = bottomY + 9.0 * sc;
-        if (hasFormula) {
-            const TextItem formItem = makeBannerText(tpl.formula, accent1, 13.5 * sc,
-                                                     diagramBounds.center().x(), sepY + 9.0 * sc, false);
-            out.texts.append(formItem);
-            bottomY = formItem.bounds.bottom();
-            minX = std::min(minX, formItem.bounds.left());
-            maxX = std::max(maxX, formItem.bounds.right());
-        }
-
-        const double padX = 18.0 * sc;
-        const double padY = 14.0 * sc;
-        const QRectF cardRect(QPointF(minX - padX, topY - padY),
-                              QPointF(maxX + padX, bottomY + padY));
-
-        const QColor fillColor = theme.isDark ? QColor(QStringLiteral("#94a3b8"))
-                                              : QColor(QStringLiteral("#64748b"));
-        const QColor borderColor = theme.isDark ? QColor(148, 163, 184, 130)
-                                                : QColor(100, 116, 139, 130);
-
-        ShapeItem bg = sticker_detail::makeRectShadedRegion(cardRect, fillColor, 0.72);
-        bg.bounds = computeShapeBounds(bg);
-
-        ShapeItem border;
-        border.kind = ShapeKind::Rectangle;
-        border.color = borderColor;
-        border.size = std::max(1.0, 1.4 * sc);
-        border.closed = true;
-        border.vertices = {cardRect.topLeft(), cardRect.bottomRight()};
-        border.bounds = computeShapeBounds(border);
-
-        // Insertar fondo y borde al inicio para que se pinten detrás del diagrama
-        out.shapes.prepend(border);
-        out.shapes.prepend(bg);
-
-        if (hasFormula) {
-            ShapeItem sep = sticker_detail::makeLine(QPointF(cardRect.left() + 12.0 * sc, sepY),
-                                                     QPointF(cardRect.right() - 12.0 * sc, sepY),
-                                                     borderColor, std::max(0.9, 1.1 * sc));
-            sep.bounds = computeShapeBounds(sep);
-            out.shapes.insert(2, sep);
         }
     }
 

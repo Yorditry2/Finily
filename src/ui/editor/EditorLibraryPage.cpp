@@ -1,6 +1,7 @@
 #include "ui/editor/EditorLibraryPage.h"
 
 #include "core/FontCatalog.h"
+#include "core/UsageRank.h"
 #include "core/Utils.h"
 #include "engine/MathRenderEngine.h"
 #include "engine/SealLibrary.h"
@@ -10,7 +11,6 @@
 
 #include <QApplication>
 #include <QCache>
-#include <QFileInfo>
 #include <QFontMetricsF>
 #include <QImageReader>
 #include <QMouseEvent>
@@ -26,7 +26,6 @@ namespace finily {
 namespace {
 
 const QString kRecentFormulasSetting = QStringLiteral("formulas/recents");
-const QString kRecentImagesSetting = QStringLiteral("editor/recentImages");
 const QString kPacksOffSetting = QStringLiteral("elements/packsOff");
 
 // Lo que espera en la Tienda la primera vez.
@@ -127,11 +126,6 @@ private:
     QPixmap m_pixmap;
     bool m_dark = false;
 };
-
-// El estilo de sello elegido en su pestaña.
-static SealStyle sealStyle() {
-    return static_cast<SealStyle>(std::clamp(readAppSetting(QStringLiteral("elements/sealStyle"), 0).toInt(), 0, 3));
-}
 
 struct FormulaItem {
     enum Kind { Header, Back, Action, Course, Card, Photo, Seal, EmptyNote };
@@ -268,7 +262,7 @@ protected:
                     fillRound(p, r, 12.0, m_pal.hover);
                 paintArt(p, r.adjusted(5.0, 5.0, -5.0, -5.0),
                          m_cache->get(QStringLiteral("s%1%2").arg(m_dark ? 1 : 0).arg(it.text), [&] {
-                    return renderSealThumbnail(it.text, inkOnPanel(it.color, m_pal), sealStyle(), QSize(),
+                    return renderSealThumbnail(it.text, inkOnPanel(it.color, m_pal), QSize(),
                                                getThemeConfig(m_dark ? ThemeId::DarkBoard : ThemeId::PaperLight));
                 }));
                 break;
@@ -425,7 +419,7 @@ EditorLibraryPage::EditorLibraryPage(CanvasWidget* canvas, QWidget* ghostHost, Q
     m_view->onTap = [this](const FormulaItem& it) {
         switch (it.kind) {
         case FormulaItem::Back: showCoursesRoot(true); break;
-        case FormulaItem::Action: m_mode == Images ? emit imageRequested() : emit writeRequested(); break;
+        case FormulaItem::Action: emit writeRequested(); break;
         case FormulaItem::Course: showCourse(it.entry.courseId, true); break;
         case FormulaItem::Card: insertFormulaById(it.entry.id); break;
         case FormulaItem::Photo: emit photoTapped(it.text); break;
@@ -472,12 +466,6 @@ void EditorLibraryPage::refresh() {
     rebuildContent();
 }
 
-void EditorLibraryPage::setMode(Mode mode) {
-    m_mode = mode;
-    m_view->scrollTo(0.0, false);
-    rebuildContent();
-}
-
 void EditorLibraryPage::setQuery(const QString& text) {
     if (m_query == text.trimmed())
         return;
@@ -513,14 +501,8 @@ void EditorLibraryPage::hideEvent(QHideEvent* event) {
 }
 
 void EditorLibraryPage::recordRecent(const QString& id) {
-    if (id.isEmpty())
-        return;
-    QStringList list = readAppSetting(kRecentFormulasSetting).toStringList();
-    list.removeAll(id);
-    list.prepend(id);
-    while (list.size() > 4)
-        list.removeLast();
-    writeAppSetting(kRecentFormulasSetting, list);
+    if (!id.isEmpty())
+        recordUse(kRecentFormulasSetting, id, 4);
 }
 
 // Todas las fórmulas al mismo tamaño; solo se achica la que no cabe a lo ancho.
@@ -604,7 +586,7 @@ void EditorLibraryPage::rebuildContent(int slideDir) {
                 continue;
             if (!std::exchange(any, true))
                 addHeader(tr("Sellos"));
-            const QSizeF art = sealThumbnailSize(seal.text, sealStyle());
+            const QSizeF art = sealThumbnailSize(seal.text);
             const qreal w = std::min(innerW, art.width() * 35.0 / std::max(1.0, art.height()) + 10.0);
             if (x > left && x + w > left + innerW) {
                 x = left;
@@ -615,37 +597,16 @@ void EditorLibraryPage::rebuildContent(int slideDir) {
         }
         if (any)
             y += 45.0;
-        QVector<FormulaEntry> drawings;
-        for (const auto& pack : drawingPacks())
-            for (const FormulaEntry& e : pack.second)
-                if (formulaMatches(e, m_query) && libraryPackOn(QStringLiteral("img:") + pack.first))
-                    drawings.append(e);
-        if (!drawings.isEmpty()) {
-            addHeader(tr("Imágenes"));
-            addGrid(drawings);
+        for (const MediaPack& pack : m_ownImages(m_query)) {
+            addHeader(pack.name);
+            const qreal cell = (innerW - 2.0 * gap) / 3.0;
+            for (int i = 0; i < pack.files.size(); ++i)
+                add(FormulaItem::Photo, QRectF(left + (i % 3) * (cell + gap), y + (i / 3) * (cell + gap), cell, cell), pack.files.at(i));
+            y += (pack.files.size() + 2) / 3 * (cell + gap) - gap;
         }
         if (items.isEmpty()) {
             add(FormulaItem::EmptyNote, QRectF(left + 12.0, 44.0, innerW - 24.0, 48.0), tr("No hay nada con ese nombre."));
             y = 110.0;
-        }
-    } else if (m_mode == Images) {
-        addAction(QStringLiteral("plus"), tr("Traer de la computadora"));
-        QStringList mine;
-        for (const QString& path : readAppSetting(kRecentImagesSetting).toStringList())
-            if (QFileInfo::exists(path))
-                mine.append(path);
-        if (!mine.isEmpty()) {
-            addHeader(tr("Tuyas"));
-            const qreal cell = (innerW - 2.0 * gap) / 3.0;
-            for (int i = 0; i < mine.size(); ++i)
-                add(FormulaItem::Photo, QRectF(left + (i % 3) * (cell + gap), y + (i / 3) * (cell + gap), cell, cell), mine.at(i));
-            y += (mine.size() + 2) / 3 * (cell + gap) - gap;
-        }
-        for (const auto& [name, list] : drawingPacks()) {
-            if (!libraryPackOn(QStringLiteral("img:") + name))
-                continue;
-            addHeader(name);
-            addGrid(list);
         }
     } else if (!m_courseId.isEmpty()) {
         const auto& courses = allFormulaCourses();
@@ -659,11 +620,11 @@ void EditorLibraryPage::rebuildContent(int slideDir) {
     } else {
         addAction(QStringLiteral("pen"), tr("Escribir una fórmula"));
         QVector<FormulaEntry> recents;
-        for (const QString& id : readAppSetting(kRecentFormulasSetting).toStringList())
+        for (const QString& id : frequentItems(kRecentFormulasSetting, 4))
             if (const auto found = findFormulaEntry(id); found && !found->courseId.isEmpty())
                 recents.append(*found);
         if (!recents.isEmpty()) {
-            addHeader(tr("Usadas hace poco"));
+            addHeader(tr("Frecuentes"));
             addGrid(recents);
         }
         addHeader(tr("Cursos"));
@@ -740,7 +701,7 @@ bool EditorLibraryPage::insertFormulaById(const QString& id, const QPointF* scre
         ++m_dropped;
         if (!found->courseId.isEmpty())
             recordRecent(found->id);
-        if (m_mode == Formulas && m_courseId.isEmpty() && m_query.isEmpty())
+        if (m_courseId.isEmpty() && m_query.isEmpty())
             rebuildContent();
     }
     return ok;

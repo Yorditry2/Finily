@@ -154,9 +154,6 @@ void CanvasWidget::cancelInteraction() {
     m_holdEraseLower = false;
     clearEraserCursor();
     m_liveInk.reset(m_liveInkLayer);
-    m_useIncrementalBezier = false;
-    m_bezierBuilder.reset();
-    clearIncrementalLayer();
     m_lastLiveDirtyRect = {};
     m_hasActiveStroke = false;
     m_hasActiveShape = false;
@@ -813,15 +810,10 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
                 m_activeStroke.points = {m_rawStartPoint, snappedPoint(m_rawStartPoint, end)};
             } else if (straightHighlight()) {
                 m_activeStroke.points = {m_rawStartPoint, straightHighlightEnd(end)};
-            } else if (m_useIncrementalBezier) {
-                m_bezierBuilder.finish(m_activeStroke, end);
             } else if (pointDistance({last.x, last.y}, {end.x, end.y}) > 0.001) {
                 m_inkSmoother.add(m_activeStroke, end);
             }
         }
-        m_useIncrementalBezier = false;
-        m_bezierBuilder.reset();
-        clearIncrementalLayer();
         if ((m_activeStroke.tool == ToolType::Pen || m_activeStroke.tool == ToolType::Ballpoint)
             && m_activeStroke.tipStyle != int(PenTip::Ballpoint)
             && m_activeStroke.tipStyle != int(PenTip::Calligraphy)) {

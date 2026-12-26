@@ -45,8 +45,13 @@ QJsonObject documentSettings(ShapeKind kind, bool hold, bool guides, bool swap,
 
 QJsonObject serializePage(const PageData& document, bool& valid);
 
-bool serializePagesArray(const QVector<PageData>& pages, QJsonArray& out);
-bool writeSerializedDocumentToFile(const QString& path, const QJsonArray& serializedPages,
+// Texto JSON de todas las páginas, listo para escribirse en uno o varios archivos.
+struct SerializedPages {
+    QByteArray json;
+    int count = 0;
+};
+bool serializePages(const QVector<PageData>& pages, SerializedPages& out);
+bool writeSerializedDocumentToFile(const QString& path, const SerializedPages& pages,
                                    int currentPage, QJsonObject root, bool newFile = false);
 
 bool serializeDocumentToFile(const QString& path, const QVector<PageData>& pages,
@@ -61,7 +66,6 @@ struct DecodedImage {
 };
 QVector<QVector<DecodedImage>> decodePageImages(const QJsonArray& pages);
 PageData deserializePage(const QJsonObject& root,
-                         QHash<QString, QVector<ImageItem>>& pdfSources,
                          const QVector<DecodedImage>& decodedImages = {});
 
 // Renderiza una miniatura real de cualquier PageData (2x HiDPI).

@@ -364,7 +364,7 @@ private slots:
             }
         }
         QVERIFY(latexCount >= 55);
-        QVERIFY(templateCount >= 25);
+        QCOMPARE(templateCount, 6); // solo los dibujos de Física
 
         // Búsqueda sin tildes ni mayúsculas agrupada por curso.
         const auto pit = searchFormulaEntries(QStringLiteral("pitagorica"));

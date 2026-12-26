@@ -53,12 +53,13 @@ add_library(finily_engine STATIC
     src/engine/PdfEngine.cpp
     src/engine/PdfImport.h
     src/engine/PdfImport.cpp
+    src/engine/PdfKeeper.h
+    src/engine/PdfKeeper.cpp
     src/engine/PdfPageCache.h
     src/engine/PdfPageCache.cpp
     src/engine/StickerLibrary.h
-    src/engine/StickerCatalogInternal.h
-    src/engine/StickerCatalogGeometry.cpp
-    src/engine/StickerCatalogScience.cpp
+    src/engine/StickerCatalog.h
+    src/engine/StickerCatalog.cpp
     src/engine/StickerLibrary.cpp
     src/engine/FormulaCatalog.h
     src/engine/FormulaCatalog.cpp
@@ -152,6 +153,10 @@ set(FINILY_APP_SOURCES
     src/ui/editor/EditorPagesPopover.cpp
     src/ui/editor/EditorPagesViewer.h
     src/ui/editor/EditorPagesViewer.cpp
+    src/ui/editor/MediaPacks.h
+    src/ui/editor/MediaPacks.cpp
+    src/ui/editor/EditorPackSheet.h
+    src/ui/editor/EditorPackSheet.cpp
     src/ui/editor/EditorExportSheet.h
     src/ui/editor/EditorExportSheet.cpp
     src/ui/editor/EditorModals.h

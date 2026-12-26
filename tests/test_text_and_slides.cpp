@@ -192,9 +192,8 @@ private slots:
         const QJsonObject loaded = loadDocumentFromFile(path);
         QVERIFY(!loaded.isEmpty());
         QCOMPARE(loaded.value(QStringLiteral("docKind")).toInt(-1), int(DocumentKind::Presentation));
-        QHash<QString, QVector<ImageItem>> pdfSources;
         const PageData restored = deserializePage(
-            loaded.value(QStringLiteral("pages")).toArray().at(0).toObject(), pdfSources);
+            loaded.value(QStringLiteral("pages")).toArray().at(0).toObject());
         QVERIFY(restored.backdrop.has_value());
         QCOMPARE(restored.backdrop->gradientEndColor, backdrop.gradientEndColor);
         QVERIFY(!restored.texts.isEmpty());
@@ -259,9 +258,8 @@ private slots:
             BackgroundTemplate::Blank, Viewport{}, PageFormat::Infinite);
         QVERIFY(serializeDocumentToFile(path, {page}, 0, settings));
         const QJsonObject loaded = loadDocumentFromFile(path);
-        QHash<QString, QVector<ImageItem>> pdfSources;
         const PageData restored = deserializePage(
-            loaded.value(QStringLiteral("pages")).toArray().at(0).toObject(), pdfSources);
+            loaded.value(QStringLiteral("pages")).toArray().at(0).toObject());
         QCOMPARE(restored.texts.size(), 1);
         QVERIFY(std::abs(restored.texts.first().fontSize - 0.65) < 1e-6);
     }

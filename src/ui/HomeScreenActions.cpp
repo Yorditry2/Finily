@@ -1615,13 +1615,6 @@ ObjectCard* HomeScreen::hoveredCard() const {
     return nullptr;
 }
 
-FolderCard* HomeScreen::folderCardFor(const QString& relativePath) const {
-    for (FolderCard* fc : m_folderCards)
-        if (fc && fc->meta().relativePath == relativePath)
-            return fc;
-    return nullptr;
-}
-
 NotebookCard* HomeScreen::notebookCardFor(const QString& filePath) const {
     for (NotebookCard* nc : m_cards)
         if (nc && nc->filePath() == filePath)

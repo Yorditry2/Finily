@@ -23,7 +23,6 @@ public:
     explicit EditorPillButton(const QString& text, bool accent = false, QWidget* parent = nullptr);
 
     void setText(const QString& text);
-    void setAccent(bool accent);
     void setActive(bool active); // apagado: se ve tenue y no responde
     bool isActive() const { return m_active; }
     void applyEditorTheme(bool dark);

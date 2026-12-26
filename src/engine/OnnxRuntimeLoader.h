@@ -88,7 +88,6 @@ public:
     const OrtApi* api() const;
     OrtEnv* env() const;
     OrtMemoryInfo* cpuMemoryInfo() const;
-    QString loadedLibraryPath() const;
 
 private:
     OnnxRuntimeLoader();

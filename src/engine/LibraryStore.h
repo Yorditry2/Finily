@@ -160,7 +160,6 @@ public:
 
     // Favoritos, etiquetas y destinos recientes (implementado en LibraryMetadata.cpp)
     static QStringList favoriteKeys();
-    static QStringList favoriteKeysInDirectory(const QString& rootDir);
     static bool isDocumentFavorite(const QString& absPath);
     static bool setDocumentFavorite(const QString& absPath, bool fav);
     static bool isFolderFavorite(const QString& relativePath);

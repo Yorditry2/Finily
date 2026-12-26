@@ -176,22 +176,6 @@ QVector<FormulaEntry> builtinLatexFormulas() {
     return out;
 }
 
-QString courseIdForTemplateCategory(const QString& category, QString& outTopic) {
-    static const QStringList kGeo = {
-        QStringLiteral("Triángulos"), QStringLiteral("Notables"), QStringLiteral("Congruencia"),
-        QStringLiteral("Circunferencia"), QStringLiteral("Métricas"), QStringLiteral("Áreas")
-    };
-    if (kGeo.contains(category)) {
-        outTopic = category;
-        return QStringLiteral("geometria");
-    }
-    if (category == QStringLiteral("Física")) {
-        outTopic = QStringLiteral("Dibujos");
-        return QStringLiteral("fisica");
-    }
-    return {};
-}
-
 FormulaEntry entryForTemplate(const StickerTemplate& tpl, const QString& courseId, const QString& topic) {
     FormulaEntry e;
     e.id = QStringLiteral("tpl:") + tpl.id;
@@ -229,26 +213,11 @@ QVector<FormulaEntry> allFormulaEntries() {
     static const QVector<FormulaEntry> kLatex = builtinLatexFormulas();
     QVector<FormulaEntry> all = kLatex;
 
-    // Reutiliza todas las fichas vectoriales ya existentes en StickerLibrary sin redibujarlas.
-    for (const StickerTemplate& tpl : allStickerTemplates()) {
-        if (tpl.isCustom)
-            continue;
-        QString topic;
-        const QString cid = courseIdForTemplateCategory(tpl.category, topic);
-        if (!cid.isEmpty())
-            all.append(entryForTemplate(tpl, cid, topic));
-    }
+    // Los dibujos de Física que trae StickerLibrary.
+    for (const StickerTemplate& tpl : allStickerTemplates())
+        if (!tpl.isCustom)
+            all.append(entryForTemplate(tpl, QStringLiteral("fisica"), QStringLiteral("Dibujos")));
     return all;
-}
-
-QVector<QPair<QString, QVector<FormulaEntry>>> drawingPacks() {
-    QVector<QPair<QString, QVector<FormulaEntry>>> packs = {{QStringLiteral("Biología"), {}}, {QStringLiteral("Laboratorio"), {}}};
-    for (const StickerTemplate& tpl : allStickerTemplates()) {
-        const int pack = tpl.category == QStringLiteral("Biología") ? 0 : tpl.category == QStringLiteral("Química") ? 1 : -1;
-        if (pack >= 0 && !tpl.isCustom)
-            packs[pack].second.append(entryForTemplate(tpl, {}, packs.at(pack).first));
-    }
-    return packs;
 }
 
 QVector<QPair<QString, QVector<FormulaEntry>>> formulaTopicsForCourse(const QString& courseId) {
@@ -303,21 +272,12 @@ QVector<QPair<FormulaCourse, QVector<FormulaEntry>>> searchFormulaEntries(const 
     return result;
 }
 
-bool formulaMatches(const FormulaEntry& e, const QString& query) {
-    return foldSearch(e.name + QLatin1Char(' ') + e.topic + QLatin1Char(' ') + e.keywords.join(QLatin1Char(' ')))
-        .contains(foldSearch(query.trimmed()));
-}
-
 std::optional<FormulaEntry> findFormulaEntry(const QString& id) {
     if (id.isEmpty())
         return std::nullopt;
     for (const FormulaEntry& e : allFormulaEntries())
         if (e.id == id)
             return e;
-    for (const auto& pack : drawingPacks())
-        for (const FormulaEntry& e : pack.second)
-            if (e.id == id)
-                return e;
     return std::nullopt;
 }
 

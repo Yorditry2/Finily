@@ -1,5 +1,6 @@
 #include "TestHelpers.h"
 #include "core/ShapeProtocols.h"
+#include "core/UsageRank.h"
 
 #include "engine/GeometryEngine.h"
 #include "engine/NotebookDocument.h"
@@ -13,6 +14,7 @@
 #include "ui/home/NewNotebookSheet.h"
 #include "ui/home/NewFolderSheet.h"
 #include "ui/home/NotebookCards.h"
+#include "ui/editor/EditorPackSheet.h"
 #include "ui/editor/EditorChrome.h"
 #include "ui/editor/EditorColorPopover.h"
 #include "ui/editor/EditorEdgeMarkCapsule.h"
@@ -25,6 +27,8 @@
 #include "ui/editor/EditorToolPanels.h"
 #include "ui/editor/EditorToolsBar.h"
 
+#include <QTemporaryDir>
+#include <QImageReader>
 #include <QBackingStore>
 #include <QContextMenuEvent>
 #include <QSignalSpy>
@@ -337,12 +341,11 @@ private slots:
             bar.show();
             auto* tools = bar.findChild<EditorToolsBar*>();
             auto* options = bar.findChild<EditorOptionsBar*>();
-            auto* settings = bar.findChild<EditorSettingsModal*>();
-            QVERIFY(tools && options && settings);
+            QVERIFY(tools && options);
             for (int i = 0; i < 4; ++i) {
                 for (int j = 0; j < 4; ++j) {
-                    settings->dockModeChanged(ToolbarDockMode(i));
-                    settings->optionsModeChanged(ToolbarDockMode(j));
+                    bar.setDockMode(ToolbarDockMode(i));
+                    bar.setOptionsMode(ToolbarDockMode(j));
                     const auto fixed = tools->itemRect(EditorToolsBar::toolKeyName(ToolType::Pen));
                     for (auto t : {ToolType::Select, ToolType::Hand, ToolType::Highlighter, ToolType::Eraser,
                                    ToolType::Fill, ToolType::Lasso, ToolType::Shape, ToolType::Polyline,
@@ -375,7 +378,7 @@ private slots:
                     }
                 }
             }
-            settings->optionsModeChanged(ToolbarDockMode::Float);
+            bar.setOptionsMode(ToolbarDockMode::Float);
             toolsSaved = tools->geometry();
             optionsSaved = options->geometry();
             // Tocar un grosor solo lo elige; tocarlo otra vez lo ajusta ahí mismo y otro toque cierra el ajuste.
@@ -429,9 +432,9 @@ private slots:
             bar.setNotebookTabs({{"Uno",false,true,false,false,{}}});
             QVERIFY(top->x() >= 10 && top->y() >= 10);
             for (int i = 0; i < 4; ++i) {
-                settings->dockModeChanged(ToolbarDockMode(i));
+                bar.setDockMode(ToolbarDockMode(i));
                 for (int j = 0; j < 4; ++j) {
-                    settings->optionsModeChanged(ToolbarDockMode(j));
+                    bar.setOptionsMode(ToolbarDockMode(j));
                     const QRect fixed = tools->geometry();
                     for (auto t : {ToolType::Highlighter, ToolType::Fill, ToolType::Shape, ToolType::Eraser}) {
                         bar.selectTool(t);
@@ -450,8 +453,8 @@ private slots:
                 }
             }
         }
-        settings->dockModeChanged(ToolbarDockMode::Top);
-        settings->optionsModeChanged(ToolbarDockMode::Left);
+        bar.setDockMode(ToolbarDockMode::Top);
+        bar.setOptionsMode(ToolbarDockMode::Left);
         bar.setNotebookTabs({{"Uno",false,true,false,false,{}}, {"Dos",false,false,false,false,{}}});
         QVERIFY(tools->y() < top->geometry().bottom());
         auto fixed = tools->geometry();
@@ -511,18 +514,18 @@ private slots:
         bar.refreshFromCanvas();
         QCOMPARE_GT(pages->width(), boardCapW + 80);
         for (int i = 0; i < 4; ++i) {
-            settings->dockModeChanged(ToolbarDockMode(i));
+            bar.setDockMode(ToolbarDockMode(i));
             for (int j = 0; j < 4; ++j) {
-                settings->optionsModeChanged(ToolbarDockMode(j));
+                bar.setOptionsMode(ToolbarDockMode(j));
                 bar.selectTool(ToolType::Pen);
                 QVERIFY(!pages->geometry().intersects(tools->geometry()));
                 QVERIFY(!pages->geometry().intersects(options->geometry()));
                 QVERIFY(bar.rect().contains(pages->geometry()));
             }
         }
-        // Las dos barras miden lo mismo de grueso; el borrador empieza sin borrar imágenes; Ajustes > Barra lleva sus segmentados.
-        settings->dockModeChanged(ToolbarDockMode::Top);
-        settings->optionsModeChanged(ToolbarDockMode::Top);
+        // Las dos barras miden lo mismo de grueso; el borrador empieza sin borrar imágenes; Ajustes > Apariencia lleva sus segmentados.
+        bar.setDockMode(ToolbarDockMode::Top);
+        bar.setOptionsMode(ToolbarDockMode::Top);
         bar.selectTool(ToolType::Pen);
         QCOMPARE(tools->height(), EditorBar::kThick);
         QCOMPARE(options->height(), EditorBar::kThick);
@@ -561,12 +564,12 @@ private slots:
         bar.usePen(0);
         QCOMPARE(c.activeColorIndex(ToolType::Pen), 1);
         QCOMPARE(c.activeWidthSlot(ToolType::Pen), 2);
-        bar.openSettingsModal(QStringLiteral("barra")); // tema, documentos, herramientas y opciones
+        bar.openSettingsModal(QStringLiteral("apariencia")); // tema y documentos
         QList<EditorSegControl*> visibleSegs;
         for (EditorSegControl* s : settings->findChildren<EditorSegControl*>())
             if (s->isVisible())
                 visibleSegs.append(s);
-        QCOMPARE(visibleSegs.size(), 4);
+        QCOMPARE(visibleSegs.size(), 2);
         bar.closeOpenModal();
 
         // Elementos se abre y se cierra con su botón, y elegir una herramienta también lo cierra.
@@ -1168,16 +1171,16 @@ private slots:
         QCOMPARE(c.pageDataAt(c.currentPageIndex())->texts.size(), 2);
         QVERIFY(c.pageDataAt(c.currentPageIndex())->texts.last().color.lightness() > 180);
 
-        // Inserta un dibujo vectorial reutilizado de Geometría.
+        // Inserta un dibujo vectorial de Física.
         const int shapesBefore = c.pageDataAt(c.currentPageIndex())->shapes.size();
-        QVERIFY(panel->insertFormulaById(QStringLiteral("tpl:not_30_60")));
+        QVERIFY(panel->insertFormulaById(QStringLiteral("tpl:phys_pulley")));
         QVERIFY(c.pageDataAt(c.currentPageIndex())->shapes.size() > shapesBefore);
 
         // «Usadas hace poco» persiste en QSettings al reabrir.
         const QStringList recents = readAppSetting(QStringLiteral("formulas/recents")).toStringList();
         QVERIFY(recents.contains(QStringLiteral("algebra:formula-general")));
         QVERIFY(recents.contains(QStringLiteral("fisica:segunda-ley-de-newton")));
-        QVERIFY(recents.contains(QStringLiteral("tpl:not_30_60")));
+        QVERIFY(recents.contains(QStringLiteral("tpl:phys_pulley")));
 
         // Escape: desde un curso vuelve a Cursos; otro Escape cierra el panel.
         panel->showCourse(QStringLiteral("geometria"), false);
@@ -1187,6 +1190,159 @@ private slots:
         QVERIFY(elements->isVisible());
         QVERIFY(bar.handleEscape());
         QVERIFY(!elements->isVisible());
+    }
+
+    // Crear un paquete con fotos, cambiarle el nombre y encontrarlo; las secciones de Imágenes van aparte.
+    void ownPacksAndSections() {
+        const ScopedTestPaths paths;
+        QTemporaryDir photos;
+        const QString big = photos.filePath(QStringLiteral("foto.jpg")), small = photos.filePath(QStringLiteral("dibujo.png"));
+        QImage image(1600, 900, QImage::Format_RGB32);
+        image.fill(Qt::darkGreen);
+        QVERIFY(image.save(big) && image.scaled(200, 100).save(small));
+        const auto packOf = [](PackKind kind, const QString& name) {
+            for (const MediaPack& pack : loadMediaPacks(kind))
+                if (pack.name == name)
+                    return pack;
+            return MediaPack{};
+        };
+        QCOMPARE(cleanPackName(QStringLiteral("  Mi/ pack:  uno. ")), QStringLiteral("Mi pack uno"));
+        QVERIFY(cleanPackName(QStringLiteral("..")).isEmpty());
+
+        QWidget window;
+        window.resize(1200, 800);
+        CanvasWidget c(&window);
+        c.resize(window.size());
+        c.newDocument();
+        FloatingToolbar bar(&c, &window);
+        bar.resize(window.size());
+        window.show();
+        bar.openElements(EditorElementsPanel::Stickers);
+        auto* elements = bar.findChild<EditorElementsPanel*>();
+        auto* sheet = bar.findChild<EditorPackSheet*>();
+        QVERIFY(elements && sheet && !sheet->isVisible());
+
+        emit elements->packRequested(PackKind::Stickers, {});
+        QVERIFY(sheet->isVisible() && bar.hasModalOpen());
+        emit sheet->accepted(); // sin nombre no se crea nada
+        QVERIFY(sheet->isVisible());
+        sheet->addFiles({big, small, big});
+        sheet->setPackName(QStringLiteral("Clase"));
+        emit sheet->accepted();
+        QVERIFY(!sheet->isVisible() && elements->isVisible());
+        MediaPack pack = packOf(PackKind::Stickers, QStringLiteral("Clase"));
+        QCOMPARE(pack.files.size(), 2);
+        QCOMPARE(QImageReader(pack.files.at(1)).size(), QSize(512, 288)); // la foto grande, a tamaño de sticker
+        QVERIFY(QFile::exists(big));
+
+        // Con otro nombre siguen siendo sus favoritos; quitar una no toca la otra.
+        writeAppSetting(QStringLiteral("stickers/favorites"), QStringList{pack.files.at(0)});
+        emit elements->packRequested(PackKind::Stickers, pack);
+        sheet->setPackName(QStringLiteral("Mis dibujos"));
+        emit sheet->accepted();
+        QVERIFY(!mediaPackExists(PackKind::Stickers, QStringLiteral("Clase")));
+        pack = packOf(PackKind::Stickers, QStringLiteral("Mis dibujos"));
+        QCOMPARE(pack.files.size(), 2);
+        QCOMPARE(readAppSetting(QStringLiteral("stickers/favorites")).toStringList(), QStringList{pack.files.at(0)});
+        QVERIFY(saveMediaPack(PackKind::Stickers, pack.name, pack.name, {pack.files.at(1)}));
+        QCOMPARE(packOf(PackKind::Stickers, pack.name).files, QStringList{pack.files.at(1)});
+
+        // Un nombre repetido no pisa el que ya está.
+        emit elements->packRequested(PackKind::Stickers, {});
+        sheet->setPackName(QStringLiteral("mis dibujos"));
+        emit sheet->accepted();
+        QVERIFY(sheet->isVisible());
+        bar.closeOpenModal();
+        QVERIFY(!sheet->isVisible());
+
+        // Las secciones de Imágenes guardan la foto como es y no se mezclan con los stickers.
+        emit elements->packRequested(PackKind::Images, {});
+        sheet->setPackName(QStringLiteral("Historia"));
+        sheet->addFiles({big});
+        emit sheet->accepted();
+        QCOMPARE(elements->tab(), int(EditorElementsPanel::Images));
+        QCOMPARE(QImageReader(packOf(PackKind::Images, QStringLiteral("Historia")).files.value(0)).size(), QSize(1600, 900));
+        QVERIFY(!mediaPackExists(PackKind::Stickers, QStringLiteral("Historia")));
+        removeMediaPack(PackKind::Images, QStringLiteral("Historia"));
+        removeMediaPack(PackKind::Stickers, pack.name);
+        removeAppSetting(QStringLiteral("stickers/favorites"));
+        QVERIFY(!mediaPackExists(PackKind::Images, QStringLiteral("Historia")));
+    }
+
+    // La barra de abajo: tenue mientras no se la busca, entera al acercarse, y dibujar cerca no la despierta.
+    void bottomBarRestsUntilApproached() {
+        const ScopedTestPaths paths;
+        writeAppSetting(QStringLiteral("toolbar/optionsMode"), int(ToolbarDockMode::Float));
+        writeAppSetting(QStringLiteral("toolbar/dockMode"), int(ToolbarDockMode::Top));
+        QWidget window;
+        window.resize(1200, 800);
+        CanvasWidget c(&window);
+        c.resize(window.size());
+        FloatingToolbar toolbar(&c, &window);
+        toolbar.resize(window.size());
+        window.show();
+        c.setTool(ToolType::Pen);
+        auto* bar = toolbar.findChild<EditorBar*>(QStringLiteral("options"));
+        auto* tools = toolbar.findChild<EditorBar*>(QStringLiteral("tools"));
+        QVERIFY(bar && tools && bar->isVisible());
+        const auto look = [bar] { return bar->grab().toImage().pixelColor(bar->width() / 2, 4).alpha(); };
+        const int whole = look();
+        QTRY_VERIFY(bar->isResting());
+        QTRY_VERIFY(look() < whole * 2 / 3);
+        QVERIFY(!tools->isResting()); // la de arriba no tapa lo que se escribe
+        const QPointF near(bar->geometry().center().x(), bar->y() - 20);
+        mouse(c, QEvent::MouseButtonPress, near);
+        mouse(c, QEvent::MouseButtonRelease, near);
+        QVERIFY(bar->isResting());
+        const auto hover = [&c](QPointF at) {
+            QMouseEvent e(QEvent::MouseMove, at, c.mapToGlobal(at), Qt::NoButton, Qt::NoButton, {});
+            QApplication::sendEvent(&c, &e);
+        };
+        hover(near);
+        QVERIFY(!bar->isResting());
+        QTRY_COMPARE(look(), whole);
+        hover(QPointF(600, 300));
+        QTRY_VERIFY(bar->isResting());
+        removeAppSetting(QStringLiteral("toolbar/optionsMode"));
+        removeAppSetting(QStringLiteral("toolbar/dockMode"));
+    }
+
+    // Una figura usada una sola vez no saca a una habitual de la barra.
+    void quickFiguresAreTheMostUsed() {
+        const ScopedTestPaths paths;
+        removeAppSetting(QStringLiteral("shapes/quick"));
+        removeAppSetting(QStringLiteral("shapes/quickCount"));
+        CanvasWidget c;
+        const auto fresh = [&] { return std::make_unique<EditorShapesPanel>(&c); };
+        auto panel = fresh();
+        const QVector<int> usual = panel->quickFiguresWith(-1);
+        for (const int figure : usual)
+            for (int i = 0; i < 3; ++i)
+                panel->useFigure(figure);
+        int other = 0;
+        while (usual.contains(other))
+            ++other;
+        panel->useFigure(other);
+        QCOMPARE(panel->quickFiguresWith(-1), usual);
+        QVERIFY(panel->quickFiguresWith(other).contains(other)); // a la vista mientras se dibuja
+        QCOMPARE(panel->quickFiguresWith(other).size(), usual.size());
+        panel = fresh(); // la cuenta sigue al volver a abrir
+        for (int i = 0; i < 3; ++i)
+            panel->useFigure(other);
+        QVERIFY(panel->quickFiguresWith(-1).contains(other));
+        QCOMPARE(fresh()->quickFiguresWith(-1), panel->quickFiguresWith(-1));
+    }
+
+    void frequentMixesRecentAndMostUsed() {
+        const ScopedTestPaths paths;
+        const QString key = QStringLiteral("test/frequent");
+        removeAppSetting(key);
+        removeAppSetting(key + QStringLiteral("Count"));
+        for (int i = 0; i < 5; ++i)
+            recordUse(key, QStringLiteral("habitual"), 4);
+        for (const char* id : {"a", "b", "c", "d"})
+            recordUse(key, QString::fromLatin1(id), 4);
+        QCOMPARE(frequentItems(key, 4), (QStringList{QStringLiteral("d"), QStringLiteral("c"), QStringLiteral("habitual"), QStringLiteral("b")}));
     }
 
     // Escribir junto al borde: la hoja sube lo justo y el texto queda guardado donde se tocó.
@@ -1266,7 +1422,7 @@ private slots:
         QTRY_VERIFY(!options->hasItem(QStringLiteral("trash")));
 
         // Un sello son su texto y su marco, pero cuenta como una sola cosa.
-        QVERIFY(c.insertSeal(QStringLiteral("Ejemplo"), QColor("#c0392b"), 0));
+        QVERIFY(c.insertSeal(QStringLiteral("Ejemplo"), QColor("#c0392b")));
         QCOMPARE(c.selectedElementCount(), 1);
         c.clearSelection();
 

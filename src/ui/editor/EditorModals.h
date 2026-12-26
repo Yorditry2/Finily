@@ -22,15 +22,13 @@ class EditorSettingsModal : public EditorSheet {
 public:
     explicit EditorSettingsModal(QWidget* parent = nullptr);
 
-    // lapiz | calculadora | barra | atajos
+    // lapiz | calculadora | apariencia | atajos
     void openSection(const QString& section = QStringLiteral("lapiz"));
-    void syncFromCanvas(CanvasWidget* canvas, ToolbarDockMode dockMode);
+    void syncFromCanvas(CanvasWidget* canvas);
     void applyEditorTheme(bool dark) override;
     bool goBack(); // sale de la lista de acciones de un botón; false si no estaba en ella
 
 signals:
-    void optionsModeChanged(ToolbarDockMode mode);
-    void dockModeChanged(ToolbarDockMode mode);
     void openDocsModeChanged(int mode);
     void themeModeChanged(int mode); // 0 claro, 1 oscuro (ThemeLight/ThemeDark)
     void padActionsChanged();
@@ -52,7 +50,6 @@ private:
     void onToggled(const QString& id, bool on);
 
     QPointer<CanvasWidget> m_canvas;
-    ToolbarDockMode m_dockMode = ToolbarDockMode::Top;
     QString m_section = QStringLiteral("lapiz");
     QString m_button; // botón del lápiz o de la tableta cuya acción se está eligiendo
     int m_captureTool = -1; // herramienta que espera su tecla nueva

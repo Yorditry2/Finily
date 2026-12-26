@@ -174,9 +174,6 @@ EditorSettingsModal::EditorSettingsModal(QWidget* parent)
     connect(m_form, &EditorForm::tapped, this, &EditorSettingsModal::onTapped);
     connect(m_form, &EditorForm::toggled, this, &EditorSettingsModal::onToggled);
     connect(m_form, &EditorForm::segmentPicked, this, [this](const QString& id, int index) {
-        constexpr ToolbarDockMode kSegOrder[4] = {
-            ToolbarDockMode::Top, ToolbarDockMode::Float, ToolbarDockMode::Left, ToolbarDockMode::Right
-        };
         if (id == QLatin1String("cursor") && m_canvas)
             m_canvas->setCursorStyle(index);
         else if (id == QLatin1String("smooth") && m_canvas)
@@ -189,14 +186,8 @@ EditorSettingsModal::EditorSettingsModal(QWidget* parent)
             saveThemeMode(std::clamp(index, 0, 1));
             emit themeModeChanged(std::clamp(index, 0, 1));
         }
-        else if (id == QLatin1String("dockPos")) {
-            m_dockMode = kSegOrder[std::clamp(index, 0, 3)];
-            emit dockModeChanged(m_dockMode);
-        } else if (id == QLatin1String("optsPos")) {
-            emit optionsModeChanged(kSegOrder[std::clamp(index, 0, 3)]);
-        } else if (id == QLatin1String("openDocs")) {
+        else if (id == QLatin1String("openDocs"))
             emit openDocsModeChanged(std::clamp(index, 0, 1));
-        }
         rebuild();
     });
 }
@@ -223,9 +214,8 @@ void EditorSettingsModal::openSection(const QString& section) {
     openSheet();
 }
 
-void EditorSettingsModal::syncFromCanvas(CanvasWidget* canvas, ToolbarDockMode dockMode) {
+void EditorSettingsModal::syncFromCanvas(CanvasWidget* canvas) {
     m_canvas = canvas;
-    m_dockMode = dockMode;
 }
 
 bool EditorSettingsModal::goBack() {
@@ -315,19 +305,7 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
         segments(QStringLiteral("calcFormat"), QStringLiteral("Resultado"), {QStringLiteral("Fracción"), QStringLiteral("Decimal")},
                  readAppSetting(QStringLiteral("ink/smartCalcFraction"), false).toBool() ? 0 : 1);
         note(QStringLiteral("Con Fracción verás 3/4 o √2/2 cuando el resultado sea exacto."));
-    } else if (m_section == QLatin1String("barra")) {
-        auto dockToSeg = [](ToolbarDockMode m) {
-            switch (m) {
-            case ToolbarDockMode::Top: return 0;
-            case ToolbarDockMode::Float: return 1;
-            case ToolbarDockMode::Left: return 2;
-            case ToolbarDockMode::Right: return 3;
-            }
-            return 0;
-        };
-        const QStringList sides = {QStringLiteral("Arriba"), QStringLiteral("Abajo"),
-                                   QStringLiteral("Izquierda"), QStringLiteral("Derecha")};
-        const auto options = ToolbarDockMode(std::clamp(readAppSetting(QStringLiteral("toolbar/optionsMode"), int(ToolbarDockMode::Float)).toInt(), 0, 3));
+    } else if (m_section == QLatin1String("apariencia")) {
         title(QStringLiteral("Tema"));
         segments(QStringLiteral("theme"), QStringLiteral("Modo"), {QStringLiteral("Claro"), QStringLiteral("Oscuro")}, savedThemeMode());
         title(QStringLiteral("Documentos abiertos"));
@@ -335,10 +313,6 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
                  {QStringLiteral("Solo el actual"), QStringLiteral("Todos")},
                  std::clamp(readAppSetting(QStringLiteral("toolbar/openDocsMode"), 0).toInt(), 0, 1));
         note(QStringLiteral("Con «Solo el actual», toca el nombre para cambiar de documento. Con doble clic le pones otro nombre."));
-        title(QStringLiteral("Dónde va cada barra"));
-        segments(QStringLiteral("dockPos"), QStringLiteral("Herramientas"), sides, dockToSeg(m_dockMode));
-        segments(QStringLiteral("optsPos"), QStringLiteral("Lápices y opciones"), sides, dockToSeg(options));
-        note(QStringLiteral("También puedes llevarlas a otro borde tirando de su rayita gris."));
     } else if (m_section == QLatin1String("atajos")) {
         title(QStringLiteral("Herramientas"));
         for (int i = 0; i < shortcuts::kToolCount; ++i) {
@@ -367,7 +341,7 @@ void EditorSettingsModal::rebuild(bool keepScroll) {
     };
     if (calculatorInstalled() || (m_canvas && m_canvas->smartCalcEnabled()))
         entries.append({QStringLiteral("calculadora"), QStringLiteral("Calculadora"), QStringLiteral("calc"), QStringLiteral("folder")});
-    entries.append({QStringLiteral("barra"), QStringLiteral("Tema y barras"), QStringLiteral("side"), QStringLiteral("ui")});
+    entries.append({QStringLiteral("apariencia"), QStringLiteral("Apariencia"), QStringLiteral("palette"), QStringLiteral("ui")});
     entries.append({QStringLiteral("atajos"), QStringLiteral("Atajos"), QStringLiteral("bolt"), QStringLiteral("folder")});
     if (std::none_of(entries.cbegin(), entries.cend(), [this](const Entry& e) { return e.key == m_section; }))
         m_section = QStringLiteral("lapiz");
@@ -388,13 +362,6 @@ void EditorSettingsModal::onTapped(const QString& id) {
     if (id.startsWith(QLatin1String("act"))) {
         setButtonAction(m_button, TabletAction(id.mid(3).toInt()));
         goBack();
-    } else if (id.startsWith(QLatin1String("opts"))) {
-        emit optionsModeChanged(ToolbarDockMode(id.mid(4).toInt()));
-        rebuild();
-    } else if (id.startsWith(QLatin1String("dock"))) {
-        m_dockMode = ToolbarDockMode(id.mid(4).toInt());
-        emit dockModeChanged(m_dockMode);
-        rebuild();
     } else if (id == QLatin1String("keysReset")) {
         for (int i = 0; i < shortcuts::kToolCount; ++i)
             shortcuts::setToolKey(i, QString::fromLatin1(shortcuts::kTools[i].key));

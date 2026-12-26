@@ -32,11 +32,8 @@ struct FormulaCourse {
 // Los cursos, en orden fijo.
 const QVector<FormulaCourse>& allFormulaCourses();
 
-// Las fórmulas de los cursos y las fichas de Geometría y Física (dibujos de StickerLibrary).
+// Las fórmulas de los cursos y los dibujos de Física (StickerLibrary).
 QVector<FormulaEntry> allFormulaEntries();
-
-// Dibujos para insertar como imagen, por paquete.
-QVector<QPair<QString, QVector<FormulaEntry>>> drawingPacks();
 
 // Entradas de un curso concreto, agrupadas por tema en orden.
 QVector<QPair<QString, QVector<FormulaEntry>>> formulaTopicsForCourse(const QString& courseId);
@@ -48,8 +45,6 @@ int formulaCountForCourse(const QString& courseId);
 QVector<QPair<FormulaCourse, QVector<FormulaEntry>>> searchFormulaEntries(const QString& query);
 
 // Busca una entrada por su ID estable (para «Usadas hace poco»).
-bool formulaMatches(const FormulaEntry& entry, const QString& query);
-
 std::optional<FormulaEntry> findFormulaEntry(const QString& id);
 
 } // namespace finily
