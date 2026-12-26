@@ -11,6 +11,7 @@
 #include "ui/SplitReferencePane.h"
 #include "ui/editor/EditorPagesPopover.h"
 
+#include <QCoreApplication>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QStackedWidget>
