@@ -104,10 +104,10 @@ protected:
         m_install.setAppearance(1 - unit(transition * 350/300), false);
         p.setOpacity(1 - transition);
         m_logo.render(&p, QRectF((width() - 72)/2.0, 44, 72, 72));
-        p.setFont(font(30, QFont::DemiBold, -.6));
+        p.setFont(finily::welcome::font(30, QFont::DemiBold, -.6));
         p.setPen(QColor("#1D1D1F"));
         p.drawText(QRectF(0, 124, width(), 43.5), Qt::AlignCenter, QStringLiteral("Finily"));
-        p.setFont(font(17));
+        p.setFont(finily::welcome::font(17));
         p.setPen(QColor("#6B6B70"));
         p.drawText(QRectF(0, 167.5, width(), 24.65), Qt::AlignCenter,
                    tr("Tu pizarra para escribir, enseñar y explicar"));
