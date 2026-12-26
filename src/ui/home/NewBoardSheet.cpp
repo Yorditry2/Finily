@@ -1,290 +1,155 @@
 #include "ui/home/NewBoardSheet.h"
 
-#include "ui/DesignTokens.h"
 #include "ui/home/BoardColorPopover.h"
-#include "ui/home/LibraryObjects.h"
 #include "ui/home/SheetWidgets.h"
 
-#include <QApplication>
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPainter>
 #include <QPainterPath>
-#include <QPushButton>
+#include <QScrollArea>
 #include <QVBoxLayout>
 
 #include <algorithm>
-#include <array>
 
 namespace finily {
 namespace {
 
-constexpr int kModalW = 720, kModalH = 440, kLeftW = 296;
+constexpr int kCardW = 880, kCardH = 470;
+constexpr int kOptionsW = 386;
 
-const std::array<QColor, 6>& quickBoardColors() {
-    static const std::array<QColor, 6> kColors = {
-        QColor("#1A1B22"),
-        QColor("#16302A"),
-        QColor("#1E2A44"),
-        QColor("#FFFFFF"),
-        QColor("#FAF7EE"),
-        QColor("#F7E6EC"),
+const QVector<QColor>& quickBoardColors() {
+    static const QVector<QColor> kColors = {
+        QColor("#FFFFFF"), QColor("#F8F4E8"), QColor("#EFF1F5"),
+        QColor("#16302A"), QColor("#1B2A4A"), QColor("#1A1B22"),
     };
     return kColors;
 }
 
 const QStringList& quickBoardNames() {
     static const QStringList kNames = {
-        QStringLiteral("Grafito"), QStringLiteral("Verde"), QStringLiteral("Azul"),
-        QStringLiteral("Blanco"), QStringLiteral("Crema"), QStringLiteral("Rosa"),
+        QStringLiteral("Blanco"), QStringLiteral("Crema"), QStringLiteral("Gris"),
+        QStringLiteral("Verde"), QStringLiteral("Azul"), QStringLiteral("Negro"),
     };
     return kNames;
 }
 
-ThemeId themeForColor(const QColor& c) {
-    const QRgb rgb = c.rgb();
-    if (rgb == getThemeConfig(ThemeId::DarkBoard).background.rgb())
-        return ThemeId::DarkBoard;
-    if (rgb == getThemeConfig(ThemeId::GreenBoard).background.rgb())
-        return ThemeId::GreenBoard;
-    if (rgb == getThemeConfig(ThemeId::PaperLight).background.rgb())
-        return ThemeId::PaperLight;
-    if (rgb == getThemeConfig(ThemeId::PaperCream).background.rgb())
-        return ThemeId::PaperCream;
-    const double lum = 0.299 * c.red() + 0.587 * c.green() + 0.114 * c.blue();
-    return (lum < 140.0) ? ThemeId::DarkBoard : ThemeId::PaperLight;
-}
-
 } // namespace
 
-// Vista previa limpia de pizarra infinita en la columna izquierda del modal.
-class BoardPreview : public QWidget {
+// La pizarra tal como quedará, a lo ancho de la hoja.
+class BoardPreview : public SheetPiece {
 public:
-    explicit BoardPreview(QWidget* parent) : QWidget(parent) { setFixedHeight(214); }
-    void setLook(const ThemeConfig& tc, BackgroundTemplate tpl, bool dark) {
-        m_theme = tc;
+    explicit BoardPreview(QWidget* parent) : SheetPiece(parent) { setFixedSize(400, 271); }
+    void setLook(const QColor& paper, BackgroundTemplate tpl) {
+        m_paper = paper;
         m_tpl = tpl;
-        m_dark = dark;
         update();
     }
 
 protected:
     void paintEvent(QPaintEvent*) override {
         QPainter p(this);
-        p.setRenderHint(QPainter::Antialiasing, true);
-        const auto pal = tokens::paletteFor(m_dark);
-        p.setPen(Qt::NoPen);
-        p.setBrush(pal.neutral);
-        p.drawRoundedRect(QRectF(rect()), 14, 14);
-
-        const qreal bw = width() - 40.0;
-        const qreal bh = bw * 86.0 / 118.0;
-        const QRectF board((width() - bw) / 2.0, (height() - bh) / 2.0, bw, bh);
-        paintSoftShadow(p, board, 11, 1.0, m_dark);
-
+        begin(p);
+        const QRectF board(rect());
         QPainterPath clip;
-        clip.addRoundedRect(board, 11, 11);
+        clip.addRoundedRect(board, 20, 20);
+        p.fillPath(clip, m_paper);
         p.save();
         p.setClipPath(clip);
-        p.fillRect(board, m_theme.background);
-        paintMiniTemplate(p, board, m_theme, m_tpl, 1.0);
+        p.setOpacity(0.6);
+        paintPattern(p, board, m_tpl, 20.6, isDarkPaper(m_paper));
         p.restore();
-
-        p.setPen(QPen(m_theme.isDark || m_dark ? QColor(255, 255, 255, 34) : QColor(15, 23, 42, 22), 1.0));
+        p.setPen(QPen(m_dark ? QColor(255, 255, 255, 40) : QColor(0, 0, 0, 26), 1.0));
         p.setBrush(Qt::NoBrush);
-        p.drawRoundedRect(board.adjusted(0.5, 0.5, -0.5, -0.5), 11, 11);
-
-        QFont inf = QApplication::font();
-        inf.setPixelSize(15);
-        inf.setWeight(QFont::DemiBold);
-        p.setFont(inf);
-        p.setPen(m_theme.isDark ? QColor(244, 244, 245, 165) : QColor(24, 24, 27, 150));
-        p.drawText(QRectF(board.right() - 32, board.bottom() - 26, 22, 20),
-                   Qt::AlignRight | Qt::AlignBottom, QStringLiteral("∞"));
+        p.drawRoundedRect(board.adjusted(0.5, 0.5, -0.5, -0.5), 19.5, 19.5);
     }
 
 private:
-    ThemeConfig m_theme = getThemeConfig(ThemeId::DarkBoard);
+    QColor m_paper;
     BackgroundTemplate m_tpl = BackgroundTemplate::Grid;
-    bool m_dark = false;
 };
 
 NewBoardSheet::NewBoardSheet(QWidget* parent)
     : GlassSheet(parent) {
-    setSideCard(false);
-    setCardWidth(kModalW);
-    setHeaderVisible(false);
-    setBodyMargins(0, 0, 0, 0);
-    bodyLayout()->setSpacing(0);
-
-    auto* shell = new QWidget(this);
-    shell->setAttribute(Qt::WA_StyledBackground, false);
-    shell->setAutoFillBackground(false);
-    shell->setFixedSize(kModalW, kModalH);
-    auto* row = new QHBoxLayout(shell);
-    row->setContentsMargins(0, 0, 0, 0);
-    row->setSpacing(0);
-    bodyLayout()->addWidget(shell);
-
-    // ---- columna izquierda (preview + nombre + chips + CTA)
-    m_left = new QWidget(shell);
-    m_left->setAttribute(Qt::WA_StyledBackground, false);
-    m_left->setAutoFillBackground(false);
-    m_left->setFixedWidth(kLeftW);
-    auto* lc = new QVBoxLayout(m_left);
-    lc->setContentsMargins(18, 18, 18, 18);
-    lc->setSpacing(14);
-
-    m_preview = new BoardPreview(m_left);
-    lc->addWidget(m_preview);
-
-    m_nameEdit = new QLineEdit(m_left);
-    m_nameEdit->setPlaceholderText(QStringLiteral("Nombre de la pizarra"));
-    m_nameEdit->setFixedHeight(30);
+    setCardWidth(kCardW);
+    setBodyMargins(26, 0, 18, 18);
+    auto* row = new QHBoxLayout;
+    row->setSpacing(36);
+    bodyLayout()->addLayout(row, 1);
+    auto* left = new QVBoxLayout;
+    left->setSpacing(26);
+    row->addLayout(left, 1);
+    m_preview = new BoardPreview(cardWidget());
+    left->addStretch();
+    left->addWidget(m_preview);
+    m_nameEdit = makeSheetName(QStringLiteral("Nombre de la pizarra"), cardWidget());
     connect(m_nameEdit, &QLineEdit::returnPressed, this, [this] { onConfirmed(); });
-    lc->addWidget(m_nameEdit);
+    m_nameEdit->setFixedWidth(290);
+    left->addWidget(m_nameEdit, 0, Qt::AlignHCenter);
+    left->addStretch();
 
-    lc->addStretch(1);
-
-    auto* chips = new QHBoxLayout();
-    chips->setContentsMargins(0, 0, 0, 0);
-    chips->setSpacing(6);
-    m_folderChip = new InfoChip(QStringLiteral("folder"), QStringLiteral("Sin carpeta"), true, false, m_left);
-    m_folderChip->setMaxWidth(148);
-    m_tagChip = new InfoChip(QStringLiteral("hash"), QStringLiteral("Etiqueta"), false, true, m_left);
-    m_tagChip->setMaxWidth(114);
-    chips->addWidget(m_folderChip);
-    chips->addWidget(m_tagChip);
-    chips->addStretch(1);
-    lc->addLayout(chips);
-
-    m_cta = makeCtaButton(QStringLiteral("Crear pizarra"), m_left, false);
-    connect(m_cta, &QPushButton::clicked, this, [this] { onConfirmed(); });
-    lc->addWidget(m_cta);
-    row->addWidget(m_left);
-
-    m_divider = new QWidget(shell);
-    m_divider->setFixedWidth(1);
-    row->addWidget(m_divider);
-
-    // ---- columna derecha (fondo + plantilla)
-    m_right = new QWidget(shell);
-    m_right->setAttribute(Qt::WA_StyledBackground, false);
-    m_right->setAutoFillBackground(false);
-    auto* rc = new QVBoxLayout(m_right);
-    rc->setContentsMargins(24, 42, 24, 22);
-    rc->setSpacing(24);
-
-    auto* bgSec = new QVBoxLayout();
-    bgSec->setSpacing(12);
-    auto* rowBg = new QHBoxLayout();
-    rowBg->setContentsMargins(0, 0, 0, 0);
-    rowBg->addWidget(makeKicker(QStringLiteral("Fondo"), m_right, false));
-    rowBg->addStretch(1);
-    m_hex = new QLabel(m_right);
-    QFont hf = QApplication::font();
-    hf.setPixelSize(11);
-    hf.setWeight(QFont::Medium);
-    m_hex->setFont(hf);
-    rowBg->addWidget(m_hex);
-    bgSec->addLayout(rowBg);
-
-    m_swatches = new SwatchRow(m_right);
-    QVector<QColor> colors;
-    for (const QColor& c : quickBoardColors())
-        colors.append(c);
-    m_swatches->setColors(colors, quickBoardNames());
-    m_swatches->setShowMoreButton(true);
-    connect(m_swatches, &SwatchRow::picked, this, [this](int i) {
-        if (i >= 0 && i < int(quickBoardColors().size())) {
-            if (m_colorPop && m_colorPop->isVisible())
-                m_colorPop->closePopover();
-            applyBackgroundColor(quickBoardColors().at(i));
-        }
+    QVBoxLayout* col = nullptr;
+    row->addWidget(makeSheetScroll(kOptionsW, cardWidget(), &col));
+    col->addWidget(makeSheetLabel(QStringLiteral("Fondo"), nullptr));
+    m_dots = new ColorDots;
+    m_dots->setColors(quickBoardColors(), quickBoardNames());
+    connect(m_dots, &ColorDots::picked, this, [this](int i) {
+        closePopovers();
+        applyBackgroundColor(quickBoardColors().at(i));
     });
-    connect(m_swatches, &SwatchRow::moreClicked, this, &NewBoardSheet::openColorPopover);
-    bgSec->addWidget(m_swatches);
-    rc->addLayout(bgSec);
+    connect(m_dots, &ColorDots::moreClicked, this, &NewBoardSheet::openColorPopover);
+    col->addWidget(m_dots);
 
-    auto* tplSec = new QVBoxLayout();
-    tplSec->setSpacing(12);
-    tplSec->addWidget(makeKicker(QStringLiteral("Plantilla"), m_right, false));
-    m_templates = new TemplateRow(m_right);
-    m_templates->setFixedHeight(78);
-    connect(m_templates, &TemplateRow::picked, this, [this](BackgroundTemplate t) {
+    col->addWidget(makeSheetLabel(QStringLiteral("Plantilla"), nullptr));
+    m_templates = new TemplateTiles(kOptionsW);
+    connect(m_templates, &TemplateTiles::picked, this, [this](BackgroundTemplate t) {
         m_spec.tpl = t;
         refreshState();
     });
-    tplSec->addWidget(m_templates);
-    rc->addLayout(tplSec);
+    col->addWidget(m_templates);
 
-    rc->addStretch(1);
-    row->addWidget(m_right, 1);
+    m_rows = new FormGroup;
+    m_rows->addRow(QStringLiteral("Carpeta"));
+    m_rows->addRow(QStringLiteral("Etiqueta"));
+    connect(m_rows, &FormGroup::rowClicked, this, &NewBoardSheet::openRow);
+    col->addSpacing(18);
+    col->addWidget(m_rows);
+    col->addStretch(1);
 
-    m_closeBtn = makeModalCloseButton(m_right);
-    m_closeBtn->move(kModalW - kLeftW - 1 - 40, 12);
-    connect(m_closeBtn, &QPushButton::clicked, this, [this] { closeSheet(false); });
-    m_closeBtn->raise();
-
-    // Popovers hermanos en HomeScreen (evita Qt::Popup y no deforma el modal).
+    // Popovers hermanos en HomeScreen (evita Qt::Popup y no deforma la hoja).
     m_colorPop = new BoardColorPopover(parent);
-    connect(m_colorPop, &BoardColorPopover::colorChanged, this, [this](const QColor& c) {
-        applyBackgroundColor(c);
-    });
-    connect(m_colorPop, &BoardColorPopover::closed, this, [this] {
-        m_swatches->setMoreActive(false);
-    });
-
+    connect(m_colorPop, &BoardColorPopover::colorChanged, this, &NewBoardSheet::applyBackgroundColor);
     m_locPop = new LocationPopover(parent);
     connect(m_locPop, &LocationPopover::picked, this, [this](const QString& rel) {
         m_spec.folderRelativePath = rel;
         refreshState();
     });
-    connect(m_folderChip, &InfoChip::clicked, this, [this] {
-        if (!m_locPop)
-            return;
-        if (m_locPop->isVisible() && !m_locPop->isClosing()) {
-            m_locPop->closePopover();
-            return;
-        }
-        if (m_colorPop)
-            m_colorPop->closePopover();
-        if (m_tagPop)
-            m_tagPop->closePopover();
-        QVector<LocationEntry> entries;
-        entries.append({QString(), QStringLiteral("Sin carpeta"), 0, 0});
-        for (const FolderMeta& f : m_folders)
-            entries.append({f.relativePath, f.name, f.depth + 1, f.colorIndex});
-        m_locPop->setEntries(entries);
-        m_locPop->setCurrent(m_spec.folderRelativePath);
-        const QPoint tl = parentWidget() ? m_folderChip->mapTo(parentWidget(), QPoint(0, 0)) : QPoint();
-        m_locPop->popup(QRect(tl, m_folderChip->size()));
-    });
-
     m_tagPop = new TagPickPopover(parent);
     connect(m_tagPop, &TagPickPopover::selectionChanged, this, [this](const QStringList& ids) {
         m_spec.tagIds = ids;
         refreshState();
     });
     connect(m_tagPop, &TagPickPopover::newTagRequested, this, &NewBoardSheet::tagCreateRequested);
-    connect(m_tagChip, &InfoChip::clicked, this, [this] {
-        if (!m_tagPop)
-            return;
-        if (m_tagPop->isVisible() && !m_tagPop->isClosing()) {
-            m_tagPop->closePopover();
-            return;
-        }
-        if (m_colorPop)
-            m_colorPop->closePopover();
-        if (m_locPop)
-            m_locPop->closePopover();
+}
+
+void NewBoardSheet::openRow(int row) {
+    QWidget* pop = row == 0 ? static_cast<QWidget*>(m_locPop) : static_cast<QWidget*>(m_tagPop);
+    const bool wasOpen = pop->isVisible() && !(row == 0 ? m_locPop->isClosing() : m_tagPop->isClosing());
+    closePopovers();
+    if (wasOpen || !parentWidget())
+        return;
+    const QRect anchor = m_rows->rowRectIn(parentWidget(), row);
+    if (row == 0) {
+        m_locPop->setEntries(locationEntries(m_folders, QStringLiteral("Ninguna")));
+        m_locPop->setCurrent(m_spec.folderRelativePath);
+        m_locPop->popup(anchor);
+    } else {
         m_tagPop->setTags(m_tags);
         m_tagPop->setSelectedTags(m_spec.tagIds);
-        const QPoint tl = parentWidget() ? m_tagChip->mapTo(parentWidget(), QPoint(0, 0)) : QPoint();
-        m_tagPop->popup(QRect(tl, m_tagChip->size()));
-    });
+        m_tagPop->popup(anchor);
+    }
 }
 
 void NewBoardSheet::setFolders(const QVector<FolderMeta>& folders) {
@@ -293,39 +158,26 @@ void NewBoardSheet::setFolders(const QVector<FolderMeta>& folders) {
 
 void NewBoardSheet::setTags(const QVector<TagInfo>& tags) {
     m_tags = tags;
-    if (m_tagPop)
-        m_tagPop->setTags(tags);
+    m_tagPop->setTags(tags);
     refreshState();
 }
 
 void NewBoardSheet::closePopovers(bool immediate) {
     if (immediate) {
-        if (m_colorPop) m_colorPop->hide();
-        if (m_locPop) m_locPop->hide();
-        if (m_tagPop) m_tagPop->hide();
-        m_swatches->setMoreActive(false);
+        m_colorPop->hide();
+        m_locPop->hide();
+        m_tagPop->hide();
         return;
     }
-    if (m_colorPop) m_colorPop->closePopover();
-    if (m_locPop) m_locPop->closePopover();
-    if (m_tagPop) m_tagPop->closePopover();
+    m_colorPop->hide();
+    m_locPop->closePopover();
+    m_tagPop->closePopover();
 }
 
 void NewBoardSheet::openColorPopover() {
-    if (!m_colorPop)
-        return;
-    if (m_colorPop->isVisible() && !m_colorPop->isClosing()) {
-        m_colorPop->closePopover();
-        return;
-    }
-    if (m_locPop)
-        m_locPop->closePopover();
-    if (m_tagPop)
-        m_tagPop->closePopover();
-    const QColor currentBg = effectiveThemeConfig(m_spec.theme, m_spec.customBackground).background;
-    if (m_swatches)
-        m_swatches->setMoreActive(true);
-    m_colorPop->openAnchoredTo(cardRect(), currentBg, isDarkMode());
+    closePopovers();
+    m_colorPop->openAt(m_dots->moreRectIn(parentWidget()),
+                       effectiveThemeConfig(m_spec.theme, m_spec.customBackground).background, isDarkMode());
 }
 
 void NewBoardSheet::onClosing() {
@@ -337,21 +189,16 @@ void NewBoardSheet::hideEvent(QHideEvent* event) {
     GlassSheet::hideEvent(event);
 }
 
-void NewBoardSheet::applyDark(bool dark) {
-    const auto pal = tokens::paletteFor(dark);
-    m_divider->setStyleSheet(QStringLiteral("background:%1;").arg(pal.border.name(QColor::HexArgb)));
-    styleModalTitleEdit(m_nameEdit, dark, 15.0);
-    styleModalCloseButton(m_closeBtn, dark);
-    m_hex->setStyleSheet(QStringLiteral("QLabel { color: %1; background: transparent; }")
-                             .arg(pal.muted.name()));
-    m_swatches->setDark(dark);
-    m_swatches->setMoreActive(false);
-    m_templates->setDark(dark);
-    m_folderChip->setDark(dark);
-    m_tagChip->setDark(dark);
-    if (m_colorPop) m_colorPop->setDark(dark);
-    if (m_locPop) m_locPop->setDark(dark);
-    if (m_tagPop) m_tagPop->setDark(dark);
+// Deja todo listo antes de abrir: la hoja entra como una foto ya terminada.
+void NewBoardSheet::present(const HomePalette& pal, bool dark) {
+    m_colorPop->setDark(dark);
+    m_locPop->setDark(dark);
+    m_tagPop->setDark(dark);
+    m_rows->setVisible(!m_editStyleOnly);
+    m_nameEdit->setEnabled(!m_editStyleOnly);
+    setCardHeight(m_editStyleOnly ? kCardH - 24 : kCardH);
+    refreshState();
+    openSheet(pal, dark);
 }
 
 void NewBoardSheet::openCreate(const QString& folderRelativePath, const HomePalette& pal, bool dark) {
@@ -361,23 +208,17 @@ void NewBoardSheet::openCreate(const QString& folderRelativePath, const HomePale
     m_spec = NewDocumentSpec{};
     m_spec.kind = DocumentKind::Board;
     m_spec.format = PageFormat::Infinite;
-    m_spec.customBackground = quickBoardColors().at(0);
-    m_spec.theme = themeForColor(m_spec.customBackground);
+    m_spec.customBackground = quickBoardColors().at(1);
+    m_spec.theme = themeForPaper(m_spec.customBackground);
     m_spec.tpl = BackgroundTemplate::Grid;
     m_spec.templateScale = 1.0;
     m_spec.cover = CoverStyle{-1, 0};
     m_spec.folderRelativePath = folderRelativePath;
 
-    applyDark(dark);
-    m_nameEdit->setEnabled(true);
-    m_nameEdit->setText(QStringLiteral("Pizarra sin título"));
-    m_folderChip->show();
-    m_tagChip->show();
-    m_cta->setText(QStringLiteral("Crear pizarra"));
-    openSheet(pal, dark);
-    refreshState();
-    m_nameEdit->setFocus();
-    m_nameEdit->selectAll();
+    configureHeader(QStringLiteral("Nueva pizarra"), QStringLiteral("Crear"));
+    m_nameEdit->clear();
+    m_nameEdit->setPlaceholderText(nextUntitledName(QStringLiteral("Pizarra")));
+    present(pal, dark);
 }
 
 void NewBoardSheet::openEditStyle(const NotebookMeta& meta, const HomePalette& pal, bool dark) {
@@ -392,58 +233,33 @@ void NewBoardSheet::openEditStyle(const NotebookMeta& meta, const HomePalette& p
     m_spec.tpl = meta.tpl;
     m_spec.templateScale = std::clamp(meta.templateScale, 0.5, 2.0);
 
-    applyDark(dark);
+    configureHeader(QStringLiteral("Fondo y plantilla"), QStringLiteral("Guardar"));
     m_nameEdit->setText(meta.title.isEmpty() ? QFileInfo(meta.path).completeBaseName() : meta.title);
-    m_nameEdit->setEnabled(false);
-    m_folderChip->hide();
-    m_tagChip->hide();
-    m_cta->setText(QStringLiteral("Guardar estilo"));
-    openSheet(pal, dark);
-    refreshState();
+    present(pal, dark);
 }
 
 void NewBoardSheet::applyBackgroundColor(const QColor& color) {
     if (!color.isValid())
         return;
     m_spec.customBackground = color;
-    m_spec.theme = themeForColor(color);
+    m_spec.theme = themeForPaper(color);
     refreshState();
 }
 
-QString NewBoardSheet::tagChipLabel() const {
-    if (m_spec.tagIds.isEmpty())
-        return QStringLiteral("Etiqueta");
-    if (m_spec.tagIds.size() == 1) {
-        for (const TagInfo& t : m_tags) {
-            if (t.id == m_spec.tagIds.first())
-                return t.name;
-        }
-        return QStringLiteral("1 etiqueta");
-    }
-    return QStringLiteral("%1 etiquetas").arg(m_spec.tagIds.size());
-}
-
 void NewBoardSheet::refreshState() {
-    const ThemeConfig tc = effectiveThemeConfig(m_spec.theme, m_spec.customBackground);
-    const QRgb bgRgb = tc.background.rgb();
-    int idx = -1;
-    const auto& quick = quickBoardColors();
-    for (int i = 0; i < int(quick.size()); ++i) {
-        if (quick.at(i).rgb() == bgRgb) {
-            idx = i;
-            break;
-        }
-    }
-    m_swatches->setCurrent(idx);
-    m_swatches->setMoreColor(idx < 0 ? tc.background : QColor());
+    const QColor paper = effectiveThemeConfig(m_spec.theme, m_spec.customBackground).background;
+    int quick = -1;
+    for (int i = 0; i < quickBoardColors().size(); ++i)
+        if (quickBoardColors().at(i).rgb() == paper.rgb())
+            quick = i;
+    m_dots->setMore(true, quick < 0 ? paper : QColor());
+    m_dots->setCurrent(quick);
+    m_templates->setPaper(paper);
     m_templates->setCurrent(m_spec.tpl);
-    m_preview->setLook(tc, m_spec.tpl, isDarkMode());
-    m_hex->setText(tc.background.name(QColor::HexRgb).toUpper());
-    m_folderChip->setText(m_spec.folderRelativePath.isEmpty()
-                              ? QStringLiteral("Sin carpeta")
-                              : m_spec.folderRelativePath.section(QLatin1Char('/'), -1));
-    m_tagChip->setDashed(m_spec.tagIds.isEmpty());
-    m_tagChip->setText(tagChipLabel());
+    m_preview->setLook(paper, m_spec.tpl);
+    m_rows->setValue(0, m_spec.folderRelativePath.isEmpty() ? QStringLiteral("Ninguna")
+                                                            : m_spec.folderRelativePath.section(QLatin1Char('/'), -1));
+    m_rows->setValue(1, tagSummary(m_tags, m_spec.tagIds));
 }
 
 void NewBoardSheet::onConfirmed() {
@@ -458,7 +274,7 @@ void NewBoardSheet::onConfirmed() {
         return;
     }
     const QString clean = LibraryStore::sanitizeBaseName(m_nameEdit->text());
-    m_spec.title = clean.isEmpty() ? QStringLiteral("Pizarra sin título") : clean;
+    m_spec.title = clean.isEmpty() ? m_nameEdit->placeholderText() : clean;
     closeSheet(true);
     emit boardSubmitted(m_spec);
 }

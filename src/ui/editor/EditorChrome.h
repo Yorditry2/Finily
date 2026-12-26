@@ -4,6 +4,7 @@
 #include "ui/editor/EditorTheme.h"
 
 #include <QColor>
+#include <QPointer>
 #include <QPoint>
 #include <QRect>
 #include <QRectF>
@@ -25,6 +26,8 @@ struct EditorTabItem {
     bool isPdf = false;
     bool dirty = false;
     bool active = false;
+    int side = -1; // vista dividida: 0 = lado izquierdo, 1 = derecho
+    QString filePath;
 };
 
 // Menú desplegable propio (sin Qt::Popup / QMenu) para pestañas, exportar, ⋯ Más y selectores.
@@ -35,11 +38,9 @@ public:
     explicit EditorDropdownMenu(QWidget* parent = nullptr);
 
     void openMenu(const QVector<EditorDropdownItem>& items,
-                  const QPoint& posInParent,
+                  const QRect& anchor, // de ancho 1: un punto suelto
                   const QSize& bounds,
-                  std::function<void(int id)> callback,
-                  int minWidth = 236);
-    void applyEditorTheme(bool dark) override;
+                  std::function<void(int id)> callback);
 
 signals:
     void menuClosed();
@@ -49,10 +50,10 @@ protected:
     void mouseMoveEvent(QMouseEvent* event) override;
     void leaveEvent(QEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
+    bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
     QVector<QRectF> rowRects() const;
-    int totalHeight() const;
 
     QVector<EditorDropdownItem> m_items;
     std::function<void(int)> m_callback;
@@ -60,69 +61,48 @@ private:
     int m_menuWidth = 236;
 };
 
-// Aviso flotante inferior con botón «Deshacer» opcional (6 s).
-class EditorToast : public EditorGlassCard {
+// Etiqueta flotante propia de Finily (cero QToolTip/xdg_popup del sistema).
+class EditorTooltipPill : public QWidget {
     Q_OBJECT
 
 public:
-    explicit EditorToast(QWidget* parent = nullptr);
+    explicit EditorTooltipPill(QWidget* parent = nullptr);
 
-    void showToast(const QString& msg, bool withUndo = false, int durationMs = 6000);
-    void showActionToast(const QString& msg, const QString& actionLabel,
-                         std::function<void()> onAction, int durationMs = 6500);
-    void applyEditorTheme(bool dark) override;
+    void applyEditorTheme(bool dark);
+    void scheduleShow(const QString& text, const QRect& anchorInParent, bool preferAbove = false, bool beside = false);
+    void hideTooltip();
 
 signals:
-    void undoRequested();
     void visibilityChanged();
 
 protected:
     void paintEvent(QPaintEvent* event) override;
-    void mouseMoveEvent(QMouseEvent* event) override;
-    void mouseReleaseEvent(QMouseEvent* event) override;
 
 private:
-    QRectF undoRect() const;
+    void revealNow();
+    void updatePositionAndSize();
 
-    QString m_msg;
-    QString m_actionLabel;
-    std::function<void()> m_onAction;
-    int m_actionWidth = 74;
-    bool m_withUndo = false;
-    bool m_hoverUndo = false;
-    qreal m_countdown = 1.0;
-    QTimer* m_timer = nullptr;
-    QVariantAnimation* m_barAnim = nullptr;
+    EditorPalette m_pal;
+    bool m_dark = false;
+    QString m_text;
+    QString m_elidedText;
+    QRect m_anchor;
+    bool m_preferAbove = false;
+    bool m_beside = false; // barra vertical: al lado, para no tapar el botón siguiente
+    QTimer* m_delayTimer = nullptr;
+    QTimer* m_leaveTimer = nullptr;
 };
 
-// Tarjeta de confirmación propia (reemplaza QMessageBox al cerrar pestaña sin guardar).
-class EditorConfirmCard : public EditorGlassCard {
-    Q_OBJECT
-
+// Quita lo que Qt saca con el estilo del escritorio: sus avisos cuadrados se cambian por la píldora propia,
+// y el menú gris de los campos de texto no sale (Ctrl+C, Ctrl+V y Ctrl+Z siguen igual).
+class AppTooltips final : public QObject {
 public:
-    explicit EditorConfirmCard(QWidget* parent = nullptr);
-
-    // Devuelve 1 = Guardar, 2 = Descartar, 0 = Cancelar.
-    int execModal(QWidget* overlayParent, const QString& title, const QString& body);
-    void cancel();
-    void applyEditorTheme(bool dark) override;
-
-signals:
-    void visibilityChanged();
-
-protected:
-    void paintEvent(QPaintEvent* event) override;
-    void mouseMoveEvent(QMouseEvent* event) override;
-    void mouseReleaseEvent(QMouseEvent* event) override;
-    void keyPressEvent(QKeyEvent* event) override;
+    using QObject::QObject;
+    bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
-    QRectF btnRect(int idx) const; // 0=Cancelar, 1=Descartar, 2=Guardar
-
-    QString m_title;
-    QString m_body;
-    int m_hoverBtn = -1;
-    int m_result = 0;
+    QPointer<EditorTooltipPill> m_pill;
+    QPointer<QWidget> m_owner;
 };
 
 // Barra superior tipo navegador:
@@ -134,51 +114,40 @@ class EditorTopBar : public EditorGlassCard {
 public:
     explicit EditorTopBar(QWidget* parent = nullptr);
 
-    void setDockMode(ToolbarDockMode mode);
-    ToolbarDockMode dockMode() const { return m_dockMode; }
+    void setOpenDocsMode(int mode); // 0 = Solo el actual (título + menú), 1 = Todos (pestañas)
+    int openDocsMode() const { return m_openDocsMode; }
 
     void setTabs(const QVector<EditorTabItem>& tabs);
-    void setElementsPanelOpen(bool open);
+    const QVector<QRect>& islands() const { return m_islands; }
+    QRect freeSpan() const; // el hueco entre las islas; vacío si van juntas
+    QRect titleButtonRect() const;
+    QRect splitButtonRect() const;
     void setSplitViewOpen(bool open);
     void syncFromCanvas(CanvasWidget* canvas);
     void applyEditorTheme(bool dark) override;
 
     void startInlineRenameActiveTab();
 
-    QRect anchorRectForTool(ToolType tool) const;
     QRect paperButtonRect() const;
-    QRect pagesButtonRect() const;
-    QRect exportButtonRect() const;
-    QRect activeColorAreaRect() const;
-    QRect activeWidthSlotRect() const;
 
 signals:
-    void toolSelected(ToolType tool);
-    void toolPanelToggled(ToolType tool, const QRect& anchorRect);
-    void elementsPanelToggled();
-    void fineWidthRequested(ToolType tool, const QRect& anchorRect);
-    void widthSlotSelected(ToolType tool, int slotIndex);
-    void toolWidthChanged(ToolType tool, double mm);
-    void colorSwatchSelected(ToolType tool, int colorIndex);
-    void customColorRequested(ToolType tool, const QRect& anchorRect);
     void undoRequested();
     void redoRequested();
     void homeRequested();
+    void titleMenuRequested(const QRect& anchorRect);
+    void renameStarted();
     void addTabRequested(const QRect& anchorRect);
     void closeTabRequested(int index);
     void tabSelected(int index);
     void tabRenamed(int index, const QString& newTitle);
     void tabMenuRequested(int index, const QPoint& globalPos);
-    void pagesRequested();
+    // Una pestaña sale de la barra arrastrada; dropped: se soltó ahí.
+    void tabDragged(int index, const QPoint& globalPos, bool dropped);
     void paperRequested(const QRect& anchorRect);
     void splitViewToggled();
     void exportRequested(const QRect& anchorRect);
     void gearRequested();
-    void presentationRequested();
-    void fullscreenRequested();
-    void zoomInRequested();
-    void zoomOutRequested();
-    void zoomResetRequested();
+    void tooltipRequested(const QString& text, const QRect& anchorInParent, bool preferAbove = false);
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -191,19 +160,16 @@ protected:
     void mouseReleaseEvent(QMouseEvent* event) override;
 
 private:
+    void startInlineRename(int tab);
     enum class HitKind {
-        None, Home, Tab, TabClose, NewTab, Present, Fullscreen,
+        None, Home, TitleMenu, Tab, TabClose, NewTab,
         WinMinimize, WinMaximize, WinClose,
-        Undo, Redo, Tool, Elements,
-        WidthSlot, ColorSwatch, ColorWheel,
-        Pages, Paper, Split, ZoomOut, ZoomReset, ZoomIn, Export, Gear
+        Undo, Redo, Paper, Split, Export, Gear
     };
     struct HitItem {
         QRectF rect;
         HitKind kind = HitKind::None;
         int index = 0;
-        ToolType tool = ToolType::Pen;
-        bool hasSub = false;
         QString iconName;
         QString label;
     };
@@ -213,69 +179,43 @@ private:
     void finishInlineRename(bool accept);
     bool showWindowControls() const;
 
-    ToolbarDockMode m_dockMode = ToolbarDockMode::Top;
+    int m_openDocsMode = 0; // 0 = Solo el actual, 1 = Todos
+    QVector<QRect> m_islands;
     QVector<EditorTabItem> m_tabs;
     QVector<HitItem> m_hits;
-    QVector<qreal> m_row2Dividers;
     int m_hoverHit = -1;
+    QVector<int> tabOrder() const; // las dos de la vista dividida van juntas, como se ven abajo
+    int m_pressedTab = -1;
+    bool m_draggingTab = false;
+    QPointF m_tabPressPos;
 
-    ToolType m_activeTool = ToolType::Pen;
-    bool m_elementsOpen = false;
     bool m_splitViewOpen = false;
     bool m_canUndo = false;
     bool m_canRedo = false;
-    int m_zoomPercent = 100;
-    int m_pageCurrent = 1;
-    int m_pageCount = 1;
-    bool m_infinitePage = true;
-    bool m_darkSheet = false;
-    bool m_presentation = false;
-
-    std::array<double, 3> m_widths{1.2, 2.4, 4.5};
-    int m_activeWidthSlot = 1;
-    bool m_showWidths = false;
-    bool m_showWedge = true;
-    int m_lastPenTip = -1;
-    ToolType m_lastWedgeTool = ToolType::Select;
-    EditorWedgeSlider* m_wedgeSlider = nullptr;
-    EditorSlider* m_shapeSlider = nullptr;
-    bool m_showShapeSlider = false;
-
-    QVector<QColor> m_colors;
-    int m_activeColorIdx = 0;
-    bool m_showColors = true;
-    QColor m_penNibColor;
-    QColor m_hlBarColor;
-    QColor m_fillBarColor;
 
     EditorLineEdit* m_renameEdit = nullptr;
     int m_renamingTab = -1;
+    bool m_skipRelease = false;
 };
 
-// Dock desacoplado (modos Izquierda vertical y Flotante inferior) con herramientas, grosores y colores.
-class EditorDetachedDock : public EditorGlassCard {
+// Menú desplegable del título del documento (documentos abiertos + abrir otro).
+class EditorDocsPopover : public EditorGlassCard {
     Q_OBJECT
 
 public:
-    explicit EditorDetachedDock(QWidget* parent = nullptr);
+    explicit EditorDocsPopover(QWidget* parent = nullptr);
 
-    void setElementsPanelOpen(bool open);
-    void syncFromCanvas(CanvasWidget* canvas, ToolbarDockMode mode);
+    void configure(const QVector<EditorTabItem>& tabs);
+    // Elegir un documento de la biblioteca. `sameLabel` vacío: sin la fila «otra parte de este mismo».
+    void configurePicker(const QString& title, const QString& sameLabel, const QVector<EditorTabItem>& docs);
     void applyEditorTheme(bool dark) override;
 
-    QRect anchorRectForTool(ToolType tool) const;
-    QRect activeColorAreaRect() const;
-    QRect activeWidthSlotRect() const;
-
 signals:
-    void toolSelected(ToolType tool);
-    void toolPanelToggled(ToolType tool, const QRect& anchorRect);
-    void elementsPanelToggled();
-    void fineWidthRequested(ToolType tool, const QRect& anchorRect);
-    void widthSlotSelected(ToolType tool, int slotIndex);
-    void toolWidthChanged(ToolType tool, double mm);
-    void colorSwatchSelected(ToolType tool, int colorIndex);
-    void customColorRequested(ToolType tool, const QRect& anchorRect);
+    void samePicked();
+    void documentPicked(const QString& path);
+    void tabSelected(int index);
+    void closeTabRequested(int index);
+    void openAnotherRequested();
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -283,58 +223,56 @@ protected:
     void leaveEvent(QEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
+    void wheelEvent(QWheelEvent* event) override;
 
 private:
-    enum class HitKind { None, Tool, Elements, WidthSlot, ColorSwatch, ColorWheel };
-    struct HitItem {
-        QRectF rect;
-        HitKind kind = HitKind::None;
-        int index = 0;
-        ToolType tool = ToolType::Pen;
-        bool hasSub = false;
-        QString iconName;
+    struct DocRow {
+        EditorTabItem item;
+        QImage preview;
+        QColor bg;
     };
+    void rebuildLayout();
+    QRectF listClipRect() const;
+    QRectF rowRect(int idx) const;
+    QRectF closeRect(int idx) const;
+    QRectF openAnotherRect() const;
+    void loadRows(const QVector<EditorTabItem>& items);
+    QRectF sameRect() const;
+    qreal listTop() const;
+    bool rowsClose() const { return !m_picking && m_rows.size() > 1; }
 
-    void rebuildLayoutAndHits();
-    int hitIndexAt(const QPointF& pos) const;
-
-    ToolbarDockMode m_dockMode = ToolbarDockMode::Left;
-    QVector<HitItem> m_hits;
-    int m_hoverHit = -1;
-
-    ToolType m_activeTool = ToolType::Pen;
-    bool m_elementsOpen = false;
-    bool m_darkSheet = false;
-    std::array<double, 3> m_widths{1.2, 2.4, 4.5};
-    int m_activeWidthSlot = 1;
-    bool m_showWidths = true;
-    QVector<QColor> m_colors;
-    int m_activeColorIdx = 0;
-    bool m_showColors = true;
-    QColor m_penNibColor;
-    QColor m_hlBarColor;
-    QColor m_fillBarColor;
+    bool m_picking = false;
+    QString m_title;
+    QString m_sameLabel;
+    QVector<DocRow> m_rows;
+    qreal m_scroll = 0.0;
+    qreal m_maxScroll = 0.0;
+    int m_hoverRow = -1; // -1 nada, 0..N-1 fila, -2 «Abrir otro», -3 «este mismo»
+    int m_hoverClose = -1;
 };
 
-// Cápsula inferior de páginas (único punto de acceso, sin redundancia en barra superior).
+// Cápsula inferior derecha: páginas (cuando el documento tiene páginas) y zoom (− % +).
 class EditorPageCapsule : public EditorGlassCard {
     Q_OBJECT
 
 public:
     explicit EditorPageCapsule(QWidget* parent = nullptr);
 
-    void setPageInfo(int current, int count);
-    void setPagesPanelOpen(bool open);
+    void setPageInfo(int current, int count, bool supportsPages = true, bool splitView = false);
+    void setZoomPercent(int percent);
     void setReturnPage(int pageIndex);
+    bool hasReturnPage() const { return m_returnPage >= 0; }
     void applyEditorTheme(bool dark) override;
 
 signals:
     void prevPageRequested();
     void nextPageRequested();
-    void jumpToPageRequested(int pageIndex);
     void returnPageRequested(int pageIndex);
-    void pagesPanelRequested();
-    void addPageRequested();
+    void pagesPanelRequested(const QRect& anchor);
+    void zoomOutRequested();
+    void zoomResetRequested();
+    void zoomInRequested();
+    void tooltipRequested(const QString& text, const QRect& anchorInParent, bool preferAbove = false);
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -343,16 +281,24 @@ protected:
     void mouseReleaseEvent(QMouseEvent* event) override;
 
 private:
-    void beginInlineJump();
-    void commitInlineJump();
-    void updateCapsuleGeometry();
+    enum class Part { None, Return, Prev, PageBtn, Next, ZoomOut, ZoomReset, ZoomIn };
+    struct Zone {
+        Part part = Part::None;
+        QRectF rect;
+        bool enabled = true;
+    };
+    void rebuildZones();
+    int zoneIndexAt(const QPointF& pos) const;
 
     int m_current = 1;
     int m_count = 1;
+    int m_zoomPercent = 100;
+    bool m_supportsPages = true;
+    bool m_splitView = false;
     int m_returnPage = -1; // >= 0: botón discreto "←" tras seguir un link
-    bool m_panelOpen = false;
-    int m_hoverPart = -1; // -1=none, 0=back, 1=prev, 2=jump, 3=next, 4=add, 5=panel
-    QLineEdit* m_jumpEdit = nullptr;
+    QVector<Zone> m_zones;
+    qreal m_sepX = -1.0;
+    int m_hoverIdx = -1;
 };
 
 } // namespace finily

@@ -196,6 +196,22 @@ private slots:
         selectByLasso(poly, strokes, shapes, strokeIds, shapeIds, none);
         QVERIFY(strokeIds.isEmpty());
         QVERIFY(shapeIds.isEmpty());
+
+        // El resaltado se elige aparte de la escritura.
+        Stroke hl = makeLineStroke(QPointF(15, 60), QPointF(80, 60), 12, 6.0, ToolType::Highlighter);
+        hl.id = QStringLiteral("hl_in");
+        const QVector<Stroke> withHl{st, hl};
+        LassoTargetFilter onlyHl;
+        onlyHl.ink = false;
+        onlyHl.highlighter = true;
+        onlyHl.shapes = false;
+        selectByLasso(poly, withHl, shapes, strokeIds, shapeIds, onlyHl);
+        QCOMPARE(strokeIds, QSet<QString>{QStringLiteral("hl_in")});
+        LassoTargetFilter onlyInkNoHl = onlyHl;
+        onlyInkNoHl.highlighter = false;
+        onlyInkNoHl.ink = true;
+        selectByLasso(poly, withHl, shapes, strokeIds, shapeIds, onlyInkNoHl);
+        QCOMPARE(strokeIds, QSet<QString>{QStringLiteral("st_in")});
     }
 };
 

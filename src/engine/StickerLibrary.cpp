@@ -248,7 +248,7 @@ ShapeItem deserializeShape(const QJsonObject& o) {
     sh.shadePattern = static_cast<ShadePattern>(
         std::clamp(rawShade, int(ShadePattern::Soft), int(ShadePattern::Grid)));
     sh.shadeLayer = std::clamp(o[QStringLiteral("shadeLayer")].toInt(0), 0, 2);
-    sh.solidKind = std::clamp(o[QStringLiteral("solidKind")].toInt(0), 0, 9);
+    sh.solidKind = std::clamp(o[QStringLiteral("solidKind")].toInt(0), 0, kLastSolidKind);
     const QJsonArray verts = o[QStringLiteral("vertices")].toArray();
     sh.vertices.reserve(verts.size());
     for (const auto& v : verts) {
@@ -484,6 +484,35 @@ QVector<StickerTemplate> allStickerTemplates() {
     result.append(builtins);
     result.append(customs);
     return result;
+}
+
+QString stickerCourse(const StickerTemplate& tpl) {
+    static const QStringList geometria = {QStringLiteral("Triángulos"), QStringLiteral("Notables"),
+                                          QStringLiteral("Congruencia"), QStringLiteral("Circunferencia"),
+                                          QStringLiteral("Métricas"), QStringLiteral("Áreas")};
+    if (tpl.isCustom)
+        return {};
+    if (geometria.contains(tpl.category))
+        return QStringLiteral("Geometría");
+    if (tpl.category == QStringLiteral("Física") || tpl.category == QStringLiteral("Química"))
+        return tpl.category;
+    return {};
+}
+
+QStringList formulaCourses() {
+    static const QStringList order = {QStringLiteral("Aritmética"), QStringLiteral("Álgebra"),
+                                      QStringLiteral("Geometría"), QStringLiteral("Trigonometría"),
+                                      QStringLiteral("Razonamiento Matemático"), QStringLiteral("Física"),
+                                      QStringLiteral("Química")};
+    QStringList out;
+    const auto all = allStickerTemplates();
+    for (const QString& c : order) {
+        const bool has = std::any_of(all.cbegin(), all.cend(),
+                                     [&](const StickerTemplate& t) { return stickerCourse(t) == c; });
+        if (has)
+            out.append(c);
+    }
+    return out;
 }
 
 std::optional<StickerTemplate> findStickerTemplate(const QString& id) {

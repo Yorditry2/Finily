@@ -13,6 +13,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <memory>
 #include <optional>
 
 namespace finily {
@@ -127,6 +128,8 @@ enum class ShapeKind {
     AngleMarker
 };
 
+constexpr int kLastSolidKind = 11;
+
 enum class ShadePattern {
     Soft,
     Diagonal,
@@ -138,20 +141,23 @@ enum class ShadePattern {
 
 enum class EraserMode {
     Stroke,
-    Partial
+    Partial,
+    Area
 };
 
 struct EraserTargets {
     bool ink = true;         // Pen, Ballpoint y texto
     bool highlighter = true; // Resaltador
     bool shapes = false;     // Figuras y regiones sombreadas
+    bool images = false;
     bool operator==(const EraserTargets&) const = default;
 };
 
 struct LassoTargetFilter {
-    bool ink = true;    // Trazos (Pluma, Bolígrafo, Resaltador)
-    bool shapes = true; // Figuras y regiones
-    bool media = true;  // Texto e imágenes
+    bool ink = true;         // Letras: trazos de pluma y texto escrito
+    bool highlighter = true; // Resaltado
+    bool shapes = true;      // Figuras y regiones
+    bool images = true;      // Imágenes
     bool operator==(const LassoTargetFilter&) const = default;
 };
 
@@ -208,11 +214,13 @@ enum class TabletAction : int {
     Polyline,
     Hand,
     Laser,
-    RadialMenu,
-    ToggleCleanUi,
-    NextPage,
+    RadialMenu = 15,
+    NextPage = 17, // el 16 fue «Esconder las barras»; el número se guarda en los ajustes
     PrevPage
 };
+inline bool isTabletAction(int raw) {
+    return raw >= int(TabletAction::None) && raw <= int(TabletAction::PrevPage) && raw != int(TabletAction::RadialMenu) + 1;
+}
 
 enum class ToolbarDockMode : int {
     Top = 0,
@@ -250,8 +258,16 @@ enum class BackgroundTemplate {
     Isometric,   // Malla isométrica 30° para sólidos 3D
     Cornell,     // Apuntes Cornell (columna izquierda + rayado + resumen)
     TwoColumn,   // Dos columnas (enunciado | desarrollo) con cuadrícula suave
-    School       // Hoja escolar con encabezado doble y margen izquierdo
+    School,      // Hoja escolar con encabezado doble y margen izquierdo
+    // De hoja entera: ver engine/PageTemplates.h. El número se guarda en el archivo: agregar solo al final.
+    Schedule,
+    WeekPlan,
+    CornellNotes,
+    ClassBoard,
+    TodoList,
+    Flashcards
 };
+inline constexpr BackgroundTemplate kLastBackgroundTemplate = BackgroundTemplate::Flashcards;
 
 enum class PageFormat {
     Infinite = 0,
@@ -305,6 +321,7 @@ enum class TextEffect : uint8_t {
 struct CoverStyle {
     int colorIndex = -1; // -1 = automático; 0..7 = color elegido
     int iconIndex = 0;   // 0 = sin ícono; 1..7 = ícono editorial de portada
+    QString designId;    // vacío = lisa; "onda", "geo", "atomo", "noche", "hojas", "rayas", "gato", "etiq"
 };
 
 struct NewDocumentSpec {
@@ -319,9 +336,10 @@ struct NewDocumentSpec {
     bool ephemeralIfEmpty = false;
     QColor customBackground;
     QStringList tagIds;
-    PageBackdrop initialBackdrop;                  // Estilo inicial para presentaciones
-    QVector<int> initialSlideLayouts;             // Layouts iniciales (SlideLayoutKind)
 };
+
+// El azul de todo lo que Finily dibuja encima de la hoja: selección, guías, lazo, borrador.
+inline constexpr QColor kMarkBlue{10, 132, 255};
 
 struct ThemeConfig {
     ThemeId id;
@@ -332,7 +350,6 @@ struct ThemeConfig {
     QColor uiBorder;
     QColor uiText;
     QColor uiMuted;
-    QColor accent;
     QColor defaultInk;
     bool isDark;
 };
@@ -348,6 +365,7 @@ struct Stroke {
     PressureCurve pressureCurve;      // solo se usa si pressureProfile == Custom
     double pressureSensitivity = 0.5; // 0.0 (sin presión) .. 1.0 (máxima intensidad)
     bool hasHardwarePressure = false;
+    bool downstrokeContrast = false;
     int tipStyle = 0; // Lápiz: 0=Bolígrafo, 1=Pluma, 2=Lápiz grafito, 3=Tiza | Resaltador: 0=Biselado, 1=Redondo, 2=Recto
     QVector<StrokePoint> points;
     QRectF bounds;
@@ -401,7 +419,7 @@ struct ShapeItem {
     bool shadeVisible = true;
     bool locked = false;
     bool baseLayer = false; // Diseño base de la diapositiva: ignorado por Borrador/Lazo en Modo Clase
-    int solidKind = 0; // Para ShapeKind::Solid3D: 0=Cubo,1=Prisma,2=Cilindro,3=Cono,4=Esfera,5=Pirámide,6=Tetraedro,7=Octaedro,8=TroncoCono,9=TroncoPirámide
+    int solidKind = 0; // Para ShapeKind::Solid3D: 0=Cubo,1=Prisma,2=Cilindro,3=Cono,4=Esfera,5=Pirámide,6=Tetraedro,7=Octaedro,8=TroncoCono,9=TroncoPirámide,10=Semiesfera,11=Caja
     double dimensionGap = -1.0; // Para LinePattern::Dimension: semiancho del hueco central (< 0 = automático)
     int shapeVariant = -1; // Variante explícita (p.ej. Triángulo: 0=Libre, 1=Isósceles, 2=Rectángulo, 3=Equilátero)
     bool fromShapeTool = false; // true = creado desde herramienta Figuras (p.ej. Rectángulo con relleno configurable)
@@ -447,6 +465,10 @@ struct ImageItem {
     QString stickerSourcePath;
     bool flippedH = false;
     double rotationDeg = 0.0;
+    bool rounded = false; // esquinas redondas
+    // PNG con el que se abrió, para guardarlo tal cual; solo vale mientras pngKey sea image.cacheKey().
+    QByteArray pngBytes;
+    qint64 pngKey = 0;
 };
 
 struct TextItem {
@@ -511,7 +533,8 @@ struct PageData {
     Viewport viewport;
     std::optional<BackgroundTemplate> background;
     std::optional<PageBackdrop> backdrop; // Fondo sólido/degradado de la diapositiva
-    QString title;                        // Nombre / etiqueta opcional para el Índice
+    QString title;                        // Nombre opcional: abre un tema en el Índice
+    bool marked = false;                  // Tiene la cinta puesta
     QString id;                           // ID estable para enlazar hojas de apuntes
     QVector<NoteAnchor> noteAnchors;      // Pines ① y enlaces de retorno ↩
     QString notesSourcePageId;            // Si esta página es hoja de apuntes de otra, su PageData::id
@@ -526,26 +549,14 @@ struct NotebookSession {
     ThemeId themeId = ThemeId::DarkBoard;
     BackgroundTemplate tpl = BackgroundTemplate::Dots;
     PageFormat pageFormat = PageFormat::Infinite;
+    DocumentKind docKind = DocumentKind::Notebook;
     double templateScale = 1.0;
     CoverStyle cover;
     QColor customBackground;
     bool ephemeralIfEmpty = false;
     QString pendingTitle;
     bool dirty = false;
-};
-
-struct PenPreset {
-    int index = 0;
-    QString label;
-    ToolType tool = ToolType::Pen;
-    QColor color = QColor("#f8fafc");
-    double size = 2.6;
-    LinePattern linePattern = LinePattern::Solid;
-    int tipStyle = 1;
-    double opacity = 1.0;
-    QString shortcut;
-    ShapeKind shapeKind = ShapeKind::Triangle;
-    int shapeSubVariant = 0;
+    std::shared_ptr<void> history; // deshacer y rehacer de este documento; solo en memoria, nunca al disco
 };
 
 inline ThemeConfig getThemeConfig(ThemeId id) {
@@ -556,7 +567,7 @@ inline ThemeConfig getThemeConfig(ThemeId id) {
                 QColor("#16181d"), QColor(255, 255, 255, 10),
                 QColor(28, 31, 38, 232), QColor(255, 255, 255, 28),
                 QColor("#f3f4f6"), QColor("#9ca3af"),
-                QColor("#60a5fa"), QColor("#f8fafc"), true
+                QColor("#f8fafc"), true
             };
         case ThemeId::GreenBoard:
             return {
@@ -564,7 +575,7 @@ inline ThemeConfig getThemeConfig(ThemeId id) {
                 QColor("#132a23"), QColor(255, 255, 255, 10),
                 QColor(18, 43, 36, 235), QColor(255, 255, 255, 32),
                 QColor("#ecfdf5"), QColor("#94b8ac"),
-                QColor("#34d399"), QColor("#f8fafc"), true
+                QColor("#f8fafc"), true
             };
         case ThemeId::PaperLight:
             return {
@@ -572,7 +583,7 @@ inline ThemeConfig getThemeConfig(ThemeId id) {
                 QColor("#ffffff"), QColor(59, 130, 246, 72),
                 QColor(255, 255, 255, 238), QColor(15, 23, 42, 28),
                 QColor("#0f172a"), QColor("#64748b"),
-                QColor("#2563eb"), QColor("#1d4ed8"), false
+                QColor("#1d4ed8"), false
             };
         case ThemeId::PaperCream:
             return {
@@ -580,7 +591,7 @@ inline ThemeConfig getThemeConfig(ThemeId id) {
                 QColor("#f8f4e8"), QColor(120, 98, 68, 42),
                 QColor(252, 249, 240, 238), QColor(100, 82, 54, 36),
                 QColor("#292524"), QColor("#78716c"),
-                QColor("#d97706"), QColor("#1c1917"), false
+                QColor("#1c1917"), false
             };
     }
     return getThemeConfig(ThemeId::DarkBoard);

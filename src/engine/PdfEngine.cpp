@@ -3,7 +3,7 @@
 #include "GeometryEngine.h"
 #include "InkEngine.h"
 #include "PdfPageCache.h"
-#include "SlideTemplates.h"
+#include "PageBackdrop.h"
 #include "TextEngine.h"
 
 #include <QFile>
@@ -14,6 +14,7 @@
 #include <QPdfWriter>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QTemporaryFile>
 
 #include <algorithm>
 #include <cmath>
@@ -541,12 +542,17 @@ bool exportPagesToPdf(const QString& path, const QVector<PageData>& notebook,
         }
     }
 
-    QSaveFile output(path);
-    if (!output.open(QIODevice::WriteOnly))
+    if (path.isEmpty() || pages.isEmpty())
         return false;
+    PdfPageCache::instance().evictPath(path);
+
+    QTemporaryFile tempPdf(path + QStringLiteral(".XXXXXX.tmp"));
+    if (!tempPdf.open())
+        return false;
+    const QString tempPath = tempPdf.fileName();
     bool success = true;
     {
-        QPdfWriter writer(&output);
+        QPdfWriter writer(&tempPdf);
         writer.setResolution(144);
         writer.setTitle(QStringLiteral("Finily"));
         writer.setCreator(QStringLiteral("Finily"));
@@ -684,20 +690,7 @@ bool exportPagesToPdf(const QString& path, const QVector<PageData>& notebook,
                         }
                         if (pixels.isNull())
                             continue;
-                        painter.save();
-                        if (image.opacity < 0.999)
-                            painter.setOpacity(painter.opacity() * image.opacity);
-                        if (image.flippedH || std::abs(image.rotationDeg) > 1e-3) {
-                            const QPointF c = image.rect.center();
-                            painter.translate(c);
-                            if (std::abs(image.rotationDeg) > 1e-3)
-                                painter.rotate(image.rotationDeg);
-                            if (image.flippedH)
-                                painter.scale(-1.0, 1.0);
-                            painter.translate(-c);
-                        }
-                        painter.drawImage(image.rect, pixels);
-                        painter.restore();
+                        drawImageItem(painter, image, pixels);
                     }
                 }
             }
@@ -749,14 +742,36 @@ bool exportPagesToPdf(const QString& path, const QVector<PageData>& notebook,
         if (!painter.end())
             success = false;
     }
-    if (!success) {
-        output.cancelWriting();
+    if (!success)
         return false;
+    if (!tempPdf.flush())
+        return false;
+    tempPdf.close();
+
+    if (!exportLinks.isEmpty() && !injectPdfInternalLinks(tempPath, exportLinks))
+        return false;
+
+    QFile srcFile(tempPath);
+    if (!srcFile.open(QIODevice::ReadOnly))
+        return false;
+    QSaveFile output(path);
+    if (!output.open(QIODevice::WriteOnly))
+        return false;
+    while (!srcFile.atEnd()) {
+        const QByteArray chunk = srcFile.read(64 * 1024);
+        if (chunk.isEmpty() && srcFile.error() != QFile::NoError) {
+            output.cancelWriting();
+            return false;
+        }
+        if (output.write(chunk) != chunk.size()) {
+            output.cancelWriting();
+            return false;
+        }
     }
+    srcFile.close();
     if (!output.commit())
         return false;
-    if (!exportLinks.isEmpty())
-        injectPdfInternalLinks(path, exportLinks);
+    PdfPageCache::instance().evictPath(path);
     return true;
 }
 

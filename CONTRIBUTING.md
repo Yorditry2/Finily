@@ -20,7 +20,7 @@ install -m 755 build/finily "$HOME/.local/bin/finily"
 ## Arquitectura en capas
 
 * `src/core/` — Tipos de datos puros (`Stroke`, `ShapeItem`, `ImageItem`, `TextItem`, `PageData`, temas y enums). No depende de Qt Widgets.
-* `src/engine/` — Motores independientes de la interfaz (`InkEngine`, `LiveStroke`, `GeometryEngine`, `RegionGeometry`, `LassoEngine`, `HandwritingEngine`, `PdfEngine`, `DocumentSerializer`), compilados como librería estática `finily_engine` y cubiertos por `tests/test_engines.cpp`.
+* `src/engine/` — Motores independientes de la interfaz (`InkEngine`, `LiveStroke`, `GeometryEngine`, `RegionGeometry`, `LassoEngine`, `PdfEngine`, `DocumentSerializer`), compilados como librería estática `finily_engine` y cubiertos por las suites `tests/test_*.cpp`.
 * `src/ui/` — Ventana principal (`MainWindow`), biblioteca (`HomeScreen`), lienzo (`CanvasWidget`) y barra flotante (`FloatingToolbar`).
 
 ### Reglas críticas (Wayland + Tableta Wacom)
@@ -32,4 +32,4 @@ install -m 755 build/finily "$HOME/.local/bin/finily"
 ## Estilo y pruebas
 
 * Usa el archivo `.clang-format` de la raíz para código nuevo.
-* Toda función nueva en `src/engine/` debe incluir casos en `tests/test_engines.cpp` y pasar `ctest --test-dir build --output-on-failure` sin warnings nuevos.
+* Toda función nueva en `src/engine/` debe incluir casos en la suite `tests/test_*.cpp` correspondiente y pasar `ctest --test-dir build --output-on-failure` sin warnings nuevos.

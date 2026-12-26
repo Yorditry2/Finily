@@ -4,6 +4,8 @@
 #include "core/FontCatalog.h"
 #include "engine/TextEngine.h"
 
+#include <QDir>
+#include <QFileInfo>
 #include <QFont>
 #include <QFontMetricsF>
 #include <QPainter>
@@ -23,6 +25,19 @@
 #include <memory>
 
 namespace finily {
+
+inline QString canonicalPathKey(const QString& path) {
+    if (path.isEmpty())
+        return {};
+    const QFileInfo fi(path);
+    QString p = fi.canonicalFilePath();
+    if (p.isEmpty())
+        p = QDir::cleanPath(fi.absoluteFilePath());
+#ifdef Q_OS_WIN
+    p = p.toCaseFolded();
+#endif
+    return p;
+}
 
 inline QString freshId() {
     return QUuid::createUuid().toString(QUuid::WithoutBraces);
@@ -52,6 +67,12 @@ inline QVariant readAppSetting(const QString& key, const QVariant& defaultValue 
 inline void writeAppSetting(const QString& key, const QVariant& value) {
     QSettings settings(QStringLiteral("Finily"), QStringLiteral("Finily"));
     settings.setValue(key, value);
+}
+
+inline TabletAction tabletActionFrom(const QVariant& saved, TabletAction fallback) {
+    bool ok = false;
+    const int raw = saved.toInt(&ok);
+    return ok && isTabletAction(raw) ? TabletAction(raw) : fallback;
 }
 
 inline void removeAppSetting(const QString& key) {
@@ -178,6 +199,30 @@ inline Viewport fittedPdfViewport(const QRectF& bounds, const QSize& size) {
     return {size.width() / 2.0 - bounds.center().x() * zoom,
             size.height() / 2.0 + kEditorCenterShiftY - bounds.center().y() * zoom,
             zoom};
+}
+
+inline QRectF contentBounds(const PageData& page, const QRectF& near = {}) {
+    QRectF used;
+    const auto add = [&](const QRectF& r) {
+        if (near.isEmpty() || near.intersects(r))
+            used |= r;
+    };
+    for (const auto& s : page.strokes) add(s.bounds);
+    for (const auto& s : page.shapes) add(s.bounds);
+    for (const auto& s : page.images) add(s.rect);
+    for (const auto& s : page.texts) add(s.bounds);
+    return used;
+}
+
+// Pizarra: todo lo dibujado a la vista, sin agrandarlo por encima del 100 %. Con `near`, solo lo que toca esa zona.
+inline Viewport fittedContentViewport(const PageData& page, const QSize& size, const QRectF& near = {}) {
+    const QRectF used = contentBounds(page, near);
+    if (used.isEmpty())
+        return {};
+    const Viewport vp = fittedPdfViewport(used, size);
+    if (vp.zoom <= 1.0)
+        return vp;
+    return {size.width() * 0.5 - used.center().x(), size.height() * 0.5 - used.center().y(), 1.0};
 }
 
 inline QVector<int> validPageIndices(QVector<int> indices, int count) {

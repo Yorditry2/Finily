@@ -5,6 +5,7 @@
 #include "ui/UiIcons.h"
 #include "ui/home/UpdateBanner.h"
 
+#include <QVariantAnimation>
 #include <QContextMenuEvent>
 #include <QFontMetrics>
 #include <QHBoxLayout>
@@ -12,10 +13,9 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
-#include <QPropertyAnimation>
 #include <QResizeEvent>
 #include <QScrollArea>
-#include <QSequentialAnimationGroup>
+#include <QScrollBar>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -23,231 +23,170 @@
 
 namespace finily {
 
-// Fila de navegación (.nav del mockup): ícono 16 px o punto de color/etiqueta,
-// texto y trailing opcional (chevron o contador).
+namespace {
+
+QString sidebarFolderIcon(int index) {
+    static const char* const kNames[] = {"", "book", "shape", "sun", "star", "music", "flask",
+                                         "code", "calc", "globe", "heart", "case", "pencil", "bolt"};
+    return QString::fromLatin1(kNames[std::clamp(index, 0, 13)]);
+}
+
+} // namespace
+
+// Fila de navegación: icono, o color de carpeta / etiqueta, con su cuenta a la derecha.
 class SidebarNavRow : public QWidget {
     Q_OBJECT
-    Q_PROPERTY(qreal countPop READ countPop WRITE setCountPop)
-    Q_PROPERTY(qreal iconBounce READ iconBounce WRITE setIconBounce)
 
 public:
     SidebarNavRow(QString icon, QString label, QWidget* parent = nullptr)
         : QWidget(parent)
         , m_icon(std::move(icon))
         , m_label(std::move(label)) {
-        setFixedHeight(36);
+        setFixedHeight(43);
         setCursor(Qt::PointingHandCursor);
         setFocusPolicy(Qt::NoFocus);
         setAttribute(Qt::WA_Hover, true);
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     }
 
-    QSize sizeHint() const override { return {180, (m_isFolder || m_isTag) ? 32 : 36}; }
-    QSize minimumSizeHint() const override { return {40, (m_isFolder || m_isTag) ? 32 : 36}; }
-
-    // Variante de árbol para carpetas: punto cuadrado redondeado y sangría por nivel.
+    // Carpeta: cuadrito redondeado y sangría por nivel.
     void makeTreeItem(const FolderMeta& meta) {
         m_meta = meta;
         m_isFolder = true;
-        m_isTag = false;
         m_dot = tokens::folderColor(meta.colorIndex).body2;
-        setFixedHeight(32);
+        m_count = meta.documentCount;
     }
 
-    // Variante de árbol para etiquetas: punto circular de 9 px.
+    // Etiqueta: punto de color.
     void makeTagItem(const TagInfo& tag) {
         m_tag = tag;
         m_isTag = true;
-        m_isFolder = false;
         m_dot = tokens::folderColor(tag.colorIndex).body2;
-        setFixedHeight(32);
     }
 
     const FolderMeta& meta() const { return m_meta; }
     const TagInfo& tag() const { return m_tag; }
-    bool isFolder() const { return m_isFolder; }
-    bool isTag() const { return m_isTag; }
-
-    void setTrailing(const QString& icon) {
-        m_trailing = icon;
-        update();
-    }
 
     void setCount(int n) {
-        const bool increased = n > m_count && n > 0;
         m_count = n;
-        if (increased && isVisible() && !tokens::reducedMotion()) {
-            m_countPop = 0.4;
-            if (!m_countAnim)
-                m_countAnim = new QPropertyAnimation(this, "countPop", this);
-            m_countAnim->stop();
-            m_countAnim->setDuration(tokens::motion::duration(tokens::motion::Base));
-            m_countAnim->setEasingCurve(tokens::motion::spring());
-            m_countAnim->setStartValue(0.4);
-            m_countAnim->setEndValue(1.0);
-            m_countAnim->start();
-        } else {
-            m_countPop = 1.0;
-        }
         update();
     }
-
     void setActive(bool active) {
-        if (m_active != active) {
-            m_active = active;
-            update();
-        }
+        m_active = active;
+        update();
     }
-
     void setDropHighlight(bool on) {
-        if (m_dropHighlight != on) {
-            m_dropHighlight = on;
+        if (m_drop != on) {
+            m_drop = on;
+            if (m_icon == QLatin1String("trash"))
+                setLidOpen(on);
             update();
         }
     }
-
-    void setTheme(const HomePalette& pal, bool dark) {
-        m_pal = pal;
+    // La tapa de la papelera se abre al acercarle algo.
+    void setLidOpen(bool open) {
+        if (!m_lidAnim) {
+            m_lidAnim = new QVariantAnimation(this);
+            m_lidAnim->setDuration(tokens::motion::Slide);
+            m_lidAnim->setEasingCurve(tokens::motion::easeOut());
+            connect(m_lidAnim, &QVariantAnimation::valueChanged, this, [this](const QVariant& v) {
+                m_lid = v.toReal();
+                update();
+            });
+        }
+        m_lidAnim->stop();
+        m_lidAnim->setStartValue(m_lid);
+        m_lidAnim->setEndValue(open ? 1.0 : 0.0);
+        m_lidAnim->start();
+    }
+    QPoint iconCenter() const { return QPoint(26, height() / 2); }
+    void setAction(const QString& icon, const QString& label) {
+        m_icon = icon;
+        m_label = label;
+        update();
+    }
+    void setDark(bool dark) {
         m_dark = dark;
         update();
     }
 
-    qreal countPop() const { return m_countPop; }
-    void setCountPop(qreal v) {
-        m_countPop = v;
-        update();
-    }
-
-    qreal iconBounce() const { return m_iconBounce; }
-    void setIconBounce(qreal v) {
-        m_iconBounce = v;
-        update();
-    }
-
-    void playIconBounce() {
-        if (tokens::reducedMotion())
-            return;
-        if (!m_bounceGroup) {
-            m_bounceGroup = new QSequentialAnimationGroup(this);
-            auto* up = new QPropertyAnimation(this, "iconBounce", m_bounceGroup);
-            up->setDuration(90);
-            up->setEasingCurve(tokens::motion::out());
-            up->setStartValue(0.0);
-            up->setEndValue(1.0);
-            auto* settle = new QPropertyAnimation(this, "iconBounce", m_bounceGroup);
-            settle->setDuration(250);
-            settle->setEasingCurve(tokens::motion::spring());
-            settle->setStartValue(1.0);
-            settle->setEndValue(0.0);
-            m_bounceGroup->addAnimation(up);
-            m_bounceGroup->addAnimation(settle);
-        }
-        m_bounceGroup->stop();
-        m_bounceGroup->start();
-    }
-
 signals:
     void clicked();
-    void chevronClicked();
     void menuRequested(const finily::FolderMeta& meta, const QPoint& globalPos);
     void tagMenuRequested(const finily::TagInfo& tag, const QPoint& globalPos);
 
 protected:
-    QRect chevronRect() const { return QRect(width() - 28, 0, 28, height()); }
-
     void paintEvent(QPaintEvent*) override {
-        QPainter painter(this);
-        painter.setRenderHint(QPainter::Antialiasing, true);
-
-        const tokens::Palette tk = tokens::paletteFor(m_dark);
-        const int depthIndent = m_isFolder ? std::min(m_meta.depth, 5) * 18 : 0;
-        const QRectF pillRect(depthIndent, 0, std::max(0, width() - depthIndent), height());
-
-        if (m_dropHighlight) {
-            painter.setPen(QPen(tk.accent, 1.5));
-            painter.setBrush(tk.soft);
-            painter.drawRoundedRect(pillRect.adjusted(0.75, 0.75, -0.75, -0.75), 8.0, 8.0);
-        } else if (m_active || underMouse()) {
-            painter.setPen(Qt::NoPen);
-            painter.setBrush(m_active ? tk.soft : tk.hover);
-            painter.drawRoundedRect(pillRect, 8.0, 8.0);
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        const SheetColors c = sheetColors(m_dark);
+        const QColor dropBg = kMarkBlue;
+        const QRectF pill = QRectF(rect()).adjusted(4.0, 0.0, -4.0, -1.0);
+        if (m_drop) {
+            p.setPen(Qt::NoPen);
+            p.setBrush(dropBg);
+            p.drawRoundedRect(pill, 13, 13);
+        } else if (m_active) {
+            p.setPen(Qt::NoPen);
+            p.setBrush(c.fill2);
+            p.drawRoundedRect(pill, 13, 13);
+        } else if (underMouse()) {
+            p.setPen(Qt::NoPen);
+            p.setBrush(c.fill);
+            p.drawRoundedRect(pill, 13, 13);
         }
 
-        const qreal x = 10.0 + depthIndent;
+        int x = 16 + (m_isFolder ? std::min(m_meta.depth, 5) * 14 : 0);
+        const qreal mid = pill.center().y();
         if (m_isFolder) {
-            painter.setPen(Qt::NoPen);
-            painter.setBrush(m_dot);
-            painter.drawRoundedRect(QRectF(x, (height() - 10.0) / 2.0, 10.0, 10.0), 3.0, 3.0);
+            const QRectF badge(x - 1.5, mid - 12.0, 24.0, 24.0);
+            p.setPen(m_drop ? QPen(Qt::white, 1.5) : QPen(Qt::NoPen));
+            p.setBrush(m_dot);
+            p.drawRoundedRect(badge, 7.0, 7.0);
+            const QString icon = sidebarFolderIcon(m_meta.iconIndex);
+            paintUiIcon(&p, QRectF(badge.center().x() - 8.0, badge.center().y() - 8.0, 16.0, 16.0),
+                        icon.isEmpty() ? QStringLiteral("folder") : icon, Qt::white,
+                        icon.isEmpty() ? QStringLiteral("ui") : QStringLiteral("folder"));
+            x += 33;
         } else if (m_isTag) {
-            painter.setPen(Qt::NoPen);
-            painter.setBrush(m_dot);
-            painter.drawEllipse(QRectF(x, (height() - 9.0) / 2.0, 9.0, 9.0));
+            const QRectF dot(x + 4.5, mid - 6.0, 12.0, 12.0);
+            p.setPen(m_drop ? QPen(Qt::white, 1.5) : QPen(Qt::NoPen));
+            p.setBrush(m_dot);
+            p.drawEllipse(dot);
+            x += 33;
         } else {
-            const qreal iconY = (height() - 18.0) / 2.0;
-            const QColor iconColor = m_active ? tk.text : tk.icon;
-            if (std::abs(m_iconBounce) > 0.001) {
-                painter.save();
-                const qreal dy = -3.0 * m_iconBounce;
-                const qreal rot = -8.0 * m_iconBounce;
-                painter.translate(x + 9.0, iconY + 9.0 + dy);
-                painter.rotate(rot);
-                paintUiIcon(&painter, QRectF(-9.0, -9.0, 18.0, 18.0), m_icon, iconColor);
-                painter.restore();
-            } else {
-                paintUiIcon(&painter, QRectF(x, iconY, 18.0, 18.0), m_icon, iconColor);
-            }
+            if (m_icon == QLatin1String("trash"))
+                paintTrash(p, QPointF(x + 10.5, mid), m_drop ? Qt::white : c.text);
+            else
+                paintUiIcon(&p, QRectF(x, mid - 10.5, 21, 21), m_icon, m_drop ? Qt::white : c.text);
+            x += 33;
         }
 
         QFont f = font();
-        f.setPixelSize((m_isFolder || m_isTag) ? 13 : 14);
-        f.setWeight(m_active ? QFont::DemiBold : QFont::Medium);
-        painter.setFont(f);
-        painter.setPen(m_active ? tk.text : tk.icon);
-        const int iconAdvance = m_isFolder ? 20 : (m_isTag ? 19 : 28);
-        const int textX = int(x) + iconAdvance;
-        const int rightReserve = (m_trailing.isEmpty() && m_count <= 0) ? 10 : 32;
-        const int textW = std::max(10, width() - textX - rightReserve);
-        painter.drawText(QRect(textX, 0, textW, height()), Qt::AlignLeft | Qt::AlignVCenter,
-                         QFontMetrics(f).elidedText(m_label, Qt::ElideRight, textW));
-
+        int right = width() - 16;
         if (m_count > 0) {
-            QFont cf = font();
-            cf.setPixelSize(12);
-            cf.setWeight(QFont::Medium);
-            painter.setFont(cf);
-            painter.setPen(m_active ? tk.muted : tk.faint);
-            const QRect countRect(width() - 44, 0, 34, height());
-            if (m_countPop < 0.999) {
-                painter.save();
-                const qreal alpha = std::clamp((m_countPop - 0.4) / 0.6, 0.0, 1.0);
-                painter.setOpacity(painter.opacity() * alpha);
-                const QPointF c = QRectF(countRect).center();
-                painter.translate(c);
-                painter.scale(m_countPop, m_countPop);
-                painter.translate(-c);
-                painter.drawText(countRect, Qt::AlignRight | Qt::AlignVCenter, QString::number(m_count));
-                painter.restore();
-            } else {
-                painter.drawText(countRect, Qt::AlignRight | Qt::AlignVCenter, QString::number(m_count));
-            }
+            f.setPixelSize(13);
+            f.setWeight(QFont::Medium);
+            p.setFont(f);
+            p.setPen(m_drop ? Qt::white : c.text2);
+            const QString n = QString::number(m_count);
+            p.drawText(QRect(right - 56, 0, 56, height() - 1), Qt::AlignRight | Qt::AlignVCenter, n);
+            right -= QFontMetrics(f).horizontalAdvance(n) + 10;
         }
-
-        if (!m_trailing.isEmpty()) {
-            paintUiIcon(&painter, QRectF(width() - 23, (height() - 14.0) / 2.0, 14.0, 14.0),
-                        m_trailing, tk.faint);
-        }
+        f.setPixelSize(15);
+        f.setWeight(m_active || m_drop ? QFont::DemiBold : QFont::Medium);
+        p.setFont(f);
+        p.setPen(m_drop ? Qt::white : c.text);
+        p.drawText(QRect(x, 0, std::max(0, right - x), height() - 1), Qt::AlignLeft | Qt::AlignVCenter,
+                   QFontMetrics(f).elidedText(m_label, Qt::ElideRight, std::max(0, right - x)));
     }
 
     void enterEvent(QEnterEvent*) override { update(); }
     void leaveEvent(QEvent*) override { update(); }
 
     void mouseReleaseEvent(QMouseEvent* event) override {
-        if (event->button() == Qt::LeftButton && rect().contains(event->pos())) {
-            if (!m_trailing.isEmpty() && chevronRect().contains(event->pos()))
-                emit chevronClicked();
-            else
-                emit clicked();
-        }
+        if (event->button() == Qt::LeftButton && rect().contains(event->pos()))
+            emit clicked();
         QWidget::mouseReleaseEvent(event);
     }
 
@@ -259,149 +198,127 @@ protected:
     }
 
 private:
+    void paintTrash(QPainter& p, const QPointF& c, const QColor& color) const {
+        p.save();
+        p.translate(c);
+        p.setPen(QPen(color, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.setBrush(Qt::NoBrush);
+        QPainterPath body;
+        body.moveTo(-6.5, -4.5);
+        body.lineTo(-5.5, 7.0);
+        body.quadTo(-5.3, 8.5, -3.8, 8.5);
+        body.lineTo(3.8, 8.5);
+        body.quadTo(5.3, 8.5, 5.5, 7.0);
+        body.lineTo(6.5, -4.5);
+        p.drawPath(body);
+        p.drawLine(QPointF(-2.0, -0.5), QPointF(-2.0, 5.0));
+        p.drawLine(QPointF(2.0, -0.5), QPointF(2.0, 5.0));
+        // Tapa con su asa, con la bisagra a la izquierda.
+        p.translate(-8.0, -5.0);
+        p.rotate(-38.0 * m_lid);
+        p.drawLine(QPointF(0.0, 0.0), QPointF(16.0, 0.0));
+        p.drawPolyline(QPolygonF{{5.5, 0.0}, {6.2, -2.8}, {9.8, -2.8}, {10.5, 0.0}});
+        p.restore();
+    }
+    qreal m_lid = 0.0;
+    QVariantAnimation* m_lidAnim = nullptr;
     QString m_icon;
     QString m_label;
     int m_count = 0;
-    QString m_trailing;
     FolderMeta m_meta;
     TagInfo m_tag;
     QColor m_dot;
     bool m_isFolder = false;
     bool m_isTag = false;
     bool m_active = false;
-    bool m_dropHighlight = false;
+    bool m_drop = false;
     bool m_dark = false;
-    qreal m_countPop = 1.0;
-    qreal m_iconBounce = 0.0;
-    QPropertyAnimation* m_countAnim = nullptr;
-    QSequentialAnimationGroup* m_bounceGroup = nullptr;
-    HomePalette m_pal = homePaletteFor(false);
 };
 
-// Botón cuadrado de ícono (.sb-btn del mockup, 28 px).
-class SidebarIconButton : public QWidget {
+// Rótulo «Carpetas» / «Etiquetas»: al tocarlo se pliega; «+» crea una.
+class SidebarSection : public QWidget {
     Q_OBJECT
-    Q_PROPERTY(qreal animScale READ animScale WRITE setAnimScale)
 
 public:
-    SidebarIconButton(QString icon, const QString& tip, QWidget* parent = nullptr)
+    SidebarSection(const QString& label, const QString& addTip, QWidget* parent = nullptr)
         : QWidget(parent)
-        , m_icon(std::move(icon)) {
-        setFixedSize(34, 34);
-        setToolTip(tip);
+        , m_label(label)
+        , m_tip(addTip) {
+        setFixedHeight(56);
         setCursor(Qt::PointingHandCursor);
-        setFocusPolicy(Qt::NoFocus);
         setAttribute(Qt::WA_Hover, true);
+        setMouseTracking(true);
     }
-
-    void setIcon(const QString& icon) {
-        m_icon = icon;
+    void setOpen(bool open) {
+        m_open = open;
         update();
     }
-
-    void setActive(bool active) {
-        if (m_active != active) {
-            m_active = active;
-            update();
-        }
-    }
-
-    void setDot(bool dot) {
-        if (m_dot != dot) {
-            m_dot = dot;
-            update();
-        }
-    }
-
-    void setTheme(const HomePalette& pal, bool dark) {
-        m_pal = pal;
+    void setDark(bool dark) {
         m_dark = dark;
         update();
     }
 
-    qreal animScale() const { return m_animScale; }
-    void setAnimScale(qreal s) {
-        m_animScale = s;
-        update();
-    }
-
-    void playPulse() {
-        if (tokens::reducedMotion())
-            return;
-        if (!m_pulseGroup) {
-            m_pulseGroup = new QSequentialAnimationGroup(this);
-            auto* shrink = new QPropertyAnimation(this, "animScale", m_pulseGroup);
-            shrink->setDuration(75);
-            shrink->setEasingCurve(tokens::motion::in());
-            shrink->setStartValue(1.0);
-            shrink->setEndValue(0.88);
-            auto* pop = new QPropertyAnimation(this, "animScale", m_pulseGroup);
-            pop->setDuration(tokens::motion::duration(tokens::motion::Base));
-            pop->setEasingCurve(tokens::motion::spring());
-            pop->setStartValue(0.88);
-            pop->setEndValue(1.0);
-            m_pulseGroup->addAnimation(shrink);
-            m_pulseGroup->addAnimation(pop);
-        }
-        m_pulseGroup->stop();
-        m_pulseGroup->start();
-    }
-
 signals:
-    void clicked();
+    void toggled();
+    void addClicked();
 
 protected:
+    QRect addRect() const { return QRect(width() - 40, 21, 28, 28); }
+
     void paintEvent(QPaintEvent*) override {
-        QPainter painter(this);
-        painter.setRenderHint(QPainter::Antialiasing, true);
-
-        const tokens::Palette tk = tokens::paletteFor(m_dark);
-        if (std::abs(m_animScale - 1.0) > 0.001) {
-            const QPointF c(width() * 0.5, height() * 0.5);
-            painter.translate(c);
-            painter.scale(m_animScale, m_animScale);
-            painter.translate(-c);
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        const SheetColors c = sheetColors(m_dark);
+        QFont f = font();
+        f.setPixelSize(13);
+        f.setWeight(QFont::DemiBold);
+        p.setFont(f);
+        p.setPen(c.text2);
+        p.drawText(QRect(16, 21, width() - 64, 28), Qt::AlignLeft | Qt::AlignVCenter, m_label);
+        if (!m_open || underMouse())
+            paintUiIcon(&p, QRectF(16 + QFontMetrics(f).horizontalAdvance(m_label) + 6, 28, 14, 14),
+                        m_open ? QStringLiteral("chevD") : QStringLiteral("chevR"), c.text3);
+        if (m_overAdd) {
+            p.setPen(Qt::NoPen);
+            p.setBrush(c.fill);
+            p.drawEllipse(QRectF(addRect()));
         }
-
-        if (m_active || underMouse()) {
-            painter.setPen(Qt::NoPen);
-            painter.setBrush(m_active ? tk.soft : tk.hover);
-            painter.drawRoundedRect(QRectF(rect()), 9.0, 9.0);
-        }
-
-        paintUiIcon(&painter, QRectF((width() - 18.0) / 2.0, (height() - 18.0) / 2.0, 18.0, 18.0),
-                    m_icon, m_active ? tk.text : tk.icon);
-
-        if (m_dot) {
-            painter.setPen(QPen(m_pal.sidebar, 1.5));
-            painter.setBrush(tk.accent);
-            painter.drawEllipse(QPointF(width() - 7.5, 7.5), 3.5, 3.5);
+        paintUiIcon(&p, QRectF(addRect()).adjusted(5.5, 5.5, -5.5, -5.5), QStringLiteral("plus"),
+                    m_overAdd ? c.text : c.text2);
+    }
+    void enterEvent(QEnterEvent*) override { update(); }
+    void leaveEvent(QEvent*) override {
+        m_overAdd = false;
+        update();
+    }
+    void mouseMoveEvent(QMouseEvent* event) override {
+        const bool over = addRect().contains(event->pos());
+        if (over != m_overAdd) {
+            m_overAdd = over;
+            setToolTip(over ? m_tip : QString());
+            update();
         }
     }
-
-    void enterEvent(QEnterEvent*) override { update(); }
-    void leaveEvent(QEvent*) override { update(); }
-
     void mouseReleaseEvent(QMouseEvent* event) override {
-        if (event->button() == Qt::LeftButton && rect().contains(event->pos()))
-            emit clicked();
+        if (event->button() != Qt::LeftButton || !rect().contains(event->pos()))
+            return;
+        if (addRect().adjusted(-4, -4, 8, 4).contains(event->pos()))
+            emit addClicked();
+        else
+            emit toggled();
     }
 
 private:
-    QString m_icon;
-    bool m_active = false;
-    bool m_dot = false;
+    QString m_label, m_tip;
+    bool m_open = true;
+    bool m_overAdd = false;
     bool m_dark = false;
-    qreal m_animScale = 1.0;
-    QSequentialAnimationGroup* m_pulseGroup = nullptr;
-    HomePalette m_pal = homePaletteFor(false);
 };
 
 // Botón circular de descarga de actualización (flecha hacia abajo en círculo)
 // que aparece en el pie del sidebar únicamente cuando hay una nueva versión.
 class SidebarUpdateButton : public QWidget {
     Q_OBJECT
-    Q_PROPERTY(qreal animScale READ animScale WRITE setAnimScale)
 
 public:
     enum class State { Hidden, Available, Downloading, ReadyToInstall };
@@ -418,7 +335,6 @@ public:
     State state() const { return m_state; }
 
     void setAvailable(const QString& version, bool canInstallInApp) {
-        const bool wasHidden = (m_state == State::Hidden);
         m_version = version;
         m_canInstall = canInstallInApp;
         m_progress = 0;
@@ -428,8 +344,6 @@ public:
                        : QStringLiteral("Descargar Finily v%1").arg(version));
         show();
         update();
-        if (wasHidden)
-            playPulse();
     }
 
     void setProgress(int percent) {
@@ -450,7 +364,6 @@ public:
         setToolTip(QStringLiteral("Reiniciar e instalar Finily v%1").arg(m_version));
         show();
         update();
-        playPulse();
     }
 
     void resetToAvailable() {
@@ -471,34 +384,6 @@ public:
         update();
     }
 
-    qreal animScale() const { return m_animScale; }
-    void setAnimScale(qreal s) {
-        m_animScale = s;
-        update();
-    }
-
-    void playPulse() {
-        if (tokens::reducedMotion())
-            return;
-        if (!m_pulseGroup) {
-            m_pulseGroup = new QSequentialAnimationGroup(this);
-            auto* shrink = new QPropertyAnimation(this, "animScale", m_pulseGroup);
-            shrink->setDuration(85);
-            shrink->setEasingCurve(tokens::motion::in());
-            shrink->setStartValue(1.0);
-            shrink->setEndValue(0.86);
-            auto* pop = new QPropertyAnimation(this, "animScale", m_pulseGroup);
-            pop->setDuration(tokens::motion::duration(tokens::motion::Base));
-            pop->setEasingCurve(tokens::motion::spring());
-            pop->setStartValue(0.86);
-            pop->setEndValue(1.0);
-            m_pulseGroup->addAnimation(shrink);
-            m_pulseGroup->addAnimation(pop);
-        }
-        m_pulseGroup->stop();
-        m_pulseGroup->start();
-    }
-
 signals:
     void downloadClicked();
     void restartClicked();
@@ -513,11 +398,6 @@ protected:
 
         const tokens::Palette tk = tokens::paletteFor(m_dark);
         const QPointF c(width() * 0.5, height() * 0.5);
-        if (std::abs(m_animScale - 1.0) > 0.001) {
-            p.translate(c);
-            p.scale(m_animScale, m_animScale);
-            p.translate(-c);
-        }
 
         const qreal radius = 12.5;
         const QRectF circleRect(c.x() - radius, c.y() - radius, radius * 2.0, radius * 2.0);
@@ -603,50 +483,14 @@ private:
     bool m_canInstall = false;
     int m_progress = 0;
     bool m_dark = false;
-    qreal m_animScale = 1.0;
-    QSequentialAnimationGroup* m_pulseGroup = nullptr;
     HomePalette m_pal = homePaletteFor(false);
 };
 
-// Contenedor de árbol: dibuja la guía vertical de 1 px (y guías por nivel en subcarpetas).
-class SidebarTreeBox : public QWidget {
-public:
-    explicit SidebarTreeBox(QWidget* parent = nullptr)
-        : QWidget(parent) {
-        setAttribute(Qt::WA_StyledBackground, false);
-        setAutoFillBackground(false);
-    }
-
-    QColor guide = tokens::lightPalette().guide;
-    const QVector<SidebarNavRow*>* folderRows = nullptr;
-
-protected:
-    void paintEvent(QPaintEvent*) override {
-        QPainter painter(this);
-        painter.fillRect(QRectF(18, 2, 1, std::max(0, height() - 4)), guide);
-        if (!folderRows)
-            return;
-        for (const SidebarNavRow* row : *folderRows) {
-            if (!row || !row->isVisible())
-                continue;
-            const int maxLevel = std::min(row->meta().depth, 5);
-            for (int d = 1; d <= maxLevel; ++d) {
-                const qreal gx = 28.0 + 14.0 + (d - 1) * 18.0;
-                const int gy = row->y();
-                const int gh = std::min(row->height() + 1, std::max(0, height() - gy - 2));
-                if (gh > 0)
-                    painter.fillRect(QRectF(gx, gy, 1.0, gh), guide);
-            }
-        }
-    }
-};
-
-// Divisor horizontal de 1 px pintado directamente (inmune a estilos del sistema).
 class SidebarBrandBadge : public QWidget {
 public:
     explicit SidebarBrandBadge(QWidget* parent = nullptr)
         : QWidget(parent) {
-        setFixedSize(24, 24);
+        setFixedSize(32, 32);
         setAttribute(Qt::WA_StyledBackground, false);
     }
 
@@ -659,133 +503,99 @@ protected:
     void paintEvent(QPaintEvent*) override {
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing, true);
-        const QRectF r(rect());
-        QLinearGradient grad(r.topLeft(), r.bottomRight());
-        if (m_dark) {
-            grad.setColorAt(0.0, QColor(255, 255, 255));
-            grad.setColorAt(1.0, QColor(228, 228, 231));
-        } else {
-            grad.setColorAt(0.0, QColor(39, 39, 44));
-            grad.setColorAt(1.0, QColor(20, 20, 23));
-        }
-        p.setPen(Qt::NoPen);
-        p.setBrush(grad);
-        p.drawRoundedRect(r, 6.5, 6.5);
-        const QColor fg = m_dark ? QColor(20, 21, 26) : QColor(255, 255, 255);
-        paintUiIcon(&p, QRectF(3.5, 3.5, 17.0, 17.0), QStringLiteral("brand-mark"), fg);
+        paintUiIcon(&p, QRectF(3, 3, 26.0, 26.0), QStringLiteral("brand-mark"), sheetColors(m_dark).text);
     }
 
 private:
     bool m_dark = false;
 };
 
-class SidebarDivider : public QWidget {
-public:
-    explicit SidebarDivider(QWidget* parent = nullptr)
-        : QWidget(parent) {
-        setFixedHeight(1);
-        setMinimumWidth(0);
-    }
-    QColor color = tokens::lightPalette().border;
-
-protected:
-    void paintEvent(QPaintEvent*) override {
-        QPainter painter(this);
-        painter.fillRect(rect(), color);
-    }
-};
-
 HomeSidebar::HomeSidebar(QWidget* parent)
     : QWidget(parent) {
-    setFixedWidth(tokens::space::SidebarWidth);
+    setFixedWidth(kWidth);
     setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
     setAttribute(Qt::WA_StyledBackground, false);
-    m_treeOpen = readAppSetting(QStringLiteral("home/foldersOpen"), false).toBool();
+    m_treeOpen = readAppSetting(QStringLiteral("home/foldersShown"), true).toBool();
     m_tagsOpen = readAppSetting(QStringLiteral("home/tagsOpen"), true).toBool();
 
     auto* col = new QVBoxLayout(this);
-    col->setContentsMargins(12, 16, 12, 14);
-    col->setSpacing(2);
+    col->setContentsMargins(12, 20, 8, 16);
+    col->setSpacing(0);
 
     auto* head = new QHBoxLayout();
-    head->setContentsMargins(6, 2, 4, 14);
-    head->setSpacing(8);
+    head->setContentsMargins(12, 0, 6, 15);
+    head->setSpacing(2);
     m_brandBadge = new SidebarBrandBadge(this);
     head->addWidget(m_brandBadge, 0, Qt::AlignVCenter);
+    head->addSpacing(6);
     auto* brand = new QLabel(QStringLiteral("Finily"), this);
     brand->setObjectName(QStringLiteral("finilyBrandTitle"));
     brand->setMinimumWidth(0);
     head->addWidget(brand, 1, Qt::AlignVCenter);
-    m_collapseBtn = new SidebarIconButton(QStringLiteral("side"), QStringLiteral("Ocultar barra lateral"), this);
-    connect(m_collapseBtn, &SidebarIconButton::clicked, this, &HomeSidebar::collapseRequested);
-    head->addWidget(m_collapseBtn, 0, Qt::AlignVCenter);
+    // Botón circular de descarga: solo visible cuando hay actualización.
+    m_updateBtn = new SidebarUpdateButton(this);
+    connect(m_updateBtn, &SidebarUpdateButton::downloadClicked, this, &HomeSidebar::updateActionRequested);
+    connect(m_updateBtn, &SidebarUpdateButton::restartClicked, this, &HomeSidebar::updateRestartActionRequested);
+    head->addWidget(m_updateBtn, 0, Qt::AlignVCenter);
     col->addLayout(head);
 
-    m_docsRow = new SidebarNavRow(QStringLiteral("docs"), QStringLiteral("Documentos"), this);
-    connect(m_docsRow, &SidebarNavRow::clicked, this, [this] {
-        setSelectedFilter(NavDocs);
-        emit filterSelected(NavDocs);
-    });
-    col->addWidget(m_docsRow);
+    // Todo lo del medio se desplaza junto; la papelera queda siempre a la vista.
+    m_scroll = new QScrollArea(this);
+    m_scroll->verticalScrollBar()->setSingleStep(kScrollStep);
+    m_scroll->setWidgetResizable(true);
+    m_scroll->setFrameShape(QFrame::NoFrame);
+    m_scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_scroll->viewport()->setAutoFillBackground(false);
+    auto* list = new QWidget(m_scroll);
+    m_listLayout = new QVBoxLayout(list);
+    m_listLayout->setContentsMargins(0, 0, 0, 0);
+    m_listLayout->setSpacing(0);
+    m_scroll->setWidget(list);
+    list->setAutoFillBackground(false); // setWidget() lo activa y pinta un recuadro claro
+    col->addWidget(m_scroll, 1);
 
-    m_favsRow = new SidebarNavRow(QStringLiteral("star"), QStringLiteral("Favoritos"), this);
-    connect(m_favsRow, &SidebarNavRow::clicked, this, [this] {
-        setSelectedFilter(NavFavs);
-        emit filterSelected(NavFavs);
-    });
-    col->addWidget(m_favsRow);
+    const auto nav = [this](const QString& icon, const QString& label, int section) {
+        auto* row = new SidebarNavRow(icon, label, this);
+        connect(row, &SidebarNavRow::clicked, this, [this, section] {
+            setSelectedFilter(section);
+            emit filterSelected(section);
+        });
+        return row;
+    };
+    m_docsRow = nav(QStringLiteral("docs"), QStringLiteral("Documentos"), NavDocs);
+    m_listLayout->addWidget(m_docsRow);
+    m_boardsRow = nav(QStringLiteral("board"), QStringLiteral("Pizarras"), NavBoards);
+    m_listLayout->addWidget(m_boardsRow);
+    m_notebooksRow = nav(QStringLiteral("book"), QStringLiteral("Cuadernos"), NavNotebooks);
+    m_listLayout->addWidget(m_notebooksRow);
+    m_pdfsRow = nav(QStringLiteral("pdf"), QStringLiteral("PDF"), NavPdfs);
+    m_listLayout->addWidget(m_pdfsRow);
+    m_favsRow = nav(QStringLiteral("star"), QStringLiteral("Favoritos"), NavFavs);
+    m_listLayout->addWidget(m_favsRow);
+    m_storeRow = nav(QStringLiteral("store"), QStringLiteral("Tienda"), NavStore);
+    m_listLayout->addWidget(m_storeRow);
 
-    m_foldersRow = new SidebarNavRow(QStringLiteral("folder"), QStringLiteral("Carpetas"), this);
-    connect(m_foldersRow, &SidebarNavRow::chevronClicked, this, [this] { setTreeOpen(!m_treeOpen); });
-    connect(m_foldersRow, &SidebarNavRow::clicked, this, [this] {
-        const bool alreadyFolders = (!m_settingsSelected && m_selectedFilter == NavFolders);
-        setSelectedFilter(NavFolders);
-        emit filterSelected(NavFolders);
-        if (!m_treeOpen || alreadyFolders)
-            setTreeOpen(!m_treeOpen);
-    });
-    col->addWidget(m_foldersRow);
+    m_foldersHead = new SidebarSection(QStringLiteral("Carpetas"), QStringLiteral("Nueva carpeta"), this);
+    connect(m_foldersHead, &SidebarSection::toggled, this, [this] { setTreeOpen(!m_treeOpen); });
+    connect(m_foldersHead, &SidebarSection::addClicked, this, &HomeSidebar::newFolderRequested);
+    m_listLayout->addWidget(m_foldersHead);
+    m_foldersRow = nav(QStringLiteral("folder"), QStringLiteral("Todas"), NavFolders);
+    m_foldersRow->hide();
+    m_listLayout->addWidget(m_foldersRow);
+    m_treeLayout = new QVBoxLayout();
+    m_treeLayout->setSpacing(0);
+    m_listLayout->addLayout(m_treeLayout);
 
-    m_treeScroll = new QScrollArea(this);
-    m_treeScroll->setWidgetResizable(true);
-    m_treeScroll->setFrameShape(QFrame::NoFrame);
-    m_treeScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    m_treeScroll->viewport()->setAutoFillBackground(false);
-    m_treeScroll->setStyleSheet(QStringLiteral("QScrollArea { background: transparent; }"));
-    m_treeScroll->setMinimumWidth(0);
-    m_treeScroll->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-    m_treeBox = new SidebarTreeBox(m_treeScroll);
-    m_treeBox->folderRows = &m_folderRows;
-    m_treeLayout = new QVBoxLayout(m_treeBox);
-    m_treeLayout->setContentsMargins(28, 2, 0, 2);
-    m_treeLayout->setSpacing(2);
-    m_treeScroll->setWidget(m_treeBox);
-    col->addWidget(m_treeScroll);
+    m_tagsHead = new SidebarSection(QStringLiteral("Etiquetas"), QStringLiteral("Nueva etiqueta"), this);
+    connect(m_tagsHead, &SidebarSection::toggled, this, [this] { setTagsOpen(!m_tagsOpen); });
+    connect(m_tagsHead, &SidebarSection::addClicked, this, &HomeSidebar::newTagRequested);
+    m_listLayout->addWidget(m_tagsHead);
+    m_tagsLayout = new QVBoxLayout();
+    m_tagsLayout->setSpacing(0);
+    m_listLayout->addLayout(m_tagsLayout);
+    m_listLayout->addStretch(1);
 
-    m_tagsHeaderRow = new SidebarNavRow(QStringLiteral("tag"), QStringLiteral("Etiquetas"), this);
-    connect(m_tagsHeaderRow, &SidebarNavRow::clicked, this, [this] { setTagsOpen(!m_tagsOpen); });
-    connect(m_tagsHeaderRow, &SidebarNavRow::chevronClicked, this, [this] { setTagsOpen(!m_tagsOpen); });
-    m_tagsHeaderRow->hide();
-    col->addWidget(m_tagsHeaderRow);
-
-    m_tagsScroll = new QScrollArea(this);
-    m_tagsScroll->setWidgetResizable(true);
-    m_tagsScroll->setFrameShape(QFrame::NoFrame);
-    m_tagsScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    m_tagsScroll->viewport()->setAutoFillBackground(false);
-    m_tagsScroll->setStyleSheet(QStringLiteral("QScrollArea { background: transparent; }"));
-    m_tagsScroll->setMinimumWidth(0);
-    m_tagsScroll->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-    m_tagsBox = new SidebarTreeBox(m_tagsScroll);
-    m_tagsLayout = new QVBoxLayout(m_tagsBox);
-    m_tagsLayout->setContentsMargins(28, 2, 0, 2);
-    m_tagsLayout->setSpacing(2);
-    m_tagsScroll->setWidget(m_tagsBox);
-    m_tagsScroll->hide();
-    col->addWidget(m_tagsScroll);
-
-    col->addStretch(1);
-
+    col->addSpacing(8);
     m_updateBanner = new UpdateBanner(this);
     m_updateBanner->hide();
     col->addWidget(m_updateBanner);
@@ -796,95 +606,52 @@ HomeSidebar::HomeSidebar(QWidget* parent)
     connect(m_draftRow, &SidebarNavRow::clicked, this, &HomeSidebar::continueDraftRequested);
     col->addWidget(m_draftRow);
 
-    m_trashRow = new SidebarNavRow(QStringLiteral("trash"), QStringLiteral("Papelera"), this);
-    connect(m_trashRow, &SidebarNavRow::clicked, this, [this] {
-        setSelectedFilter(NavTrash);
-        emit filterSelected(NavTrash);
-    });
+    auto* themeRow = new SidebarNavRow(QStringLiteral("moon"), QStringLiteral("Modo oscuro"), this);
+    connect(themeRow, &SidebarNavRow::clicked, this, &HomeSidebar::themeToggleRequested);
+    col->addWidget(themeRow);
+    m_themeRow = themeRow;
+
+    m_trashRow = nav(QStringLiteral("trash"), QStringLiteral("Papelera"), NavTrash);
     col->addWidget(m_trashRow);
-
-    col->addSpacing(9);
-    m_footLine = new SidebarDivider(this);
-    col->addWidget(m_footLine);
-    col->addSpacing(9);
-
-    auto* icons = new QHBoxLayout();
-    icons->setContentsMargins(4, 0, 4, 0);
-    icons->setSpacing(6);
-    m_themeBtn = new SidebarIconButton(QStringLiteral("moon"), QStringLiteral("Modo oscuro"), this);
-    connect(m_themeBtn, &SidebarIconButton::clicked, this, [this] { emit darkModeToggled(!m_dark); });
-    icons->addWidget(m_themeBtn);
-
-    // Botón circular de descarga (flecha hacia abajo en círculo): solo visible cuando hay actualización.
-    m_updateBtn = new SidebarUpdateButton(this);
-    connect(m_updateBtn, &SidebarUpdateButton::downloadClicked, this, &HomeSidebar::updateActionRequested);
-    connect(m_updateBtn, &SidebarUpdateButton::restartClicked, this, &HomeSidebar::updateRestartActionRequested);
-    icons->addWidget(m_updateBtn);
-
-    // Ajustes oculto por ahora (simplificación 2026-11-30); m_settingsBtn queda nulo.
-    icons->addStretch(1);
-    col->addLayout(icons);
 
     setTreeOpen(m_treeOpen);
     setTagsOpen(m_tagsOpen);
     refreshActive();
 }
 
-void HomeSidebar::updateScrollBounds(QScrollArea* scroll, QWidget* box) {
-    if (!scroll || !box)
-        return;
-    const int rowCount = (box == m_treeBox) ? int(m_folderRows.size()) : int(m_tagRows.size());
-    const int naturalH = rowCount > 0 ? (rowCount * 34 + 4) : 0;
-    box->setMinimumWidth(0);
-    box->setMinimumHeight(naturalH);
-    scroll->setMinimumHeight(rowCount > 0 ? std::min(naturalH, 195) : 0);
-    scroll->setMaximumHeight(std::min(naturalH, 260));
-    if (box->layout())
-        box->layout()->invalidate();
-    box->updateGeometry();
-}
-
 void HomeSidebar::setTreeOpen(bool open) {
     m_treeOpen = open;
-    writeAppSetting(QStringLiteral("home/foldersOpen"), open);
-    m_foldersRow->setTrailing(open ? QStringLiteral("chevD") : QStringLiteral("chevR"));
-    updateScrollBounds(m_treeScroll, m_treeBox);
-    m_treeScroll->setVisible(open && !m_folderRows.isEmpty());
+    writeAppSetting(QStringLiteral("home/foldersShown"), open);
+    m_foldersHead->setOpen(open);
+    for (SidebarNavRow* row : std::as_const(m_folderRows))
+        row->setVisible(open);
 }
 
 void HomeSidebar::setTagsOpen(bool open) {
     m_tagsOpen = open;
     writeAppSetting(QStringLiteral("home/tagsOpen"), open);
-    const bool hasTags = !m_tags.isEmpty();
-    m_tagsHeaderRow->setVisible(hasTags);
-    m_tagsHeaderRow->setTrailing(open ? QStringLiteral("chevD") : QStringLiteral("chevR"));
-    updateScrollBounds(m_tagsScroll, m_tagsBox);
-    m_tagsScroll->setVisible(hasTags && open);
+    m_tagsHead->setOpen(open);
+    for (SidebarNavRow* row : std::as_const(m_tagRows))
+        row->setVisible(open);
 }
 
 void HomeSidebar::refreshActive() {
-    m_docsRow->setActive(!m_settingsSelected && m_selectedFilter == NavDocs);
-    m_favsRow->setActive(!m_settingsSelected && m_selectedFilter == NavFavs);
-    m_foldersRow->setActive(!m_settingsSelected && m_selectedFilter == NavFolders);
-    m_trashRow->setActive(!m_settingsSelected && m_selectedFilter == NavTrash);
-    if (m_settingsBtn)
-        m_settingsBtn->setActive(m_settingsSelected);
+    m_boardsRow->setActive(m_selectedFilter == NavBoards);
+    m_notebooksRow->setActive(m_selectedFilter == NavNotebooks);
+    m_pdfsRow->setActive(m_selectedFilter == NavPdfs);
+    m_docsRow->setActive(m_selectedFilter == NavDocs);
+    m_favsRow->setActive(m_selectedFilter == NavFavs);
+    m_storeRow->setActive(m_selectedFilter == NavStore);
+    m_foldersRow->setActive(m_selectedFilter == NavFolders);
+    m_trashRow->setActive(m_selectedFilter == NavTrash);
 
-    const bool folderSelectable = !m_settingsSelected && m_selectedFilter < 0 && m_selectedTag.isEmpty();
+    const bool folderSelectable = m_selectedFilter < 0 && m_selectedTag.isEmpty();
     for (SidebarNavRow* row : m_folderRows)
         row->setActive(folderSelectable && row->meta().relativePath == m_selectedFolder);
 
-    const bool tagSelectable = !m_settingsSelected && m_selectedFilter < 0 && !m_selectedTag.isEmpty();
+    const bool tagSelectable = m_selectedFilter < 0 && !m_selectedTag.isEmpty();
     for (SidebarNavRow* row : m_tagRows)
         row->setActive(tagSelectable && row->tag().id == m_selectedTag);
-}
-
-void HomeSidebar::setUpdateDotVisible(bool visible) {
-    if (m_updateDotVisible == visible)
-        return;
-    m_updateDotVisible = visible;
-    if (m_settingsBtn)
-        m_settingsBtn->setDot(visible);
 }
 
 void HomeSidebar::setUpdateAvailable(const QString& version, bool canInstallInApp) {
@@ -908,10 +675,9 @@ void HomeSidebar::resetUpdateButtonState() {
 }
 
 void HomeSidebar::setSelectedFilter(int filterIndex) {
-    m_selectedFilter = (filterIndex >= NavDocs && filterIndex <= NavTrash) ? filterIndex : NavDocs;
+    m_selectedFilter = (filterIndex >= NavDocs && filterIndex <= NavStore) ? filterIndex : NavDocs;
     m_selectedFolder.clear();
     m_selectedTag.clear();
-    m_settingsSelected = false;
     refreshActive();
 }
 
@@ -919,7 +685,6 @@ void HomeSidebar::setSelectedFolder(const QString& relativePath) {
     m_selectedFilter = -1;
     m_selectedFolder = relativePath;
     m_selectedTag.clear();
-    m_settingsSelected = false;
     refreshActive();
 }
 
@@ -927,33 +692,22 @@ void HomeSidebar::setSelectedTag(const QString& tagId) {
     m_selectedFilter = -1;
     m_selectedFolder.clear();
     m_selectedTag = tagId;
-    m_settingsSelected = false;
     if (!tagId.isEmpty() && !m_tagsOpen)
         setTagsOpen(true);
     refreshActive();
 }
 
-void HomeSidebar::setSelectedSettings() {
-    m_selectedFilter = -1;
-    m_selectedFolder.clear();
-    m_selectedTag.clear();
-    m_settingsSelected = true;
-    refreshActive();
-}
-
 void HomeSidebar::setFolders(const QVector<FolderMeta>& folders) {
-    for (SidebarNavRow* oldRow : m_folderRows) {
-        if (!oldRow) continue;
-        m_treeLayout->removeWidget(oldRow);
-        oldRow->hide();
-        delete oldRow;
+    for (SidebarNavRow* old : std::as_const(m_folderRows)) {
+        m_treeLayout->removeWidget(old);
+        old->hide();
+        old->deleteLater(); // puede ser la fila que se acaba de tocar
     }
     m_folderRows.clear();
     for (const FolderMeta& meta : folders) {
-        auto* row = new SidebarNavRow(QString(), meta.name, m_treeBox);
+        auto* row = new SidebarNavRow(QString(), meta.name, this);
         row->makeTreeItem(meta);
-        row->setTheme(m_pal, m_dark);
-        row->setDropHighlight(!m_dropHighlightFolder.isEmpty() && meta.relativePath == m_dropHighlightFolder);
+        row->setDark(m_dark);
         const QString rel = meta.relativePath;
         connect(row, &SidebarNavRow::clicked, this, [this, rel] {
             setSelectedFolder(rel);
@@ -961,27 +715,25 @@ void HomeSidebar::setFolders(const QVector<FolderMeta>& folders) {
         });
         connect(row, &SidebarNavRow::menuRequested, this, &HomeSidebar::folderMenuRequested);
         m_treeLayout->addWidget(row);
-        row->show();
         m_folderRows.append(row);
     }
-    updateScrollBounds(m_treeScroll, m_treeBox);
+    m_foldersRow->setCount(int(std::count_if(folders.begin(), folders.end(),
+                                             [](const FolderMeta& f) { return f.depth == 0; })));
     setTreeOpen(m_treeOpen);
     refreshActive();
 }
 
 void HomeSidebar::setTags(const QVector<TagInfo>& tags) {
-    m_tags = tags;
-    for (SidebarNavRow* oldRow : m_tagRows) {
-        if (!oldRow) continue;
-        m_tagsLayout->removeWidget(oldRow);
-        oldRow->hide();
-        delete oldRow;
+    for (SidebarNavRow* old : std::as_const(m_tagRows)) {
+        m_tagsLayout->removeWidget(old);
+        old->hide();
+        old->deleteLater(); // puede ser la fila que se acaba de tocar
     }
     m_tagRows.clear();
     for (const TagInfo& tag : tags) {
-        auto* row = new SidebarNavRow(QString(), tag.name, m_tagsBox);
+        auto* row = new SidebarNavRow(QString(), tag.name, this);
         row->makeTagItem(tag);
-        row->setTheme(m_pal, m_dark);
+        row->setDark(m_dark);
         const QString tagId = tag.id;
         connect(row, &SidebarNavRow::clicked, this, [this, tagId] {
             setSelectedTag(tagId);
@@ -989,10 +741,8 @@ void HomeSidebar::setTags(const QVector<TagInfo>& tags) {
         });
         connect(row, &SidebarNavRow::tagMenuRequested, this, &HomeSidebar::tagMenuRequested);
         m_tagsLayout->addWidget(row);
-        row->show();
         m_tagRows.append(row);
     }
-    updateScrollBounds(m_tagsScroll, m_tagsBox);
     setTagsOpen(m_tagsOpen);
     refreshActive();
 }
@@ -1001,111 +751,89 @@ void HomeSidebar::setDraftVisible(bool visible) {
     m_draftRow->setVisible(visible);
 }
 
+void HomeSidebar::setCounts(int documents, int favorites, int boards, int notebooks, int pdfs, const QHash<QString, int>& byTag, const QHash<QString, int>& byFolder) {
+    m_docsRow->setCount(documents);
+    m_boardsRow->setCount(boards);
+    m_notebooksRow->setCount(notebooks);
+    m_pdfsRow->setCount(pdfs);
+    for (auto* row : std::as_const(m_folderRows))
+        row->setCount(byFolder.value(row->meta().relativePath));
+    m_favsRow->setCount(favorites);
+    for (SidebarNavRow* row : std::as_const(m_tagRows))
+        row->setCount(byTag.value(row->tag().id));
+}
+
 void HomeSidebar::setTrashCount(int count) {
     m_trashRow->setCount(count);
 }
 
-void HomeSidebar::setDropHighlightFolder(const QString& relativePath) {
-    if (m_dropHighlightFolder == relativePath)
-        return;
-    m_dropHighlightFolder = relativePath;
-    for (SidebarNavRow* row : m_folderRows) {
-        row->setDropHighlight(!relativePath.isEmpty() && row->meta().relativePath == relativePath);
-    }
-}
-
-QString HomeSidebar::folderAtGlobalPos(const QPoint& globalPos) const {
-    if (!isVisible() || !m_treeScroll->isVisible())
+SidebarDrop HomeSidebar::dropAt(const QPoint& globalPos) const {
+    if (!isVisible())
         return {};
-    const QPoint vpPos = m_treeScroll->viewport()->mapFromGlobal(globalPos);
-    if (!m_treeScroll->viewport()->rect().contains(vpPos))
+    const auto over = [&](const QWidget* w) {
+        return w->isVisible() && w->rect().contains(w->mapFromGlobal(globalPos));
+    };
+    if (over(m_trashRow))
+        return {SidebarDrop::Trash, {}, {}};
+    if (!over(m_scroll->viewport()))
         return {};
-    const QPoint boxPos = m_treeBox->mapFromGlobal(globalPos);
-    for (const SidebarNavRow* row : m_folderRows) {
-        if (row->isVisible() && row->geometry().contains(boxPos))
-            return row->meta().relativePath;
-    }
+    if (over(m_favsRow))
+        return {SidebarDrop::Favorites, {}, {}};
+    for (const SidebarNavRow* row : m_folderRows)
+        if (over(row))
+            return {SidebarDrop::Folder, row->meta().relativePath, row->meta().name};
+    for (const SidebarNavRow* row : m_tagRows)
+        if (over(row))
+            return {SidebarDrop::Tag, row->tag().id, row->tag().name};
     return {};
 }
 
+QPoint HomeSidebar::trashIconCenter() const {
+    return m_trashRow->mapTo(this, m_trashRow->iconCenter());
+}
+
+void HomeSidebar::setTrashOpen(bool open) {
+    m_trashRow->setLidOpen(open);
+}
+
+void HomeSidebar::setDropHighlight(const SidebarDrop& drop) {
+    m_trashRow->setDropHighlight(drop.kind == SidebarDrop::Trash);
+    m_favsRow->setDropHighlight(drop.kind == SidebarDrop::Favorites);
+    for (SidebarNavRow* row : std::as_const(m_folderRows))
+        row->setDropHighlight(drop.kind == SidebarDrop::Folder && row->meta().relativePath == drop.id);
+    for (SidebarNavRow* row : std::as_const(m_tagRows))
+        row->setDropHighlight(drop.kind == SidebarDrop::Tag && row->tag().id == drop.id);
+}
+
 void HomeSidebar::setPanelWidth(int width) {
-    const int clamped = std::clamp(width, 0, tokens::space::SidebarWidth);
-    if (m_panelWidth == clamped && this->width() == clamped)
-        return;
-    m_panelWidth = clamped;
-    setFixedWidth(clamped);
-}
-
-QPoint HomeSidebar::themeButtonCenterIn(QWidget* ancestor) const {
-    if (!m_themeBtn)
-        return {};
-    const QPoint c = m_themeBtn->rect().center();
-    return ancestor ? m_themeBtn->mapTo(ancestor, c) : m_themeBtn->mapToGlobal(c);
-}
-
-void HomeSidebar::pulseThemeButton() {
-    if (m_themeBtn)
-        m_themeBtn->playPulse();
-}
-
-QPoint HomeSidebar::trashIconCenterIn(QWidget* ancestor) const {
-    if (!m_trashRow)
-        return {};
-    const QPoint c(19, m_trashRow->height() / 2);
-    return ancestor ? m_trashRow->mapTo(ancestor, c) : m_trashRow->mapToGlobal(c);
-}
-
-void HomeSidebar::bounceTrashIcon() {
-    if (m_trashRow)
-        m_trashRow->playIconBounce();
+    m_panelWidth = std::clamp(width, 0, kWidth);
+    setFixedWidth(m_panelWidth);
 }
 
 void HomeSidebar::applyTheme(const HomePalette& pal, bool dark) {
     m_pal = pal;
     m_dark = dark;
-    const tokens::Palette tk = tokens::paletteFor(dark);
-
-    if (m_brandBadge)
-        m_brandBadge->setDark(dark);
-
-    for (SidebarNavRow* row : {m_docsRow, m_favsRow, m_foldersRow, m_tagsHeaderRow, m_draftRow, m_trashRow})
-        row->setTheme(pal, dark);
-    for (SidebarNavRow* row : m_folderRows)
-        row->setTheme(pal, dark);
-    for (SidebarNavRow* row : m_tagRows)
-        row->setTheme(pal, dark);
-    for (SidebarIconButton* btn : {m_collapseBtn, m_themeBtn, m_settingsBtn}) {
-        if (btn)
-            btn->setTheme(pal, dark);
-    }
-    if (m_updateBtn)
-        m_updateBtn->setTheme(pal, dark);
-
-    m_themeBtn->setIcon(dark ? QStringLiteral("sun") : QStringLiteral("moon"));
-    m_themeBtn->setToolTip(dark ? QStringLiteral("Modo claro") : QStringLiteral("Modo oscuro"));
-    if (m_settingsBtn)
-        m_settingsBtn->setDot(m_updateDotVisible);
-
-    m_treeBox->guide = tk.guide;
-    m_treeBox->update();
-    m_tagsBox->guide = tk.guide;
-    m_tagsBox->update();
-
-    m_footLine->color = pal.sidebarBorder;
-    m_footLine->update();
-
-    if (m_updateBanner)
-        m_updateBanner->applyTheme(pal, dark);
-
+    m_brandBadge->setDark(dark);
+    for (SidebarNavRow* row : {m_docsRow, m_boardsRow, m_notebooksRow, m_pdfsRow, m_favsRow, m_storeRow, m_foldersRow, m_draftRow, m_themeRow, m_trashRow})
+        row->setDark(dark);
+    m_themeRow->setAction(dark ? QStringLiteral("sun") : QStringLiteral("moon"),
+                          dark ? QStringLiteral("Modo claro") : QStringLiteral("Modo oscuro"));
+    for (SidebarNavRow* row : std::as_const(m_folderRows))
+        row->setDark(dark);
+    for (SidebarNavRow* row : std::as_const(m_tagRows))
+        row->setDark(dark);
+    m_foldersHead->setDark(dark);
+    m_tagsHead->setDark(dark);
+    m_updateBtn->setTheme(pal, dark);
+    m_updateBanner->applyTheme(pal, dark);
     update();
 }
 
 void HomeSidebar::paintEvent(QPaintEvent*) {
-    if (width() <= 0)
-        return;
-    QPainter painter(this);
-    painter.fillRect(rect(), m_pal.sidebar);
-    painter.fillRect(QRect(width() - 1, 0, 1, height()), m_pal.sidebarBorder);
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.setPen(Qt::NoPen);
+    p.fillRect(rect(), m_pal.bg);
 }
 
 } // namespace finily

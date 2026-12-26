@@ -37,6 +37,7 @@ struct NotebookMeta {
     QColor customBackground;
     int coverColorIndex = 0; // resuelto [0..kCoverColorCount - 1]
     int coverIconIndex = 0;  // 0 = ninguno; 1..7 = ícono editorial
+    QString coverDesign;     // vacío = lisa; diseño de portada elegido
     int pages = 1;
     bool hasPdf = false;
     bool isFavorite = false;

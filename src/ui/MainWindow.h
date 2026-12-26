@@ -4,25 +4,29 @@
 #include "engine/UpdateManager.h"
 
 #include <QMainWindow>
+#include <QStringList>
 
 #include <array>
 #include <functional>
-#include <thread>
+#include <future>
 
 class QShortcut;
-#ifdef Q_OS_LINUX
-class QSocketNotifier;
-class QTimer;
-#endif
 class QStackedWidget;
+class QTimer;
 
 namespace finily {
 
 class CanvasWidget;
+class WacomPadListener;
 class FloatingToolbar;
 class HomeScreen;
+class ConfirmDialog;
 class SplitDividerHandle;
+class SplitOverlay;
+class SplitMapPopover;
+class EditorPagesPopover;
 class SplitReferencePane;
+class SplitSideHeader;
 
 // Ventana principal nativa de Finily con dos páginas en un QStackedWidget:
 // página 0 = HomeScreen (biblioteca de cuadernos), página 1 = contenedor del
@@ -41,6 +45,9 @@ public:
     // Abre un archivo recibido por CLI (.finily o .pdf) y va directo al editor;
     // si no hay archivo válido, arranca limpio en la pantalla de inicio.
     void openInitialFile(const QString& path);
+#ifdef FINILY_DEV_SNAPSHOTS
+    void snapshotSplit(const QString& path); // abre la vista dividida con ese archivo al lado
+#endif
 
 protected:
     void closeEvent(QCloseEvent* event) override;
@@ -50,9 +57,11 @@ private:
     void setupEditorPage();
     void setupHomeConnections();
     void setupToolbarConnections();
-    void setupImageCallbacks();
     void setupUpdateCallbacks();
-    void saveAllDirtyTabsBeforeExit();
+    QStringList saveAllDirtyTabsBeforeExit(); // nombres de los que no se pudieron guardar
+    bool readyToExit();
+    ConfirmDialog* m_exitWarning = nullptr;
+    bool m_closeWithoutSaving = false;
     bool openInReusableOrNewTab(const std::function<bool()>& loader);
     void launchNewDocument(const NewDocumentSpec& spec);
     void materializeEphemeralTabIfNeeded();
@@ -62,33 +71,62 @@ private:
     void closeOpenTabsMatching(const std::function<bool(const QString&)>& predicate);
 
     void installShortcuts();
-    void togglePresentationMode();
+    // Vista dividida (MainWindowSplit.cpp): un lienzo que se escribe y un lado de referencia ligero.
+    // side: 0 = izquierda, 1 = derecha.
+    void setupSplitView();
+    void layoutSplit(const QRect& area);
     void toggleSplitView();
+    void setSplitOpen(bool open);
+    void refreshSplit();
+    void updateSplitHeaders();
+    bool isCanvasSide(int side) const { return (side == 1) == m_splitCanvasOnRight; }
+    int splitTabIndex(int side) const;
+    int splitPage(int side) const;
+    void goToSplitPage(int side, int page);
+    QRect splitSideRect(int side) const;
     void openPageInSplitView(int pageIndex);
-    void activateSplitPaneForEditing();
+    void showTabInSplit(int index, int page = -1);
+    void putTabOnSide(int index, int side);
+    void closeSplitSide(int side);
     void swapSplitSides();
-    void openExternalPdfInSplit();
+    bool moveCanvasToOtherSide();
+    void keepDocumentInSplit(const QString& tabId, int page);
+    bool giveFileToActiveTab();
+    void dropHiddenHistories();
+    void dragSplitHandle(int x);
+    void dragTab(int index, const QPoint& globalPos, bool dropped);
+    void openDocumentInSplit(const QString& path);
+    void pickSplitDocument(int side, const QRect& anchor);
+    void pickOtherSplitDocument(int side, const QRect& anchor);
+    void placeSplitHeaders();
+    void openSplitMoreMenu(int side, const QRect& anchor);
+    void openSplitPages(int side, const QRect& anchor);
+    void openSplitMap(int side, const QRect& anchor);
+    void rememberCanvasView();
+    void mirrorCanvasMove();
+    void sendCropToOtherSide();
+    void sendSelectionToOtherSide();
+    // Pestañas que salieron del lienzo con cambios: se guardan en otro hilo.
+    void scheduleTabSave();
+    void saveNextLeftTab();
+    void finishTabSave();
+    void flushLeftTabs();
+    QString tabTitle(int index) const;
+    bool tabHasPdf(int index) const;
+    int tabIndexById(const QString& id) const;
+    int tabIndexForDocumentPath(const QString& path) const;
     void reloadPadActions();
     void executeTabletAction(TabletAction action, const QPointF& screenPos = {});
-#ifdef Q_OS_LINUX
-    void setupWacomPadListener();
-    void onWacomPadReadable();
-#endif
+    void onWacomPadButton(int buttonNumber);
     void layoutChildren();
     void updateWindowTitle();
     void showEditorPage();
     void showHomePage();
     void startUpdateInstall();
-    void vectorizeSelectedImage();
-    void extractLatexFromSelection();
-    void digitizeSelection();
-    void runImageExtraction(int extractModeInt);
-    void syncActiveTabFromCanvas();
+    void syncActiveTabFromCanvas(bool leaving = false); // leaving: otro documento va a ocupar el lienzo
     void syncTabBarUi();
     void switchToTab(int index);
     void openNewBlankTab();
-    void duplicateTab(int index);
-    void revealTabInLibrary(int index);
     void exportCurrentPageImage();
     void closeTab(int index);
     bool openNotebookInTab(const QString& path, bool forceNewTab = false);
@@ -104,25 +142,42 @@ private:
     bool m_splitActive = false;
     bool m_splitCanvasOnRight = false;
     double m_splitRatio = 0.50;
+    QString m_splitTabId; // pestaña del lado de referencia (vacío = otra página del mismo documento)
+    std::array<SplitSideHeader*, 2> m_splitHeaders{};
+    SplitOverlay* m_splitOverlay = nullptr;
+    EditorPagesPopover* m_pagesPopover = nullptr;
+    int m_pagesSide = 0;
+    SplitMapPopover* m_splitMap = nullptr;
+    int m_splitMapSide = 0;
+    int m_splitPickSide = -1;    // lado para el que se está eligiendo en la biblioteca
+    int m_splitClosingSide = -1; // lado que se cierra si se suelta ahora el separador
+    bool m_splitSync = false;    // mover los dos a la vez
+    bool m_splitMirroring = false;
+    bool m_splitMirrorQueued = false;
+    double m_splitCarry = 0.0;
+    int m_splitSeenPage = 0;
+    uint64_t m_splitSeenEpoch = 0;
+    Viewport m_splitSeenView;
+    QTimer* m_tabSaveTimer = nullptr;
+    std::future<bool> m_tabSave;
+    QString m_tabSaveId;
+    bool m_tabSaveFailed = false;
+#ifdef Q_OS_WIN
+    bool m_winResizeCursorActive = false;
+#endif
     QVector<NotebookSession> m_tabs;
     int m_activeTab = 0;
     QString m_lastTabBarSig;
+    QString m_lastWindowTitle;
     bool m_materializingEphemeral = false;
-    bool m_imageExtractBusy = false;
-    std::thread m_imageExtractThread; // se une al cerrar para no usar el OCR mientras se destruye
     UpdateManager* m_updater = nullptr;
     UpdateInfo m_availableUpdate;
     QString m_pendingInstallerPath;
-    QVector<QShortcut*> m_presetShortcuts;
     QShortcut* m_pagePrevAltShortcut = nullptr;
     QShortcut* m_pageNextAltShortcut = nullptr;
     std::array<TabletAction, 4> m_padActions{
         TabletAction::Undo, TabletAction::Redo, TabletAction::Lasso, TabletAction::RadialMenu};
-#ifdef Q_OS_LINUX
-    int m_padFd = -1;
-    QSocketNotifier* m_padNotifier = nullptr;
-    QTimer* m_padReconnectTimer = nullptr;
-#endif
+    WacomPadListener* m_padListener = nullptr;
 };
 
 } // namespace finily

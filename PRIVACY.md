@@ -8,7 +8,7 @@ Finily is an offline-first desktop application for Linux and Windows licensed un
 
 - **No telemetry or tracking:** Finily does not collect, store, or transmit telemetry, analytics, crash reports, usage metrics, device identifiers, or advertising data.
 - **No accounts or cloud storage:** Finily does not require an account and does not upload your notebooks, drawings, PDFs, or images to any remote server. All user files (`.finily` notebooks, imported PDFs, exported files, and application preferences) remain strictly on your local computer.
-- **Offline handwriting & math processing:** Handwriting stabilization, geometry recognition, and math beautification run 100% locally on your device.
+- **Offline ink & geometry processing:** Ink smoothing, shape recognition and LaTeX formula rendering run 100% locally on your device.
 
 ## Optional Update Checks
 

@@ -66,6 +66,8 @@ private slots:
     void functionsAndConstants() {
         expectValue(QStringLiteral("\\sin{30}"), 0.5);
         expectValue(QStringLiteral("\\cos(60)"), 0.5);
+        QCOMPARE(finily::formatMathResult(finily::evaluateLatex(QStringLiteral("\\cos(90)")).value),
+                 QStringLiteral("0"));
         expectValue(QStringLiteral("\\tan(45)"), 1.0);
         expectValue(QStringLiteral("\\ln(e)"), 1.0);
         expectValue(QStringLiteral("\\log(100)"), 2.0);

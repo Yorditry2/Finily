@@ -355,10 +355,22 @@ bool LibraryStore::renameFolderInDirectory(const QString& rootDir, const QString
         return true;
     }
 
-    QString finalName;
-    const QString newAbs = uniqueFolderDirPath(parentAbs, clean, &finalName);
+    const bool caseOnly = exactTarget.compare(oldAbs, Qt::CaseInsensitive) == 0;
+    QString finalName = clean;
+    const QString newAbs = caseOnly ? exactTarget : uniqueFolderDirPath(parentAbs, clean, &finalName);
     const QStringList oldFiles = collectDescendantFinilyFiles(oldAbs);
-    if (!QDir().rename(oldAbs, newAbs)) {
+    bool renamed = QDir().rename(oldAbs, newAbs);
+#ifdef Q_OS_WIN
+    if (!renamed && caseOnly) {
+        const QString tmp = QDir(parentAbs).filePath(QStringLiteral(".rename_%1").arg(freshId()));
+        if (QDir().rename(oldAbs, tmp)) {
+            renamed = QDir().rename(tmp, newAbs);
+            if (!renamed)
+                QDir().rename(tmp, oldAbs);
+        }
+    }
+#endif
+    if (!renamed) {
         if (outError)
             *outError = QStringLiteral("No se pudo renombrar la carpeta.");
         return false;

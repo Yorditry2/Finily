@@ -1,16 +1,19 @@
 #include "ui/MainWindow.h"
 
+#include "ui/ToolShortcuts.h"
+
 #include "core/Utils.h"
 #include "engine/DocumentSerializer.h"
-#include "engine/ImageTextExtractor.h"
-#include "engine/ImageVectorizer.h"
 #include "engine/LibraryStore.h"
-#include "engine/MathOcrEngine.h"
-#include "engine/OcrModelDownloader.h"
 #include "ui/CanvasWidget.h"
 #include "ui/FloatingToolbar.h"
 #include "ui/HomeScreen.h"
+#include "ui/home/HomeTheme.h"
+#include "ui/home/HomeMotion.h"
 #include "ui/SplitReferencePane.h"
+#include "ui/WacomPadListener.h"
+#include "ui/Notices.h"
+#include "ui/editor/EditorSidePanels.h"
 
 #include <QPainter>
 #include <QTransform>
@@ -24,6 +27,8 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QKeySequence>
 #include <QLineEdit>
 #include <QMetaObject>
@@ -39,16 +44,7 @@
 #include <QWindow>
 
 #include <algorithm>
-#include <thread>
 
-#ifdef Q_OS_LINUX
-#include <QSocketNotifier>
-
-#include <cerrno>
-#include <fcntl.h>
-#include <linux/joystick.h>
-#include <unistd.h>
-#endif
 
 namespace finily {
 namespace {
@@ -81,10 +77,9 @@ MainWindow::MainWindow() {
     setupToolbarConnections();
     installShortcuts();
     reloadPadActions();
-#ifdef Q_OS_LINUX
-    setupWacomPadListener();
-#endif
-    setupImageCallbacks();
+    m_padListener = new WacomPadListener(this);
+    connect(m_padListener, &WacomPadListener::buttonPressed, this, &MainWindow::onWacomPadButton);
+    m_padListener->start();
     setupUpdateCallbacks();
 
     // La sesión anterior ya la restauró el constructor de CanvasWidget.
@@ -110,34 +105,18 @@ void MainWindow::setupEditorPage() {
     m_stack->addWidget(m_container); // página 1
 
     m_canvas = new CanvasWidget(m_container);
-    m_splitHandle = new SplitDividerHandle(m_container);
-    m_splitHandle->hide();
-    m_splitPane = new SplitReferencePane(m_canvas, m_container);
-    m_splitPane->hide();
+    setupSplitView();
     m_toolbar = new FloatingToolbar(m_canvas, m_container);
     m_container->installEventFilter(this);
 
-    connect(m_splitHandle, &SplitDividerHandle::draggedToParentX, this, [this](int px) {
-        if (!m_container || m_container->width() <= 60)
-            return;
-        m_splitRatio = std::clamp(double(px) / double(m_container->width()), 0.25, 0.78);
-        layoutChildren();
+    connect(m_toolbar, &FloatingToolbar::tabDragged, this, &MainWindow::dragTab);
+    connect(m_toolbar, &FloatingToolbar::pagesMenuRequested, this, [this](const QRect& anchor) {
+        openSplitPages(m_splitCanvasOnRight ? 1 : 0, anchor);
     });
-    connect(m_splitHandle, &SplitDividerHandle::resetRatioRequested, this, [this] {
-        m_splitRatio = 0.50;
-        layoutChildren();
-        if (m_splitPane && m_splitActive)
-            m_splitPane->fitPageToView();
-    });
-    connect(m_splitPane, &SplitReferencePane::closeRequested, this, [this] {
+    connect(m_toolbar, &FloatingToolbar::topBarHeightChanged, this, [this] {
         if (m_splitActive)
-            toggleSplitView();
+            layoutChildren();
     });
-    connect(m_splitPane, &SplitReferencePane::swapRequested, this, &MainWindow::swapSplitSides);
-    connect(m_splitPane, &SplitReferencePane::activateEditHereRequested,
-            this, &MainWindow::activateSplitPaneForEditing);
-    connect(m_splitPane, &SplitReferencePane::openExternalPdfRequested,
-            this, &MainWindow::openExternalPdfInSplit);
 
     layoutChildren();
     m_toolbar->raise();
@@ -148,14 +127,13 @@ void MainWindow::setupEditorPage() {
         materializeEphemeralTabIfNeeded();
         updateWindowTitle();
         syncTabBarUi();
-        if (m_splitActive && m_splitPane) {
-            const ThemeConfig th = effectiveThemeConfig(m_canvas->themeId(), m_canvas->customBackground());
-            m_splitPane->applyEditorTheme(th.isDark);
-            if (m_splitHandle) {
-                m_splitHandle->applyEditorTheme(th.isDark);
-                m_splitHandle->setDeskColor(th.isDark ? th.background.darker(135) : QColor("#e4e7ee"));
-            }
+        if (m_splitActive) {
             m_splitPane->syncFromCanvas();
+            updateSplitHeaders();
+            mirrorCanvasMove();
+            if (!m_splitTabId.isEmpty() && m_canvas->currentFilePath().isEmpty() && m_canvas->hasUnsavedChanges()
+                && !m_tabSaveFailed)
+                m_tabSaveTimer->start(900); // en cuanto se escribe, este lado tiene su propio archivo
         }
     });
     updateWindowTitle();
@@ -168,7 +146,7 @@ void MainWindow::setupHomeConnections() {
     connect(m_homeScreen, &HomeScreen::createDocumentRequested, this, &MainWindow::launchNewDocument);
 
     connect(m_homeScreen, &HomeScreen::openNotebookRequested, this, [this](const QString& path) {
-        if (!openNotebookInTab(path, false) && m_homeScreen)
+        if (!openNotebookInTab(path, false))
             m_homeScreen->showErrorToast(tr("No se pudo abrir el cuaderno."));
     });
 
@@ -185,33 +163,6 @@ void MainWindow::setupHomeConnections() {
         }
         if (failed > 0 && m_homeScreen)
             m_homeScreen->showErrorToast(tr("Algunos cuadernos no se pudieron abrir."));
-    });
-
-    connect(m_homeScreen, &HomeScreen::importPdfFromHomeRequested, this,
-            [this](const QString& folderRelativePath) {
-                if (!m_homeScreen)
-                    return;
-                const QString pdfPath = QFileDialog::getOpenFileName(
-                    this, QStringLiteral("Importar PDF"), QString(),
-                    QStringLiteral("Archivos PDF (*.pdf)"));
-                if (pdfPath.isEmpty())
-                    return;
-                m_homeScreen->startPdfImport(pdfPath, folderRelativePath);
-            });
-
-    connect(m_homeScreen, &HomeScreen::openExternalFileRequested, this, [this] {
-        if (!m_canvas)
-            return;
-        const QString path = QFileDialog::getOpenFileName(
-            this, QStringLiteral("Abrir cuaderno"), QString(), QStringLiteral("Cuaderno Finily (*.finily)"));
-        if (path.isEmpty())
-            return;
-        if (!openNotebookInTab(path, false)) {
-            if (m_stack && m_stack->currentWidget() == m_homeScreen && m_homeScreen)
-                m_homeScreen->showErrorToast(tr("No se pudo abrir el cuaderno."));
-            else if (m_toolbar)
-                m_toolbar->showToast(tr("No se pudo abrir el cuaderno."));
-        }
     });
 
     connect(m_homeScreen, &HomeScreen::boardStyleChanged, this, [this](const QString& path) {
@@ -241,25 +192,6 @@ void MainWindow::setupHomeConnections() {
             syncTabBarUi();
             break;
         }
-    });
-
-    connect(m_homeScreen, &HomeScreen::palmRejectionChanged, this, [this](bool enabled) {
-        if (m_canvas)
-            m_canvas->setPalmRejectionEnabled(enabled);
-        else
-            writeAppSetting(QStringLiteral("tablet/palmRejection"), enabled);
-    });
-
-    connect(m_homeScreen, &HomeScreen::contactFilterChanged, this, [this](int level) {
-        if (m_canvas)
-            m_canvas->setContactFilterLevel(level);
-    });
-
-    connect(m_homeScreen, &HomeScreen::stylusOnlyChanged, this, [this](bool enabled) {
-        if (m_canvas)
-            m_canvas->setStylusOnlyNavigation(enabled);
-        else
-            writeAppSetting(QStringLiteral("tablet/stylusOnly"), enabled);
     });
 
     connect(m_homeScreen, &HomeScreen::continueDraftRequested, this, [this] {
@@ -330,58 +262,41 @@ void MainWindow::setupToolbarConnections() {
     if (!m_toolbar)
         return;
 
-    connect(m_toolbar, &FloatingToolbar::newTabRequested, this, &MainWindow::openNewBlankTab);
-    connect(m_toolbar, &FloatingToolbar::createDocumentRequested, this, &MainWindow::launchNewDocument);
     connect(m_toolbar, &FloatingToolbar::openNotebookInNewTabRequested, this, [this](const QString& path) {
         if (!openNotebookInTab(path, true) && m_toolbar)
             m_toolbar->showToast(tr("No se pudo abrir el cuaderno"));
     });
-    connect(m_toolbar, &FloatingToolbar::importPdfInNewTabRequested, this, [this](const QString& path) {
-        if (!m_canvas)
-            return;
-        if (openInReusableOrNewTab([this, &path] { return m_canvas->importPdfFile(path, true); })) {
-            showEditorPage();
-            m_canvas->resetViewport();
-            if (m_toolbar)
-                m_toolbar->refreshFromCanvas();
-            m_canvas->setFocus();
-        } else if (m_toolbar) {
-            m_toolbar->showToast(tr("No se pudo importar el PDF"));
-        }
-    });
     connect(m_toolbar, &FloatingToolbar::switchTabRequested, this, &MainWindow::switchToTab);
     connect(m_toolbar, &FloatingToolbar::closeTabRequested, this, &MainWindow::closeTab);
-    connect(m_toolbar, &FloatingToolbar::duplicateTabRequested, this, &MainWindow::duplicateTab);
-    connect(m_toolbar, &FloatingToolbar::revealInLibraryRequested, this, &MainWindow::revealTabInLibrary);
     connect(m_toolbar, &FloatingToolbar::splitViewToggled, this, &MainWindow::toggleSplitView);
     connect(m_toolbar, &FloatingToolbar::openPageInSplitRequested, this, &MainWindow::openPageInSplitView);
+    connect(m_toolbar, &FloatingToolbar::selectionToOtherSideRequested, this, &MainWindow::sendSelectionToOtherSide);
     connect(m_toolbar, &FloatingToolbar::exportPageImageRequested, this, &MainWindow::exportCurrentPageImage);
-    connect(m_toolbar, &FloatingToolbar::fullscreenToggled, this, [this] {
-        if (isFullScreen())
-            showNormal();
-        else
-            showFullScreen();
-    });
     connect(m_toolbar, &FloatingToolbar::padActionsChanged, this, &MainWindow::reloadPadActions);
     if (m_canvas) {
         connect(m_canvas, &CanvasWidget::tabletActionTriggered, this, &MainWindow::executeTabletAction);
     }
 
-    // Botón 'Inicio' de la pill: guardar y volver a la biblioteca.
+    // Botón 'Inicio' de la pill: guardar solo si hubo cambios y volver a la biblioteca.
     connect(m_toolbar, &FloatingToolbar::homeRequested, this, [this] {
         if (!m_canvas)
             return;
         materializeEphemeralTabIfNeeded();
+        bool needsLibraryRefresh = true;
         if (isActiveTabEmptyEphemeral()) {
             discardActiveEphemeralTab();
         } else if (!m_canvas->currentFilePath().isEmpty()) {
-            if (!m_canvas->saveToFile(m_canvas->currentFilePath()))
-                return;
+            if (m_canvas->hasUnsavedChanges()) {
+                if (!m_canvas->saveToFile(m_canvas->currentFilePath()))
+                    return;
+            } else {
+                needsLibraryRefresh = false;
+            }
         } else {
             m_canvas->saveAutosave();  // programa el autoguardado
             m_canvas->flushAutosave(); // y lo escribe ya antes de salir
         }
-        if (m_homeScreen)
+        if (needsLibraryRefresh && m_homeScreen)
             m_homeScreen->refreshLibrary();
         showHomePage();
     });
@@ -414,7 +329,9 @@ void MainWindow::setupToolbarConnections() {
                     return;
                 }
             }
-            if (QFile::exists(target)) {
+            const bool caseOnlyRename = !oldPath.isEmpty()
+                && oldPath.compare(target, Qt::CaseInsensitive) == 0 && oldPath != target;
+            if (!caseOnlyRename && QFile::exists(target)) {
                 m_toolbar->showToast(tr("Ya existe un cuaderno con ese nombre"));
                 updateWindowTitle();
                 return;
@@ -431,7 +348,18 @@ void MainWindow::setupToolbarConnections() {
                 if (!m_canvas->saveToFile(oldPath))
                     break;
                 m_canvas->flushAutosave();
-                if (!QFile::rename(oldPath, target))
+                bool renamed = QFile::rename(oldPath, target);
+#ifdef Q_OS_WIN
+                if (!renamed && caseOnlyRename) {
+                    const QString tmp = QDir(directory).filePath(QStringLiteral(".rename_%1.tmp").arg(freshId()));
+                    if (QFile::rename(oldPath, tmp)) {
+                        renamed = QFile::rename(tmp, target);
+                        if (!renamed)
+                            QFile::rename(tmp, oldPath);
+                    }
+                }
+#endif
+                if (!renamed)
                     break;
                 moveCoverThumbnail(oldPath, target);
                 m_canvas->setCurrentFilePath(target);
@@ -449,17 +377,6 @@ void MainWindow::setupToolbarConnections() {
     });
 }
 
-void MainWindow::setupImageCallbacks() {
-    if (m_toolbar) {
-        connect(m_toolbar, &FloatingToolbar::vectorizeSelectedImageRequested, this,
-                &MainWindow::vectorizeSelectedImage);
-        connect(m_toolbar, &FloatingToolbar::extractLatexFromSelectionRequested, this,
-                &MainWindow::extractLatexFromSelection);
-        connect(m_toolbar, &FloatingToolbar::digitizeSelectionRequested, this,
-                &MainWindow::digitizeSelection);
-    }
-}
-
 void MainWindow::setupUpdateCallbacks() {
     m_updater = new UpdateManager(this);
 #ifdef Q_OS_WIN
@@ -467,16 +384,6 @@ void MainWindow::setupUpdateCallbacks() {
 #else
     constexpr bool kCanInstallInApp = false;
 #endif
-
-    if (m_toolbar) {
-        connect(m_toolbar, &FloatingToolbar::checkForUpdatesRequested, this, [this] {
-            if (!m_updater)
-                return;
-            if (m_toolbar)
-                m_toolbar->showToast(tr("Buscando actualizaciones…"));
-            m_updater->checkForUpdates(true);
-        });
-    }
 
     connect(m_updater, &UpdateManager::updateAvailable, this,
             [this](const UpdateInfo& info, bool manual) {
@@ -521,23 +428,6 @@ void MainWindow::setupUpdateCallbacks() {
     });
 
     if (m_homeScreen) {
-        connect(m_homeScreen, &HomeScreen::checkUpdatesRequested, this, [this] {
-            if (m_updater)
-                m_updater->checkForUpdates(true);
-        });
-        connect(m_homeScreen, &HomeScreen::pressureSensitivityChanged, this, [this](double v) {
-            if (m_canvas)
-                m_canvas->setPressureSensitivity(v);
-        });
-        connect(m_homeScreen, &HomeScreen::pressureCurveCalibrated, this,
-                [this](float minP, float maxP, float gamma) {
-            if (m_canvas)
-                m_canvas->setPressureCurve(PressureCurve{minP, maxP, gamma});
-        });
-        connect(m_homeScreen, &HomeScreen::stabilizerChanged, this, [this](double v) {
-            if (m_canvas)
-                m_canvas->setStabilizer(v);
-        });
         connect(m_homeScreen, &HomeScreen::updateInstallRequested, this,
                 &MainWindow::startUpdateInstall);
         connect(m_homeScreen, &HomeScreen::updateCancelRequested, this, [this] {
@@ -556,7 +446,8 @@ void MainWindow::setupUpdateCallbacks() {
         });
         connect(m_homeScreen, &HomeScreen::updateRestartRequested, this, [this] {
             if (!m_pendingInstallerPath.isEmpty()) {
-                saveAllDirtyTabsBeforeExit();
+                if (!readyToExit())
+                    return;
                 if (QProcess::startDetached(m_pendingInstallerPath, {})) {
                     QApplication::quit();
                     return;
@@ -607,7 +498,8 @@ void MainWindow::setupUpdateCallbacks() {
                 }
                 if (m_homeScreen)
                     m_homeScreen->resetUpdateBannerState();
-                saveAllDirtyTabsBeforeExit();
+                if (!readyToExit())
+                    return;
                 if (QProcess::startDetached(installerPath, {})) {
                     QApplication::quit();
                 } else if (m_toolbar) {
@@ -621,7 +513,32 @@ void MainWindow::setupUpdateCallbacks() {
     });
 }
 
-void MainWindow::saveAllDirtyTabsBeforeExit() {
+namespace {
+
+bool hasUserWork(const QVector<PageData>& pages) {
+    return std::any_of(pages.cbegin(), pages.cend(), [](const PageData& page) {
+        return !page.strokes.isEmpty() || !page.shapes.isEmpty() || !page.texts.isEmpty()
+            || std::any_of(page.images.cbegin(), page.images.cend(), [](const ImageItem& i) { return !i.isPdfPage; });
+    });
+}
+
+QString newLibraryPath(const QString& title) {
+    const QString clean = LibraryStore::sanitizeBaseName(title);
+    const QString base = clean.isEmpty() ? LibraryStore::sanitizeBaseName(LibraryStore::defaultQuickNoteTitle()) : clean;
+    for (const QString& directory : LibraryStore::libraryDirectories())
+        if (QDir().mkpath(directory))
+            return LibraryStore::uniqueNotebookPath(directory, base);
+    return {};
+}
+
+} // namespace
+
+QStringList MainWindow::saveAllDirtyTabsBeforeExit() {
+    QStringList failed;
+    m_tabSaveTimer->stop();
+    finishTabSave();
+    if (m_splitActive && !m_splitTabId.isEmpty())
+        giveFileToActiveTab();
     materializeEphemeralTabIfNeeded();
     const bool skipFlush = isActiveTabEmptyEphemeral();
     syncActiveTabFromCanvas();
@@ -629,6 +546,13 @@ void MainWindow::saveAllDirtyTabsBeforeExit() {
         if (i == m_activeTab)
             continue;
         NotebookSession& tab = m_tabs[i];
+        // Sin archivo todavía pero con algo hecho por el usuario: se le da uno en la biblioteca. Un PDF
+        // solo abierto no crea nada.
+        const bool newFile = tab.filePath.isEmpty() && tab.dirty && hasUserWork(tab.pages);
+        if (newFile)
+            tab.filePath = newLibraryPath(tab.pendingTitle);
+        if (newFile && tab.filePath.isEmpty())
+            failed.append(tab.pendingTitle.isEmpty() ? tr("Sin título") : tab.pendingTitle);
         if (!tab.filePath.isEmpty() && tab.dirty && !tab.pages.isEmpty()) {
             const int cur = std::clamp(tab.currentPageIndex, 0, int(tab.pages.size()) - 1);
             const Viewport vp = tab.pages.at(cur).viewport;
@@ -636,18 +560,25 @@ void MainWindow::saveAllDirtyTabsBeforeExit() {
                                                    PressureProfile::Light, tab.themeId, tab.tpl,
                                                    vp, tab.pageFormat, tab.templateScale,
                                                    tab.cover.colorIndex, tab.cover.iconIndex,
-                                                   tab.customBackground);
-            if (serializeDocumentToFile(tab.filePath, tab.pages, cur, settings)) {
+                                                   tab.customBackground, tab.docKind, {},
+                                                   tab.cover.designId);
+            if (serializeDocumentToFile(tab.filePath, tab.pages, cur, settings, newFile)) {
                 tab.dirty = false;
                 updateCoverThumbnailForPages(tab.filePath, tab.pages, tab.themeId, tab.tpl,
                                              tab.pageFormat, tab.templateScale,
                                              tab.customBackground);
+            } else {
+                failed.append(QFileInfo(tab.filePath).completeBaseName());
+                if (newFile)
+                    tab.filePath.clear();
             }
         }
     }
     if (m_canvas) {
-        if (!m_canvas->currentFilePath().isEmpty() && m_canvas->hasUnsavedChanges())
-            m_canvas->saveToFile(m_canvas->currentFilePath());
+        m_canvas->waitForAutosave();
+        if (!m_canvas->currentFilePath().isEmpty() && m_canvas->hasUnsavedChanges()
+            && !m_canvas->saveToFile(m_canvas->currentFilePath()))
+            failed.append(QFileInfo(m_canvas->currentFilePath()).completeBaseName());
         if (skipFlush)
             m_canvas->cancelPendingAutosave();
         else
@@ -655,6 +586,28 @@ void MainWindow::saveAllDirtyTabsBeforeExit() {
     }
     m_lastTabBarSig.clear();
     syncTabBarUi();
+    return failed;
+}
+
+// Si algo no llegó al disco, no se cierra sin decirlo: la app sigue abierta con los cambios.
+bool MainWindow::readyToExit() {
+    if (m_closeWithoutSaving)
+        return true;
+    const QStringList failed = saveAllDirtyTabsBeforeExit();
+    if (failed.isEmpty())
+        return true;
+    if (!m_exitWarning)
+        m_exitWarning = new ConfirmDialog(this);
+    m_exitWarning->applyTheme(m_homeScreen && m_homeScreen->isDark());
+    m_exitWarning->ask(tr("No se pudo guardar «%1»").arg(failed.first()),
+                       failed.size() > 1
+                           ? tr("Y otros %1 más. Si cierras ahora perderás los últimos cambios.").arg(failed.size() - 1)
+                           : tr("Si cierras ahora perderás los últimos cambios. Revisa que haya espacio en el disco."),
+                       tr("Cerrar igual"), [this] {
+                           m_closeWithoutSaving = true;
+                           close();
+                       });
+    return false;
 }
 
 bool MainWindow::openInReusableOrNewTab(const std::function<bool()>& loader) {
@@ -667,12 +620,17 @@ bool MainWindow::openInReusableOrNewTab(const std::function<bool()>& loader) {
         && m_canvas->pageCount() == 1
         && !m_canvas->hasUnsavedChanges();
     const int prevActive = m_activeTab;
+    const QString prevId = m_tabs.value(prevActive).id;
+    const int prevPage = m_splitPane->pageIndex(); // la que se está viendo al lado
     if (!reuseCurrent) {
+        if (m_splitActive && !giveFileToActiveTab())
+            return false;
         if (isActiveTabEmptyEphemeral())
             m_canvas->cancelPendingAutosave();
         else
             m_canvas->flushAutosave();
-        syncActiveTabFromCanvas();
+        finishTabSave();
+        syncActiveTabFromCanvas(true);
         NotebookSession slot;
         slot.id = freshId();
         m_tabs.append(slot);
@@ -696,6 +654,11 @@ bool MainWindow::openInReusableOrNewTab(const std::function<bool()>& loader) {
     }
     m_lastTabBarSig.clear();
     syncActiveTabFromCanvas();
+    if (!reuseCurrent)
+        keepDocumentInSplit(prevId, prevPage);
+    dropHiddenHistories();
+    if (m_splitActive)
+        refreshSplit();
     return true;
 }
 
@@ -707,13 +670,9 @@ void MainWindow::launchNewDocument(const NewDocumentSpec& spec) {
 
     if (spec.ephemeralIfEmpty) {
         auto loader = [this, &spec] {
-            if (spec.kind == DocumentKind::Presentation || !spec.initialSlideLayouts.isEmpty()) {
-                m_canvas->startEphemeralDocumentFromSpec(spec);
-            } else {
-                m_canvas->startEphemeralDocument(spec.theme, spec.tpl, spec.format,
-                                                 spec.templateScale, spec.cover,
-                                                 spec.customBackground);
-            }
+            m_canvas->startEphemeralDocument(spec.theme, spec.tpl, spec.format,
+                                             spec.templateScale, spec.cover,
+                                             spec.customBackground);
             return true;
         };
         if (openInReusableOrNewTab(loader)) {
@@ -750,8 +709,6 @@ void MainWindow::launchNewDocument(const NewDocumentSpec& spec) {
             continue;
         const QString path = LibraryStore::uniqueNotebookPath(directory, safeName);
         auto loader = [this, &path, &spec] {
-            if (spec.kind == DocumentKind::Presentation || !spec.initialSlideLayouts.isEmpty())
-                return m_canvas->createDocumentFromSpec(path, spec);
             return m_canvas->createNotebook(path, spec.theme, spec.tpl, spec.format,
                                             spec.templateScale, spec.cover,
                                             spec.customBackground);
@@ -802,14 +759,20 @@ void MainWindow::updateOpenTabsForPathMapping(
 }
 
 void MainWindow::closeOpenTabsMatching(const std::function<bool(const QString&)>& predicate) {
+    bool resetSplit = false;
     QVector<int> matchingIndices;
     for (int i = 0; i < m_tabs.size(); ++i) {
         const QString tabPath = (i == m_activeTab && m_canvas)
             ? m_canvas->currentFilePath()
             : m_tabs.at(i).filePath;
-        if (!tabPath.isEmpty() && predicate(tabPath))
+        if (!tabPath.isEmpty() && predicate(tabPath)) {
             matchingIndices.append(i);
+            if (m_splitActive && (i == m_activeTab || m_tabs.at(i).id == m_splitTabId))
+                resetSplit = true;
+        }
     }
+    if (resetSplit)
+        setSplitOpen(false);
     if (matchingIndices.isEmpty())
         return;
 
@@ -932,26 +895,7 @@ void MainWindow::startUpdateInstall() {
     QDesktopServices::openUrl(QUrl(m_availableUpdate.releaseUrl));
 }
 
-MainWindow::~MainWindow() {
-    if (m_imageExtractThread.joinable())
-        m_imageExtractThread.join();
-#ifdef Q_OS_LINUX
-    if (m_padReconnectTimer) {
-        m_padReconnectTimer->stop();
-        delete m_padReconnectTimer;
-        m_padReconnectTimer = nullptr;
-    }
-    if (m_padNotifier) {
-        m_padNotifier->setEnabled(false);
-        delete m_padNotifier;
-        m_padNotifier = nullptr;
-    }
-    if (m_padFd >= 0) {
-        ::close(m_padFd);
-        m_padFd = -1;
-    }
-#endif
-}
+MainWindow::~MainWindow() = default;
 
 void MainWindow::applyStartupPreference() {
 #ifdef FINILY_DEV_SNAPSHOTS
@@ -1061,107 +1005,30 @@ void MainWindow::showEditorPage() {
 }
 
 void MainWindow::showHomePage() {
-    if (m_stack)
+    if (m_canvas)
+        flushLeftTabs();
+    if (m_canvas)
+        m_canvas->waitForAutosave(); // en la biblioteca se renombra y mueve: nada debe quedar escribiéndose
+    if (m_toolbar)
+        m_toolbar->closeTransientPopovers();
+    if (m_stack) {
+        m_homeScreen->setDarkMode(savedThemeMode() == ThemeDark); // pudo cambiar en los Ajustes del editor
         m_stack->setCurrentWidget(m_homeScreen);
+    }
     setWindowTitle(tr("Finily — Biblioteca"));
 }
 
-#ifdef Q_OS_LINUX
-void MainWindow::setupWacomPadListener() {
-    if (!m_padReconnectTimer) {
-        m_padReconnectTimer = new QTimer(this);
-        m_padReconnectTimer->setInterval(3000);
-        connect(m_padReconnectTimer, &QTimer::timeout, this, &MainWindow::setupWacomPadListener);
-    }
-    if (m_padFd >= 0) {
-        m_padReconnectTimer->stop();
+void MainWindow::onWacomPadButton(int buttonNumber) {
+    // Solo actúa en la página del editor (la biblioteca ignora el pad).
+    if (!m_stack || m_stack->currentWidget() != m_container)
         return;
-    }
-
-    // Auto-detecta el dispositivo /dev/input/js* de "Wacom ... Pad" (plug-and-play sin root).
-    QDir sysInput("/sys/class/input");
-    const QStringList entries = sysInput.entryList({"js*"}, QDir::Dirs | QDir::NoDotAndDotDot);
-    QString padDevicePath;
-    for (const QString& entry : entries) {
-        QFile nameFile(QString("/sys/class/input/%1/device/name").arg(entry));
-        if (nameFile.open(QIODevice::ReadOnly)) {
-            const QString name = QString::fromUtf8(nameFile.readAll()).trimmed();
-            if (name.contains("Wacom", Qt::CaseInsensitive) && name.contains("Pad", Qt::CaseInsensitive)) {
-                padDevicePath = QString("/dev/input/%1").arg(entry);
-                break;
-            }
-        }
-    }
-    if (padDevicePath.isEmpty()) {
-        if (!m_padReconnectTimer->isActive())
-            m_padReconnectTimer->start();
+    // Solo actuar cuando la ventana de Finily está enfocada y no hay ningún modal abierto
+    if ((!isActiveWindow() && !(m_canvas && m_canvas->hasFocus()))
+        || !m_canvas || !m_toolbar || m_toolbar->hasModalOpen())
         return;
-    }
-
-    m_padFd = ::open(padDevicePath.toLocal8Bit().constData(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-    if (m_padFd < 0) {
-        if (!m_padReconnectTimer->isActive())
-            m_padReconnectTimer->start();
-        return;
-    }
-
-    if (m_padNotifier) {
-        m_padNotifier->setEnabled(false);
-        m_padNotifier->deleteLater();
-        m_padNotifier = nullptr;
-    }
-    m_padNotifier = new QSocketNotifier(m_padFd, QSocketNotifier::Read, this);
-    connect(m_padNotifier, &QSocketNotifier::activated, this, &MainWindow::onWacomPadReadable);
-    m_padReconnectTimer->stop();
+    if (buttonNumber >= 0 && buttonNumber < int(m_padActions.size()))
+        executeTabletAction(m_padActions[buttonNumber]);
 }
-
-void MainWindow::onWacomPadReadable() {
-    if (m_padFd < 0)
-        return;
-
-    struct js_event ev {};
-    while (true) {
-        const ssize_t n = ::read(m_padFd, &ev, sizeof(ev));
-        if (n < 0) {
-            if (errno == EINTR)
-                continue;
-            if (errno == EAGAIN || errno == EWOULDBLOCK)
-                break;
-        }
-        if (n <= 0) {
-            if (m_padNotifier) {
-                m_padNotifier->setEnabled(false);
-                m_padNotifier->deleteLater();
-                m_padNotifier = nullptr;
-            }
-            if (m_padFd >= 0) {
-                ::close(m_padFd);
-                m_padFd = -1;
-            }
-            if (m_padReconnectTimer && !m_padReconnectTimer->isActive())
-                m_padReconnectTimer->start();
-            return;
-        }
-        if (n != static_cast<ssize_t>(sizeof(ev)))
-            break;
-        // Ignorar eventos sintéticos iniciales (JS_EVENT_INIT) y soltar botón (value == 0)
-        if ((ev.type & JS_EVENT_INIT) != 0)
-            continue;
-        if (ev.type != JS_EVENT_BUTTON || ev.value != 1)
-            continue;
-        // Solo actúa en la página del editor (la biblioteca ignora el pad).
-        if (!m_stack || m_stack->currentWidget() != m_container)
-            continue;
-        // Solo actuar cuando la ventana de Finily está enfocada y no hay ningún modal abierto
-        if ((!isActiveWindow() && !(m_canvas && m_canvas->hasFocus()))
-            || !m_canvas || !m_toolbar || m_toolbar->hasModalOpen())
-            continue;
-
-        if (ev.number < m_padActions.size())
-            executeTabletAction(m_padActions[ev.number]);
-    }
-}
-#endif
 
 void MainWindow::reloadPadActions() {
     constexpr TabletAction defaults[4] = {
@@ -1171,8 +1038,7 @@ void MainWindow::reloadPadActions() {
         TabletAction::RadialMenu,
     };
     for (int i = 0; i < 4; ++i) {
-        const int raw = readAppSetting(QStringLiteral("tablet/padButton%1").arg(i), int(defaults[i])).toInt();
-        m_padActions[i] = TabletAction(raw);
+        m_padActions[i] = tabletActionFrom(readAppSetting(QStringLiteral("tablet/padButton%1").arg(i)), defaults[i]);
     }
 }
 
@@ -1206,12 +1072,11 @@ void MainWindow::executeTabletAction(TabletAction action, const QPointF& screenP
                                   : ToolType::Pen);
         return;
     case TabletAction::RightClickMenu:
-        if (m_canvas->hasSelection()) {
-            const QPointF target = screenPos.isNull() ? m_canvas->lastHoverScreenPos() : screenPos;
-            emit m_canvas->selectionMenuRequested(m_canvas->mapToGlobal(target.toPoint()));
+        if (m_canvas->hasSelection() || !m_canvas->radialMenuEnabled()) {
+            m_canvas->openContextMenu(screenPos.isNull() ? m_canvas->lastHoverScreenPos() : screenPos);
         } else if (m_canvas->isRadialMenuOpen()) {
             m_canvas->closeRadialMenu();
-        } else if (m_canvas->radialMenuEnabled()) {
+        } else {
             const QPointF target = screenPos.isNull() ? m_canvas->lastHoverScreenPos() : screenPos;
             m_canvas->openRadialMenu(target);
         }
@@ -1242,9 +1107,6 @@ void MainWindow::executeTabletAction(TabletAction action, const QPointF& screenP
     case TabletAction::Laser:
         m_toolbar->selectTool(ToolType::Laser);
         return;
-    case TabletAction::ToggleCleanUi:
-        m_toolbar->toggleCleanUi();
-        return;
     case TabletAction::NextPage:
         m_canvas->nextPage();
         m_toolbar->refreshFromCanvas();
@@ -1256,219 +1118,43 @@ void MainWindow::executeTabletAction(TabletAction action, const QPointF& screenP
     }
 }
 
-void MainWindow::openPageInSplitView(int pageIndex) {
-    if (!m_canvas || !m_splitPane || !m_splitHandle)
-        return;
-    const ThemeConfig th = effectiveThemeConfig(m_canvas->themeId(), m_canvas->customBackground());
-    m_splitPane->applyEditorTheme(th.isDark);
-    m_splitHandle->applyEditorTheme(th.isDark);
-    m_splitHandle->setDeskColor(th.isDark ? th.background.darker(135) : QColor("#e4e7ee"));
-    if (!m_splitActive) {
-        m_splitActive = true;
-        if (m_toolbar)
-            m_toolbar->setSplitViewOpen(true);
-        m_splitHandle->show();
-        m_splitPane->show();
-        layoutChildren();
-        if (m_toolbar)
-            m_toolbar->raise();
+int MainWindow::tabIndexById(const QString& id) const {
+    if (id.isEmpty())
+        return -1;
+    for (int i = 0; i < m_tabs.size(); ++i) {
+        if (m_tabs.at(i).id == id)
+            return i;
     }
-    m_splitPane->showSameDocumentPage(pageIndex);
+    return -1;
 }
 
-void MainWindow::toggleSplitView() {
-    if (!m_canvas || !m_splitPane || !m_splitHandle)
-        return;
-    m_splitActive = !m_splitActive;
-    if (m_toolbar)
-        m_toolbar->setSplitViewOpen(m_splitActive);
-    if (m_splitActive) {
-        const ThemeConfig th = effectiveThemeConfig(m_canvas->themeId(), m_canvas->customBackground());
-        m_splitPane->applyEditorTheme(th.isDark);
-        m_splitHandle->applyEditorTheme(th.isDark);
-        m_splitHandle->setDeskColor(th.isDark ? th.background.darker(135) : QColor("#e4e7ee"));
-        // Si la página actual tiene hoja de apuntes anexa, ofrecerla de entrada; si no, la página siguiente.
-        int targetPage = m_canvas->notesPageIndexForPage(m_canvas->currentPageIndex());
-        if (targetPage < 0) {
-            targetPage = (m_canvas->currentPageIndex() + 1 < m_canvas->pageCount())
-                             ? (m_canvas->currentPageIndex() + 1)
-                             : m_canvas->currentPageIndex();
-        }
-        m_splitPane->showSameDocumentPage(targetPage);
-        m_splitHandle->show();
-        m_splitPane->show();
-        layoutChildren();
-        m_splitPane->fitPageToView();
-        if (m_toolbar)
-            m_toolbar->raise();
-    } else {
-        m_splitCanvasOnRight = false;
-        m_splitHandle->hide();
-        m_splitPane->hide();
-        layoutChildren();
-    }
-}
-
-void MainWindow::activateSplitPaneForEditing() {
-    if (!m_canvas || !m_splitPane || !m_splitActive)
-        return;
-    const Viewport prevCanvasVp = m_canvas->currentViewport();
-    const Viewport prevSplitVp = m_splitPane->currentViewport();
-    const bool sameDoc = (m_splitPane->sourceKind() == SplitReferencePane::SourceKind::SameDocument);
-
-    if (sameDoc) {
-        const int prevCanvasPage = m_canvas->currentPageIndex();
-        const int prevSplitPage = m_splitPane->pageIndex();
-        m_splitCanvasOnRight = !m_splitCanvasOnRight;
-        layoutChildren();
-        m_canvas->goToPage(prevSplitPage);
-        m_canvas->setViewport(prevSplitVp);
-        m_splitPane->showSameDocumentPage(prevCanvasPage);
-        m_splitPane->setViewport(prevCanvasVp);
-        if (m_toolbar)
-            m_toolbar->refreshFromCanvas();
-        m_canvas->setFocus();
-        return;
-    }
-
-    // Dos documentos distintos: reutilizar pestaña ya abierta si existe (0 duplicados, 0 RAM extra).
-    const QString extPath = m_splitPane->externalPdfPath();
-    const int extPage = m_splitPane->pageIndex();
-    const NotebookSession prevSession = m_canvas->exportSession();
-    QString prevLabel = prevSession.filePath;
-    if (prevLabel.isEmpty() && !prevSession.pages.isEmpty()) {
-        for (const auto& img : prevSession.pages.first().images) {
-            if (img.isPdfPage && !img.pdfSourcePath.isEmpty()) {
-                prevLabel = img.pdfSourcePath;
-                break;
+int MainWindow::tabIndexForDocumentPath(const QString& path) const {
+    const QString target = canonicalPathKey(path);
+    if (target.isEmpty())
+        return -1;
+    for (int i = 0; i < m_tabs.size(); ++i) {
+        const QString tabPath = (i == m_activeTab && m_canvas) ? m_canvas->currentFilePath()
+                                                               : m_tabs.at(i).filePath;
+        if (!tabPath.isEmpty() && canonicalPathKey(tabPath) == target)
+            return i;
+        const auto& pages = m_tabs.at(i).pages;
+        if (!pages.isEmpty()) {
+            for (const auto& img : pages.first().images) {
+                if (img.isPdfPage && !img.pdfSourcePath.isEmpty()
+                    && canonicalPathKey(img.pdfSourcePath) == target)
+                    return i;
             }
         }
     }
-
-    int existingTab = -1;
-    if (!extPath.isEmpty()) {
-        const QString normTarget = QFileInfo(extPath).canonicalFilePath();
-        for (int i = 0; i < m_tabs.size(); ++i) {
-            if (i == m_activeTab)
-                continue;
-            const auto& tab = m_tabs.at(i);
-            if (!tab.filePath.isEmpty() && QFileInfo(tab.filePath).canonicalFilePath() == normTarget) {
-                existingTab = i;
-                break;
-            }
-            if (!tab.pages.isEmpty()) {
-                for (const auto& img : tab.pages.first().images) {
-                    if (img.isPdfPage && !img.pdfSourcePath.isEmpty()
-                        && QFileInfo(img.pdfSourcePath).canonicalFilePath() == normTarget) {
-                        existingTab = i;
-                        break;
-                    }
-                }
-            }
-            if (existingTab >= 0)
-                break;
-        }
-    }
-
-    bool switched = false;
-    if (existingTab >= 0) {
-        switchToTab(existingTab);
-        switched = true;
-    } else if (!extPath.isEmpty()) {
-        switched = openInReusableOrNewTab([this, &extPath] {
-            return m_canvas->importPdfFile(extPath, true);
-        });
-    }
-    if (switched) {
-        m_splitCanvasOnRight = !m_splitCanvasOnRight;
-        layoutChildren();
-        m_canvas->goToPage(std::clamp(extPage, 0, std::max(0, m_canvas->pageCount() - 1)));
-        m_canvas->setViewport(prevSplitVp);
-        m_splitPane->setExternalPages(prevLabel, prevSession.pages, prevSession.currentPageIndex);
-        m_splitPane->setViewport(prevCanvasVp);
-        if (m_toolbar)
-            m_toolbar->refreshFromCanvas();
-        m_canvas->setFocus();
-    }
-}
-
-void MainWindow::openExternalPdfInSplit() {
-    if (!m_splitPane)
-        return;
-    const QString pdfPath = QFileDialog::getOpenFileName(
-        this, tr("Abrir PDF para comparar"), QString(), tr("Archivos PDF (*.pdf)"));
-    if (pdfPath.isEmpty())
-        return;
-    if (!m_splitPane->openExternalPdf(pdfPath)) {
-        if (m_toolbar)
-            m_toolbar->showToast(tr("No se pudo abrir el PDF para comparar"));
-        return;
-    }
-    if (m_toolbar)
-        m_toolbar->showToast(tr("Comparando con %1").arg(QFileInfo(pdfPath).fileName()));
-}
-
-void MainWindow::swapSplitSides() {
-    if (!m_canvas || !m_splitPane || !m_splitActive)
-        return;
-    if (m_splitPane->sourceKind() == SplitReferencePane::SourceKind::SameDocument) {
-        const int leftPage = m_canvas->currentPageIndex();
-        const int rightPage = m_splitPane->pageIndex();
-        m_canvas->goToPage(rightPage);
-        m_splitPane->showSameDocumentPage(leftPage);
-        if (m_toolbar)
-            m_toolbar->refreshFromCanvas();
-        return;
-    }
-    // Intercambiar dos documentos distintos: guardar el izquierdo en el derecho y abrir el PDF derecho a la izquierda.
-    const QString rightPath = m_splitPane->externalPdfPath();
-    const int rightPage = m_splitPane->pageIndex();
-    const NotebookSession leftSession = m_canvas->exportSession();
-    const QString leftPath = leftSession.filePath;
-    const int leftPage = leftSession.currentPageIndex;
-
-    if (!rightPath.isEmpty() && openInReusableOrNewTab([this, &rightPath] {
-            return m_canvas->importPdfFile(rightPath, true);
-        })) {
-        m_canvas->goToPage(std::clamp(rightPage, 0, std::max(0, m_canvas->pageCount() - 1)));
-        m_splitPane->setExternalPages(leftPath, leftSession.pages, leftPage);
-        if (m_toolbar)
-            m_toolbar->refreshFromCanvas();
-    }
+    return -1;
 }
 
 void MainWindow::layoutChildren() {
     if (!m_container)
         return;
     const QRect area = m_container->rect();
-    if (m_splitActive && m_splitPane && m_splitHandle) {
-        const int handleW = 8;
-        const int availW = std::max(1, area.width() - handleW);
-        const int minSide = std::min(280, availW / 2);
-        const int leftW = std::clamp(int(std::lround(availW * m_splitRatio)),
-                                     minSide, std::max(minSide, availW - minSide));
-        const int rightW = std::max(0, area.width() - leftW - handleW);
-        if (m_splitCanvasOnRight) {
-            m_splitPane->setGeometry(0, 0, leftW, area.height());
-            m_splitHandle->setGeometry(leftW, 0, handleW, area.height());
-            if (m_canvas)
-                m_canvas->setGeometry(leftW + handleW, 0, rightW, area.height());
-            if (m_toolbar) {
-                m_toolbar->setGeometry(area);
-                m_toolbar->setSplitBounds(leftW + handleW, 0);
-                m_splitPane->setTopBarInset(m_toolbar->topBarHeight());
-            }
-        } else {
-            if (m_canvas)
-                m_canvas->setGeometry(0, 0, leftW, area.height());
-            m_splitHandle->setGeometry(leftW, 0, handleW, area.height());
-            m_splitPane->setGeometry(leftW + handleW, 0, rightW, area.height());
-            if (m_toolbar) {
-                m_toolbar->setGeometry(area);
-                m_toolbar->setSplitBounds(0, rightW + handleW);
-                m_splitPane->setTopBarInset(m_toolbar->topBarHeight());
-            }
-        }
+    if (m_splitActive && m_toolbar) {
+        layoutSplit(area);
     } else {
         if (m_canvas)
             m_canvas->setGeometry(area);
@@ -1491,14 +1177,21 @@ void MainWindow::updateWindowTitle() {
     const QString shortName = !path.isEmpty() ? QFileInfo(path).completeBaseName() : name;
     const bool unsaved = m_canvas && m_canvas->hasUnsavedChanges();
     // "•" marca cambios que aún no están en ningún .finily (Ctrl+S).
-    setWindowTitle(tr("%1%2 — Finily").arg(unsaved ? QStringLiteral("• ") : QString(), name));
+    const QString fullTitle = tr("%1%2 — Finily").arg(unsaved ? QStringLiteral("• ") : QString(), name);
+    if (fullTitle != m_lastWindowTitle) {
+        m_lastWindowTitle = fullTitle;
+        setWindowTitle(fullTitle);
+    }
     if (m_toolbar)
         m_toolbar->setDocumentTitle(shortName, unsaved);
 }
 
 void MainWindow::closeEvent(QCloseEvent* event) {
     // Cerrar es seguro: guardamos cualquier pestaña con archivo .finily modificado y el autoguardado activo.
-    saveAllDirtyTabsBeforeExit();
+    if (!readyToExit()) {
+        event->ignore();
+        return;
+    }
     QMainWindow::closeEvent(event);
     event->accept();
 }
@@ -1506,6 +1199,14 @@ void MainWindow::closeEvent(QCloseEvent* event) {
 bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
     if (watched == m_container && (event->type() == QEvent::Resize || event->type() == QEvent::Show))
         layoutChildren();
+    if (watched == m_canvas && m_splitSync && m_splitActive && !m_splitMirrorQueued
+        && (event->type() == QEvent::Wheel || event->type() == QEvent::MouseMove || event->type() == QEvent::TabletMove)) {
+        m_splitMirrorQueued = true;
+        QMetaObject::invokeMethod(this, [this] {
+            m_splitMirrorQueued = false;
+            mirrorCanvasMove();
+        }, Qt::QueuedConnection);
+    }
 #ifdef Q_OS_WIN
     if (!isMaximized() && !isFullScreen()
         && (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseMove)) {
@@ -1534,23 +1235,15 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
                     setCursor(Qt::SizeHorCursor);
                 else if (edges & (Qt::TopEdge | Qt::BottomEdge))
                     setCursor(Qt::SizeVerCursor);
+                m_winResizeCursorActive = true;
+            } else if (event->type() == QEvent::MouseMove && !edges && m_winResizeCursorActive) {
+                unsetCursor();
+                m_winResizeCursorActive = false;
             }
         }
     }
 #endif
     return QMainWindow::eventFilter(watched, event);
-}
-
-void MainWindow::togglePresentationMode() {
-    if (isFullScreen())
-        showNormal();
-    else
-        showFullScreen();
-    // Tras el cambio de geometría se reencaja la diapositiva 16:9.
-    QTimer::singleShot(80, this, [this] {
-        if (m_canvas)
-            m_canvas->resetViewport();
-    });
 }
 
 void MainWindow::installShortcuts() {
@@ -1571,6 +1264,7 @@ void MainWindow::installShortcuts() {
                 return;
             action();
         });
+        return shortcut;
     };
 
     addShortcut(QKeySequence("Ctrl+Z"), [this] {
@@ -1589,9 +1283,6 @@ void MainWindow::installShortcuts() {
         m_canvas->resetViewport();
         m_toolbar->refreshFromCanvas();
     });
-    addShortcut(QKeySequence("Tab"), [this] { m_toolbar->toggleCleanUi(); });
-    // Modo Clase en Vivo: F5 entra/sale de pantalla completa y encaja la diapo.
-    addShortcut(QKeySequence("F5"), [this] { togglePresentationMode(); });
     auto* fullscreenSc = new QShortcut(QKeySequence("F11"), m_container);
     fullscreenSc->setContext(Qt::WidgetWithChildrenShortcut);
     connect(fullscreenSc, &QShortcut::activated, this, [this] {
@@ -1601,63 +1292,56 @@ void MainWindow::installShortcuts() {
             showFullScreen();
     });
 
-    m_presetShortcuts.clear();
-    for (int i = 0; i < 5; ++i) {
-        auto* sc = new QShortcut(QKeySequence(m_toolbar->presetShortcut(i)), m_container);
+    // 1 a 7: los lápices del estuche, en su orden.
+    for (int i = 0; i < 7; ++i) {
+        auto* sc = new QShortcut(QKeySequence(Qt::Key_1 + i), m_container);
         sc->setContext(Qt::WidgetWithChildrenShortcut);
         connect(sc, &QShortcut::activated, this, [this, i, isEditingTextField] {
             if ((m_toolbar && m_toolbar->hasModalOpen()) || isEditingTextField())
                 return;
-            m_toolbar->selectPreset(i);
+            m_toolbar->usePen(i);
         });
-        m_presetShortcuts.append(sc);
     }
-    connect(m_toolbar, &FloatingToolbar::presetsChanged, this, [this] {
-        for (int i = 0; i < m_presetShortcuts.size(); ++i)
-            m_presetShortcuts[i]->setKey(QKeySequence(m_toolbar->presetShortcut(i)));
-    });
 
-    // 'P' activa Pluma/Lápiz al primer toque y abre la rueda radial al doble toque rápido.
-    auto* penSc = new QShortcut(QKeySequence(QStringLiteral("P")), m_container);
-    penSc->setContext(Qt::WidgetWithChildrenShortcut);
-    connect(penSc, &QShortcut::activated, this, [this] {
-        if (!m_canvas || (m_toolbar && m_toolbar->hasModalOpen()))
-            return;
-        if (m_canvas->isInlineTextEditing() || qobject_cast<QLineEdit*>(QApplication::focusWidget()))
-            return;
-        m_canvas->triggerPenOrRadialShortcut();
-        if (m_toolbar)
+    // Teclas de las herramientas (Ajustes > Atajos). El orden es el de shortcuts::kTools.
+    const std::function<void()> toolActions[] = {
+        [this] { m_toolbar->selectTool(ToolType::Select); },
+        [this] { m_toolbar->selectTool(ToolType::Hand); },
+        [this] { // un toque: lápiz; dos toques rápidos: rueda de colores
+            m_canvas->triggerPenOrRadialShortcut();
             m_toolbar->refreshFromCanvas();
-    });
-    addShortcut(QKeySequence("H"), [this] { m_toolbar->selectTool(ToolType::Highlighter); });
-    addShortcut(QKeySequence("K"), [this] { m_toolbar->selectTool(ToolType::Laser); });
-    addShortcut(QKeySequence("E"), [this] { m_toolbar->selectTool(ToolType::Eraser); });
-    addShortcut(QKeySequence("F"), [this] { m_toolbar->selectTool(ToolType::Fill); });
-    addShortcut(QKeySequence("V"), [this] { m_toolbar->selectTool(ToolType::Select); });
-
-    // Figuras, texto y renombrar pestaña
-    addShortcut(QKeySequence("S"), [this] { m_toolbar->selectTool(ToolType::Shape); });
-    addShortcut(QKeySequence("T"), [this] { m_toolbar->selectTool(ToolType::Text); });
-    addShortcut(QKeySequence("L"), [this] { m_toolbar->selectTool(ToolType::Lasso); });
+        },
+        [this] { m_toolbar->selectTool(ToolType::Highlighter); },
+        [this] { m_toolbar->selectTool(ToolType::Eraser); },
+        [this] { m_toolbar->selectTool(ToolType::Fill); },
+        [this] { m_toolbar->selectTool(ToolType::Lasso); },
+        [this] { m_toolbar->selectTool(ToolType::Shape); },
+        [this] { m_toolbar->selectTool(ToolType::Text); },
+        [this] { m_toolbar->openElements(EditorElementsPanel::Stickers); },
+        [this] { m_toolbar->openElements(EditorElementsPanel::Formulas); },
+        [this] { m_toolbar->selectTool(ToolType::Laser); },
+    };
+    static_assert(std::size(toolActions) == shortcuts::kToolCount);
+    QVector<QShortcut*> toolKeys;
+    for (const auto& action : toolActions)
+        toolKeys.append(addShortcut({}, action));
+    const auto syncToolKeys = [toolKeys] {
+        for (int i = 0; i < toolKeys.size(); ++i)
+            toolKeys.at(i)->setKey(QKeySequence(shortcuts::toolKey(i)));
+    };
+    syncToolKeys();
+    connect(m_toolbar, &FloatingToolbar::toolKeysChanged, this, syncToolKeys);
     addShortcut(QKeySequence("F2"), [this] {
         if (m_toolbar)
             m_toolbar->startInlineRenameActiveTab();
     });
-    auto finishPolyline = [this] {
-        if (m_canvas->isDrawingPolyline()) {
-            m_canvas->finishActivePolyline(false);
-            m_toolbar->refreshFromCanvas();
-        }
-    };
-    addShortcut(QKeySequence("Return"), finishPolyline);
-    addShortcut(QKeySequence("Enter"), finishPolyline);
     auto* escSc = new QShortcut(QKeySequence("Escape"), m_container);
     escSc->setContext(Qt::WidgetWithChildrenShortcut);
     connect(escSc, &QShortcut::activated, this, [this] {
         if (m_toolbar && m_toolbar->handleEscape())
             return;
         if (isFullScreen())
-            togglePresentationMode();
+            showNormal();
         m_canvas->cancelInteraction();
     });
     // Portapapeles, línea auxiliar y PDF
@@ -1675,6 +1359,10 @@ void MainWindow::installShortcuts() {
         m_canvas->pasteFromClipboard();
         m_toolbar->refreshFromCanvas();
     });
+    addShortcut(QKeySequence("Ctrl+A"), [this] {
+        m_canvas->selectAll();
+        m_toolbar->refreshFromCanvas();
+    });
     addShortcut(QKeySequence("Ctrl+D"), [this] {
         m_canvas->duplicateSelection();
         m_toolbar->refreshFromCanvas();
@@ -1683,7 +1371,7 @@ void MainWindow::installShortcuts() {
     addShortcut(QKeySequence("Ctrl+Shift+G"), [this] { m_canvas->ungroupSelection(); });
     addShortcut(QKeySequence("Ctrl+O"), [this] { m_toolbar->importPdfDialog(); });
     addShortcut(QKeySequence("Ctrl+E"), [this] { m_toolbar->exportPdfDialog(); });
-    addShortcut(QKeySequence("Ctrl+K"), [this] { m_toolbar->openStickersPopover(); });
+    addShortcut(QKeySequence("Ctrl+K"), [this] { m_toolbar->searchElements(); });
     addShortcut(QKeySequence("Ctrl+Shift+L"), [this] { m_canvas->insertLatexFormulaAtCenter(); });
 
     // Cuaderno .finily y pestañas (Ctrl+T / Ctrl+W / Ctrl+Tab)
@@ -1759,238 +1447,10 @@ void MainWindow::installShortcuts() {
     addShortcut(QKeySequence("Backspace"), deleteSelection);
 }
 
-void MainWindow::vectorizeSelectedImage() {
-    runImageExtraction(int(ImageExtractMode::GeometryOnly));
-}
-
-void MainWindow::extractLatexFromSelection() {
-    runImageExtraction(int(ImageExtractMode::LatexOnly));
-}
-
-void MainWindow::digitizeSelection() {
-    runImageExtraction(int(ImageExtractMode::FullProblem));
-}
-
-void MainWindow::runImageExtraction(int extractModeInt) {
+void MainWindow::syncActiveTabFromCanvas(bool leaving) {
     if (!m_canvas)
         return;
-    if (m_imageExtractBusy) {
-        if (m_toolbar)
-            m_toolbar->showToast(tr("Ya hay una extracción en curso…"));
-        return;
-    }
-
-    const auto mode = static_cast<ImageExtractMode>(std::clamp(extractModeInt, 0, 3));
-
-    QImage sourceImg;
-    QRectF sourceWorldRect;
-    bool fromPdfRegion = false;
-
-    if (const auto pdfCrop = m_canvas->selectedPdfRegionCrop()) {
-        sourceImg = pdfCrop->first;
-        sourceWorldRect = pdfCrop->second;
-        fromPdfRegion = true;
-    } else if (const auto img = m_canvas->selectedImage()) {
-        sourceImg = img->image;
-        sourceWorldRect = img->rect;
-        const bool rotated = std::abs(img->rotationDeg) > 1e-3;
-        if ((rotated || img->flippedH) && !sourceImg.isNull() && img->rect.width() > 0.0) {
-            // Extraer lo que se ve: aplicar volteo/rotación al bitmap y usar su caja envolvente.
-            const double pxPerUnit = double(sourceImg.width()) / img->rect.width();
-            const QSize baseSize(std::max(1, qRound(img->rect.width() * pxPerUnit)),
-                                 std::max(1, qRound(img->rect.height() * pxPerUnit)));
-            QTransform t;
-            t.rotate(img->rotationDeg);
-            if (img->flippedH)
-                t.scale(-1.0, 1.0);
-            const QRectF outPx = t.mapRect(QRectF(QPointF(0, 0), QSizeF(baseSize)));
-            QImage out(outPx.size().toSize().expandedTo(QSize(1, 1)), QImage::Format_ARGB32_Premultiplied);
-            out.fill(m_canvas->isCurrentSheetDark() ? QColor(20, 24, 32) : QColor(Qt::white));
-            {
-                QPainter painter(&out);
-                painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
-                painter.translate(out.width() / 2.0, out.height() / 2.0);
-                painter.setTransform(t, true);
-                painter.drawImage(QRectF(-baseSize.width() / 2.0, -baseSize.height() / 2.0,
-                                         baseSize.width(), baseSize.height()),
-                                  sourceImg);
-            }
-            sourceImg = out;
-            QTransform worldT;
-            worldT.translate(img->rect.center().x(), img->rect.center().y());
-            worldT.rotate(img->rotationDeg);
-            worldT.translate(-img->rect.center().x(), -img->rect.center().y());
-            sourceWorldRect = worldT.mapRect(img->rect);
-        }
-    } else {
-        if (m_toolbar)
-            m_toolbar->showToast(tr("Selecciona primero una imagen o recorte de PDF"));
-        return;
-    }
-
-    auto& mathOcr = MathOcrEngine::instance();
-    const bool needsOcr = (mode == ImageExtractMode::LatexOnly || mode == ImageExtractMode::FullProblem);
-    if (needsOcr) {
-        QString err;
-        if (!mathOcr.isRuntimeAvailable(&err)) {
-            if (m_toolbar)
-                m_toolbar->showToast(tr("Falta runtime ONNX: %1").arg(err));
-            return;
-        }
-        if (!mathOcr.isModelReady()) {
-            auto& dl = OcrModelDownloader::instance();
-            if (!dl.isDownloading(OcrModelPack::Math))
-                dl.ensureModelDownloaded(OcrModelPack::Math);
-            if (m_toolbar)
-                m_toolbar->showToast(tr("Descargando modelo OCR matemático…"));
-            return;
-        }
-    }
-
-    // Colocar el contenido extraído justo a la derecha conservando escala 1:1 exacta
-    const QRectF targetRect = sourceWorldRect.translated(sourceWorldRect.width() + 28.0, 0.0);
-
-    const bool darkCanvas = m_canvas->isCurrentSheetDark();
-    const QColor neutralInk = darkCanvas ? QColor(QStringLiteral("#f8fafc")) : QColor(QStringLiteral("#1e293b"));
-
-    ImageExtractOptions opts;
-    opts.mode = mode;
-    opts.vectorize.inkColor = neutralInk;
-    opts.vectorize.strokeSize = m_canvas->strokeSize();
-    opts.vectorize.detectRightAngles = true;
-    opts.vectorize.promotePolygons = true;
-    opts.vectorize.detectEllipses = true;
-    opts.vectorize.detectArrows = true;
-    opts.vectorize.detectAngleArcs = true;
-    opts.vectorize.detectShadedRegions = true;
-    opts.vectorize.preserveColors = true;
-    opts.vectorize.darkCanvas = darkCanvas;
-    opts.textColor = neutralInk;
-    opts.plainFontFamily = std::clamp(readAppSetting(QStringLiteral("text/fontFamily"), 0).toInt(), 0, 9);
-    opts.allowOcrLabels = mathOcr.isRuntimeAvailable() && mathOcr.isModelReady();
-
-    // Si es vectorización geométrica pura sin OCR, ejecutar síncronamente (<40 ms)
-    const bool runAsync = needsOcr || (mode == ImageExtractMode::GeometryWithLabels && opts.allowOcrLabels);
-    if (!runAsync) {
-        const ImageExtractResult res = extractContentFromImage(sourceImg, targetRect, opts);
-        if (fromPdfRegion)
-            m_canvas->clearPdfRegionSelection();
-        if (!res.ok || (res.shapes.isEmpty() && res.texts.isEmpty())) {
-            if (m_toolbar)
-                m_toolbar->showToast(res.error.isEmpty()
-                                         ? tr("No se detectaron figuras geométricas claras en la imagen")
-                                         : res.error);
-            return;
-        }
-        const bool groupInserted = (res.shapes.size() + res.texts.size()) > 1;
-        m_canvas->insertExtractedContent(res.shapes, res.texts, groupInserted);
-        if (m_toolbar) {
-            m_toolbar->refreshFromCanvas();
-            QString msg;
-            if (!res.shapes.isEmpty() && !res.texts.isEmpty()) {
-                msg = tr("Vectorizado: %1 figuras + %2 etiquetas (%3 ms) ✓")
-                          .arg(res.shapes.size())
-                          .arg(res.texts.size())
-                          .arg(res.elapsedMs);
-            } else {
-                msg = tr("Vectorizado: %1 figuras (%2 ms) ✓")
-                          .arg(res.shapes.size())
-                          .arg(res.elapsedMs);
-            }
-            m_toolbar->showToast(msg);
-        }
-        return;
-    }
-
-    m_imageExtractBusy = true;
-    if (fromPdfRegion)
-        m_canvas->clearPdfRegionSelection();
-    if (m_toolbar) {
-        m_toolbar->showToast(mode == ImageExtractMode::LatexOnly
-                                 ? tr("Extrayendo LaTeX…")
-                                 : (mode == ImageExtractMode::FullProblem
-                                        ? tr("Digitalizando problema…")
-                                        : tr("Vectorizando figura y etiquetas…")));
-    }
-
-    const int expectedPage = m_canvas->currentPageIndex();
-    const uint64_t expectedEpoch = m_canvas->documentSessionEpoch();
-    const QString expectedFile = m_canvas->currentFilePath();
-    QPointer<MainWindow> guard(this);
-    if (m_imageExtractThread.joinable())
-        m_imageExtractThread.join(); // la anterior ya terminó (busy=false); solo liberar el hilo
-    m_imageExtractThread = std::thread([guard, sourceImg, targetRect, opts, mode, expectedPage,
-                                        expectedEpoch, expectedFile]() {
-        const ImageExtractResult res = extractContentFromImage(sourceImg, targetRect, opts);
-        if (!guard)
-            return;
-        QMetaObject::invokeMethod(
-            guard,
-            [guard, res, mode, expectedPage, expectedEpoch, expectedFile]() {
-                if (!guard)
-                    return;
-                guard->m_imageExtractBusy = false;
-                // Mismo cuaderno (pestaña/archivo) y misma página; si no, descartar el resultado.
-                if (!guard->m_canvas || guard->m_canvas->currentPageIndex() != expectedPage
-                    || guard->m_canvas->documentSessionEpoch() != expectedEpoch
-                    || guard->m_canvas->currentFilePath() != expectedFile) {
-                    if (guard->m_toolbar)
-                        guard->m_toolbar->showToast(tr("Extracción descartada: cambiaste de cuaderno o página"));
-                    return;
-                }
-                if (!res.ok || (res.shapes.isEmpty() && res.texts.isEmpty())) {
-                    if (guard->m_toolbar) {
-                        guard->m_toolbar->showToast(res.error.isEmpty()
-                                                        ? tr("No se detectó contenido reconocible")
-                                                        : res.error);
-                    }
-                    return;
-                }
-                const bool groupInserted = (res.shapes.size() + res.texts.size()) > 1;
-                guard->m_canvas->insertExtractedContent(res.shapes, res.texts, groupInserted);
-                if (guard->m_toolbar) {
-                    guard->m_toolbar->refreshFromCanvas();
-                    QString msg;
-                    if (mode == ImageExtractMode::LatexOnly) {
-                        msg = tr("LaTeX extraído: %1 bloques (%2 ms) ✓")
-                                  .arg(res.texts.size())
-                                  .arg(res.elapsedMs);
-                    } else if (mode == ImageExtractMode::GeometryWithLabels) {
-                        if (!res.shapes.isEmpty() && !res.texts.isEmpty()) {
-                            msg = tr("Vectorizado: %1 figuras + %2 etiquetas (%3 ms) ✓")
-                                      .arg(res.shapes.size())
-                                      .arg(res.texts.size())
-                                      .arg(res.elapsedMs);
-                        } else {
-                            msg = tr("Vectorizado: %1 figuras (%2 ms) ✓")
-                                      .arg(res.shapes.size())
-                                      .arg(res.elapsedMs);
-                        }
-                    } else if (!res.shapes.isEmpty() && !res.texts.isEmpty()) {
-                        msg = tr("Listo: %1 figuras + %2 textos (%3 ms) ✓")
-                                  .arg(res.shapes.size())
-                                  .arg(res.texts.size())
-                                  .arg(res.elapsedMs);
-                    } else if (!res.shapes.isEmpty()) {
-                        msg = tr("Vectorizado: %1 figuras (%2 ms) ✓")
-                                  .arg(res.shapes.size())
-                                  .arg(res.elapsedMs);
-                    } else {
-                        msg = tr("Extraído: %1 textos (%2 ms) ✓")
-                                  .arg(res.texts.size())
-                                  .arg(res.elapsedMs);
-                    }
-                    guard->m_toolbar->showToast(msg);
-                }
-            },
-            Qt::QueuedConnection);
-    });
-}
-
-void MainWindow::syncActiveTabFromCanvas() {
-    if (!m_canvas)
-        return;
-    NotebookSession exported = m_canvas->exportSession();
+    NotebookSession exported = leaving ? m_canvas->leaveSession() : m_canvas->exportSession();
     if (m_tabs.isEmpty()) {
         exported.id = freshId();
         m_tabs.append(std::move(exported));
@@ -2033,26 +1493,23 @@ void MainWindow::syncTabBarUi() {
     QString sig = QString::number(m_activeTab);
     for (int i = 0; i < m_tabs.size(); ++i) {
         const NotebookSession& s = m_tabs.at(i);
-        const QString title = !s.filePath.isEmpty()
-            ? QFileInfo(s.filePath).completeBaseName()
-            : (!s.pendingTitle.isEmpty() ? s.pendingTitle : tr("Sin título"));
+        const QString title = tabTitle(i);
         const bool dirty = (i == m_activeTab) ? m_canvas->hasUnsavedChanges() : s.dirty;
         const PageFormat fmt = (i == m_activeTab) ? m_canvas->pageFormat() : s.pageFormat;
         const bool isBoard = (fmt == PageFormat::Infinite);
-        const bool isPdf = (i == m_activeTab)
-            ? (m_canvas->documentPdfPageCount() > 0)
-            : std::any_of(s.pages.cbegin(), s.pages.cend(), [](const PageData& page) {
-                  return std::any_of(page.images.cbegin(), page.images.cend(),
-                                     [](const ImageItem& img) { return img.isPdfPage; });
-              });
+        const bool isPdf = tabHasPdf(i);
+        const int side = !m_splitActive || m_splitTabId.isEmpty() ? -1
+            : (i == m_activeTab ? int(m_splitCanvasOnRight)
+                                : (s.id == m_splitTabId ? int(!m_splitCanvasOnRight) : -1));
         const QString tabPath = (i == m_activeTab) ? m_canvas->currentFilePath() : s.filePath;
-        entries.append({title, dirty, i == m_activeTab, isBoard, isPdf, tabPath});
-        sig += QStringLiteral("|%1:%2:%3:%4:%5")
+        entries.append({title, dirty, i == m_activeTab, isBoard, isPdf, tabPath, side});
+        sig += QStringLiteral("|%1:%2:%3:%4:%5:%6")
                    .arg(title)
                    .arg(dirty ? 1 : 0)
                    .arg(isBoard ? 1 : 0)
                    .arg(isPdf ? 1 : 0)
-                   .arg(tabPath);
+                   .arg(tabPath)
+                   .arg(side);
     }
     if (sig != m_lastTabBarSig) {
         m_lastTabBarSig = sig;
@@ -2060,59 +1517,35 @@ void MainWindow::syncTabBarUi() {
     }
 }
 
-void MainWindow::duplicateTab(int index) {
-    if (!m_canvas || index < 0 || index >= m_tabs.size())
-        return;
-    materializeEphemeralTabIfNeeded();
-    syncActiveTabFromCanvas();
-    const NotebookSession src = m_tabs.at(index);
-    if (!src.filePath.isEmpty() && QFileInfo::exists(src.filePath)) {
-        if (index == m_activeTab && m_canvas->hasUnsavedChanges())
-            m_canvas->saveToFile(src.filePath);
-        QString dupPath;
-        QString err;
-        if (LibraryStore::duplicateNotebook(src.filePath, &dupPath, &err) && !dupPath.isEmpty()) {
-            openNotebookInTab(dupPath, true);
-            if (m_toolbar)
-                m_toolbar->showToast(tr("Pestaña duplicada ✓"));
-            return;
-        }
-        if (m_toolbar && !err.isEmpty())
-            m_toolbar->showToast(err);
-        return;
-    }
-    NotebookSession copy = src;
-    copy.id = freshId();
-    copy.filePath.clear();
-    const QString baseTitle = !src.pendingTitle.isEmpty() ? src.pendingTitle : tr("Sin título");
-    copy.pendingTitle = baseTitle + tr(" (copia)");
-    copy.dirty = true;
-    copy.ephemeralIfEmpty = false;
-    m_tabs.append(std::move(copy));
-    switchToTab(int(m_tabs.size()) - 1);
-    if (m_toolbar)
-        m_toolbar->showToast(tr("Pestaña duplicada ✓"));
+QString MainWindow::tabTitle(int index) const {
+    if (index < 0 || index >= m_tabs.size())
+        return {};
+    const NotebookSession& s = m_tabs.at(index);
+    const QString path = index == m_activeTab ? m_canvas->currentFilePath() : s.filePath;
+    if (!path.isEmpty() || !s.pendingTitle.isEmpty())
+        return path.isEmpty() ? s.pendingTitle : QFileInfo(path).completeBaseName();
+    // Un PDF recién abierto se llama como su archivo.
+    const PageData* first = index == m_activeTab ? m_canvas->pageDataAt(0) : (s.pages.isEmpty() ? nullptr : &s.pages.first());
+    if (first)
+        for (const ImageItem& image : first->images)
+            if (image.isPdfPage && !image.pdfSourcePath.isEmpty())
+                return QFileInfo(image.pdfSourcePath).completeBaseName();
+    return tr("Sin título");
 }
 
-void MainWindow::revealTabInLibrary(int index) {
-    if (!m_canvas || !m_homeScreen || index < 0 || index >= m_tabs.size())
-        return;
-    materializeEphemeralTabIfNeeded();
-    if (index == m_activeTab && !m_canvas->currentFilePath().isEmpty() && m_canvas->hasUnsavedChanges())
-        m_canvas->saveToFile(m_canvas->currentFilePath());
-    const QString path = (index == m_activeTab) ? m_canvas->currentFilePath() : m_tabs.at(index).filePath;
-    if (path.isEmpty()) {
-        if (m_toolbar)
-            m_toolbar->showToast(tr("Guarda primero el documento para verlo en la biblioteca"));
-        return;
-    }
-    m_homeScreen->revealNotebookPath(path);
-    showHomePage();
+bool MainWindow::tabHasPdf(int index) const {
+    if (index == m_activeTab)
+        return m_canvas->documentPdfPageCount() > 0;
+    const auto& pages = m_tabs.at(index).pages;
+    return std::any_of(pages.cbegin(), pages.cend(), [](const PageData& page) {
+        return std::any_of(page.images.cbegin(), page.images.cend(), [](const ImageItem& img) { return img.isPdfPage; });
+    });
 }
 
 void MainWindow::exportCurrentPageImage() {
     if (!m_canvas || !m_toolbar)
         return;
+    m_canvas->waitForAutosave();
     QString baseName = QFileInfo(m_canvas->currentFilePath()).completeBaseName();
     if (baseName.isEmpty() && !m_tabs.isEmpty())
         baseName = m_tabs.at(std::clamp(m_activeTab, 0, int(m_tabs.size()) - 1)).pendingTitle;
@@ -2136,15 +1569,35 @@ void MainWindow::exportCurrentPageImage() {
 void MainWindow::switchToTab(int index) {
     if (!m_canvas || index < 0 || index >= m_tabs.size() || index == m_activeTab)
         return;
+    if (m_toolbar)
+        m_toolbar->closeTransientPopovers();
+    // Está al otro lado: se pasa a escribir allí, sin mover ningún documento.
+    if (m_splitActive && m_tabs.at(index).id == m_splitTabId) {
+        moveCanvasToOtherSide();
+        return;
+    }
+    if (m_splitActive && !giveFileToActiveTab()) {
+        m_toolbar->showToast(tr("No se pudo guardar este documento"));
+        return;
+    }
     materializeEphemeralTabIfNeeded();
+    if (!m_canvas->currentFilePath().isEmpty() && m_canvas->hasUnsavedChanges())
+        m_canvas->saveToFile(m_canvas->currentFilePath());
     if (isActiveTabEmptyEphemeral())
         m_canvas->cancelPendingAutosave();
     else
         m_canvas->flushAutosave();
-    syncActiveTabFromCanvas();
+    finishTabSave();
+    const QString prevId = m_tabs.at(m_activeTab).id;
+    const int prevPage = m_splitPane->pageIndex(); // la que se está viendo al lado
+    syncActiveTabFromCanvas(true);
     m_activeTab = index;
     m_lastTabBarSig.clear();
     m_canvas->importSession(m_tabs.at(m_activeTab));
+    keepDocumentInSplit(prevId, prevPage);
+    dropHiddenHistories();
+    if (m_splitActive)
+        refreshSplit();
     if (m_toolbar)
         m_toolbar->refreshFromCanvas();
     updateWindowTitle();
@@ -2159,7 +1612,10 @@ void MainWindow::openNewBlankTab() {
         m_canvas->cancelPendingAutosave();
     else
         m_canvas->flushAutosave();
-    syncActiveTabFromCanvas();
+    finishTabSave();
+    const QString prevId = m_tabs.value(m_activeTab).id;
+    const int prevPage = m_splitPane->pageIndex(); // la que se está viendo al lado
+    syncActiveTabFromCanvas(true);
     NotebookSession fresh;
     fresh.id = freshId();
     fresh.pages = {PageData{}};
@@ -2174,6 +1630,10 @@ void MainWindow::openNewBlankTab() {
     m_lastTabBarSig.clear();
     m_canvas->newDocument();
     syncActiveTabFromCanvas();
+    keepDocumentInSplit(prevId, prevPage);
+    dropHiddenHistories();
+    if (m_splitActive)
+        refreshSplit();
     if (m_toolbar) {
         m_toolbar->refreshFromCanvas();
         m_toolbar->showToast(tr("Nueva pestaña ✓"));
@@ -2184,8 +1644,30 @@ void MainWindow::openNewBlankTab() {
 void MainWindow::closeTab(int index) {
     if (!m_canvas || !m_toolbar || m_tabs.size() <= 1 || index < 0 || index >= m_tabs.size())
         return;
+    // En la vista dividida, cerrar una de las dos pestañas cierra su lado y el otro ocupa todo.
+    const QString closing = m_tabs.at(index).id;
+    if (m_splitActive && !m_splitTabId.isEmpty() && (index == m_activeTab || closing == m_splitTabId)) {
+        closeSplitSide(index == m_activeTab ? int(m_splitCanvasOnRight) : int(!m_splitCanvasOnRight));
+        index = tabIndexById(closing);
+        if (m_splitActive || index < 0)
+            return;
+    }
+    if (index != m_activeTab && (!m_tabs.at(index).dirty || !m_tabs.at(index).filePath.isEmpty())) {
+        // Fuera del lienzo: si le falta guardarse se guarda, y se quita sin mover nada de lo que se ve.
+        flushLeftTabs();
+        if (m_tabs.at(index).dirty)
+            return;
+        m_tabs.removeAt(index);
+        if (index < m_activeTab)
+            --m_activeTab;
+        m_lastTabBarSig.clear();
+        syncTabBarUi();
+        return;
+    }
     if (index != m_activeTab)
         switchToTab(index);
+    if (m_activeTab != index)
+        return;
     materializeEphemeralTabIfNeeded();
     if (isActiveTabEmptyEphemeral()) {
         m_canvas->cancelPendingAutosave();
@@ -2195,6 +1677,7 @@ void MainWindow::closeTab(int index) {
     } else if (!m_toolbar->confirmDiscardChanges(tr("cerrar esta pestaña"))) {
         return;
     }
+    finishTabSave();
     m_tabs.removeAt(m_activeTab);
     if (m_tabs.isEmpty())
         return;
@@ -2230,8 +1713,9 @@ bool MainWindow::openNotebookInTab(const QString& path, bool forceNewTab) {
     const bool currentTabDirtyUntitled = m_canvas->currentFilePath().isEmpty()
         && !isActiveTabEmptyEphemeral() && m_canvas->hasAnyContent();
     if (!openNew && !m_tabs.isEmpty() && !currentTabDirtyUntitled) {
-        if (!m_canvas->currentFilePath().isEmpty() && m_canvas->hasUnsavedChanges())
-            m_canvas->saveToFile(m_canvas->currentFilePath());
+        if (!m_canvas->currentFilePath().isEmpty() && m_canvas->hasUnsavedChanges()
+            && !m_canvas->saveToFile(m_canvas->currentFilePath()))
+            return false; // el otro cuaderno ocuparía su lugar y se perderían los cambios
         if (isActiveTabEmptyEphemeral())
             m_canvas->cancelPendingAutosave();
         else

@@ -35,13 +35,13 @@ Este documento consolida todas las decisiones de diseño aprobadas, descartadas,
 4. **Cero relleno ni botones duplicados:**
    - Cada control debe tener una función única, evidente y no repetida.
 5. **Objetos sin cajas duras:**
-   - En la biblioteca, las carpetas, pizarras infinitas, cuadernos y PDFs prescinden de recuadros grises `1px solid`; se distinguen por su silueta física, proporción, degradado sutil y sombra difusa.
+   - En la biblioteca, las carpetas, pizarras infinitas, cuadernos y PDFs prescinden de recuadros grises `1px solid`; se distinguen por su silueta física, proporción, degradado sutil y filo fino.
 6. **Base neutra porque todo será reemplazable (pedido expreso del usuario):**
    - Más adelante habrá **personalización avanzada**: aspecto de carpetas, iconos propios, temas completos, paquetes. Por eso el diseño base debe ser lo más **neutro** posible: sin patrones decorativos (se quitó el fondo de puntos tras la carpeta en `06`), dibujos de estados vacíos en gris de línea fina, acento Tinta.
    - Implementación: iconos, colores de carpeta y portadas se definen como **tablas de datos** (como `IC`, `FICON`, `FCOL`, `COVERS` en `mockups/redesign/_shell.js`), nunca incrustados en el código de pintado, para poder sustituirlos por paquetes.
 7. **Ventanas propias, nunca del sistema:**
    - Cero `QMenu`, `QInputDialog`, `QMessageBox`, `QProgressDialog`, `QColorDialog` (salen con estilo KDE/Windows y rompen la regla Wayland/Wacom de `AGENTS.md`). Única excepción: `QFileDialog` nativo para elegir archivos/carpetas.
-   - Confirmación solo para lo irreversible (`Eliminar para siempre`, `Vaciar papelera`). Lo recuperable usa aviso inferior con «Deshacer» (6 s, `Ctrl+Z`).
+   - Confirmación solo para lo irreversible (`Eliminar para siempre`, `Vaciar papelera`). Lo recuperable usa aviso inferior con «Deshacer» (4 s, `Ctrl+Z`).
 
 ---
 
@@ -71,24 +71,46 @@ Para evitar retrocesos en nuevas sesiones, queda **expresamente descartado**:
 
 ### Paleta Base
 
-| Token lógico | Modo Claro ("Tinta") | Modo Oscuro ("Marfil / Grafito") | Uso principal |
+Una sola familia de grises para Inicio, editor y ventanas (`tokens::Palette`; actualizado 2026-12-26). `HomeTheme` y `EditorTheme` solo la derivan: no se escriben grises sueltos.
+
+| Token | Claro | Oscuro | Uso |
 |---|---|---|---|
-| `bg.canvas` | `#FFFFFF` | `#1A1B22` | Área principal de la biblioteca |
-| `bg.sidebar` | `#F6F6F4` | `#131419` | Panel lateral izquierdo |
-| `border.subtle` | `rgba(15, 23, 42, 0.06)` | `rgba(255, 255, 255, 0.06)` | Divisores de sidebar y cabeceras |
-| `border.popover` | `rgba(15, 23, 42, 0.08)` | `rgba(255, 255, 255, 0.08)` | Borde fino de tarjetas/popovers flotantes |
-| `text.primary` | `#18181B` | `#F4F4F5` | Títulos, nombres, etiquetas activas |
-| `text.secondary` | `#71717A` | `#9397A5` | Fechas, kickers, subtítulos |
-| `icon.default` | `#3F3F46` | `#D4D4D8` | Iconos de navegación y acciones |
-| `accent.solid` | `#18181B` | `#F4F4F5` | Botón CTA `+ Nuevo` / `Crear pizarra` |
-| `accent.fg` | `#FFFFFF` | `#14151A` | Texto e icono sobre botón CTA |
-| `accent.soft` | `rgba(24, 24, 27, 0.08)` | `rgba(244, 244, 245, 0.10)` | Fondo de ítem activo en sidebar |
-| `tree.guide` | `rgba(24, 24, 27, 0.13)` | `rgba(255, 255, 255, 0.14)` | Línea guía vertical de subcarpetas |
+| `bg` | `#F2F2F6` | `#0B0B0D` | La mesa: fondo detrás de todo |
+| `surface` | `#FFFFFF` | `#1C1C1E` | Todo lo que flota: barras, menús, Ajustes, Exportar, Nuevo cuaderno… |
+| `raised` | `#F2F2F6` | `#2A2A2E` | Grupos y campos dentro de lo que flota |
 
-### Radios, Sombras y Carpetas
+Los demás (`hover`, `soft`, `border`, `text`, `muted`, `icon`, `accent`, `danger`…) están en `DesignTokens.h`. Los interruptores encendidos son azules (`kMarkBlue`); los iconos de Ajustes y de los cursos, neutros.
 
-- **Radios:** ventana/tarjeta flotante `18 px`, popover de color `16 px`, popover `+ Nuevo` `14 px`, botones CTA y muestras de plantilla `11 px`, ítems de navegación `8–9 px`, píldoras y chips `999px`.
-- **Sombras:** tarjetas flotantes `0 20px 46px -12px rgba(15,23,42,0.18), 0 5px 14px -3px rgba(15,23,42,0.07)`; objetos de grilla en claro `0 10px 22px -8px rgba(15,23,42,0.16), 0 3px 8px -3px rgba(15,23,42,0.07)`.
+### Radios, Alturas, Bordes y Carpetas
+
+- **Reglas únicas (Inicio y editor, sin excepciones):** los valores viven en `DesignTokens.h`; no repetir números sueltos.
+  - **Radios:** ventana `28`, menú o panel `22`, fila o tarjeta pequeña `14`, píldoras y chips en cápsula.
+  - **Alturas:** barra `48`, cápsula y aviso `44`, fila de menú `38`.
+  - **Margen al borde de la ventana:** `14` para todas las barras y paneles del editor (`kEdge`).
+  - **Avisos y confirmaciones:** solo `Toast` y `ConfirmDialog` (`src/ui/Notices.h`). Abajo al centro, a 16 px del borde; si no cabe junto al zoom, sube.
+  - **Azul de la hoja:** uno solo, `kMarkBlue` (`#0A84FF`, `core/Types.h`), para guías, lazo, selección y tiradores. Aro = cambiar tamaño, punto azul = vértice. La interfaz sigue siendo neutra.
+- **Tarjetas del inicio:** documentos, carpetas, búsqueda, favoritos y papelera usan el mismo marco (`ObjectCard`) y la misma rejilla, con el nombre a la izquierda.
+- **Iconos (2026-12-26):** una sola familia en `resources/icons/ui`: rejilla 24, línea de 1.6, sin rellenos ni dos tonos, y nunca dibujados dentro del código.
+- **Tema:** solo claro y oscuro, a un clic. No hay opción «Sistema».
+- **Texto marcado:** azul al 24 % en todos los campos; la letra no cambia de color.
+- **Sin sombras (2026-12-26):** lo que flota se separa con un borde fino de 1 px, y las ventanas además con un velo. Ni barras, ni menús, ni arrastre llevan sombra.
+- **Acento:** `accent` (`#3347D6` claro, `#5263EA` oscuro) solo para la acción principal de cada pantalla («Nuevo», «Agregar lápiz»); `accentText` cuando es texto sobre un panel.
+- **Dos barras (maqueta 8, 2026-12-26; manda sobre los paneles y cápsulas de §7.3 a §7.7):**
+  - **Herramientas** (`EditorToolsBar`), a la izquierda, y **opciones** (`EditorOptionsBar`), abajo. Las dos miden 60 de grueso y se llevan a cualquier borde tirando de su asa.
+  - La barra larga enseña lo de la herramienta en uso o, si hay algo elegido, **lo de lo elegido**. Nada flota junto al objeto y nada sale en dos sitios. De pie, las palabras y los deslizadores pasan a iconos.
+  - **Tocar lo que ya está elegido lo cambia** (color y grosor): el primer toque solo elige, el segundo abre el ajuste; tocar un lápiz solo lo elige. «+» hace uno nuevo; clic derecho lo quita. El estuche admite siete y cada lápiz recuerda tipo, color y grosores.
+  - **Relleno: solo el bote de pintura.** Ninguna figura se crea ni se edita con relleno.
+  - Línea, flecha, flecha doble y cota se convierten entre sí en la barra larga.
+  - **Paneles laterales** (Elementos y Figuras): a la derecha, 372 de ancho, fondo de grupo y tarjetas. Elementos tiene cuatro pestañas (Fórmulas, Stickers, Sellos, Imágenes), un solo buscador para todo y la Tienda, donde se agrega o quita cada paquete. Sigue abierto mientras se ponen cosas en la hoja.
+  - **Arriba:** documento, deshacer y rehacer y acciones de la hoja. Las páginas se abren desde «1 de N».
+  - Tocar fuera cierra el menú y, si es un trazo, el trazo no se pierde.
+  - Con la barra en vertical, el globo de ayuda sale al lado y no tapa el botón siguiente.
+  - Lo que se escribe nunca queda fuera de la pantalla: la hoja se corre lo justo.
+- **Avisos:** se van solos en 1,2 a 3 s según lo que haya que leer; 4 s si traen un botón.
+- **Láser:** tres tamaños, como los demás. Cada trazo se apaga por su cuenta; empezar otro no borra el anterior.
+- **Imágenes:** recortar se hace sobre la hoja («Listo» o tocar fuera lo aplica, Esc lo deja igual). Sin opacidad ni vectorizar.
+- **Tienda (Inicio, 2026-12-26):** vitrina de plantillas por categorías (`StoreCards.cpp`, una tabla de datos). Aún no descarga nada: cada una dice «Incluida» o «Próximamente».
+- **Inicio:** sin portada grande. «Recientes» es una rejilla de fichas iguales y la primera es «Pizarra nueva».
 - **Carpetas 2 tonos (SVG Bézier con icono fino centrado):**
   - **Rosa:** cuerpo `#F2A4B9 → #E78FA8` / solapa `#D57892` (claro) · `#DC89A1` (oscuro).
   - **Arena:** cuerpo `#EDD1B8 → #E1C0A2` / solapa `#CCA887` (claro) · `#D9B694` (oscuro).
@@ -157,12 +179,12 @@ Para evitar retrocesos en nuevas sesiones, queda **expresamente descartado**:
 
 ---
 
-### Movimiento (Etapa 3 — propuesta en `11-animaciones-inicio.html`)
-- **Duraciones:** rápida 120 ms (hover, pulsar, cerrar), base 200 ms (menús, búsqueda, avisos, diálogos), lenta 320 ms (tarjetas laterales, entrar a carpeta, sidebar, papelera); cambio de tema 420 ms.
-- **Curvas:** salida `cubic-bezier(.22,1,.36,1)` para lo que entra; entrada `cubic-bezier(.4,0,1,1)` para lo que sale (más corto); muelle `cubic-bezier(.34,1.45,.64,1)` solo en detalles pequeños (insignias, soltar, objeto recién creado). En Qt: `QEasingCurve::BezierSpline`.
-- **Recetas:** hover = objeto sube 3 px; pulsar = 96 %; menú crece 96→100 % desde el botón con filas escalonadas 18 ms; tarjeta lateral entra 24 px desde la derecha; entrar a carpeta = zoom desde la carpeta (grilla sale a 108 %, contenido entra desde 92 %) + título desliza; papelera = el objeto vuela en curva al ícono, contador con muelle, resto se recoloca (FLIP); tema = revelado circular desde el botón luna/sol; sidebar = funde contenido y luego ancho → 0; búsqueda = campo se despliega desde la lupa y la grilla filtra con fundido + recolocación; diálogo = velo + blur 2 px + 96→100 %.
-- **Costo:** solo se animan posición/escala/opacidad. Vidrio: blur calculado una vez al abrir sobre captura a 1/4; nunca sobre el lienzo ni durante trazo. «Reducir animaciones» (y sin GPU) = fundidos de 80 ms y vidrio sólido.
-- **Referencias consideradas:** magicui, anime.js y Motion (web). En Qt6 no se usan directamente; se replican con `QPropertyAnimation`/`QVariantAnimation` + `QParallelAnimationGroup` usando estos tokens (`DesignTokens.h`: `Motion::Fast/Base/Slow`, `Motion::Out/In/Spring`).
+### Movimiento (`tokens::motion` y `src/ui/Motion.h`)
+- **Todo lo que aparece entra igual:** fundido y escala 96→100 % desde su origen en 180 ms (`playEntry`); sale con fundido en 120 ms (`playExit`). Deslizar un indicador o recolocar: 200 ms. Recorridos largos (entrar a carpeta, papelera): 320 ms.
+- **Curvas:** `easeOut()` para entrar y `glide()` para deslizar. Sin rebotes ni filas escalonadas.
+- **Sin animación a propósito:** los paneles de herramienta se cierran al instante para no estorbar al lápiz, y abrir o cerrar un documento no lleva transición.
+- **Costo:** solo se animan posición, escala y opacidad. Nada de desenfoques.
+- Donde los apartados de abajo den otros radios, tiempos, sombras, resortes o avisos, mandan estas reglas.
 
 ## 6. Archivos Visuales de Referencia y Cómo Retomar
 
@@ -204,6 +226,8 @@ Los mockups `00` y `07`+ comparten `_shell.css` / `_shell.js` (tokens, sidebar, 
 ---
 
 ## 7. Editor — Instrucciones de implementación (actualizado 2026-11-27)
+
+> **2026-12-26:** las barras, los paneles y las opciones de lo elegido siguen ahora «Dos barras» (§4). Lo que aquí o en `EDITOR_SPEC.md` diga otra cosa queda como historia.
 
 > **Verdad Oficial Funcional del Editor:** Antes de modificar o diseñar cualquier herramienta del editor, leer [`EDITOR_SPEC.md`](specs/EDITOR_SPEC.md). Contiene las decisiones funcionales aprobadas herramienta por herramienta (reemplaza las decisiones previas de botones/bolitas de grosor y colores duplicados en paneles de §7.3).
 
@@ -413,16 +437,17 @@ Referencia visual interactiva: `mockups/editor/12-capsula-texto.html`, variante 
 - Ajustar `updateOverlayMask()` y posiciones de popovers al nuevo alto de barra (98 px).
 - Compilar, pasar tests e instalar en `~/.local/bin/finily` (comando en `AGENTS.md` §1).
 
-## Simplificación temporal (2026-11-30)
+## Simplificación (2026-11-30, archivada el 2026-12-06)
 
-Ocultado de la interfaz para centrarnos en lo básico. El código interno y la lectura de archivos viejos siguen intactos; volverá más adelante rediseñado:
-- Ajustes en Inicio (botón engranaje de `HomeSidebar`).
-- Animaciones, blur y transparencias: `tokens::reducedMotion()` devuelve siempre `true` (`src/ui/DesignTokens.h`); sin animación al cambiar claro/oscuro.
-- "Presentación" en el menú Nuevo y su filtro en la biblioteca.
-- Herramienta Texto (botón y atajo `T`) y panel "Elementos e inserción" en la barra.
+Para centrarnos en lo básico se retiró de la app. El código está en la rama `archive/ocultas-v0.6`; volverá rediseñado:
+- Ajustes en Inicio (`SettingsView`, calibración de presión). Los ajustes del editor siguen en su panel.
+- Animaciones, blur y transparencias (la UI es estática).
+- Crear presentaciones (menú Nuevo, plantillas de diapositiva, Presentar/F5). Las presentaciones antiguas se siguen abriendo con su fondo.
 - Botón de pantalla completa de la barra (F11 sigue).
-- Botón «⋯» en la cápsula de figuras (el clic derecho abre el mismo menú).
-- Cápsula del círculo: solo iconos Círculo · Elipse | Sector circular (activar/desactivar); sin deslizador de grados.
+
+Decisiones de interfaz vigentes:
+- Cápsula de figuras sin botón «⋯» (el clic derecho abre el mismo menú).
+- Cápsula del círculo: solo iconos Círculo · Elipse | Sector circular; sin deslizador de grados.
 
 Pendiente de rediseño: grosor con puntos fijos en todas las herramientas, variantes de cuadriláteros/triángulos agrupadas en un icono desplegable, paletas de color editables (sin rueda arcoíris).
 - Grosor (todas las herramientas y cápsulas): 3 puntos configurables en `EditorWedgeSlider`. Toque = elegir; toque sobre el punto activo = slider en el mismo sitio para ajustarlo; se guarda en `widthPresets/<herramienta>/<0..2>` (pen por punta, highlighter, eraser, shape, selection).

@@ -4,7 +4,6 @@
 #include "core/Utils.h"
 #include "engine/DocumentSerializer.h"
 #include "engine/GeometryEngine.h"
-#include "engine/HandwritingOcrEngine.h"
 #include "engine/InkEngine.h"
 #include "engine/LassoEngine.h"
 #include "engine/MathEvaluator.h"
@@ -14,24 +13,25 @@
 #include "engine/PdfEngine.h"
 #include "engine/PdfPageCache.h"
 #include "engine/SmartCalc.h"
-#include "engine/SlideBlocks.h"
-#include "engine/SlideTemplates.h"
-#include "engine/SpellChecker.h"
 #include "engine/StickerLibrary.h"
+#include "engine/SealLibrary.h"
 #include "engine/TextEngine.h"
+#include "ui/editor/EditorTheme.h"
 
 #include <QBuffer>
 #include <QClipboard>
 #include <QDebug>
+#include <QDir>
 #include <QFile>
 #include <QFontMetricsF>
 #include <QImageReader>
 #include <QMovie>
 #include <QGuiApplication>
 #include <QHash>
-#include <QImageReader>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QPointer>
+#include <QProcess>
 #include <QMetaObject>
 #include <QMimeData>
 #include <QPainter>
@@ -42,7 +42,9 @@
 #include <QtMath>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <future>
 #include <thread>
 
 namespace finily {
@@ -52,13 +54,7 @@ double autoAngleStrokeWidth(double shapeSize) {
     return std::clamp(shapeSize * 0.85, 1.4, 24.0);
 }
 
-
 constexpr auto objectMimeType = "application/x-finily-objects";
-
-bool linkedFillOf(const ShapeItem& fill, const QString& id) {
-    return fill.kind == ShapeKind::ShadedRegion && fill.shadeBoundary.size() == 1
-        && fill.shadeBoundary.contains(id);
-}
 
 QString singleSelectedShapeId(const QString& selectedShapeId, const QSet<QString>& selectedShapeIds) {
     if (!selectedShapeId.isEmpty())
@@ -111,248 +107,6 @@ bool CanvasWidget::hasSelection() const {
         || hasSelectedText() || hasPdfRegionSelection();
 }
 
-bool CanvasWidget::currentPageHasPdf() const {
-    for (const auto& img : m_doc.images()) {
-        if (img.isPdfPage && img.rect.width() > 1.0 && img.rect.height() > 1.0)
-            return true;
-    }
-    return false;
-}
-
-void CanvasWidget::clearPdfRegionSelection() {
-    if (m_pdfRegionSelection.isEmpty())
-        return;
-    m_pdfRegionSelection = {};
-    emit stateChanged();
-    update();
-}
-
-int CanvasWidget::noteAnchorIndexAtWorld(const QPointF& world) const {
-    const auto& anchors = m_doc.noteAnchors();
-    const double pad = 4.0 / std::max(0.2, m_doc.viewport().zoom);
-    for (int i = int(anchors.size()) - 1; i >= 0; --i) {
-        const auto& na = anchors.at(i);
-        const QRectF hit = noteAnchorBadgeRect(na).adjusted(-pad, -pad, pad, pad);
-        if (hit.contains(world))
-            return i;
-    }
-    return -1;
-}
-
-bool CanvasWidget::activateNoteAnchor(const NoteAnchor& anchor) {
-    const int dstIdx = m_doc.pageIndexById(anchor.targetPageId);
-    if (dstIdx < 0)
-        return false;
-    jumpToPageFromLink(dstIdx);
-    // Centrar la vista en el marcador destino si existe
-    const auto& dstAnchors = m_doc.noteAnchors();
-    for (const auto& da : dstAnchors) {
-        if ((!anchor.targetAnchorId.isEmpty() && da.id == anchor.targetAnchorId)
-            || (da.number == anchor.number && da.isReturn != anchor.isReturn)) {
-            const Viewport& vp = m_doc.viewport();
-            const QPointF c = da.rect.center();
-            m_doc.viewport().x = width() * 0.5 - c.x() * vp.zoom;
-            m_doc.viewport().y = height() * 0.35 - c.y() * vp.zoom;
-            invalidateStaticCache();
-            update();
-            break;
-        }
-    }
-    return true;
-}
-
-static QImage renderCroppedPdfRegion(const ImageItem& pdfImg, const QRectF& worldRect) {
-    const QRectF clipped = worldRect.intersected(pdfImg.rect);
-    if (clipped.width() < 2.0 || clipped.height() < 2.0)
-        return {};
-    const QRectF normRect(
-        (clipped.left() - pdfImg.rect.left()) / pdfImg.rect.width(),
-        (clipped.top() - pdfImg.rect.top()) / pdfImg.rect.height(),
-        clipped.width() / pdfImg.rect.width(),
-        clipped.height() / pdfImg.rect.height());
-
-    if (pdfImg.pdfPageIndex >= 0 && !pdfImg.pdfSourcePath.isEmpty()) {
-        // Render directo del recorte a alta nitidez (hasta 1600 px en el lado mayor del recorte)
-        const QImage hiCrop =
-            PdfPageCache::renderCropSync(pdfImg.pdfSourcePath, pdfImg.pdfPageIndex, normRect, 1600);
-        if (!hiCrop.isNull())
-            return hiCrop;
-    }
-    if (pdfImg.image.isNull())
-        return {};
-    const QRect cropPx = QRectF(normRect.left() * pdfImg.image.width(),
-                                normRect.top() * pdfImg.image.height(),
-                                normRect.width() * pdfImg.image.width(),
-                                normRect.height() * pdfImg.image.height())
-                             .toAlignedRect()
-                             .intersected(pdfImg.image.rect());
-    return (cropPx.width() >= 2 && cropPx.height() >= 2) ? pdfImg.image.copy(cropPx) : QImage();
-}
-
-void CanvasWidget::copyPdfRegionCrop() {
-    const QRectF region = !m_pdfRegionSelection.isEmpty() ? m_pdfRegionSelection : m_lassoBounds;
-    if (region.isEmpty())
-        return;
-    for (const auto& img : m_doc.images()) {
-        if (img.isPdfPage && img.rect.intersects(region)) {
-            const QImage crop = renderCroppedPdfRegion(img, region);
-            if (!crop.isNull()) {
-                QGuiApplication::clipboard()->setImage(crop);
-                emit toastRequested(QStringLiteral("Recorte copiado al portapapeles"));
-            }
-            clearPdfRegionSelection();
-            return;
-        }
-    }
-}
-
-void CanvasWidget::createNoteFromPdfRegion() {
-    const QRectF region = !m_pdfRegionSelection.isEmpty() ? m_pdfRegionSelection : m_lassoBounds;
-    if (region.isEmpty())
-        return;
-
-    const ImageItem* pdfImg = nullptr;
-    for (const auto& img : m_doc.images()) {
-        if (img.isPdfPage && img.rect.width() > 1.0 && img.rect.height() > 1.0
-            && img.rect.intersects(region)) {
-            pdfImg = &img;
-            break;
-        }
-    }
-    if (!pdfImg)
-        return;
-
-    const QRectF targetRect = region.intersected(pdfImg->rect);
-    if (targetRect.width() < 4.0 || targetRect.height() < 4.0)
-        return;
-
-    const QImage snippet = renderCroppedPdfRegion(*pdfImg, targetRect);
-    const double pdfRectW = pdfImg->rect.width();
-    const double pdfRectH = pdfImg->rect.height();
-
-    const int srcIdx = m_doc.currentPageIndex();
-    const QString existingSrcId = m_doc.page(srcIdx).id;
-    const QRectF sheetRect(0.0, 0.0, pdfRectW, pdfRectH);
-
-    // Buscar la última hoja de apuntes existente para esta lámina que todavía tenga espacio.
-    int notesIdx = -1;
-    int existingNotesCount = 0;
-    auto computeNextSlotY = [&](const PageData& pg) {
-        double y = 36.0;
-        for (const auto& im : pg.images)
-            y = std::max(y, im.rect.bottom() + 140.0);
-        for (const auto& na : pg.noteAnchors)
-            y = std::max(y, na.rect.bottom() + 140.0);
-        for (const auto& st : pg.strokes)
-            y = std::max(y, st.bounds.bottom() + 42.0);
-        for (const auto& sh : pg.shapes)
-            y = std::max(y, sh.bounds.bottom() + 42.0);
-        for (const auto& tx : pg.texts)
-            y = std::max(y, tx.bounds.bottom() + 42.0);
-        return y;
-    };
-
-    if (!existingSrcId.isEmpty()) {
-        for (int i = 0; i < m_doc.pageCount(); ++i) {
-            if (m_doc.page(i).notesSourcePageId == existingSrcId) {
-                ++existingNotesCount;
-                if (computeNextSlotY(m_doc.page(i)) + 180.0 <= sheetRect.height())
-                    notesIdx = i;
-            }
-        }
-    }
-    if (notesIdx >= 0) {
-        m_doc.pushPageHistory();
-    }
-    if (m_doc.mutablePage(srcIdx).id.isEmpty())
-        m_doc.mutablePage(srcIdx).id = freshId();
-    const QString srcPageId = m_doc.mutablePage(srcIdx).id;
-
-    int nextNum = 1;
-    for (const auto& na : m_doc.mutablePage(srcIdx).noteAnchors) {
-        if (!na.isReturn)
-            nextNum = std::max(nextNum, na.number + 1);
-    }
-
-    if (notesIdx < 0) {
-        PageData notesPage;
-        notesPage.id = freshId();
-        notesPage.notesSourcePageId = srcPageId;
-        notesPage.notesSheetRect = sheetRect;
-        notesPage.title = (existingNotesCount == 0)
-            ? QStringLiteral("Apuntes · Pág. %1").arg(srcIdx + 1)
-            : QStringLiteral("Apuntes · Pág. %1 (%2)").arg(srcIdx + 1).arg(existingNotesCount + 1);
-        notesPage.background = BackgroundTemplate::Dots;
-        PageBackdrop whiteBg;
-        whiteBg.solidColor = QColor("#FFFFFF");
-        notesPage.backdrop = whiteBg;
-        // Insertar al final (sección Anexos) para no desplazar la numeración original del PDF.
-        notesIdx = m_doc.pageCount();
-        m_doc.insertPages(notesIdx, {notesPage});
-    } else if (m_doc.mutablePage(notesIdx).notesSheetRect.isEmpty()) {
-        m_doc.mutablePage(notesIdx).notesSheetRect = sheetRect;
-    }
-    const QString notesPageId = m_doc.mutablePage(notesIdx).id;
-
-    // Calcular la siguiente posición vertical limpia dentro de la hoja delimitada.
-    const double nextY = std::min(computeNextSlotY(m_doc.mutablePage(notesIdx)),
-                                  std::max(36.0, sheetRect.height() - 180.0));
-
-    const QColor accent("#2563EB");
-    const QString srcAnchorId = freshId();
-    const QString dstAnchorId = freshId();
-
-    NoteAnchor srcAnchor;
-    srcAnchor.id = srcAnchorId;
-    srcAnchor.number = nextNum;
-    srcAnchor.rect = targetRect;
-    srcAnchor.targetPageId = notesPageId;
-    srcAnchor.targetAnchorId = dstAnchorId;
-    srcAnchor.color = accent;
-    srcAnchor.isReturn = false;
-    m_doc.mutablePage(srcIdx).noteAnchors.append(srcAnchor);
-
-    NoteAnchor dstAnchor;
-    dstAnchor.id = dstAnchorId;
-    dstAnchor.number = nextNum;
-    dstAnchor.rect = QRectF(36.0, nextY, 196.0, 28.0);
-    dstAnchor.targetPageId = srcPageId;
-    dstAnchor.targetAnchorId = srcAnchorId;
-    dstAnchor.color = accent;
-    dstAnchor.isReturn = true;
-    dstAnchor.label = QStringLiteral("↩ Volver a pág. %1").arg(srcIdx + 1);
-    m_doc.mutablePage(notesIdx).noteAnchors.append(dstAnchor);
-
-    if (!snippet.isNull()) {
-        // Mantener tamaño proporcional y nítido dentro de la hoja, dejando amplio espacio para escribir
-        const double maxW = std::clamp(pdfRectW * 0.44, 180.0, pdfRectW - 72.0);
-        const double maxH = std::clamp(std::min(pdfRectH * 0.36, sheetRect.height() - nextY - 56.0),
-                                       80.0, pdfRectH * 0.45);
-        const double aspect = double(snippet.width()) / std::max(1, snippet.height());
-        double dispW = std::min(maxW, targetRect.width());
-        double dispH = dispW / std::max(0.05, aspect);
-        if (dispH > maxH) {
-            dispH = maxH;
-            dispW = dispH * aspect;
-        }
-        ImageItem cropItem;
-        cropItem.id = freshId();
-        cropItem.image = snippet;
-        cropItem.rect = QRectF(36.0, nextY + 36.0, std::max(48.0, dispW), std::max(32.0, dispH));
-        m_doc.mutablePage(notesIdx).images.append(cropItem);
-    }
-
-    clearSelection();
-    jumpToPageFromLink(notesIdx);
-    // Encuadrar la hoja de apuntes igual que una página del PDF
-    m_doc.viewport() = fittedPdfViewport(sheetRect, availableViewportSize());
-    invalidateStaticCache();
-    saveAutosave();
-    emit stateChanged();
-    emit toastRequested(QStringLiteral("Apunte #%1 creado").arg(nextNum));
-    update();
-}
-
 bool CanvasWidget::hasLockableSelection() const {
     return hasSelectedShape() || hasSelectedImage() || hasSelectedText()
         || !m_selectedShapeIds.isEmpty() || !m_selectedImageIds.isEmpty()
@@ -394,106 +148,13 @@ std::optional<ImageItem> CanvasWidget::selectedImage() const {
     return std::nullopt;
 }
 
-std::optional<std::pair<QImage, QRectF>> CanvasWidget::selectedPdfRegionCrop() const {
-    const QRectF region = !m_pdfRegionSelection.isEmpty() ? m_pdfRegionSelection : QRectF();
-    if (region.isEmpty())
-        return std::nullopt;
-    for (const auto& img : m_doc.images()) {
-        if (img.isPdfPage && img.rect.width() > 1.0 && img.rect.height() > 1.0
-            && img.rect.intersects(region)) {
-            const QRectF clipped = region.intersected(img.rect);
-            if (clipped.width() < 4.0 || clipped.height() < 4.0)
-                return std::nullopt;
-            const QImage crop = renderCroppedPdfRegion(img, clipped);
-            if (!crop.isNull())
-                return std::make_pair(crop, clipped);
-            return std::nullopt;
-        }
-    }
-    return std::nullopt;
-}
-
-void CanvasWidget::insertExtractedContent(const QVector<ShapeItem>& shapes,
-                                          const QVector<TextItem>& texts,
-                                          bool groupSelection,
-                                          const QVector<ImageItem>& images,
-                                          const QVector<Stroke>& strokes) {
-    if (shapes.isEmpty() && texts.isEmpty() && images.isEmpty() && strokes.isEmpty())
-        return;
-    if (m_polylineActive)
-        finishActivePolyline();
-    pushUndoSnapshot(currentSnapshot());
-    const int totalCount = shapes.size() + texts.size() + images.size() + strokes.size();
-    const bool assignGroup = groupSelection && totalCount > 1;
-    const QString groupId = assignGroup ? freshId() : QString();
-    QSet<QString> strokeIds;
-    QSet<QString> shapeIds;
-    QSet<QString> textIds;
-    QSet<QString> imageIds;
-    for (Stroke s : strokes) {
-        if (s.id.isEmpty())
-            s.id = freshId();
-        if (s.bounds.isEmpty())
-            s.bounds = computeBounds(s.points, strokeBoundsPadding(s));
-        if (assignGroup && s.groupId.isEmpty())
-            s.groupId = groupId;
-        m_doc.strokes().append(s);
-        strokeIds.insert(s.id);
-    }
-    for (ShapeItem shape : shapes) {
-        if (shape.id.isEmpty())
-            shape.id = freshId();
-        if (shape.bounds.isEmpty())
-            shape.bounds = computeShapeBounds(shape);
-        if (assignGroup && shape.groupId.isEmpty())
-            shape.groupId = groupId;
-        m_doc.shapes().append(shape);
-        attachNewShape(m_doc.shapes());
-        shapeIds.insert(shape.id);
-    }
-    for (TextItem item : texts) {
-        if (item.id.isEmpty())
-            item.id = freshId();
-        if (item.bounds.isEmpty() && !item.text.isEmpty())
-            item.bounds = computeTextWorldBounds(item);
-        if (assignGroup && item.groupId.isEmpty())
-            item.groupId = groupId;
-        m_doc.texts().append(item);
-        textIds.insert(item.id);
-    }
-    for (ImageItem img : images) {
-        if (img.id.isEmpty())
-            img.id = freshId();
-        if (assignGroup && img.groupId.isEmpty())
-            img.groupId = groupId;
-        m_doc.images().append(img);
-        imageIds.insert(img.id);
-    }
-    clearSelection();
-    if (imageIds.size() == 1 && shapeIds.isEmpty() && textIds.isEmpty() && strokeIds.isEmpty()) {
-        m_selectedImageId = *imageIds.cbegin();
-    } else if (!groupSelection && shapeIds.size() == 1 && textIds.isEmpty() && imageIds.isEmpty() && strokeIds.isEmpty()) {
-        m_selectedShapeId = *shapeIds.cbegin();
-    } else if (!groupSelection && textIds.size() == 1 && shapeIds.isEmpty() && imageIds.isEmpty() && strokeIds.isEmpty()) {
-        m_selectedTextId = *textIds.cbegin();
-    } else {
-        m_selectedStrokeIds = strokeIds;
-        m_selectedShapeIds = shapeIds;
-        m_selectedTextIds = textIds;
-        m_selectedImageIds = imageIds;
-    }
-    if (hasLassoSelection())
-        m_lassoBounds = lassoSelectionBounds();
-    if (m_tool != ToolType::Select)
-        m_tool = ToolType::Lasso;
-    updateCursorShape();
-    invalidateStaticCache();
-    saveAutosave();
-    emit stateChanged();
-    update();
-}
-
 void CanvasWidget::clearSelection() {
+    resetSelectionState();
+    invalidateStaticCache();
+    emit stateChanged();
+}
+
+void CanvasWidget::resetSelectionState() {
     clearPenCursor();
     m_selectedTextId.clear();
     m_selectedShapeId.clear();
@@ -506,12 +167,12 @@ void CanvasWidget::clearSelection() {
     m_selectedImageId.clear();
     m_lassoPolygon.clear();
     m_pdfRegionSelection = {};
+    m_lastPdfLassoRegion = {};
     m_lassoBounds = {};
     m_lassoPreviewDelta = QPointF();
     m_lassoHandleIndex = -1;
     m_imageHandleIndex = -1;
-    invalidateStaticCache();
-    emit stateChanged();
+    m_cropImageId.clear();
 }
 
 QSet<QString> CanvasWidget::selectedItemIds() const {
@@ -587,7 +248,32 @@ void CanvasWidget::expandLassoSelection(const QString& seed) {
             }
         }
     } while (ids.size() != previous);
+    // Una vez promovidos a los QSet plurales, evitar doble representación singular+plural.
+    m_selectedShapeId.clear();
+    m_selectedImageId.clear();
+    m_selectedTextId.clear();
     m_lassoBounds = lassoSelectionBounds();
+}
+
+int CanvasWidget::selectedElementCount() const {
+    const auto ids = selectedItemIds();
+    QSet<QString> groups;
+    int loose = 0;
+    const auto count = [&](const auto& items) {
+        for (const auto& item : items) {
+            if (!ids.contains(item.id))
+                continue;
+            if (item.groupId.isEmpty())
+                ++loose;
+            else
+                groups.insert(item.groupId);
+        }
+    };
+    count(m_doc.strokes());
+    count(m_doc.shapes());
+    count(m_doc.texts());
+    count(m_doc.images());
+    return loose + int(groups.size());
 }
 
 bool CanvasWidget::canUngroupSelection() const {
@@ -647,11 +333,6 @@ void CanvasWidget::groupSelection() {
 
 void CanvasWidget::ungroupSelection() {
     changeSelectionGroup(false);
-}
-
-void CanvasWidget::deleteSelectedShape() {
-    if (!m_selectedShapeId.isEmpty())
-        deleteSelection();
 }
 
 void CanvasWidget::deleteSelection() {
@@ -759,7 +440,10 @@ void CanvasWidget::toggleLockSelection() {
     const bool nextLocked = !isSelectionLocked();
     pushUndoSnapshot(currentSnapshot());
     for (auto& s : m_doc.shapes()) {
-        if (ids.contains(s.id))
+        // Los ángulos de una figura se bloquean con ella: sueltos, dejaban deformarla.
+        const bool angleOfSelected = isAutoVertexAngle(s) && !s.attachments.isEmpty()
+            && ids.contains(s.attachments.first().targetId);
+        if (ids.contains(s.id) || angleOfSelected)
             s.locked = nextLocked;
     }
     for (auto& im : m_doc.images()) {
@@ -791,7 +475,6 @@ SelectionStyle CanvasWidget::selectionStyle() const {
             style.pattern = item.linePattern;
     };
     auto readFill = [&](const ShapeItem& fill) {
-        style.filled = true;
         if (!style.fillColor)
             style.fillColor = fill.color;
         if (!style.fillPattern)
@@ -809,14 +492,6 @@ SelectionStyle CanvasWidget::selectionStyle() const {
             style.ending = shape.lineEnding;
         if (!style.label && hasEditableMeasurementLabel(shape))
             style.label = shape.label;
-        if (!canFillShape(shape))
-            continue;
-        if (!style.filled)
-            style.filled = false;
-        for (const auto& region : m_doc.shapes()) {
-            if (linkedFillOf(region, shape.id) && !region.locked && region.shadeVisible)
-                readFill(region);
-        }
     }
     for (const auto& stroke : m_doc.strokes()) {
         if (ids.contains(stroke.id))
@@ -829,13 +504,38 @@ SelectionStyle CanvasWidget::selectionStyle() const {
     return style;
 }
 
-void CanvasWidget::setSelectionStyle(const SelectionStyle& style) {
+// Al arrastrar un deslizador se ve en vivo y al soltar queda un solo paso de «deshacer».
+void CanvasWidget::recordStyleStep(bool live) {
+    if (!live)
+        pushUndoSnapshot(m_styleBefore ? *std::exchange(m_styleBefore, std::nullopt) : currentSnapshot());
+    else if (!m_styleBefore)
+        m_styleBefore = currentSnapshot();
+}
+
+void CanvasWidget::setTextOrSelectionColor(const QColor& color) {
+    if (m_textEditor || hasSelection()) {
+        SelectionStyle style;
+        // Una zona pintada con el bote no tiene línea: su color es el del relleno.
+        const SelectionStyle now = selectionStyle();
+        (now.color || !now.fillColor ? style.color : style.fillColor) = color;
+        setSelectionStyle(style);
+        return;
+    }
+    writeAppSetting(QStringLiteral("text/color"), color.name());
+    emit stateChanged();
+}
+
+QColor CanvasWidget::textColor() const {
+    const QColor last(readAppSetting(QStringLiteral("text/color")).toString());
+    return last.isValid() ? resolveAdaptableInkColor(last, isCurrentSheetDark()) : m_color;
+}
+
+void CanvasWidget::setSelectionStyle(const SelectionStyle& style, bool live) {
     if (m_textEditor && style.color) {
         m_textEditor->draft.color = *style.color;
-        m_color = *style.color;
-        const ThemeConfig theme = effectiveThemeConfig(m_doc.themeId(), m_doc.customBackground());
-        m_textEditor->applyTextStyle(m_doc.viewport().zoom, *style.color, theme.accent);
-        emit inlineTextEditorChanged(true, m_textEditor->geometry());
+        writeAppSetting(QStringLiteral("text/color"), style.color->name());
+        m_textEditor->applyTextStyle(m_doc.viewport().zoom, *style.color);
+        keepTextEditorInView();
         emit stateChanged();
         update();
         return;
@@ -869,20 +569,19 @@ void CanvasWidget::setSelectionStyle(const SelectionStyle& style) {
         }
     }
     for (auto& item : updated.texts) {
-        if (!item.locked && ids.contains(item.id))
+        if (!item.locked && ids.contains(item.id)) {
             assign(item.color, style.color);
+            if (style.color)
+                writeAppSetting(QStringLiteral("text/color"), style.color->name());
+        }
     }
 
-    QVector<ShapeItem> newFills;
-    QSet<QString> removedFills;
     for (auto& shape : updated.shapes) {
         if (!ids.contains(shape.id) || shape.locked)
             continue;
         if (shape.kind == ShapeKind::ShadedRegion) {
             assign(shape.color, style.fillColor);
             assign(shape.shadePattern, style.fillPattern);
-            if (style.filled == false)
-                removedFills.insert(shape.id);
             continue;
         }
         setStroke(shape);
@@ -891,27 +590,6 @@ void CanvasWidget::setSelectionStyle(const SelectionStyle& style) {
         if (hasEditableMeasurementLabel(shape))
             assign(shape.label, style.label);
         shape.bounds = computeShapeBounds(shape);
-        if (!canFillShape(shape) || !(style.filled || style.fillColor || style.fillPattern))
-            continue;
-
-        auto region = std::find_if(updated.shapes.begin(), updated.shapes.end(),
-                                   [&](const auto& fill) { return linkedFillOf(fill, shape.id); });
-        if (region == updated.shapes.end()) {
-            if (style.filled != false) {
-                if (auto fill = shadedRegionForShape(shape, style.fillColor.value_or(shape.color),
-                                                     style.fillPattern.value_or(ShadePattern::Soft))) {
-                    fill->id = freshId();
-                    newFills.append(*fill);
-                }
-            }
-        } else if (!region->locked) {
-            if (style.filled == false) {
-                removedFills.insert(region->id);
-            } else {
-                assign(region->color, style.fillColor);
-                assign(region->shadePattern, style.fillPattern);
-            }
-        }
     }
     // Los ángulos automáticos siguen el color y grosor de su figura.
     if (style.color || style.width) {
@@ -950,20 +628,19 @@ void CanvasWidget::setSelectionStyle(const SelectionStyle& style) {
             marker.bounds = computeShapeBounds(marker);
         }
     }
-    if (!changed && newFills.isEmpty() && removedFills.isEmpty())
+    if (!changed) {
+        if (m_styleBefore)
+            recordStyleStep(live);
         return;
-    updated.shapes.removeIf([&](const auto& shape) { return removedFills.contains(shape.id); });
-    updated.shapes.append(newFills);
-    pushUndoSnapshot(currentSnapshot());
+    }
+    recordStyleStep(live);
     m_doc.strokes() = std::move(updated.strokes);
     m_doc.shapes() = std::move(updated.shapes);
     m_doc.texts() = std::move(updated.texts);
-    m_selectedShapeIds.subtract(removedFills);
-    if (removedFills.contains(m_selectedShapeId))
-        m_selectedShapeId.clear();
     m_lassoBounds = lassoSelectionBounds();
     invalidateStaticCache();
-    saveAutosave();
+    if (!live)
+        saveAutosave();
     emit stateChanged();
 }
 
@@ -1084,35 +761,72 @@ void CanvasWidget::cloneObjects(const DocumentSnapshot& base,
     emit stateChanged();
 }
 
-void CanvasWidget::straightenSelection() {
-    if (m_mode != InteractionMode::None || m_selectedStrokeIds.isEmpty())
-        return;
-    auto strokes = m_doc.strokes();
-    if (!straightenSelectedStrokes(strokes, m_selectedStrokeIds))
-        return;
-    pushUndoSnapshot(currentSnapshot());
-    m_doc.strokes() = std::move(strokes);
-    m_lassoBounds = lassoSelectionBounds();
-    invalidateStaticCache();
-    saveAutosave();
-    emit stateChanged();
-    emit toastRequested(QStringLiteral("Escritura embellecida y ordenada ✓"));
-}
-
 void CanvasWidget::flipSelectionAxis(bool horizontal) {
     if (m_mode != InteractionMode::None || m_polylineActive || !hasSelection())
         return;
     QSet<QString> shapeIds = m_selectedShapeIds;
     if (!m_selectedShapeId.isEmpty())
         shapeIds.insert(m_selectedShapeId);
-    const QRectF bounds = !m_lassoBounds.isEmpty()
+    QSet<QString> textIds = m_selectedTextIds;
+    if (!m_selectedTextId.isEmpty())
+        textIds.insert(m_selectedTextId);
+    QSet<QString> imageIds = m_selectedImageIds;
+    if (!m_selectedImageId.isEmpty())
+        imageIds.insert(m_selectedImageId);
+
+    QRectF bounds = !m_lassoBounds.isEmpty()
         ? m_lassoBounds
         : computeSelectionBounds(m_doc.strokes(), m_doc.shapes(), m_selectedStrokeIds, shapeIds);
+    auto addRect = [&](const QRectF& r) {
+        if (!r.isEmpty())
+            bounds = bounds.isNull() ? r : bounds.united(r);
+    };
+    if (bounds.isEmpty()) {
+        for (const auto& t : m_doc.texts()) {
+            if (!t.locked && textIds.contains(t.id))
+                addRect(t.bounds);
+        }
+        for (const auto& img : m_doc.images()) {
+            if (!img.locked && imageIds.contains(img.id))
+                addRect(img.rect);
+        }
+    }
     if (bounds.isEmpty())
         return;
+
+    const QPointF c = bounds.center();
     const auto originalShapes = m_doc.shapes();
     pushUndoSnapshot(currentSnapshot());
     flipSelection(m_doc.strokes(), m_doc.shapes(), m_selectedStrokeIds, shapeIds, bounds, horizontal);
+
+    for (auto& img : m_doc.images()) {
+        if (img.locked || img.isPdfPage || !imageIds.contains(img.id))
+            continue;
+        const QPointF oldCenter = img.rect.center();
+        const QPointF newCenter = horizontal
+            ? QPointF(2.0 * c.x() - oldCenter.x(), oldCenter.y())
+            : QPointF(oldCenter.x(), 2.0 * c.y() - oldCenter.y());
+        img.rect.moveCenter(newCenter);
+        if (horizontal)
+            img.flippedH = !img.flippedH;
+        else if (std::abs(img.rotationDeg) > 1e-6)
+            img.rotationDeg = -img.rotationDeg;
+        if (horizontal && std::abs(img.rotationDeg) > 1e-6)
+            img.rotationDeg = -img.rotationDeg;
+    }
+
+    for (auto& t : m_doc.texts()) {
+        if (t.locked || !textIds.contains(t.id))
+            continue;
+        const QRectF b = t.bounds.isValid() ? t.bounds : computeTextWorldBounds(t);
+        const QPointF oldCenter = b.center();
+        const QPointF newCenter = horizontal
+            ? QPointF(2.0 * c.x() - oldCenter.x(), oldCenter.y())
+            : QPointF(oldCenter.x(), 2.0 * c.y() - oldCenter.y());
+        t.pos += (newCenter - oldCenter);
+        t.bounds = computeTextWorldBounds(t);
+    }
+
     if (!shapeIds.isEmpty()) {
         updateShapeLinks(m_doc.shapes(), originalShapes, shapeIds);
         for (const QString& sid : shapeIds) {
@@ -1200,131 +914,6 @@ void CanvasWidget::sendSelectionToBack() {
     emit toastRequested(QStringLiteral("Enviado al fondo ✓"));
 }
 
-void CanvasWidget::insertVerticalSpaceAtSelection(double deltaY) {
-    if (m_mode != InteractionMode::None || m_polylineActive || !hasSelection())
-        return;
-    const QRectF screenRect = selectionScreenRect();
-    if (screenRect.isEmpty())
-        return;
-    const double yThreshold = screenToWorld(screenRect.topLeft()).y() - 4.0;
-    auto strokes = m_doc.strokes();
-    auto shapes = m_doc.shapes();
-    auto images = m_doc.images();
-    auto texts = m_doc.texts();
-    if (!shiftContentVertically(strokes, shapes, images, texts, yThreshold, deltaY))
-        return;
-    pushUndoSnapshot(currentSnapshot());
-    m_doc.strokes() = std::move(strokes);
-    m_doc.shapes() = std::move(shapes);
-    m_doc.images() = std::move(images);
-    m_doc.texts() = std::move(texts);
-    if (!m_lassoBounds.isEmpty())
-        m_lassoBounds.translate(0.0, deltaY);
-    invalidateStaticCache();
-    saveAutosave();
-    emit stateChanged();
-    emit toastRequested(QStringLiteral("Espacio vertical insertado ✓"));
-}
-
-void CanvasWidget::cropSelectionToNewPage() {
-    if (m_mode != InteractionMode::None || m_polylineActive || !hasSelection())
-        return;
-    QRectF worldRect = m_lassoBounds;
-    if (worldRect.isEmpty()) {
-        if (const auto b = selectedObjectBounds(m_doc, findShapeById(m_selectedShapeId),
-                                                m_selectedImageId, m_selectedTextId)) {
-            worldRect = *b;
-        }
-    }
-    worldRect = worldRect.normalized().adjusted(-12.0, -12.0, 12.0, 12.0);
-    if (worldRect.width() < 8.0 || worldRect.height() < 8.0)
-        return;
-
-    constexpr double scale = 2.0;
-    const QSize pixelSize(std::clamp(qCeil(worldRect.width() * scale), 16, 4096),
-                          std::clamp(qCeil(worldRect.height() * scale), 16, 4096));
-    QImage captured(pixelSize, QImage::Format_ARGB32_Premultiplied);
-    const auto theme = getThemeConfig(m_doc.themeId());
-    const bool hasPdf = std::any_of(m_doc.images().cbegin(), m_doc.images().cend(),
-                                    [](const ImageItem& img) {
-                                        return img.isPdfPage && !img.rect.isEmpty();
-                                    });
-    captured.fill(hasPdf ? Qt::white : theme.background);
-    {
-        QPainter p(&captured);
-        p.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform
-                         | QPainter::TextAntialiasing);
-        p.scale(double(pixelSize.width()) / worldRect.width(),
-                double(pixelSize.height()) / worldRect.height());
-        p.translate(-worldRect.topLeft());
-        if (!hasPdf) {
-            drawBackgroundTemplate(p, m_doc.currentTemplate(), theme, Viewport{0.0, 0.0, 1.0},
-                                   worldRect, templateScale(),
-                                   sheetRectForPageFormat(m_doc.pageFormat()));
-        }
-        for (const bool pdfPass : {true, false}) {
-            for (const auto& im : m_doc.images()) {
-                if (im.isPdfPage != pdfPass || !im.rect.intersects(worldRect))
-                    continue;
-                QImage pixels = im.image;
-                if (pixels.isNull() && im.isPdfPage && im.pdfPageIndex >= 0
-                    && !im.pdfSourcePath.isEmpty() && im.rect.width() > 0.0 && im.rect.height() > 0.0) {
-                    const double pxPerWorldX = double(pixelSize.width()) / worldRect.width();
-                    const double pxPerWorldY = double(pixelSize.height()) / worldRect.height();
-                    const QSize pdfSize(
-                        std::clamp(int(std::ceil(im.rect.width() * pxPerWorldX)), 32, 3072),
-                        std::clamp(int(std::ceil(im.rect.height() * pxPerWorldY)), 32, 3072));
-                    pixels = PdfPageCache::renderSync(im.pdfSourcePath, im.pdfPageIndex, pdfSize);
-                }
-                if (!pixels.isNull())
-                    p.drawImage(im.rect, pixels);
-            }
-        }
-        const bool lightHighlightBg = !theme.isDark || hasPdf;
-        for (const auto& s : m_doc.shapes()) {
-            if (s.kind == ShapeKind::ShadedRegion && s.bounds.intersects(worldRect))
-                drawShape(p, s);
-        }
-        for (const auto& st : m_doc.strokes()) {
-            if (st.tool == ToolType::Highlighter && st.bounds.intersects(worldRect))
-                drawStroke(p, st, lightHighlightBg);
-        }
-        for (const auto& s : m_doc.shapes()) {
-            if (s.kind != ShapeKind::ShadedRegion && s.bounds.intersects(worldRect))
-                drawShape(p, s);
-        }
-        for (const auto& st : m_doc.strokes()) {
-            if (st.tool != ToolType::Highlighter && st.bounds.intersects(worldRect))
-                drawStroke(p, st, lightHighlightBg);
-        }
-        for (const auto& t : m_doc.texts()) {
-            if (t.bounds.intersects(worldRect))
-                drawTextItem(p, t);
-        }
-    }
-    captured.setDevicePixelRatio(scale);
-
-    if (!preparePageChange())
-        return;
-    const PageFormat format = m_doc.pageFormat();
-    PageData newPage;
-    newPage.viewport = fittedSheetViewport(format, size());
-    const QRectF sheet = sheetRectForPageFormat(format);
-    const double maxW = sheet.isEmpty() ? 680.0 : sheet.width() * 0.82;
-    const double targetW = std::min(worldRect.width(), maxW);
-    const double targetH = targetW * (worldRect.height() / std::max(1.0, worldRect.width()));
-    const double topY = sheet.isEmpty() ? -260.0 : sheet.top() + 36.0;
-
-    ImageItem snippet;
-    snippet.id = freshId();
-    snippet.image = captured;
-    snippet.rect = QRectF(-targetW / 2.0, topY, targetW, targetH);
-    newPage.images.append(snippet);
-
-    insertPages(m_doc.currentPageIndex() + 1, {newPage});
-    emit toastRequested(QStringLiteral("Recorte enviado a página nueva ✓"));
-}
-
 bool CanvasWidget::hasSelectedAxes() const {
     const QString id = singleSelectedShapeId(m_selectedShapeId, m_selectedShapeIds);
     const auto* s = findShapeById(id);
@@ -1394,7 +983,7 @@ void CanvasWidget::createTableShape(int rows, int cols) {
     emit toastRequested(QStringLiteral("Tabla %1×%2 creada ✓").arg(rows).arg(cols));
 }
 
-bool CanvasWidget::insertStickerTemplate(const QString& stickerId, StickerStyle style) {
+bool CanvasWidget::insertStickerTemplate(const QString& stickerId, StickerStyle style, const QPointF* screenDrop) {
     if (m_mode != InteractionMode::None)
         return false;
     if (m_polylineActive)
@@ -1402,13 +991,70 @@ bool CanvasWidget::insertStickerTemplate(const QString& stickerId, StickerStyle 
     const auto tpl = findStickerTemplate(stickerId);
     if (!tpl)
         return false;
-    const QPointF centerWorld = screenToWorld(QPointF(width() * 0.5, height() * 0.5));
+    const QPointF centerWorld = screenToWorld(screenDrop ? *screenDrop : QPointF(width() * 0.5, height() * 0.5));
     const double scale = std::clamp(1.0 / std::max(0.25, m_doc.viewport().zoom), 0.65, 1.8);
     const InstantiatedSticker inst =
-        instantiateSticker(*tpl, centerWorld, getThemeConfig(m_doc.themeId()), style, scale);
+        instantiateSticker(*tpl, centerWorld,
+                           effectiveThemeConfig(m_doc.themeId(), m_doc.customBackground()), style, scale);
     if (inst.shapes.isEmpty() && inst.strokes.isEmpty() && inst.texts.isEmpty())
         return false;
 
+    appendInstantiated(inst);
+    return true;
+}
+
+bool CanvasWidget::insertLatexFormula(const QString& latex, const QPointF* screenDrop) {
+    if (m_mode != InteractionMode::None)
+        return false;
+    const QString trimmed = latex.trimmed();
+    if (trimmed.isEmpty())
+        return false;
+    if (m_polylineActive)
+        finishActivePolyline();
+    finishTextEditor(true);
+
+    initMathRenderer();
+    const QPointF centerWorld = screenToWorld(screenDrop ? *screenDrop : QPointF(width() * 0.5, height() * 0.5));
+    const double scale = std::clamp(1.0 / std::max(0.25, m_doc.viewport().zoom), 0.7, 1.6);
+
+    TextItem item;
+    item.id = freshId();
+    item.text = trimmed;
+    item.isLatex = true;
+    item.fontSize = 32.0 * scale;
+    item.color = isCurrentSheetDark() ? QColor(QStringLiteral("#F5F5F7"))
+                                      : QColor(QStringLiteral("#1D1D1F"));
+    const QSizeF sz = measureLatexFormula(item.text, item.fontSize, true);
+    item.pos = centerWorld - QPointF(sz.width() * 0.5, sz.height() * 0.5);
+    item.bounds = textBounds(item);
+
+    pushUndoSnapshot(currentSnapshot());
+    clearSelection();
+    m_doc.texts().append(item);
+    m_selectedTextId = item.id;
+    m_tool = ToolType::Select;
+    invalidateStaticCache();
+    saveAutosave();
+    updateCursorShape();
+    emit stateChanged();
+    update();
+    return true;
+}
+
+bool CanvasWidget::insertSeal(const QString& text, const QColor& color, int style) {
+    if (m_mode != InteractionMode::None)
+        return false;
+    if (m_polylineActive)
+        finishActivePolyline();
+    const QPointF centerWorld = screenToWorld(QPointF(width() * 0.5, height() * 0.5));
+    const double scale = std::clamp(1.0 / std::max(0.25, m_doc.viewport().zoom), 0.65, 1.8);
+    const InstantiatedSticker inst = instantiateSeal(text, color, static_cast<SealStyle>(style), centerWorld,
+                                                     effectiveThemeConfig(m_doc.themeId(), m_doc.customBackground()), scale);
+    appendInstantiated(inst);
+    return true;
+}
+
+void CanvasWidget::appendInstantiated(const InstantiatedSticker& inst) {
     pushUndoSnapshot(currentSnapshot());
     clearSelection();
     for (const auto& shape : inst.shapes) {
@@ -1431,40 +1077,6 @@ bool CanvasWidget::insertStickerTemplate(const QString& stickerId, StickerStyle 
     emit toastRequested(inst.title + QStringLiteral(" ✓"));
     emit stateChanged();
     update();
-    return true;
-}
-
-bool CanvasWidget::saveSelectionAsSticker(const QString& title, const QString& category) {
-    const QString cleanedTitle = title.trimmed();
-    if (cleanedTitle.isEmpty())
-        return false;
-
-    QVector<Stroke> selStrokes;
-    for (const auto& s : std::as_const(m_doc.strokes())) {
-        if (m_selectedStrokeIds.contains(s.id))
-            selStrokes.append(s);
-    }
-    QVector<ShapeItem> selShapes;
-    for (const auto& sh : std::as_const(m_doc.shapes())) {
-        if (m_selectedShapeIds.contains(sh.id)
-            || (!m_selectedShapeId.isEmpty() && sh.id == m_selectedShapeId)) {
-            selShapes.append(sh);
-        }
-    }
-    QVector<TextItem> selTexts;
-    for (const auto& tx : std::as_const(m_doc.texts())) {
-        if (m_selectedTextIds.contains(tx.id)
-            || (!m_selectedTextId.isEmpty() && tx.id == m_selectedTextId)) {
-            selTexts.append(tx);
-        }
-    }
-    if (selStrokes.isEmpty() && selShapes.isEmpty() && selTexts.isEmpty())
-        return false;
-
-    if (!saveCustomSticker(cleanedTitle, category, selStrokes, selShapes, selTexts))
-        return false;
-    emit toastRequested(QStringLiteral("Sticker guardado: ") + cleanedTitle + QStringLiteral(" ✓"));
-    return true;
 }
 
 bool CanvasWidget::copySelection() {
@@ -1518,9 +1130,15 @@ void CanvasWidget::cutSelection() {
         deleteSelection();
 }
 
-bool CanvasWidget::pasteFromClipboard() {
+bool CanvasWidget::canPaste() {
+    const QMimeData* mime = QGuiApplication::clipboard()->mimeData();
+    return mime && (mime->hasFormat(objectMimeType) || mime->hasImage() || mime->hasUrls());
+}
+
+bool CanvasWidget::pasteFromClipboard(std::optional<QPointF> at) {
     if (m_mode != InteractionMode::None)
         return false;
+    const QPointF place = at.value_or(screenToWorld(QRectF(rect()).center()));
     const QMimeData* mime = QGuiApplication::clipboard()->mimeData();
     if (mime && mime->hasFormat(objectMimeType)) {
         const auto document = QJsonDocument::fromJson(mime->data(objectMimeType));
@@ -1545,7 +1163,7 @@ bool CanvasWidget::pasteFromClipboard() {
             return false;
         if (m_polylineActive)
             finishActivePolyline();
-        cloneObjects(source, ids, screenToWorld(rect().center()) - bounds.center(), ids.size() > 1);
+        cloneObjects(source, ids, place - bounds.center(), ids.size() > 1);
         return true;
     }
     const QImage image = QGuiApplication::clipboard()->image();
@@ -1569,7 +1187,7 @@ bool CanvasWidget::pasteFromClipboard() {
     if (m_tool != ToolType::Select)
         m_tool = ToolType::Lasso;
     const ImageItem item = makePlacedImage(
-        image, screenToWorld(QPointF(width() / 2.0, height() / 2.0)), size(), m_doc.viewport().zoom);
+        image, place, size(), m_doc.viewport().zoom);
     m_doc.images().append(item);
     m_selectedImageId = item.id;
     invalidateStaticCache();
@@ -1650,7 +1268,22 @@ void CanvasWidget::exportToPdfAsync(const QString& path, std::function<void(bool
             done(false);
         return;
     }
-    const QVector<PageData> pagesCopy = m_doc.pages();
+    if (m_pdfExportFuture.valid()) {
+        if (m_pdfExportFuture.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+            emit toastRequested(QStringLiteral("Ya hay una exportación de PDF en curso"));
+            if (done)
+                done(false);
+            return;
+        }
+        m_pdfExportFuture.get();
+    }
+
+    waitForAutosave();
+    QVector<PageData> pagesCopy = m_doc.pages();
+    pagesCopy.detach();
+    for (auto& page : pagesCopy)
+        page.strokes.detach();
+
     const ThemeConfig theme = effectiveThemeConfig(m_doc.themeId(), m_doc.customBackground());
     const BackgroundTemplate tpl = m_doc.defaultTemplate();
     const PageFormat fmt = m_doc.pageFormat();
@@ -1658,23 +1291,26 @@ void CanvasWidget::exportToPdfAsync(const QString& path, std::function<void(bool
 
     emit toastRequested(QStringLiteral("Exportando PDF…"));
     QPointer<CanvasWidget> guard(this);
-    std::thread([guard, path, pagesCopy = std::move(pagesCopy), theme, tpl, fmt, tplScale,
-                 done = std::move(done)]() mutable {
-        const bool ok = exportPagesToPdf(path, pagesCopy, theme, tpl, fmt, tplScale);
-        if (!guard)
-            return;
-        QMetaObject::invokeMethod(
-            guard,
-            [guard, ok, done = std::move(done)]() mutable {
-                if (!guard)
-                    return;
-                emit guard->toastRequested(ok ? QStringLiteral("PDF exportado ✓")
-                                              : QStringLiteral("No se pudo exportar el PDF"));
-                if (done)
-                    done(ok);
-            },
-            Qt::QueuedConnection);
-    }).detach();
+    auto alive = m_alive;
+    m_pdfExportFuture = std::async(
+        std::launch::async,
+        [this, alive, guard, path, pagesCopy = std::move(pagesCopy), theme, tpl, fmt, tplScale,
+         done = std::move(done)]() mutable {
+            const bool ok = exportPagesToPdf(path, pagesCopy, theme, tpl, fmt, tplScale);
+            if (!alive->load())
+                return;
+            QMetaObject::invokeMethod(
+                this,
+                [guard, ok, done = std::move(done)]() mutable {
+                    if (!guard)
+                        return;
+                    emit guard->toastRequested(ok ? QStringLiteral("PDF exportado ✓")
+                                                  : QStringLiteral("No se pudo exportar el PDF"));
+                    if (done)
+                        done(ok);
+                },
+                Qt::QueuedConnection);
+        });
 }
 
 ShapeFamily CanvasWidget::selectedShapeFamily(int* outVariant) const {
@@ -1683,6 +1319,34 @@ ShapeFamily CanvasWidget::selectedShapeFamily(int* outVariant) const {
     const QString id = singleSelectedShapeId(m_selectedShapeId, m_selectedShapeIds);
     const ShapeItem* shape = id.isEmpty() ? nullptr : findShapeById(id);
     return shape ? classifyShapeFamily(*shape, outVariant) : ShapeFamily::None;
+}
+
+bool CanvasWidget::selectedShapeIsDimension() const {
+    const ShapeItem* shape = findShapeById(singleSelectedShapeId(m_selectedShapeId, m_selectedShapeIds));
+    return shape && shape->kind == ShapeKind::Line && shape->linePattern == LinePattern::Dimension;
+}
+
+void CanvasWidget::setSelectedLineEnding(LineEnding ending, bool dimension) {
+    if (m_mode != InteractionMode::None || m_polylineActive)
+        return;
+    ShapeItem* shape = findShapeById(singleSelectedShapeId(m_selectedShapeId, m_selectedShapeIds));
+    if (!shape || shape->locked || !(supportsLineEnding(*shape) || selectedShapeIsDimension()))
+        return;
+    LinePattern pattern = shape->linePattern;
+    if (dimension && shape->kind == ShapeKind::Line)
+        pattern = LinePattern::Dimension;
+    else if (pattern == LinePattern::Dimension)
+        pattern = LinePattern::Solid;
+    if (shape->lineEnding == ending && shape->linePattern == pattern)
+        return;
+    pushUndoSnapshot(currentSnapshot());
+    shape->lineEnding = ending;
+    shape->linePattern = pattern;
+    shape->bounds = computeShapeBounds(*shape);
+    m_lassoBounds = lassoSelectionBounds();
+    invalidateStaticCache();
+    saveAutosave();
+    emit stateChanged();
 }
 
 bool CanvasWidget::applySelectedShapeVariant(ShapeFamily family, int variant) {
@@ -1732,7 +1396,7 @@ void CanvasWidget::syncAutoAnglesAfterShapeChange(const ShapeItem& oldShape, con
 
     const double zoom = std::max(0.25, m_doc.viewport().zoom);
     const double tol = 6.0 / zoom;
-    double savedArm = 42.0 / zoom;
+    double savedArm = 70.0 / zoom;
     QSet<QString> oldAngleIds;
     for (const ShapeItem& s : m_doc.shapes()) {
         if (!isAutoVertexAngle(s) || s.vertices.isEmpty())
@@ -1787,7 +1451,7 @@ void CanvasWidget::syncAutoAnglesAfterShapeChange(const ShapeItem& oldShape, con
         marker.label = autoVertexAngleLabel();
         marker.closed = false;
         marker.color = newShape.color;
-        marker.size = std::clamp(newShape.size * 0.85, 1.4, 3.2);
+        marker.size = autoAngleStrokeWidth(newShape.size);
         marker.opacity = newShape.opacity;
         const qsizetype prevEdge = (i - 1 + n) % n;
         const qsizetype nextEdge = i;
@@ -1892,100 +1556,6 @@ bool CanvasWidget::setSelectedCircleSweepDegrees(double degrees) {
     return true;
 }
 
-bool CanvasWidget::setSelectedShapeFillColor(const QColor& color) {
-    if (m_mode != InteractionMode::None || m_polylineActive)
-        return false;
-    if (selectedItemIds().isEmpty())
-        return false;
-    SelectionStyle style;
-    if (!color.isValid() || color.alpha() == 0) {
-        style.filled = false;
-    } else {
-        style.filled = true;
-        style.fillColor = color;
-        if (!selectionStyle().fillPattern)
-            style.fillPattern = m_shadePattern;
-    }
-    setSelectionStyle(style);
-    return true;
-}
-
-bool CanvasWidget::selectedShapeIsToolRect() const {
-    const QString id = singleSelectedShapeId(m_selectedShapeId, m_selectedShapeIds);
-    const ShapeItem* base = id.isEmpty() ? nullptr : findShapeById(id);
-    return base && base->kind == ShapeKind::Rectangle && base->fromShapeTool;
-}
-
-QColor CanvasWidget::selectedRectFillColor() const {
-    const QString id = singleSelectedShapeId(m_selectedShapeId, m_selectedShapeIds);
-    const ShapeItem* base = id.isEmpty() ? nullptr : findShapeById(id);
-    if (!base || base->kind != ShapeKind::Rectangle)
-        return {};
-    return base->fillColor;
-}
-
-double CanvasWidget::selectedRectFillOpacity() const {
-    const QString id = singleSelectedShapeId(m_selectedShapeId, m_selectedShapeIds);
-    const ShapeItem* base = id.isEmpty() ? nullptr : findShapeById(id);
-    if (!base || base->kind != ShapeKind::Rectangle)
-        return m_rectFillOpacity;
-    return std::clamp(base->fillOpacity, 0.08, 1.0);
-}
-
-void CanvasWidget::setSelectedRectFill(const QColor& color, double opacity, bool recordUndo) {
-    const double clampedOp = std::clamp(opacity, 0.08, 1.0);
-    m_rectFillColor = color.isValid() ? color : QColor();
-    m_rectFillOpacity = clampedOp;
-    if (recordUndo) {
-        // Solo al confirmar (no en cada movimiento del deslizador).
-        writeAppSetting(QStringLiteral("shape/rectFillColor"),
-                        m_rectFillColor.isValid() ? m_rectFillColor.name(QColor::HexRgb) : QString());
-        writeAppSetting(QStringLiteral("shape/rectFillOpacity"), m_rectFillOpacity);
-    }
-
-    const QString id = singleSelectedShapeId(m_selectedShapeId, m_selectedShapeIds);
-    qsizetype found = -1;
-    auto& shapes = m_doc.shapes();
-    if (!id.isEmpty()) {
-        for (qsizetype i = 0; i < shapes.size(); ++i) {
-            if (shapes.at(i).id == id) {
-                found = i;
-                break;
-            }
-        }
-    }
-    if (found < 0 || shapes.at(found).locked || shapes.at(found).kind != ShapeKind::Rectangle) {
-        m_rectFillDragPending = false;
-        return;
-    }
-    const QColor nextColor = color.isValid() ? color : QColor();
-    const bool unchanged = shapes.at(found).fillColor == nextColor
-        && std::abs(shapes.at(found).fillOpacity - clampedOp) < 1e-4;
-
-    if (!recordUndo) {
-        // Vista previa en vivo: recordar el estado anterior una sola vez para poder deshacer al soltar.
-        if (unchanged)
-            return;
-        if (!m_rectFillDragPending) {
-            m_snapshotBeforeRectFillDrag = currentSnapshot();
-            m_rectFillDragPending = true;
-        }
-    } else {
-        const bool hadPreview = m_rectFillDragPending;
-        m_rectFillDragPending = false;
-        if (unchanged && !hadPreview)
-            return;
-        pushUndoSnapshot(hadPreview ? m_snapshotBeforeRectFillDrag : currentSnapshot());
-        m_snapshotBeforeRectFillDrag = {};
-    }
-    shapes[found].fillColor = nextColor;
-    shapes[found].fillOpacity = clampedOp;
-    invalidateStaticCache();
-    if (recordUndo)
-        saveAutosave();
-    emit stateChanged();
-}
-
 bool CanvasWidget::selectedShapeHasAngles() const {
     const QString id = singleSelectedShapeId(m_selectedShapeId, m_selectedShapeIds);
     const ShapeItem* base = id.isEmpty() ? nullptr : findShapeById(id);
@@ -2010,78 +1580,40 @@ bool CanvasWidget::selectedShapeHasAngles() const {
     return false;
 }
 
-double CanvasWidget::selectedShapeAnglesRadius() const {
-    const QString id = singleSelectedShapeId(m_selectedShapeId, m_selectedShapeIds);
-    const ShapeItem* base = id.isEmpty() ? nullptr : findShapeById(id);
-    if (!base)
-        return 42.0;
-    QVector<QPointF> poly = base->vertices;
-    if (base->kind == ShapeKind::Rectangle && poly.size() == 2) {
-        const QRectF r = QRectF(poly[0], poly[1]).normalized();
-        poly = {r.topLeft(), r.topRight(), r.bottomRight(), r.bottomLeft()};
-    }
-    if (poly.size() < 3)
-        return 42.0;
+// Los arcos de una figura van juntos: tirar de cualquiera cambia el tamaño de todos.
+void CanvasWidget::resizeAutoAngles(const ShapeItem& dragged, const QPointF& world) {
+    if (dragged.attachments.size() < 3 || dragged.vertices.size() < 3)
+        return;
+    const QString parentId = dragged.attachments.first().targetId;
+    const ShapeItem* parent = findShapeById(parentId);
+    if (!parent || parent->locked)
+        return;
     const double zoom = std::max(0.25, m_doc.viewport().zoom);
-    const double tol = 6.0 / zoom;
-    for (const ShapeItem& s : m_doc.shapes()) {
-        if (!isAutoVertexAngle(s) || s.vertices.size() < 3)
-            continue;
-        for (const QPointF& v : poly) {
-            if (pointDistance(s.vertices[0], v) <= tol)
-                return std::clamp(pointDistance(s.vertices[0], s.vertices[1]) * zoom, 14.0, 160.0);
-        }
-    }
-    return 42.0;
-}
-
-bool CanvasWidget::setSelectedShapeAnglesRadius(double armPx) {
-    if (m_mode != InteractionMode::None || m_polylineActive)
-        return false;
-    const QString id = singleSelectedShapeId(m_selectedShapeId, m_selectedShapeIds);
-    const ShapeItem* base = id.isEmpty() ? nullptr : findShapeById(id);
-    if (!base || base->locked)
-        return false;
-    QVector<QPointF> poly = base->vertices;
-    if (base->kind == ShapeKind::Rectangle && poly.size() == 2) {
-        const QRectF r = QRectF(poly[0], poly[1]).normalized();
-        poly = {r.topLeft(), r.topRight(), r.bottomRight(), r.bottomLeft()};
-    }
-    if (poly.size() < 3)
-        return false;
-    const double zoom = std::max(0.25, m_doc.viewport().zoom);
-    const double tol = 6.0 / zoom;
-    const double targetArm = std::clamp(armPx, 14.0, 160.0) / zoom;
-    bool changed = false;
+    // En proporción a donde se agarró: sirve igual tirando del arco que de sus puntas.
+    const QPointF apex = dragged.vertices.first();
+    const double grabbed = std::max(4.0 / zoom, pointDistance(apex, m_shapeDragStartWorld));
+    const double wanted = std::clamp(pointDistance(dragged.vertices[0], dragged.vertices[1])
+                                         * pointDistance(apex, world) / grabbed,
+                                     30.0 / zoom, 250.0 / zoom);
     for (ShapeItem& s : m_doc.shapes()) {
-        if (!isAutoVertexAngle(s) || s.vertices.size() < 3)
+        if (!isAutoVertexAngle(s) || s.vertices.size() < 3 || s.attachments.size() < 3
+            || s.attachments.first().targetId != parentId)
             continue;
-        for (qsizetype i = 0; i < poly.size(); ++i) {
-            if (pointDistance(s.vertices[0], poly[i]) <= tol) {
-                const QPointF d1 = s.vertices[1] - s.vertices[0];
-                const QPointF d2 = s.vertices[2] - s.vertices[0];
-                const double l1 = vecLength(d1);
-                const double l2 = vecLength(d2);
-                if (l1 > 1e-4 && l2 > 1e-4) {
-                    const QPointF prev = poly[(i - 1 + poly.size()) % poly.size()];
-                    const QPointF next = poly[(i + 1) % poly.size()];
-                    const double maxArm = std::min(pointDistance(poly[i], prev), pointDistance(poly[i], next)) * 0.48;
-                    const double arm = std::min(targetArm, std::max(4.0 / zoom, maxArm));
-                    s.vertices[1] = s.vertices[0] + (d1 / l1) * arm;
-                    s.vertices[2] = s.vertices[0] + (d2 / l2) * arm;
-                    s.bounds = computeShapeBounds(s);
-                    changed = true;
-                }
-                break;
-            }
-        }
+        const double armA = pointDistance(s.vertices[0], s.vertices[1]);
+        const double armB = pointDistance(s.vertices[0], s.vertices[2]);
+        const double restA = 1.0 - s.attachments[1].position;
+        const double restB = s.attachments[2].position;
+        if (armA < 1e-4 || armB < 1e-4 || restA < 1e-4 || restB < 1e-4)
+            continue;
+        const double edgeA = armA / restA;
+        const double edgeB = armB / restB;
+        const double arm = std::min(wanted, 0.48 * std::min(edgeA, edgeB));
+        s.vertices[1] = s.vertices[0] + (s.vertices[1] - s.vertices[0]) * (arm / armA);
+        s.vertices[2] = s.vertices[0] + (s.vertices[2] - s.vertices[0]) * (arm / armB);
+        s.attachments[1].position = 1.0 - arm / edgeA;
+        s.attachments[2].position = arm / edgeB;
+        s.bounds = computeShapeBounds(s);
     }
-    if (!changed)
-        return false;
-    invalidateStaticCache();
-    saveAutosave();
-    update();
-    return true;
 }
 
 bool CanvasWidget::toggleSelectedShapeAngles() {
@@ -2139,7 +1671,7 @@ bool CanvasWidget::toggleSelectedShapeAngles() {
         const double l2 = pointDistance(curr, next);
         if (l1 < 1e-3 || l2 < 1e-3)
             continue;
-        const double arm = std::min({42.0 / std::max(0.25, m_doc.viewport().zoom), l1 * 0.45, l2 * 0.45});
+        const double arm = std::min({70.0 / std::max(0.25, m_doc.viewport().zoom), l1 * 0.45, l2 * 0.45});
         ShapeItem marker;
         marker.id = freshId();
         marker.kind = ShapeKind::AngleMarker;
@@ -2172,43 +1704,6 @@ bool CanvasWidget::toggleSelectedShapeAngles() {
     saveAutosave();
     emit stateChanged();
     return true;
-}
-
-double CanvasWidget::selectedImageOpacity() const {
-    const QString targetId = !m_selectedImageId.isEmpty()
-        ? m_selectedImageId
-        : (m_selectedImageIds.size() == 1 ? *m_selectedImageIds.cbegin() : QString());
-    if (targetId.isEmpty())
-        return 1.0;
-    for (const ImageItem& img : m_doc.images()) {
-        if (img.id == targetId)
-            return std::clamp(img.opacity, 0.1, 1.0);
-    }
-    return 1.0;
-}
-
-bool CanvasWidget::setSelectedImageOpacity(double opacity) {
-    const QString targetId = !m_selectedImageId.isEmpty()
-        ? m_selectedImageId
-        : (m_selectedImageIds.size() == 1 ? *m_selectedImageIds.cbegin() : QString());
-    if (targetId.isEmpty())
-        return false;
-    const double clamped = std::clamp(opacity, 0.1, 1.0);
-    for (ImageItem& img : m_doc.images()) {
-        if (img.id == targetId && !img.isPdfPage) {
-            if (img.locked)
-                return false;
-            if (std::abs(img.opacity - clamped) < 1e-3)
-                return true;
-            pushUndoSnapshot(currentSnapshot());
-            img.opacity = clamped;
-            invalidateStaticCache();
-            saveAutosave();
-            emit stateChanged();
-            return true;
-        }
-    }
-    return false;
 }
 
 bool CanvasWidget::insertStickerFile(const QString& filePath) {
@@ -2303,21 +1798,30 @@ bool CanvasWidget::selectedImageIsLocked() const {
     return false;
 }
 
-void CanvasWidget::flipSelectedImageHorizontal() {
-    const QString targetId = !m_selectedImageId.isEmpty()
-        ? m_selectedImageId
-        : (m_selectedImageIds.size() == 1 ? *m_selectedImageIds.cbegin() : QString());
-    if (targetId.isEmpty())
-        return;
+bool CanvasWidget::hasSelectedHighlighter() const {
+    const auto& strokes = m_doc.strokes();
+    return std::any_of(strokes.cbegin(), strokes.cend(), [this](const Stroke& s) {
+        return s.tool == ToolType::Highlighter && m_selectedStrokeIds.contains(s.id);
+    });
+}
+
+bool CanvasWidget::selectedImageRounded() const {
+    const QString id = m_selectedImageId.isEmpty() && m_selectedImageIds.size() == 1 ? *m_selectedImageIds.cbegin() : m_selectedImageId;
+    const auto& images = m_doc.images();
+    return std::any_of(images.cbegin(), images.cend(), [&](const ImageItem& i) { return i.id == id && i.rounded; });
+}
+
+void CanvasWidget::toggleSelectedImageRounded() {
+    const QString id = m_selectedImageId.isEmpty() && m_selectedImageIds.size() == 1 ? *m_selectedImageIds.cbegin() : m_selectedImageId;
     for (ImageItem& img : m_doc.images()) {
-        if (img.id == targetId && !img.isPdfPage && !img.locked) {
-            pushUndoSnapshot(currentSnapshot());
-            img.flippedH = !img.flippedH;
-            invalidateStaticCache();
-            saveAutosave();
-            emit stateChanged();
-            return;
-        }
+        if (img.id != id || img.isPdfPage || img.locked)
+            continue;
+        pushUndoSnapshot(currentSnapshot());
+        img.rounded = !img.rounded;
+        invalidateStaticCache();
+        saveAutosave();
+        emit stateChanged();
+        return;
     }
 }
 
@@ -2395,72 +1899,6 @@ void CanvasWidget::toggleSelectedImageAnimatedPaused() {
             return;
         }
     }
-}
-
-bool CanvasWidget::cropSelectedImageToRect(const QRectF& normalizedRect) {
-    const QString targetId = !m_selectedImageId.isEmpty()
-        ? m_selectedImageId
-        : (m_selectedImageIds.size() == 1 ? *m_selectedImageIds.cbegin() : QString());
-    if (targetId.isEmpty())
-        return false;
-    const QRectF norm = normalizedRect.normalized().intersected(QRectF(0.0, 0.0, 1.0, 1.0));
-    if (norm.width() < 0.02 || norm.height() < 0.02)
-        return false;
-    for (ImageItem& img : m_doc.images()) {
-        if (img.id == targetId && !img.isPdfPage) {
-            if (img.locked || img.image.isNull())
-                return false;
-            const int iw = img.image.width();
-            const int ih = img.image.height();
-            const int x = std::clamp(int(std::floor(norm.left() * iw)), 0, std::max(0, iw - 2));
-            const int y = std::clamp(int(std::floor(norm.top() * ih)), 0, std::max(0, ih - 2));
-            const int cw = std::clamp(int(std::lround(norm.width() * iw)), 2, iw - x);
-            const int ch = std::clamp(int(std::lround(norm.height() * ih)), 2, ih - y);
-            const QRect pxRect(x, y, cw, ch);
-            QImage cropped = img.image.copy(pxRect);
-            if (cropped.isNull())
-                return false;
-            const QRectF newRect(
-                img.rect.left() + (double(x) / std::max(1, iw)) * img.rect.width(),
-                img.rect.top() + (double(y) / std::max(1, ih)) * img.rect.height(),
-                (double(cw) / std::max(1, iw)) * img.rect.width(),
-                (double(ch) / std::max(1, ih)) * img.rect.height());
-            pushUndoSnapshot(currentSnapshot());
-            img.image = std::move(cropped);
-            img.rect = newRect;
-            // Qt no puede reescribir GIF/WebP: al recortar, la imagen queda estática con el recorte aplicado.
-            img.animatedBytes.clear();
-            img.animatedPaused = false;
-            m_lassoBounds = lassoSelectionBounds();
-            invalidateStaticCache();
-            saveAutosave();
-            emit stateChanged();
-            return true;
-        }
-    }
-    return false;
-}
-
-bool CanvasWidget::cropSelectedImageInteractiveOrRatio(double aspectRatio) {
-    const QString targetId = !m_selectedImageId.isEmpty()
-        ? m_selectedImageId
-        : (m_selectedImageIds.size() == 1 ? *m_selectedImageIds.cbegin() : QString());
-    if (targetId.isEmpty())
-        return false;
-    for (const ImageItem& img : m_doc.images()) {
-        if (img.id != targetId || img.isPdfPage || img.locked || img.image.isNull())
-            continue;
-        if (aspectRatio <= 0.0)
-            return cropSelectedImageToRect(QRectF(0.08, 0.08, 0.84, 0.84));
-        const double curAspect = double(img.image.width()) / std::max(1, img.image.height());
-        if (curAspect > aspectRatio) {
-            const double nw = std::clamp(aspectRatio / curAspect, 0.05, 1.0);
-            return cropSelectedImageToRect(QRectF((1.0 - nw) * 0.5, 0.0, nw, 1.0));
-        }
-        const double nh = std::clamp(curAspect / aspectRatio, 0.05, 1.0);
-        return cropSelectedImageToRect(QRectF(0.0, (1.0 - nh) * 0.5, 1.0, nh));
-    }
-    return false;
 }
 
 namespace {
@@ -2542,10 +1980,9 @@ bool CanvasWidget::setInlineTextStyle(int familyIdx, double fontSize, bool bold,
         }
         m_textEditor->draft.fontSize = sz;
         if (!m_textEditor->draft.isLatex) {
-            const ThemeConfig theme = effectiveThemeConfig(m_doc.themeId(), m_doc.customBackground());
-            m_textEditor->applyTextStyle(m_doc.viewport().zoom, m_textEditor->draft.color, theme.accent);
+            m_textEditor->applyTextStyle(m_doc.viewport().zoom, m_textEditor->draft.color);
         }
-        emit inlineTextEditorChanged(true, m_textEditor->geometry());
+        keepTextEditorInView();
         emit stateChanged();
         update();
         return true;
@@ -2559,6 +1996,7 @@ bool CanvasWidget::setInlineTextStyle(int familyIdx, double fontSize, bool bold,
         writeAppSetting(QStringLiteral("text/fontSize"), sz);
         writeAppSetting(QStringLiteral("text/bold"), bold);
         writeAppSetting(QStringLiteral("text/italic"), italic);
+        emit stateChanged();
         return false;
     }
     bool touched = false;
@@ -2648,6 +2086,29 @@ void CanvasWidget::copySelectedLatex() {
             return;
         }
     }
+}
+
+bool CanvasWidget::isSelectionBaseLayer() const {
+    const QSet<QString> ids = selectedItemIds();
+    if (ids.isEmpty())
+        return false;
+    bool found = false;
+    auto inspect = [&](const auto& items) {
+        for (const auto& item : items) {
+            if (!ids.contains(item.id))
+                continue;
+            found = true;
+            if (!item.baseLayer)
+                return false;
+        }
+        return true;
+    };
+    return inspect(m_doc.shapes()) && inspect(m_doc.texts()) && inspect(m_doc.images()) && found;
+}
+
+bool CanvasWidget::isPresentationDocument() const {
+    return m_doc.documentKind() == DocumentKind::Presentation
+        || m_doc.pageFormat() == PageFormat::Slide16x9;
 }
 
 void CanvasWidget::convertSelectionToLatex() {
@@ -2900,372 +2361,6 @@ void CanvasWidget::applySelectedLatexAlternative(const QString& newLatex) {
         update();
         return;
     }
-}
-
-void CanvasWidget::convertSelectionToText() {
-    if (m_mode != InteractionMode::None || m_selectedStrokeIds.isEmpty())
-        return;
-    if (m_textOcrBusy) {
-        emit toastRequested(QStringLiteral("Ya hay un reconocimiento en curso…"));
-        return;
-    }
-
-    QString err;
-    auto& ocr = HandwritingOcrEngine::instance();
-    if (!ocr.isRuntimeAvailable(&err)) {
-        emit toastRequested(QStringLiteral("Falta runtime ONNX: ") + err);
-        return;
-    }
-    if (!ocr.isModelReady()) {
-        m_pendingTextOcrAfterDownload = true;
-        auto& downloader = OcrModelDownloader::instance();
-        if (downloader.isDownloading(OcrModelPack::Handwriting)) {
-            emit toastRequested(QStringLiteral("Descargando modelo de escritura…"));
-        } else {
-            downloader.ensureModelDownloaded(OcrModelPack::Handwriting);
-        }
-        return;
-    }
-
-    QVector<Stroke> selectedStrokes;
-    QColor inkColor = m_color;
-    bool gotColor = false;
-    for (const Stroke& s : m_doc.strokes()) {
-        if (m_selectedStrokeIds.contains(s.id)) {
-            selectedStrokes.append(s);
-            if (!gotColor && s.tool != ToolType::Highlighter && s.tool != ToolType::Laser) {
-                inkColor = s.color;
-                gotColor = true;
-            }
-        }
-    }
-    if (selectedStrokes.isEmpty())
-        return;
-
-    const QRectF bounds =
-        computeSelectionBounds(m_doc.strokes(), m_doc.shapes(), m_selectedStrokeIds, {});
-    if (bounds.isEmpty())
-        return;
-
-    const QSet<QString> idsToReplace = m_selectedStrokeIds;
-    const uint64_t expectedEpoch = m_doc.sessionEpoch();
-    const int expectedPage = m_doc.currentPageIndex();
-    const int preferredFontFamily =
-        std::clamp(readAppSetting(QStringLiteral("text/fontFamily"), 0).toInt(), 0, 9);
-
-    m_textOcrBusy = true;
-    emit toastRequested(QStringLiteral("Reconociendo escritura…"));
-
-    QPointer<CanvasWidget> guard(this);
-    std::thread([guard,
-                 selectedStrokes = std::move(selectedStrokes),
-                 idsToReplace,
-                 bounds,
-                 inkColor,
-                 expectedEpoch,
-                 expectedPage,
-                 preferredFontFamily]() mutable {
-        const HandwritingOcrResult res =
-            HandwritingOcrEngine::instance().recognizeStrokes(selectedStrokes, idsToReplace);
-        if (!guard)
-            return;
-        QMetaObject::invokeMethod(
-            guard,
-            [guard,
-             res,
-             idsToReplace,
-             bounds,
-             inkColor,
-             expectedEpoch,
-             expectedPage,
-             preferredFontFamily]() {
-                if (!guard)
-                    return;
-                guard->m_textOcrBusy = false;
-                guard->touchOcrIdleTimer();
-                if (guard->m_doc.sessionEpoch() != expectedEpoch
-                    || guard->m_doc.currentPageIndex() != expectedPage) {
-                    return;
-                }
-                if (!res.ok || res.text.trimmed().isEmpty()) {
-                    emit guard->toastRequested(
-                        res.error.isEmpty()
-                            ? QStringLiteral("No se pudo reconocer la escritura")
-                            : res.error);
-                    return;
-                }
-                // Confirmar que los trazos siguen presentes en la página antes de reemplazar.
-                bool anyPresent = false;
-                for (const Stroke& s : guard->m_doc.strokes()) {
-                    if (idsToReplace.contains(s.id)) {
-                        anyPresent = true;
-                        break;
-                    }
-                }
-                if (!anyPresent)
-                    return;
-
-                guard->finishTextEditor(true);
-                const QString recognized = res.text.trimmed();
-                const int lineCount = std::max<int>(1, recognized.split(QLatin1Char('\n')).size());
-                const double targetH = (res.estimatedLineHeight > 4.0)
-                    ? res.estimatedLineHeight
-                    : (bounds.height() / double(lineCount));
-                const QFontMetricsF fm(textFont(32.0, preferredFontFamily, false, false));
-                const double refH = (fm.capHeight() > 4.0) ? fm.capHeight() : fm.ascent();
-                double fittedFontSize = 32.0;
-                if (refH > 1.0)
-                    fittedFontSize = 32.0 * (targetH / refH);
-                double maxRefLineW = 0.0;
-                for (const QString& ln : recognized.split(QLatin1Char('\n')))
-                    maxRefLineW = std::max(maxRefLineW, fm.horizontalAdvance(ln));
-                if (maxRefLineW > 4.0 && bounds.width() > 4.0) {
-                    const double byW = 32.0 * (bounds.width() / maxRefLineW);
-                    fittedFontSize = std::min(fittedFontSize, byW * 1.25);
-                }
-                fittedFontSize = std::clamp(fittedFontSize, 16.0, 96.0);
-
-                TextItem item;
-                item.id = freshId();
-                item.text = recognized;
-                item.color = inkColor;
-                item.fontSize = fittedFontSize;
-                item.isLatex = false;
-                item.fontFamilyIndex = preferredFontFamily;
-                item.wrapWidth = 0.0;
-                item.pos = bounds.topLeft();
-                const QRectF rawBounds = computeTextWorldBounds(item);
-                if (!rawBounds.isEmpty())
-                    item.pos.ry() += (bounds.center().y() - rawBounds.center().y());
-                item.bounds = computeTextWorldBounds(item);
-
-                guard->pushUndoSnapshot(guard->currentSnapshot());
-                guard->m_doc.strokes().removeIf([&](const Stroke& s) {
-                    return idsToReplace.contains(s.id);
-                });
-                guard->m_doc.texts().append(item);
-
-                // Guardar alternativas OCR (únicas, máximo 4) y texto original para aprendizaje.
-                QStringList alts;
-                auto appendUnique = [&alts](const QString& raw) {
-                    const QString cleaned = raw.trimmed();
-                    if (cleaned.isEmpty() || alts.size() >= 4)
-                        return;
-                    if (!alts.contains(cleaned))
-                        alts.append(cleaned);
-                };
-                appendUnique(recognized);
-                for (const QString& cand : res.candidates)
-                    appendUnique(cand);
-
-                if (guard->m_textOcrAltEpoch != guard->m_doc.sessionEpoch()) {
-                    guard->m_textOcrAlternatives.clear();
-                    guard->m_textOcrOriginals.clear();
-                    guard->m_textOcrAltOrder.clear();
-                    guard->m_textOcrAltEpoch = guard->m_doc.sessionEpoch();
-                }
-                if (alts.size() > 1)
-                    guard->m_textOcrAlternatives.insert(item.id, alts);
-                guard->m_textOcrOriginals.insert(item.id, item.text);
-                guard->m_textOcrAltOrder.removeAll(item.id);
-                guard->m_textOcrAltOrder.append(item.id);
-                while (guard->m_textOcrAltOrder.size() > 24) {
-                    const QString evicted = guard->m_textOcrAltOrder.takeFirst();
-                    guard->m_textOcrAlternatives.remove(evicted);
-                    guard->m_textOcrOriginals.remove(evicted);
-                }
-
-                guard->clearSelection();
-                guard->m_selectedTextId = item.id;
-                guard->invalidateStaticCache();
-                guard->saveAutosave();
-                emit guard->stateChanged();
-                guard->update();
-                emit guard->toastRequested(
-                    QStringLiteral("Texto reconocido (%1 ms) ✓").arg(res.elapsedMs));
-            },
-            Qt::QueuedConnection);
-    }).detach();
-}
-
-QStringList CanvasWidget::selectedTextOcrAlternatives() const {
-    if (m_selectedTextId.isEmpty() || m_doc.sessionEpoch() != m_textOcrAltEpoch)
-        return {};
-    const auto it = m_textOcrAlternatives.constFind(m_selectedTextId);
-    if (it == m_textOcrAlternatives.cend() || it.value().size() <= 1)
-        return {};
-    for (const TextItem& item : m_doc.texts()) {
-        if (item.id == m_selectedTextId) {
-            if (item.isLatex)
-                return {};
-            if (!it.value().contains(item.text.trimmed()))
-                return {};
-            return it.value();
-        }
-    }
-    return {};
-}
-
-QString CanvasWidget::selectedPlainText() const {
-    if (m_selectedTextId.isEmpty())
-        return {};
-    for (const TextItem& item : m_doc.texts()) {
-        if (item.id == m_selectedTextId)
-            return item.isLatex ? QString() : item.text;
-    }
-    return {};
-}
-
-void CanvasWidget::applySelectedTextOcrAlternative(const QString& newText) {
-    if (m_mode != InteractionMode::None || m_polylineActive || m_selectedTextId.isEmpty())
-        return;
-    const QString cleaned = newText.trimmed();
-    if (cleaned.isEmpty())
-        return;
-    finishTextEditor(true);
-    for (TextItem& item : m_doc.texts()) {
-        if (item.id != m_selectedTextId)
-            continue;
-        if (item.isLatex)
-            return;
-        if (item.locked) {
-            emit toastRequested(QStringLiteral("Texto bloqueado · desbloquéalo con el candado"));
-            return;
-        }
-        if (item.text.trimmed() == cleaned)
-            return;
-
-        HandwritingOcrEngine::recordUserCorrection(item.text, cleaned);
-
-        pushUndoSnapshot(currentSnapshot());
-        const QRectF oldBounds = item.bounds.isEmpty() ? computeTextWorldBounds(item) : item.bounds;
-        const QPointF oldCenter = oldBounds.center();
-        item.text = cleaned;
-        const QRectF nextBounds = computeTextWorldBounds(item);
-        if (!nextBounds.isEmpty())
-            item.pos.ry() += (oldCenter.y() - nextBounds.center().y());
-        item.bounds = computeTextWorldBounds(item);
-
-        if (m_textOcrAltEpoch != m_doc.sessionEpoch()) {
-            m_textOcrAlternatives.clear();
-            m_textOcrOriginals.clear();
-            m_textOcrAltOrder.clear();
-            m_textOcrAltEpoch = m_doc.sessionEpoch();
-        }
-        m_textOcrOriginals.insert(item.id, cleaned);
-        auto& alts = m_textOcrAlternatives[item.id];
-        if (!alts.contains(cleaned)) {
-            if (alts.size() < 4)
-                alts.append(cleaned);
-            else if (!alts.isEmpty())
-                alts.last() = cleaned;
-        }
-        m_textOcrAltOrder.removeAll(item.id);
-        m_textOcrAltOrder.append(item.id);
-        while (m_textOcrAltOrder.size() > 24) {
-            const QString evicted = m_textOcrAltOrder.takeFirst();
-            m_textOcrAlternatives.remove(evicted);
-            m_textOcrOriginals.remove(evicted);
-        }
-
-        invalidateStaticCache();
-        saveAutosave();
-        emit stateChanged();
-        update();
-        return;
-    }
-}
-
-QVector<SpellIssue> CanvasWidget::selectedTextSpellIssues() const {
-    if (m_selectedTextId.isEmpty())
-        return {};
-    for (const TextItem& item : m_doc.texts()) {
-        if (item.id == m_selectedTextId)
-            return item.isLatex ? QVector<SpellIssue>{}
-                                : SpellChecker::instance().analyzeText(item.text);
-    }
-    return {};
-}
-
-void CanvasWidget::autocorrectSelectedText() {
-    if (m_mode != InteractionMode::None || m_polylineActive || m_selectedTextId.isEmpty())
-        return;
-    finishTextEditor(true);
-    for (TextItem& item : m_doc.texts()) {
-        if (item.id != m_selectedTextId)
-            continue;
-        if (item.isLatex)
-            return;
-        if (item.locked) {
-            emit toastRequested(QStringLiteral("Texto bloqueado"));
-            return;
-        }
-        int changes = 0;
-        const QString fixed = SpellChecker::instance().autocorrectText(item.text, &changes);
-        if (changes == 0 || fixed == item.text) {
-            emit toastRequested(QStringLiteral("Sin errores de ortografía"));
-            return;
-        }
-        if (m_textOcrAltEpoch == m_doc.sessionEpoch() && m_textOcrOriginals.contains(item.id)) {
-            HandwritingOcrEngine::recordUserCorrection(item.text, fixed);
-            m_textOcrOriginals[item.id] = fixed;
-        }
-        pushUndoSnapshot(currentSnapshot());
-        item.text = fixed;
-        item.bounds = computeTextWorldBounds(item);
-        invalidateStaticCache();
-        saveAutosave();
-        emit stateChanged();
-        update();
-        emit toastRequested(changes == 1
-                                ? QStringLiteral("1 corrección aplicada ✓")
-                                : QStringLiteral("%1 correcciones aplicadas ✓").arg(changes));
-        return;
-    }
-}
-
-void CanvasWidget::applySpellFixToSelectedText(int start, int length, const QString& replacement) {
-    if (m_mode != InteractionMode::None || m_polylineActive || m_selectedTextId.isEmpty())
-        return;
-    finishTextEditor(true);
-    for (TextItem& item : m_doc.texts()) {
-        if (item.id != m_selectedTextId)
-            continue;
-        if (item.isLatex)
-            return;
-        if (item.locked) {
-            emit toastRequested(QStringLiteral("Texto bloqueado"));
-            return;
-        }
-        if (start < 0 || length <= 0 || start + length > item.text.size())
-            return;
-        QString fixed = item.text;
-        fixed.replace(start, length, replacement);
-        if (fixed == item.text)
-            return;
-        if (m_textOcrAltEpoch == m_doc.sessionEpoch() && m_textOcrOriginals.contains(item.id)) {
-            HandwritingOcrEngine::recordUserCorrection(item.text, fixed);
-            m_textOcrOriginals[item.id] = fixed;
-        }
-        pushUndoSnapshot(currentSnapshot());
-        item.text = fixed;
-        item.bounds = computeTextWorldBounds(item);
-        invalidateStaticCache();
-        saveAutosave();
-        emit stateChanged();
-        update();
-        return;
-    }
-}
-
-void CanvasWidget::ignoreSpellWordOnSelectedText(const QString& word) {
-    const QString cleaned = word.trimmed();
-    if (cleaned.isEmpty())
-        return;
-    SpellChecker::ignoreWord(cleaned);
-    emit stateChanged();
-    update();
-    emit toastRequested(QStringLiteral("«%1» añadida a tu diccionario").arg(cleaned));
 }
 
 namespace {
@@ -3608,128 +2703,6 @@ void CanvasWidget::startNextPendingSmartCalc() {
             },
             Qt::QueuedConnection);
     }).detach();
-}
-
-bool CanvasWidget::setInlineTextExtendedStyle(TextAlign align, TextListKind listKind,
-                                              TextEffect effect, const QColor& effectColor) {
-    const TextAlign safeAlign = TextAlign(clampedEnumValue(int(align), 2));
-    const TextListKind safeList = TextListKind(clampedEnumValue(int(listKind), 2));
-    const TextEffect safeEffect = TextEffect(clampedEnumValue(int(effect), 5));
-    writeAppSetting(QStringLiteral("text/align"), int(safeAlign));
-    writeAppSetting(QStringLiteral("text/list"), int(safeList));
-    writeAppSetting(QStringLiteral("text/fx"), int(safeEffect));
-    if (effectColor.isValid())
-        writeAppSetting(QStringLiteral("text/fxColor"), effectColor.name(QColor::HexArgb));
-    else
-        removeAppSetting(QStringLiteral("text/fxColor"));
-
-    if (m_textEditor) {
-        m_textEditor->draft.align = safeAlign;
-        m_textEditor->draft.listKind = safeList;
-        m_textEditor->draft.effect = safeEffect;
-        m_textEditor->draft.effectColor = effectColor;
-        const ThemeConfig theme = effectiveThemeConfig(m_doc.themeId(), m_doc.customBackground());
-        m_textEditor->applyTextStyle(m_doc.viewport().zoom, m_textEditor->draft.color, theme.accent);
-        emit inlineTextEditorChanged(true, m_textEditor->geometry());
-        emit stateChanged();
-        return true;
-    }
-    QSet<QString> ids = m_selectedTextIds;
-    if (!m_selectedTextId.isEmpty())
-        ids.insert(m_selectedTextId);
-    if (ids.isEmpty())
-        return false;
-    DocumentSnapshot before = currentSnapshot();
-    bool touched = false;
-    for (TextItem& item : m_doc.texts()) {
-        if (!ids.contains(item.id) || item.locked)
-            continue;
-        item.align = safeAlign;
-        item.listKind = safeList;
-        item.effect = safeEffect;
-        item.effectColor = effectColor;
-        item.bounds = computeTextWorldBounds(item);
-        touched = true;
-    }
-    if (!touched)
-        return false;
-    pushUndoSnapshot(before);
-    m_lassoBounds = lassoSelectionBounds();
-    update();
-    saveAutosave();
-    emit stateChanged();
-    return true;
-}
-
-bool CanvasWidget::isSelectionBaseLayer() const {
-    const QSet<QString> ids = selectedItemIds();
-    if (ids.isEmpty())
-        return false;
-    bool found = false;
-    auto inspect = [&](const auto& items) {
-        for (const auto& item : items) {
-            if (!ids.contains(item.id))
-                continue;
-            found = true;
-            if (!item.baseLayer)
-                return false;
-        }
-        return true;
-    };
-    return inspect(m_doc.shapes()) && inspect(m_doc.texts()) && inspect(m_doc.images()) && found;
-}
-
-void CanvasWidget::toggleSelectionBaseLayer() {
-    const QSet<QString> ids = selectedItemIds();
-    if (ids.isEmpty())
-        return;
-    const bool makeBase = !isSelectionBaseLayer();
-    DocumentSnapshot before = currentSnapshot();
-    auto apply = [&](auto& items) {
-        for (auto& item : items) {
-            if (ids.contains(item.id))
-                item.baseLayer = makeBase;
-        }
-    };
-    apply(m_doc.shapes());
-    apply(m_doc.texts());
-    apply(m_doc.images());
-    pushUndoSnapshot(before);
-    invalidateStaticCache();
-    saveAutosave();
-    emit stateChanged();
-}
-
-bool CanvasWidget::isPresentationDocument() const {
-    return m_doc.documentKind() == DocumentKind::Presentation
-        || m_doc.pageFormat() == PageFormat::Slide16x9;
-}
-
-void CanvasWidget::addSlideWithLayout(int slideLayoutKind) {
-    if (m_mode != InteractionMode::None)
-        return;
-    finishTextEditor(true);
-    const auto kind = static_cast<SlideLayoutKind>(std::clamp(slideLayoutKind, 0, 5));
-    const ThemeConfig theme = effectiveThemeConfig(m_doc.themeId(), m_doc.customBackground());
-    const std::optional<PageBackdrop> backdrop = m_doc.currentPage().backdrop;
-    PageData page = buildSlidePage(kind, theme, m_doc.pageCount() + 1,
-                                   QStringLiteral("CLASE"), QString(), backdrop);
-    page.viewport = fittedSheetViewport(m_doc.pageFormat(), size());
-    insertPages(m_doc.currentPageIndex() + 1, {page});
-    resetViewport();
-    emit toastRequested(tr("Diapositiva añadida ✓"));
-}
-
-void CanvasWidget::insertSlideBlock(int slideBlockKind) {
-    if (m_mode != InteractionMode::None)
-        return;
-    finishTextEditor(true);
-    const auto kind = static_cast<SlideBlockKind>(std::clamp(slideBlockKind, 0, 2));
-    const QPointF center = screenToWorld(rect().center());
-    const ThemeConfig theme = effectiveThemeConfig(m_doc.themeId(), m_doc.customBackground());
-    const int ordinal = nextProblemOrdinal(m_doc.pages());
-    const GeneratedSlideBlock block = buildSlideBlock(kind, center, theme, ordinal);
-    insertExtractedContent(block.shapes, block.texts, false);
 }
 
 } // namespace finily

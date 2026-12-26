@@ -23,7 +23,8 @@ enum class EdgeMarkKind {
     Parallel1,
     Parallel2,
     Wall,
-    WallFlip
+    WallFlip,
+    Hollow
 };
 
 enum class HighlightStyle {
@@ -84,6 +85,8 @@ inline EdgeMarkKind parseEdgeMark(QStringView spec) {
         return EdgeMarkKind::Wall;
     if (sub.compare(QLatin1String("wall_flip"), Qt::CaseInsensitive) == 0)
         return EdgeMarkKind::WallFlip;
+    if (sub.compare(QLatin1String("hollow"), Qt::CaseInsensitive) == 0)
+        return EdgeMarkKind::Hollow;
     return EdgeMarkKind::None;
 }
 
@@ -115,6 +118,8 @@ inline QString edgeMarkLabel(EdgeMarkKind kind) {
         return QStringLiteral("mark:wall");
     case EdgeMarkKind::WallFlip:
         return QStringLiteral("mark:wall_flip");
+    case EdgeMarkKind::Hollow:
+        return QStringLiteral("mark:hollow");
     }
     return {};
 }
@@ -181,6 +186,8 @@ inline QString edgeMarkToast(EdgeMarkKind kind) {
     case EdgeMarkKind::Wall:
     case EdgeMarkKind::WallFlip:
         return QStringLiteral("Pared rugosa ✓");
+    case EdgeMarkKind::Hollow:
+        return QStringLiteral("Punto hueco ✓");
     case EdgeMarkKind::None:
         break;
     }

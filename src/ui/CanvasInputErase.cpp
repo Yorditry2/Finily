@@ -1,0 +1,315 @@
+#include "CanvasWidget.h"
+#include "CanvasInputInternal.h"
+#include "CanvasWidgetInternal.h"
+#include "core/ShapeProtocols.h"
+#include "core/Utils.h"
+#include "engine/GeometryEngine.h"
+#include "engine/InkEngine.h"
+#include "engine/LassoEngine.h"
+#include "engine/LiveStroke.h"
+#include "engine/PdfEngine.h"
+#include "engine/PdfPageCache.h"
+#include "engine/SmartGuides.h"
+#include "engine/TextEngine.h"
+
+#include <QDateTime>
+#include <QDebug>
+#include <QFontMetricsF>
+#include <QGuiApplication>
+#include <QLineEdit>
+#include <QPointF>
+#include <QPolygonF>
+#include <QRectF>
+#include <QTimer>
+#include <QtMath>
+
+#include <algorithm>
+#include <cmath>
+#include <numbers>
+#include <optional>
+#include <utility>
+
+namespace finily {
+
+void CanvasWidget::moveErase(const QPointF& world, Qt::KeyboardModifiers mods) {
+    Q_UNUSED(mods);
+    if (m_eraserMode == EraserMode::Area) {
+        if (m_lassoPolygon.isEmpty() || pointDistance(world, m_lassoPolygon.last()) * m_doc.viewport().zoom >= 1)
+            m_lassoPolygon.append(world);
+        updateEraserCursor(world, true);
+        update();
+        return;
+    }
+    const QPointF previous = m_eraserWorldPos;
+    const int steps = std::max(
+        1, int(std::ceil(pointDistance(world, previous) / std::max(0.5, m_eraserSize / 4.0))));
+    for (int i = 1; i <= steps; ++i) {
+        applyEraseAt(previous + (world - previous) * (double(i) / steps), false);
+    }
+    updateEraserCursor(world, true);
+}
+
+void CanvasWidget::eraseMedia(const QPointF& world, bool area) {
+    auto hit = [&](const QRectF& rect, double angle) {
+        if (area)
+            return m_lassoPolygon.containsPoint(rect.center(), Qt::OddEvenFill);
+        const auto local = QTransform().rotate(-angle).map(world - rect.center()) + rect.center();
+        const QPointF nearest(std::clamp(local.x(), rect.left(), rect.right()),
+                              std::clamp(local.y(), rect.top(), rect.bottom()));
+        return pointDistance(local, nearest) <= m_eraserSize / 2;
+    };
+    bool changed = false;
+    if (m_eraserTargets.images)
+        changed = m_doc.images().removeIf([&](const ImageItem& i) {
+            return !i.locked && !i.baseLayer && !i.isPdfPage && hit(i.rect, i.rotationDeg);
+        }) > 0;
+    if (m_eraserTargets.ink)
+        changed |= m_doc.texts().removeIf([&](const TextItem& t) {
+            return !t.locked && !t.baseLayer && hit(t.bounds.isEmpty() ? textBounds(t) : t.bounds, 0);
+        }) > 0;
+    if (changed) {
+        m_erasedAnything = true;
+        invalidateStaticCache();
+    }
+}
+
+void CanvasWidget::eraseArea() {
+    if (m_lassoPolygon.size() < 3)
+        return;
+    // Cerrar el contorno evita que el lazo interprete cuatro puntos libres como un rectángulo.
+    if (!m_lassoPolygon.isClosed())
+        m_lassoPolygon.append(m_lassoPolygon.first());
+    QSet<QString> strokes, shapes;
+    // Recoge trazos de ambos tipos; el borrado decide después cuál se quita.
+    const bool anyStroke = m_eraserTargets.ink || m_eraserTargets.highlighter;
+    selectByLasso(m_lassoPolygon, m_doc.strokes(), m_doc.shapes(), strokes, shapes,
+                  LassoTargetFilter{.ink = anyStroke, .highlighter = anyStroke,
+                                    .shapes = m_eraserTargets.shapes, .images = false});
+    eraseMedia({}, true);
+    m_erasedAnything |= m_doc.strokes().removeIf([&](const Stroke& s) {
+        return strokes.contains(s.id) && (s.tool == ToolType::Highlighter
+            ? m_eraserTargets.highlighter : m_eraserTargets.ink);
+    }) > 0;
+    if (m_doc.shapes().removeIf([&](const ShapeItem& s) {
+            return !s.locked && !s.baseLayer && shapes.contains(s.id);
+        })) {
+        updateShapeLinks(m_doc.shapes(), m_snapshotBeforeErase.shapes, {});
+        m_erasedAnything = true;
+    }
+    if (m_erasedAnything) {
+        clearSelection();
+        invalidateStaticCache();
+    }
+}
+
+void CanvasWidget::applyEraseAt(const QPointF& worldPos, bool trimToIntersections) {
+    const double radius = m_eraserSize / 2.0;
+
+    eraseMedia(worldPos, false);
+    bool anyStrokeNear = false;
+    if (m_eraserTargets.ink || m_eraserTargets.highlighter) {
+        for (const auto& stroke : m_doc.strokes()) {
+            const bool isHighlight = (stroke.tool == ToolType::Highlighter);
+            if (!(isHighlight ? m_eraserTargets.highlighter : m_eraserTargets.ink))
+                continue;
+            const double pad = radius + stroke.size + 4.0;
+            if (stroke.bounds.adjusted(-pad, -pad, pad, pad).contains(worldPos)) {
+                anyStrokeNear = true;
+                break;
+            }
+        }
+    }
+    bool anyShapeNear = false;
+    if (m_eraserTargets.shapes) {
+        for (const auto& shape : m_doc.shapes()) {
+            if (shape.locked || shape.baseLayer)
+                continue;
+            const double pad = radius + shape.size + 6.0;
+            if (shape.bounds.adjusted(-pad, -pad, pad, pad).contains(worldPos)) {
+                anyShapeNear = true;
+                break;
+            }
+        }
+    }
+    if (!anyStrokeNear && !anyShapeNear)
+        return;
+
+    QVector<Stroke> nextStrokes;
+    QSet<QString> removedStrokeIds;
+    bool changed = false;
+    bool strokesChanged = false;
+    QRectF erasedArea;
+    const auto addErased = [&](const Stroke& stroke) {
+        const double margin = std::max(16.0, stroke.size * 5.0); // el mismo de paintStaticCacheRegion
+        erasedArea |= stroke.bounds.adjusted(-margin, -margin, margin, margin);
+    };
+
+    if (anyStrokeNear) {
+        const auto& strokes = m_doc.strokes();
+        auto ensureNextStrokes = [&](qsizetype upToIndex) {
+            if (strokesChanged)
+                return;
+            strokesChanged = true;
+            changed = true;
+            nextStrokes.reserve(strokes.size());
+            for (qsizetype j = 0; j < upToIndex; ++j)
+                nextStrokes.append(strokes.at(j));
+        };
+        for (qsizetype i = 0; i < strokes.size(); ++i) {
+            const auto& stroke = strokes.at(i);
+            const bool isHighlight = (stroke.tool == ToolType::Highlighter);
+            const bool canEraseStroke = isHighlight ? m_eraserTargets.highlighter : m_eraserTargets.ink;
+            if (!canEraseStroke) {
+                if (strokesChanged)
+                    nextStrokes.append(stroke);
+                continue;
+            }
+            if (m_eraserMode == EraserMode::Stroke) {
+                if (hitTestStroke(stroke, worldPos, radius)) {
+                    ensureNextStrokes(i);
+                    addErased(stroke);
+                    removedStrokeIds.insert(stroke.id);
+                } else if (strokesChanged) {
+                    nextStrokes.append(stroke);
+                }
+            } else {
+                if (const auto split = eraseStrokePartially(stroke, worldPos, radius)) {
+                    ensureNextStrokes(i);
+                    addErased(stroke);
+                    removedStrokeIds.insert(stroke.id);
+                    nextStrokes += *split;
+                } else if (strokesChanged) {
+                    nextStrokes.append(stroke);
+                }
+            }
+        }
+    }
+
+    auto pruneSelections = [&](const QSet<QString>& goneStrokes,
+                               const QSet<QString>& goneShapes) {
+        const bool hadLasso = hasLassoSelection();
+        m_selectedStrokeIds.subtract(goneStrokes);
+        m_selectedShapeIds.subtract(goneShapes);
+        if (goneShapes.contains(m_selectedShapeId)) {
+            m_selectedShapeId.clear();
+        }
+        if (hadLasso) {
+            m_lassoBounds = hasLassoSelection() ? lassoSelectionBounds() : QRectF();
+        }
+    };
+
+    QVector<ShapeItem> shapes;
+    QSet<QString> removedShapeIds;
+    bool shapesChanged = false;
+    auto eraseShapes = [&](bool shading) {
+        if (!m_eraserTargets.shapes || !anyShapeNear) {
+            return;
+        }
+        if (shapes.isEmpty())
+            shapes = m_doc.shapes();
+        if (!shading && (m_eraserMode == EraserMode::Partial || trimToIntersections)) {
+            QVector<ShapeItem> nextShapes;
+            nextShapes.reserve(shapes.size());
+            for (const auto& shape : shapes) {
+                // La capa base de la diapositiva jamás se borra al dictar.
+                if (shape.locked || shape.baseLayer || shape.kind == ShapeKind::ShadedRegion) {
+                    nextShapes.append(shape);
+                    continue;
+                }
+                const bool partialSupported = shape.kind == ShapeKind::Line
+                    || shape.kind == ShapeKind::Polyline || shape.kind == ShapeKind::Triangle
+                    || shape.kind == ShapeKind::Rectangle || shape.kind == ShapeKind::Circle
+                    || shape.kind == ShapeKind::Ellipse || shape.kind == ShapeKind::Curve
+                    || shape.kind == ShapeKind::Arc;
+                if (partialSupported) {
+                    if (const auto split =
+                            eraseShapePartially(shape, shapes, worldPos, radius, trimToIntersections)) {
+                        changed = true;
+                        shapesChanged = true;
+                        removedShapeIds.insert(shape.id);
+                        nextShapes += *split;
+                    } else {
+                        nextShapes.append(shape);
+                    }
+                } else if (hitTestShape(shape, worldPos, radius)) {
+                    changed = true;
+                    shapesChanged = true;
+                    removedShapeIds.insert(shape.id);
+                } else {
+                    nextShapes.append(shape);
+                }
+            }
+            shapes = std::move(nextShapes);
+            return;
+        }
+        QVector<ShapeItem> keptShapes;
+        keptShapes.reserve(shapes.size());
+        for (const auto& shape : shapes) {
+            if (!shape.locked && !shape.baseLayer
+                && (shape.kind == ShapeKind::ShadedRegion) == shading
+                && hitTestShape(shape, worldPos, radius)) {
+                changed = true;
+                shapesChanged = true;
+                removedShapeIds.insert(shape.id);
+            } else {
+                keptShapes.append(shape);
+            }
+        }
+        shapes = std::move(keptShapes);
+    };
+
+    eraseShapes(false);
+
+    if (!changed) {
+        eraseShapes(true);
+    }
+
+    const bool hadSelection = hasSelection();
+    if (changed) {
+        if (!removedShapeIds.isEmpty() && m_eraserMode == EraserMode::Stroke) {
+            QVector<QPointF> erasedVertices;
+            for (const ShapeItem& orig : m_doc.shapes()) {
+                if (removedShapeIds.contains(orig.id) && !isAutoVertexAngle(orig)) {
+                    if (orig.kind == ShapeKind::Rectangle && orig.vertices.size() == 2) {
+                        const QRectF r = QRectF(orig.vertices[0], orig.vertices[1]).normalized();
+                        erasedVertices << r.topLeft() << r.topRight() << r.bottomRight() << r.bottomLeft();
+                    } else {
+                        erasedVertices.append(orig.vertices);
+                    }
+                }
+            }
+            const double angleTol = 6.0 / std::max(0.25, m_doc.viewport().zoom);
+            shapes.removeIf([&](const ShapeItem& s) {
+                if (s.locked || s.baseLayer || !isAutoVertexAngle(s))
+                    return false;
+                for (const auto& att : s.attachments) {
+                    if (removedShapeIds.contains(att.targetId))
+                        return true;
+                }
+                if (!s.vertices.isEmpty()) {
+                    for (const QPointF& v : erasedVertices) {
+                        if (pointDistance(s.vertices.front(), v) <= angleTol)
+                            return true;
+                    }
+                }
+                return false;
+            });
+        }
+        if (shapesChanged && (shapes.size() != m_doc.shapes().size() || !removedShapeIds.isEmpty())) {
+            updateShapeLinks(shapes, m_doc.shapes(), {});
+        }
+        if (strokesChanged)
+            m_doc.strokes() = std::move(nextStrokes);
+        if (shapesChanged)
+            m_doc.shapes() = std::move(shapes);
+        pruneSelections(removedStrokeIds, removedShapeIds);
+        m_erasedAnything = true;
+        // Las figuras arrastran enlaces, ángulos y sombreados de otras zonas: ahí se redibuja todo.
+        if (hadSelection || shapesChanged || !removedShapeIds.isEmpty())
+            invalidateStaticCache();
+        else
+            invalidateStaticRegion(erasedArea);
+    }
+}
+
+} // namespace finily

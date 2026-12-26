@@ -17,7 +17,12 @@ public:
 
 private:
     double m_strength = 0.15;
-    QVector<StrokePoint> m_recent;
+    bool m_hasState = false;
+    double m_lastX = 0.0;
+    double m_lastY = 0.0;
+    double m_dxFilt = 0.0;
+    double m_dyFilt = 0.0;
+    qint64 m_lastTs = 0;
 };
 
 // Tinta en vivo: la parte ya "congelada" del trazo se pinta una sola vez en una
@@ -37,7 +42,7 @@ public:
     // Presenta capa congelada + cola en el área sucia `dirty` (píxeles lógicos). El lápiz
     // (textura translúcida) compone cobertura+cola, textura y opacidad en una sola pasada.
     void drawLive(QPainter& painter, const Stroke& stroke, const QVector<StrokePoint>& extra,
-                  const QImage& layer, const QRect& dirty) const;
+                  const QImage& layer, const QRect& dirty, bool lightBackground = false) const;
 
 private:
     QPainterPath tailPath(const Stroke& stroke, const QVector<StrokePoint>& extra, double zoom,
@@ -64,6 +69,16 @@ std::optional<QVector<Stroke>> eraseStrokePartially(const Stroke& stroke,
                                                     const QPointF& worldPos,
                                                     double radius);
 void drawStroke(QPainter& painter, const Stroke& stroke, bool lightBackground = false);
+// Nivel de detalle con que se calcula el contorno a ese zoom: mientras no cambie, sirve el guardado.
+int strokeDetailBucket(double zoom);
+// Calcula por adelantado, repartidos entre núcleos, los contornos que drawStroke va a necesitar a
+// ese zoom. No cambia el dibujo: deja en cada trazo la misma caché que él dejaría de uno en uno.
+void prepareStrokePaths(const QVector<const Stroke*>& strokes, double zoom);
+// Olvida el contorno guardado del trazo; drawStroke lo rehace igual cuando haga falta.
+void dropStrokePathCache(const Stroke& stroke);
+// Pinta únicamente un tramo recién emitido (2..13 puntos) sobre la capa incremental en vivo.
+void drawIncrementalStrokeSegment(QPainter& painter, const Stroke& stroke,
+                                  const QVector<StrokePoint>& segment, double zoom);
 // Grosor relativo (0..~1.25) que da cada perfil a una presión cruda [0,1].
 double inkPressureFactor(double pressure, PressureProfile profile);
 void drawBackgroundTemplate(QPainter& painter, BackgroundTemplate tpl, const ThemeConfig& theme,

@@ -1643,32 +1643,6 @@ bool tryAttachArrowheadToLine(const Stroke& stroke,
 
 namespace {
 
-int classifyTriangleVariant(const QVector<QPointF>& v) {
-    if (v.size() < 3)
-        return 0;
-    const double lab = length(v[1] - v[0]);
-    const double lbc = length(v[2] - v[1]);
-    const double lca = length(v[0] - v[2]);
-    const double maxL = std::max({lab, lbc, lca});
-    if (maxL <= 1e-4)
-        return 0;
-    if (std::max({std::abs(lab - lbc), std::abs(lbc - lca), std::abs(lca - lab)}) <= maxL * 0.025)
-        return 3; // Equilátero
-    for (int i = 0; i < 3; ++i) {
-        const QPointF u = v[(i + 1) % 3] - v[i];
-        const QPointF w = v[(i + 2) % 3] - v[i];
-        const double lu = length(u);
-        const double lw = length(w);
-        if (lu > 1e-4 && lw > 1e-4 && std::abs(dot(u, w) / (lu * lw)) <= 0.025)
-            return 2; // Rectángulo
-    }
-    if ((std::max(lab, lbc) > 1e-4 && std::abs(lab - lbc) <= std::max(lab, lbc) * 0.025)
-        || (std::max(lbc, lca) > 1e-4 && std::abs(lbc - lca) <= std::max(lbc, lca) * 0.025)
-        || (std::max(lca, lab) > 1e-4 && std::abs(lca - lab) <= std::max(lca, lab) * 0.025))
-        return 1; // Isósceles
-    return 0; // Libre
-}
-
 int classifyQuadPolylineVariant(const QVector<QPointF>& v) {
     if (v.size() < 4)
         return 6;
@@ -1795,7 +1769,7 @@ ShapeFamily classifyShapeFamily(const ShapeItem& shape, int* outVariant) {
         break;
     case ShapeKind::Solid3D:
         if (shape.vertices.size() >= 2)
-            return finish(ShapeFamily::Solid3D, std::clamp(shape.solidKind, 0, 9));
+            return finish(ShapeFamily::Solid3D, std::clamp(shape.solidKind, 0, kLastSolidKind));
         break;
     default:
         break;
@@ -1854,7 +1828,7 @@ bool morphShapeToVariant(ShapeItem& shape, ShapeFamily family, int variant) {
         break;
 
     case ShapeFamily::Quad:
-        if (variant < 0 || variant > 6)
+        if (variant < 0 || variant > 7)
             return false;
         if (variant == 0) {
             shape.kind = ShapeKind::Rectangle;
@@ -1904,6 +1878,14 @@ bool morphShapeToVariant(ShapeItem& shape, ShapeFamily family, int variant) {
                 {r.right() - r.width() * 0.28, r.top()},
                 r.bottomRight(),
                 r.bottomLeft(),
+            };
+        } else if (variant == 7) { // cometa
+            shape.kind = ShapeKind::Polyline;
+            shape.vertices = {
+                {r.center().x(), r.top()},
+                {r.right(), r.top() + r.height() * 0.35},
+                {r.center().x(), r.bottom()},
+                {r.left(), r.top() + r.height() * 0.35},
             };
         } else {
             shape.kind = ShapeKind::Polyline;
@@ -1984,7 +1966,7 @@ bool morphShapeToVariant(ShapeItem& shape, ShapeFamily family, int variant) {
     }
 
     case ShapeFamily::Solid3D:
-        if (variant < 0 || variant > 9)
+        if (variant < 0 || variant > kLastSolidKind)
             return false;
         shape.kind = ShapeKind::Solid3D;
         shape.closed = false;

@@ -11,36 +11,38 @@
 #include <QVector>
 #include <QWidget>
 
+#include <functional>
+
 class QShortcut;
+
+class QLineEdit;
 
 namespace finily {
 
 class CanvasWidget;
+class ConfirmDialog;
+class Toast;
 class EditorColorPopover;
-class EditorConfirmCard;
-class EditorContextCapsule;
-class EditorDetachedDock;
+class EditorBar;
+class EditorDocsPopover;
 class EditorDropdownMenu;
+class HomeMenu;
 class EditorEdgeMarkCapsule;
 class EditorElementsPanel;
+class EditorExportSheet;
 class EditorEraserPanel;
-class EditorFillPanel;
-class EditorFineWidthPopover;
-class EditorHighlighterPanel;
-class EditorLassoPanel;
-class EditorLibraryModal;
-class EditorLibraryPickerModal;
+class EditorOptionsBar;
 class EditorPageCapsule;
-class EditorPagesGridOverlay;
-class EditorPagesPanel;
+class EditorPagesViewer;
 class EditorPaperPanel;
-class EditorPenPanel;
+class EditorPenEditor;
 class EditorSettingsModal;
 class EditorShapesPanel;
-class EditorToast;
+class EditorSliderPopover;
+class EditorTextPanel;
+class EditorToolsBar;
+class EditorTooltipPill;
 class EditorTopBar;
-class NewBoardSheet;
-class NewNotebookSheet;
 
 enum class ToolbarDockPos { Izquierda, Arriba, Abajo };
 enum class PageNavDirection { Horizontal, Vertical };
@@ -62,6 +64,7 @@ public:
         bool isBoard = false;
         bool isPdf = false;
         QString filePath;
+        int side = -1; // vista dividida: 0 = izquierda, 1 = derecha
     };
 
     explicit FloatingToolbar(CanvasWidget* canvas, QWidget* parent = nullptr);
@@ -69,24 +72,20 @@ public:
     void refreshFromCanvas();
     void setNotebookTabs(const QVector<TabEntry>& tabs);
 
-    void toggleCleanUi();
-    bool isCleanUi() const { return m_cleanUi; }
-    void toggleFullscreenRequested();
 
     void selectTool(ToolType tool);
-    void selectPreset(int index); // 0..4
-    QString presetShortcut(int index) const;
+    void usePen(int index); // en el orden del estuche
     PageNavDirection pageNavDirection() const { return m_pageNavDir; }
     void setPageNavDirection(PageNavDirection dir);
-    void openStickersPopover();
+    void openElements(int tab = -1); // EditorElementsPanel::Tab; -1: la última. Si ya está a la vista, la cierra
+    void searchElements();
+    void closeElements();
     void startInlineRenameActiveTab();
-    void openSettingsModal(const QString& section = QStringLiteral("escritura"));
-    void openLibraryModal(const QString& section = QStringLiteral("escritura"));
-    void openLibraryPickerModal();
+    void openSettingsModal(const QString& section = QStringLiteral("lapiz"));
     bool hasModalOpen() const;
     void closeOpenModal();
+    void closeTransientPopovers();
     bool handleEscape();
-    void openRadialColorPicker(const QPointF& nearScreenPos = {});
 
     void importPdfDialog();
     void exportPdfDialog();
@@ -99,129 +98,135 @@ public:
     bool confirmDiscardChanges(const QString& action);
 
     void showToast(const QString& message, bool withUndo = false);
+    // Etiqueta flotante propia para controles de otros widgets (anclaje en coords. del contenedor).
+    void showTooltipAt(const QString& text, const QRect& anchorInContainer, bool preferAbove = false);
     void setUpdateAvailable(const QString& version);
     void setSplitViewOpen(bool open);
     void setSplitBounds(int leftOffsetPx, int rightWidthPx);
     int topBarHeight() const;
+    bool isDarkUi() const { return m_darkUi; }
+    // Menú o tarjeta de la vista dividida, colgados de una zona del contenedor.
+    void openMenuAt(const QRect& anchor, const QVector<EditorDropdownItem>& items, std::function<void(int)> cb);
+    void openCardAt(const QRect& anchor, EditorGlassCard* card);
+    void openPagesViewer(); // todas las páginas a pantalla completa
+    // Elegir un documento de la biblioteca; recibe su ruta, o vacío si se eligió «este mismo».
+    void openDocPicker(const QRect& anchor, const QString& title, const QString& sameLabel,
+                       const QString& exceptPath, std::function<void(const QString&)> picked);
+    QRect splitButtonRect() const;
+    // Hasta dónde pueden bajar las cápsulas de los dos lados sin tocar una pieza de abajo, y desde dónde estorba el zoom.
+    int bottomFreeY() const;
+    int zoomCapsuleLeft() const;
 
 #ifdef FINILY_DEV_SNAPSHOTS
     void applySnapshotScene(const QString& scene);
 #endif
 
 signals:
+    void toolKeysChanged();
+    void selectionToOtherSideRequested();
     void homeRequested();
     void renameRequested(const QString& newName);
-    void checkForUpdatesRequested();
-    void vectorizeSelectedImageRequested();
-    void extractLatexFromSelectionRequested();
-    void digitizeSelectionRequested();
-    void newTabRequested();
-    void createDocumentRequested(const finily::NewDocumentSpec& spec);
     void openNotebookInNewTabRequested(const QString& filePath);
-    void importPdfInNewTabRequested(const QString& filePath);
     void switchTabRequested(int index);
     void closeTabRequested(int index);
-    void duplicateTabRequested(int index);
-    void revealInLibraryRequested(int index);
     void splitViewToggled();
+    void topBarHeightChanged();
+    void pagesMenuRequested(const QRect& anchor);
+    void tabDragged(int index, const QPoint& globalPos, bool dropped);
     void openPageInSplitRequested(int pageIndex);
     void exportPageImageRequested();
-    void fullscreenToggled();
     void padActionsChanged();
     void pageNavDirectionChanged(finily::FloatingToolbar::PageNavDirection dir);
-    void presetsChanged();
 
 public slots:
     void setDocumentTitle(const QString& title, bool unsaved);
 
 protected:
-    void paintEvent(QPaintEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
-    void mousePressEvent(QMouseEvent* event) override;
-    void mouseReleaseEvent(QMouseEvent* event) override;
+    void showEvent(QShowEvent* event) override;
     void tabletEvent(QTabletEvent* event) override;
     bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
-    void initPresets();
-    void loadPresets();
-    void savePresets();
-    void saveCurrentToPreset(int index);
+#ifdef FINILY_DEV_SNAPSHOTS
+    void probeSheets();
+#endif
 
     void setDockMode(ToolbarDockMode mode);
+    void setOpenDocsMode(int mode);
+    void openDocsPopover(const QRect& anchorRect);
     void applyThemeToAll(bool dark);
     void openToolPanel(ToolType tool, const QRect& anchorRect);
     void openPaperPanel(const QRect& anchorRect);
-    void openColorPopover(ToolType tool, const QRect& anchorRect, bool isShapeFill = false, bool isSheetBg = false, bool isSelectionColor = false);
-    void openFineWidthPopover(ToolType tool, const QRect& anchorRect);
+    void showSheetMenu(const QPoint& globalPos, const QPointF& world);
+    void openColorPopover(ToolType tool, const QRect& anchorRect);
+    void openSelectionColor(const QRect& anchorRect);
+    void openPenEditor(const QRect& anchorRect);
+    void pickFromSheet(std::function<void(const QColor&)> picked); // gotero: el próximo toque en la hoja
     void openDropdown(QWidget* anchor, const QVector<EditorDropdownItem>& items, std::function<void(int)> cb);
-    void showExportMenu(const QRect& anchorRect);
     void showNewTabMenu(const QRect& anchorRect);
-    void openNotebookInNewTabDialog();
-    void importPdfInNewTabDialog();
     void showTabMenu(int index, const QPoint& globalPos);
     void showEdgeMarkCapsule(const QPointF& screenPos, const QPointF& worldPos);
 
+    // Muestra un panel de la barra (solo uno a la vez) creciendo desde el botón que lo abrió.
+    void showToolCard(EditorGlassCard* card, const QRect& anchorRect);
+    bool isCardOpen(const QWidget* card) const;
+    // Las dos barras se llevan a cualquier borde tirando de su asa.
+    void connectBar(EditorBar* bar);
+    ToolbarDockMode sideAt(const QPoint& at) const;
+    QRect sideHint(ToolbarDockMode side) const;
     void positionAll();
-    QRect activeToolAnchorRect(ToolType tool) const;
-    void positionFloatingCard(QWidget* card, const QRect& anchorRect, bool preferLeft = false);
-    void positionContextCapsule();
+    void placeSidePanel(QWidget* panel);
+    QPointF panelDropPoint(const QWidget* panel, int nth) const;
+    void positionFloatingCard(QWidget* card, const QRect& anchorRect);
     void updateOverlayMask();
-    void closeTransientPopovers();
 
     QPointer<CanvasWidget> m_canvas;
-    QPointer<QShortcut> m_presentShortcut;
-    ToolbarDockMode m_dockMode = ToolbarDockMode::Top;
+    ToolbarDockMode m_dockMode = ToolbarDockMode::Left;     // herramientas
+    ToolbarDockMode m_optionsMode = ToolbarDockMode::Float; // opciones
+    int m_openDocsMode = 0; // 0 = Solo el actual, 1 = Todos
     PageNavDirection m_pageNavDir = PageNavDirection::Horizontal;
     bool m_darkUi = false;
-    bool m_cleanUi = false;
-    bool m_elementsRight = false;
-    bool m_shapeFillMode = false;
-    bool m_sheetColorMode = false;
     bool m_selectionColorMode = false;
+    bool m_writing = false; // hay un texto a medio escribir
     bool m_swallowNextCanvasRelease = false;
+    bool m_closingTap = false; // el toque que cerró un menú, mientras no se mueva
+    QPointF m_closingTapAt;
     QElapsedTimer m_swallowTimer;
     ToolType m_colorTargetTool = ToolType::Pen;
-    ToolType m_widthTargetTool = ToolType::Pen;
-    QRect m_lastColorAnchor;
-    QRect m_lastWidthAnchor;
+    std::function<void(const QColor&)> m_dropper;
     QString m_availableUpdateVersion;
+    QVector<TabEntry> m_openTabs;
     QStringList m_openTabPaths;
 
-    QVector<PenPreset> m_presets;
-    bool m_presetsRestored = false;
-    int m_activePreset = 0;
-
     EditorTopBar* m_topBar = nullptr;
-    EditorDetachedDock* m_detachedDock = nullptr;
+    EditorToolsBar* m_toolsBar = nullptr;
+    EditorOptionsBar* m_optionsBar = nullptr;
+    QWidget* m_dockHint = nullptr; // dónde quedaría la barra que se está llevando
     EditorPageCapsule* m_pageCapsule = nullptr;
-    EditorIconButton* m_restoreBtn = nullptr;
 
     EditorColorPopover* m_colorPopover = nullptr;
-    EditorFineWidthPopover* m_fineWidthPopover = nullptr;
-    EditorPenPanel* m_penPanel = nullptr;
-    EditorHighlighterPanel* m_hlPanel = nullptr;
+    EditorSliderPopover* m_sliderPopover = nullptr;
+    EditorPenEditor* m_penEditor = nullptr;
     EditorEraserPanel* m_eraserPanel = nullptr;
-    EditorFillPanel* m_fillPanel = nullptr;
-    EditorLassoPanel* m_lassoPanel = nullptr;
+    EditorTextPanel* m_textPanel = nullptr;
     EditorShapesPanel* m_shapesPanel = nullptr;
     EditorPaperPanel* m_paperPanel = nullptr;
 
     EditorElementsPanel* m_elementsPanel = nullptr;
-    EditorPagesPanel* m_pagesPanel = nullptr;
-    EditorPagesGridOverlay* m_pagesGridOverlay = nullptr;
+    EditorPagesViewer* m_pagesViewer = nullptr;
 
-    EditorContextCapsule* m_contextCapsule = nullptr;
     EditorEdgeMarkCapsule* m_edgeMarkCapsule = nullptr;
 
     EditorDropdownMenu* m_dropdownMenu = nullptr;
-    EditorToast* m_toast = nullptr;
-    EditorConfirmCard* m_confirmCard = nullptr;
+    HomeMenu* m_sheetMenu = nullptr; // clic derecho sobre la hoja
+    EditorDocsPopover* m_docsPopover = nullptr;
+    std::function<void(const QString&)> m_docPicked;
+    Toast* m_toast = nullptr;
+    EditorTooltipPill* m_tooltipPill = nullptr;
+    ConfirmDialog* m_confirm = nullptr;
     EditorSettingsModal* m_settingsModal = nullptr;
-    EditorLibraryModal* m_libraryModal = nullptr;
-    EditorLibraryPickerModal* m_libraryPickerModal = nullptr;
-    NewBoardSheet* m_boardSheet = nullptr;
-    NewNotebookSheet* m_notebookSheet = nullptr;
+    EditorExportSheet* m_exportSheet = nullptr;
 
     QWidget* m_openPopover = nullptr;
     QRect m_openPopoverAnchor;
@@ -229,10 +234,10 @@ private:
     QVector<QPointer<EditorGlassCard>> m_glassCards;
     QElapsedTimer m_themeSettingTimer;
     int m_cachedThemeMode = -1;
-    bool m_cachedHomeDark = false;
     bool m_updatingMask = false;
     int m_splitLeftOffset = 0;
     int m_splitRightWidth = 0;
+    int m_lastTopBarHeight = 0;
 };
 
 } // namespace finily

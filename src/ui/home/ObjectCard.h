@@ -7,6 +7,7 @@
 #include <QPointF>
 #include <QRect>
 #include <QRectF>
+#include <QVector>
 #include <QWidget>
 
 class QLineEdit;
@@ -16,27 +17,17 @@ class QVariantAnimation;
 
 namespace finily {
 
-// Base de los objetos de la rejilla del Inicio (.obj del mockup 00):
-// sin caja al pasar el cursor; el propio objeto se eleva y abre su sombra.
-// Las subclases pintan solo su silueta física.
+// Tarjeta de la rejilla del Inicio: el mismo marco para documentos, carpetas y papelera.
+// Las subclases solo pintan lo que va dentro.
 class ObjectCard : public QWidget {
     Q_OBJECT
     Q_PROPERTY(qreal hoverProgress READ hoverProgress WRITE setHoverProgress)
-    Q_PROPERTY(qreal pressScale READ pressScale WRITE setPressScale)
-    Q_PROPERTY(qreal appearScale READ appearScale WRITE setAppearScale)
 
 public:
-    static constexpr int kCardWidth = 216;
-    static constexpr int kCardHeight = 238;
-
     explicit ObjectCard(QWidget* parent = nullptr);
 
     qreal hoverProgress() const { return m_hover; }
     void setHoverProgress(qreal v);
-    qreal pressScale() const { return m_pressScale; }
-    void setPressScale(qreal v);
-    qreal appearScale() const { return m_appearScale; }
-    void setAppearScale(qreal v);
     void playPopIn();
 
     virtual void setPalette(const HomePalette& pal, bool dark);
@@ -49,6 +40,10 @@ public:
     bool isDimmed() const { return m_dimmed; }
     void setFavoriteBadge(bool on);
     bool hasFavoriteBadge() const { return m_favoriteBadge; }
+    void setFavoriteButton(bool on); // estrella al pasar el cursor (y siempre si ya es favorito)
+    void setDots(const QVector<QColor>& dots); // etiquetas, delante de la fecha
+    void setPicking(bool on); // modo «Seleccionar»: círculo para marcar; tocar elige
+    bool isPicking() const { return m_picking; }
     void setShowDetail(bool show);
     bool showDetail() const { return m_showDetail; }
     void setShowMoreButton(bool show);
@@ -71,19 +66,17 @@ public:
 
 signals:
     void menuRequested(const QPoint& globalPos);
+    void favoriteToggled(finily::ObjectCard* card);
     void renameCommitted(const QString& newName);
     void selectionClicked(finily::ObjectCard* card, Qt::KeyboardModifiers modifiers);
     void dragStarted(finily::ObjectCard* card, const QPoint& globalPos);
 
 protected:
-    // Base del área visual: el objeto se apoya aquí y crece hacia arriba.
-    QPointF visualBottomCenter() const;
-    virtual qreal visualLift() const;
+    QRectF tile() const;
+    virtual QColor tileColor() const;
     virtual qreal contentOpacity() const { return m_dimmed ? 0.55 : 1.0; }
-    virtual QRectF visualBounds(const QPointF& bottomCenter) const;
     virtual bool isActionButtonAt(const QPointF& pos) const;
-    virtual void paintVisual(QPainter& painter, const QPointF& bottomCenter) = 0;
-    virtual void paintVisualWithLift(QPainter& painter, const QPointF& bottomCenter, qreal lift);
+    virtual void paintTile(QPainter& painter, const QRectF& tile) = 0;
     virtual QString nameText() const = 0;
     virtual QString detailText() const = 0;
     virtual void activate() = 0;
@@ -105,30 +98,29 @@ protected:
     bool m_dark = false;
 
 private:
+    void paintFrame(QPainter& painter);
     QRectF moreButtonRect() const;
+    QRectF starRect() const;
     void openRenameEditor(const QString& initialText);
     void updateRenameStyle();
     void finishRename(bool commit);
-    void startPressAnim(qreal target, int durationMs, const QEasingCurve& curve);
 
     qreal m_hover = 0.0;
-    qreal m_pressScale = 1.0;
-    qreal m_appearScale = 1.0;
     qreal m_appearOpacity = 1.0;
 
     QPropertyAnimation* m_hoverAnim = nullptr;
-    QPropertyAnimation* m_pressAnim = nullptr;
-    QPropertyAnimation* m_appearAnim = nullptr;
     QVariantAnimation* m_appearFadeAnim = nullptr;
 
     bool m_selected = false;
     bool m_dropTarget = false;
     bool m_dimmed = false;
     bool m_favoriteBadge = false;
+    bool m_favoriteButton = false;
+    bool m_picking = false;
+    QVector<QColor> m_dots;
     bool m_showDetail = true;
     bool m_showMoreButton = true;
 
-    bool m_pressed = false;
     bool m_canStartDrag = false;
     bool m_draggingOut = false;
     bool m_longPressed = false;

@@ -1,4 +1,5 @@
 #include "ui/home/HomeTheme.h"
+#include "ui/UiIcons.h"
 
 #include <QPainter>
 #include <QPainterPath>
@@ -91,80 +92,13 @@ QIcon homeGlyph(const QString& kind, const QColor& color) {
     return QIcon(pixmap);
 }
 
-QIcon symbolGlyph(int iconIndex, const QColor& color) {
-    QPixmap pixmap(44, 44);
-    pixmap.setDevicePixelRatio(2.0);
-    pixmap.fill(Qt::transparent);
-    QPainter p(&pixmap);
-    p.setRenderHint(QPainter::Antialiasing, true);
-    p.setPen(QPen(color, 1.7, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-    p.setBrush(Qt::NoBrush);
+QString coverSymbol(int index) {
+    static const char* const kIcons[] = {"", "book", "calc", "flask", "shape", "pencil", "star", "sun"};
+    return QString::fromLatin1(kIcons[std::clamp(index, 0, 7)]);
+}
 
-    switch (std::clamp(iconIndex, 0, 7)) {
-        case 0:
-            p.drawLine(QPointF(7.0, 16.0), QPointF(15.0, 6.0));
-            break;
-        case 1:
-            p.drawRoundedRect(QRectF(4.5, 3.5, 13.0, 15.0), 2.0, 2.0);
-            p.drawLine(QPointF(8.0, 3.8), QPointF(8.0, 18.2));
-            p.drawLine(QPointF(10.5, 8.2), QPointF(14.8, 8.2));
-            p.drawLine(QPointF(10.5, 11.4), QPointF(14.8, 11.4));
-            break;
-        case 2: {
-            QPainterPath sig;
-            sig.moveTo(15.5, 5.2); sig.lineTo(6.5, 5.2); sig.lineTo(12.0, 11.0);
-            sig.lineTo(6.5, 16.8); sig.lineTo(15.5, 16.8);
-            p.drawPath(sig);
-            break;
-        }
-        case 3:
-            p.save();
-            p.translate(11.0, 11.0);
-            for (int r : {0, 60, 120}) {
-                p.save();
-                p.rotate(r);
-                p.drawEllipse(QPointF(0, 0), 7.6, 3.2);
-                p.restore();
-            }
-            p.setPen(Qt::NoPen);
-            p.setBrush(color);
-            p.drawEllipse(QPointF(0, 0), 1.6, 1.6);
-            p.restore();
-            break;
-        case 4: {
-            QPainterPath tri;
-            tri.moveTo(5.0, 17.0); tri.lineTo(5.0, 5.0); tri.lineTo(17.0, 17.0); tri.closeSubpath();
-            p.drawPath(tri);
-            p.drawRect(QRectF(5.0, 13.5, 3.5, 3.5));
-            break;
-        }
-        case 5: {
-            p.drawLine(QPointF(6.2, 16.8), QPointF(15.6, 7.4));
-            p.drawLine(QPointF(13.4, 5.2), QPointF(16.8, 8.6));
-            p.drawLine(QPointF(6.2, 16.8), QPointF(4.8, 17.6));
-            p.drawLine(QPointF(4.8, 17.6), QPointF(5.6, 14.8));
-            break;
-        }
-        case 6: {
-            QPainterPath star;
-            for (int i = 0; i < 10; ++i) {
-                const qreal rad = (i % 2 == 0) ? 7.6 : 3.4;
-                const qreal ang = -std::numbers::pi / 2.0 + i * std::numbers::pi / 5.0;
-                const QPointF pt(11.0 + std::cos(ang) * rad, 11.3 + std::sin(ang) * rad);
-                if (i == 0) star.moveTo(pt); else star.lineTo(pt);
-            }
-            star.closeSubpath();
-            p.drawPath(star);
-            break;
-        }
-        case 7:
-            p.drawArc(QRectF(6.6, 4.0, 8.8, 8.8), -38 * 16, 256 * 16);
-            p.drawLine(QPointF(8.8, 14.2), QPointF(13.2, 14.2));
-            p.drawLine(QPointF(9.4, 16.8), QPointF(12.6, 16.8));
-            p.drawLine(QPointF(11.0, 11.6), QPointF(11.0, 14.0));
-            break;
-    }
-    return QIcon(pixmap);
+QIcon symbolGlyph(int index, const QColor& color) {
+    return index > 0 ? uiIcon(coverSymbol(index), color, 22, QStringLiteral("folder")) : QIcon();
 }
 
 } // namespace finily

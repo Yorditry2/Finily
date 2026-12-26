@@ -1,0 +1,107 @@
+#pragma once
+
+#include "core/Types.h"
+#include "ui/editor/EditorTheme.h"
+
+#include <QRect>
+#include <QVector>
+
+#include <functional>
+
+class QTimer;
+class QVariantAnimation;
+
+namespace finily {
+
+// Una barra que se puede llevar a cualquiera de los cuatro bordes. No sabe qué lleva dentro: cada barra le
+// da una lista de piezas y ella las coloca, las pinta y reparte los toques.
+class EditorBar : public EditorGlassCard {
+    Q_OBJECT
+
+public:
+    static constexpr int kThick = 60;
+
+    explicit EditorBar(QWidget* parent = nullptr);
+
+    ToolbarDockMode side() const { return m_side; }
+    bool vertical() const { return m_side == ToolbarDockMode::Left || m_side == ToolbarDockMode::Right; }
+    bool isEmpty() const { return m_items.isEmpty(); }
+    bool isBusy() const { return m_slide >= 0 || m_moving; } // a medio arrastrar: no se recoloca
+    void fitLength(int length);
+    // Dónde está una pieza, en coordenadas del padre; si no la hay, toda la barra.
+    QRect itemRect(const QString& key) const;
+    bool hasItem(const QString& key) const { return indexOf(key) >= 0; }
+
+signals:
+    void tooltipRequested(const QString& text, const QRect& anchorInParent, bool above, bool beside);
+    void moving(const QPoint& at);
+    void docked(const QPoint& at); // se soltó aquí (en el padre)
+
+protected:
+    enum class Look {
+        Button, // fondo redondo al pasar y al elegirlo
+        Bare    // lo pinta todo ella: lápices, colores, deslizadores
+    };
+    struct Item {
+        QString key;
+        qreal length = 40.0;
+        QString tip;
+        std::function<void(QPainter&, const QRectF&, bool hovered)> paint;
+        std::function<void(const QRect& anchor)> tap;
+        std::function<void(const QRect& anchor)> menu;          // clic derecho
+        std::function<void(double value, bool finished)> slide; // de 0 a 1
+        double value = 0.0;
+        bool on = false;
+        bool newGroup = false; // delante va una rayita
+        bool repeats = false;  // dejándolo pulsado sigue
+        Look look = Look::Button;
+        QWidget* field = nullptr;
+        QColor onColor; // fondo cuando está elegido; sin color, el gris de siempre
+        QRectF rect;
+    };
+
+    // Las piezas para este momento. roomy: hay sitio para palabras y deslizadores; si no, solo iconos.
+    virtual QVector<Item> build(bool roomy) = 0;
+    void rebuild(ToolbarDockMode side);
+
+    // Piezas corrientes
+    Item icon(const QString& key, const QString& name, const QString& tip, bool on, std::function<void()> tap,
+              const QString& pack = QStringLiteral("ui"));
+    Item chip(const QString& key, const QString& name, const QString& text, bool on, std::function<void()> tap,
+              const QString& pack = QStringLiteral("ui"));
+    Item label(const QString& text, qreal length, bool strong) const;
+
+    void paintEvent(QPaintEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
+    void leaveEvent(QEvent* event) override;
+
+private:
+    int indexOf(const QString& key) const;
+    int indexAt(const QPointF& pos) const;
+    QRect anchorOf(const Item& item) const;
+    QRectF gripRect() const;
+    void slideTo(const QPointF& pos, bool finished);
+    void setHover(int index);
+    qreal lengthOf(const QVector<Item>& items) const;
+    void moveKnob();
+
+    bool m_roomy = true;
+    QVector<Item> m_items;
+    ToolbarDockMode m_side = ToolbarDockMode::Top;
+    int m_limit = 4000;
+    int m_hover = -1;
+    int m_pressed = -1;
+    int m_slide = -1;
+    bool m_gripped = false;
+    bool m_moving = false;
+    QPointF m_pressPos;
+    QTimer* m_repeat = nullptr;
+    // El fondo de color de lo elegido se desliza de un botón a otro.
+    QVariantAnimation* m_knobAnim = nullptr;
+    QRectF m_knob, m_knobFrom, m_knobTo;
+    QColor m_knobColor, m_knobColorFrom, m_knobColorTo;
+};
+
+} // namespace finily

@@ -2,59 +2,91 @@
 
 #include "ui/home/HomeTheme.h"
 
-#include <QPointer>
 #include <QString>
 #include <QVector>
 #include <QWidget>
 
-#include <functional>
-
 class QHBoxLayout;
-class QLabel;
 class QLineEdit;
-class QPropertyAnimation;
-class QSequentialAnimationGroup;
 
 namespace finily {
 
 class HeaderIconButton;
-class HeaderKbdButton;
-class HeaderNewButton;
 class HeaderPillButton;
-class HeaderSearchField;
-class TitleTransitionOverlay;
+class HeaderTitle;
+class SearchScopeChip;
+class SegControl;
 
-// Cabecera de una fila (mockups 00, 09, 10, 11): [reabrir sidebar] título o migas ·
-// [vaciar papelera] · buscar · filtro · + Nuevo (o chip «Esc» en Ajustes).
+// Parte de arriba de la biblioteca, que se desplaza con la rejilla: título grande,
+// buscador siempre a la vista y, en Documentos, tipo y orden.
+class LibraryTop : public QWidget {
+    Q_OBJECT
+
+public:
+    explicit LibraryTop(QWidget* parent = nullptr);
+    QRect searchRect() const;
+
+    void setTitle(const QString& title, const QColor& dot = {}); // `dot`: color de la etiqueta
+    void setFiltersVisible(bool visible);
+    void setSortVisible(bool visible); // la Tienda no se ordena
+    void setSearchVisible(bool visible);
+    void setFilter(int kind, const QString& sortLabel); // kind -1: ninguno de los cuatro
+    void setScope(const QString& name);
+    void applyTheme(const HomePalette& pal, bool dark);
+    QLineEdit* edit() const { return m_edit; }
+    SearchScopeChip* scope() const { return m_scope; }
+    int contentHeight() const; // alto que necesita con lo que está a la vista
+
+signals:
+    void kindPicked(int kind);
+    void sortRequested(const QPoint& globalPos);
+
+protected:
+    void paintEvent(QPaintEvent* event) override;
+    void resizeEvent(QResizeEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
+    bool eventFilter(QObject* watched, QEvent* event) override;
+
+private:
+    QRect clearRect() const;
+    void relayout();
+
+    QString m_title;
+    QColor m_dot;
+    bool m_filters = true, m_searchOn = true;
+    bool m_dark = false;
+    QLineEdit* m_edit = nullptr;
+    SearchScopeChip* m_scope = nullptr;
+    SegControl* m_kinds = nullptr;
+    HeaderPillButton* m_sort = nullptr;
+};
+
+// Barra fija: volver o migas, título pequeño al desplazar y los botones
+// [Vaciar] [filtro] [Seleccionar] [+ Nuevo], o [Todas] [Listo] al elegir varias.
 class HomeHeader : public QWidget {
     Q_OBJECT
-    Q_PROPERTY(qreal searchProgress READ searchProgress WRITE setSearchProgress)
 
 public:
     explicit HomeHeader(QWidget* parent = nullptr);
 
-    void setSectionTitle(const QString& title, bool animate = false);
-    void setFolderBreadcrumb(const QString& relativePath, bool animate = false);
-    void setTagBreadcrumb(const QString& tagName, bool animate = false);
-    void setSidebarCollapsed(bool collapsed, bool animated = false);
-    void setUpdateDotVisible(bool visible);
-    void setTrashEmptyButtonVisible(bool visible);
-    void setSettingsMode(bool on);
+    LibraryTop* top() const { return m_top; }
+
+    void setSectionTitle(const QString& title);
+    void setFolderBreadcrumb(const QString& relativePath);
+    void setTagTitle(const QString& tagName, const QColor& color);
+    // Qué botones tocan en esta vista.
+    void setActions(bool trash, bool tag, bool hasItems, bool selecting);
+    void setScroll(int y); // el título pequeño aparece cuando el grande se va
 
     QString searchText() const;
     QRect newButtonGeometry() const; // en coordenadas de la cabecera
     QRect filterButtonGeometry() const;
     void setFilterActive(bool active);
-    void setFilterVisible(bool visible);
     // Ficha de ámbito dentro del buscador («Apuntes ×»); vacío = toda la biblioteca.
     void setSearchScope(const QString& name);
     void openSearch();
     void closeSearch();
-    // Ajustes: oculta buscar, filtro, papelera y «+ Nuevo»; muestra «Esc».
-    void setLibraryControlsVisible(bool visible);
-
-    qreal searchProgress() const { return m_searchProgress; }
-    void setSearchProgress(qreal progress);
 
     void applyTheme(const HomePalette& pal, bool dark);
 
@@ -62,54 +94,38 @@ signals:
     void searchTextChanged(const QString& text);
     void breadcrumbClicked(const QString& relativePath);
     void newRequested();
-    void reopenSidebarRequested();
     void filterRequested();
     void searchScopeCleared();
     void searchSubmitted();
     void emptyTrashRequested();
-    void settingsCloseRequested();
+    void editTagRequested();
+    void selectRequested();
+    void selectAllRequested();
+    void selectDoneRequested();
 
 protected:
-    void paintEvent(QPaintEvent* event) override;
-    void resizeEvent(QResizeEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
     void mouseDoubleClickEvent(QMouseEvent* event) override;
     bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
-    void clearCrumbs();
-    void setSearchOpen(bool open);
-    QRect searchTargetRect() const;
-    void runTitleChange(const QString& key, bool animate, const std::function<void()>& rebuild);
+    void rebuildCrumbs(const QStringList& ancestors); // vacío: sin migas
 
     HomePalette m_pal = homePaletteFor(false);
     bool m_dark = false;
-    bool m_settingsMode = false;
-    bool m_filterVisible = true;
-    bool m_trashEmptyVisible = false;
-    bool m_sidebarCollapsed = false;
-    bool m_updateDotVisible = false;
-    bool m_searchOpen = false;
-    qreal m_searchProgress = 0.0;
-    QString m_headerKey;
+    QString m_crumbKey;
 
-    HeaderIconButton* m_reopenBtn = nullptr;
-    QWidget* m_titleBox = nullptr;
+    LibraryTop* m_top = nullptr;
+    QWidget* m_crumbBox = nullptr;
     QHBoxLayout* m_crumbRow = nullptr;
-    QVector<QPointer<QLabel>> m_sepLabels;
-    QVector<QPointer<QLabel>> m_mutedLabels;
-    TitleTransitionOverlay* m_titleOverlay = nullptr;
-
-    HeaderSearchField* m_searchField = nullptr;
-    QLineEdit* m_search = nullptr;
+    HeaderTitle* m_smallTitle = nullptr;
     HeaderPillButton* m_emptyTrashBtn = nullptr;
-    HeaderIconButton* m_searchBtn = nullptr;
     HeaderIconButton* m_filterBtn = nullptr;
-    HeaderNewButton* m_newBtn = nullptr;
-    HeaderKbdButton* m_escBtn = nullptr;
-
-    QPropertyAnimation* m_searchAnim = nullptr;
-    QSequentialAnimationGroup* m_reopenAnim = nullptr;
+    HeaderPillButton* m_editTagBtn = nullptr;
+    HeaderPillButton* m_selectBtn = nullptr;
+    HeaderPillButton* m_newBtn = nullptr;
+    HeaderPillButton* m_allBtn = nullptr;
+    HeaderPillButton* m_doneBtn = nullptr;
 };
 
 } // namespace finily

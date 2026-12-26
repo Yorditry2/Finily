@@ -276,10 +276,18 @@ private slots:
         QCOMPARE(reloaded.coverStyle().colorIndex, 3);
         QCOMPARE(reloaded.coverStyle().iconIndex, 5);
 
-        QVERIFY(LibraryStore::setCoverStyle(nbPath, CoverStyle{6, 2}));
+        QVERIFY(LibraryStore::setCoverStyle(nbPath, CoverStyle{6, 2, QStringLiteral("gato")}));
         const NotebookFileMeta updated = readNotebookMetadata(nbPath);
         QCOMPARE(updated.coverColorIndex, 6);
         QCOMPARE(updated.coverIconIndex, 2);
+        QCOMPARE(updated.coverDesign, QStringLiteral("gato"));
+
+        NotebookDocument reloadedDesign;
+        QVERIFY(reloadedDesign.loadFromFile(nbPath));
+        QCOMPARE(reloadedDesign.coverStyle().designId, QStringLiteral("gato"));
+
+        QVERIFY(LibraryStore::setCoverStyle(nbPath, CoverStyle{6, 0, QString()}));
+        QVERIFY(readNotebookMetadata(nbPath).coverDesign.isEmpty());
     }
 
     void foldersSubfoldersAndMoveNotebook() {
@@ -733,6 +741,29 @@ private slots:
         QString restoredPath;
         QVERIFY(LibraryStore::restoreFromTrash(trashId, &restoredPath));
         QCOMPARE(LibraryStore::documentTags(restoredPath), (QStringList{t2.id, t1.id}));
+    }
+
+    void caseOnlyRenameAndCanonicalPathKey() {
+        ScopedTestPaths paths;
+        QVERIFY(paths.isValid());
+        QTemporaryDir lib;
+        QVERIFY(lib.isValid());
+        ScopedLibraryDirEnv env(lib.path());
+        const QString oldPath = QDir(lib.path()).filePath(QStringLiteral("notas.finily"));
+
+        NotebookDocument doc;
+        NotebookDocument::DocumentToolSettings ts;
+        QVERIFY(doc.createNotebook(oldPath, ThemeId::PaperLight, BackgroundTemplate::Dots,
+                                   PageFormat::Infinite, Viewport{}, ts));
+
+        QCOMPARE(canonicalPathKey(QString()), QString());
+        QCOMPARE(canonicalPathKey(oldPath),
+                 canonicalPathKey(QDir(lib.path()).filePath(QStringLiteral("./notas.finily"))));
+
+        QString newPath;
+        QVERIFY(LibraryStore::renameNotebook(oldPath, QStringLiteral("Notas"), &newPath));
+        QCOMPARE(QFileInfo(newPath).fileName(), QStringLiteral("Notas.finily"));
+        QVERIFY(QFileInfo::exists(newPath));
     }
 };
 

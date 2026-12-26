@@ -4,9 +4,9 @@
 #include "GpuCanvasSurface.h"
 #include "CanvasWidgetInternal.h"
 #include "core/Utils.h"
+#include "engine/DocumentSerializer.h"
 #include "engine/PdfPageCache.h"
 #include "engine/GeometryEngine.h"
-#include "engine/HandwritingOcrEngine.h"
 #include "engine/InkEngine.h"
 #include "engine/MathOcrEngine.h"
 #include "engine/OcrModelDownloader.h"
@@ -91,7 +91,7 @@ ToolStrokeBank defaultToolBank(BankKey key) {
         bank.activeSlot = 1;
         break;
     case BankKey::Laser:
-        bank.widths = {3.0, 4.0, 6.0};
+        bank.widths = {4.0, 7.0, 13.0};
         bank.activeSlot = 1;
         bank.palette = {
             QColor(QStringLiteral("#EF4444")),
@@ -108,6 +108,20 @@ ToolStrokeBank defaultToolBank(BankKey key) {
     return bank;
 }
 
+// La barra enseña 5 colores: si el activo queda fuera, pasa al quinto lugar
+// (se intercambian, no se pierde ninguno).
+// Cinco colores fijos y, solo mientras se usa, un sexto que no estaba entre ellos.
+void keepActiveColorInBar(ToolStrokeBank& bank) {
+    constexpr int kBarColors = 5;
+    if (bank.activeColorIndex >= kBarColors && bank.activeColorIndex < bank.palette.size()) {
+        bank.palette[kBarColors] = bank.palette.at(bank.activeColorIndex);
+        bank.activeColorIndex = kBarColors;
+        bank.palette.resize(kBarColors + 1);
+    } else if (bank.palette.size() > kBarColors) {
+        bank.palette.resize(kBarColors);
+    }
+}
+
 ToolStrokeBank loadBankFromSettings(QSettings& settings, BankKey key) {
     ToolStrokeBank bank = defaultToolBank(key);
     const QString prefix = bankSettingsPrefix(key);
@@ -120,6 +134,9 @@ ToolStrokeBank loadBankFromSettings(QSettings& settings, BankKey key) {
                 bank.widths[size_t(i)] = std::clamp(val, 0.15, 200.0);
         }
     }
+    // El láser guardaba 3, 4 y 6 sin usarlos: ahora que se pueden elegir, que se distingan.
+    if (key == BankKey::Laser && bank.widths == std::array{3.0, 4.0, 6.0})
+        bank.widths = defaultToolBank(key).widths;
     bank.activeSlot = std::clamp(settings.value(prefix + QStringLiteral("/activeSlot"), bank.activeSlot).toInt(), 0, 2);
     const QStringList rawPalette = settings.value(prefix + QStringLiteral("/palette")).toStringList();
     if (!rawPalette.isEmpty()) {
@@ -147,6 +164,7 @@ ToolStrokeBank loadBankFromSettings(QSettings& settings, BankKey key) {
     } else {
         bank.activeColorIndex = 0;
     }
+    keepActiveColorInBar(bank);
     return bank;
 }
 
@@ -167,11 +185,28 @@ void writeBankToSettings(QSettings& settings, BankKey key, const ToolStrokeBank&
 }
 
 int sanitizeLaserDuration(int ms) {
-    if (ms >= 3000)
-        return 4000;
-    if (ms >= 1500)
-        return 2000;
-    return 1000;
+    return std::clamp(qRound(ms / 1000.0), 1, 10) * 1000;
+}
+
+constexpr int kShapeInk = int(PenTip::Count), kFillInk = kShapeInk + 1;
+
+QString inkOwnerKey(int owner) {
+    return QStringLiteral("bank/ink%1").arg(owner);
+}
+
+int bluestInBar(const QVector<QColor>& palette) {
+    const auto toBlue = [](const QColor& c) { return std::hypot(c.red() - 0x25, c.green() - 0x63, c.blue() - 0xEB); };
+    int best = 0;
+    for (int i = 1; i < std::min<int>(5, int(palette.size())); ++i)
+        if (toBlue(palette.at(i)) < toBlue(palette.at(best)))
+            best = i;
+    return best;
+}
+
+int sanitizeUiPenTip(int tip) {
+    if (tip == int(PenTip::Ballpoint) || tip == int(PenTip::Fountain) || tip == int(PenTip::Calligraphy))
+        return tip;
+    return int(PenTip::Fountain);
 }
 
 } // namespace
@@ -181,6 +216,7 @@ CanvasWidget::CanvasWidget(QWidget* parent)
     , m_stabilizerFilter(std::make_unique<VelocityGaussianStabilizer>()) {
     setAttribute(Qt::WA_OpaquePaintEvent);
     setAttribute(Qt::WA_StaticContents);
+    setAttribute(Qt::WA_OpaquePaintEvent, true);
     setAttribute(Qt::WA_TabletTracking);
     setMouseTracking(true);
     setAcceptDrops(true);
@@ -194,19 +230,18 @@ CanvasWidget::CanvasWidget(QWidget* parent)
                 }
             });
 
-    // Descarga automática de modelos ONNX (LaTeX / Letra) tras 8 min sin usar OCR
-    // para liberar >1 GB de RAM en sesiones largas; se recargan solos al volver a usarlos.
+    // Descarga automática del modelo ONNX (LaTeX) tras 8 min sin usar OCR
+    // para liberar RAM en sesiones largas; se recarga solo al volver a usarlo.
     m_ocrIdleUnloadTimer = new QTimer(this);
     m_ocrIdleUnloadTimer->setSingleShot(true);
     m_ocrIdleUnloadTimer->setInterval(8 * 60 * 1000);
     connect(m_ocrIdleUnloadTimer, &QTimer::timeout, this, [this] {
-        if (m_mathOcrBusy || m_textOcrBusy || !m_pendingSmartCalcs.isEmpty()) {
+        if (m_mathOcrBusy || !m_pendingSmartCalcs.isEmpty()) {
             m_ocrIdleUnloadTimer->start();
             return;
         }
         std::thread([] {
             MathOcrEngine::instance().unloadModel();
-            HandwritingOcrEngine::instance().unloadModel();
         }).detach();
     });
     setFocusPolicy(Qt::StrongFocus);
@@ -223,27 +258,19 @@ CanvasWidget::CanvasWidget(QWidget* parent)
     m_viewportSettleTimer->setInterval(90);
     connect(m_viewportSettleTimer, &QTimer::timeout, this, &CanvasWidget::invalidateStaticCache);
 
+    m_idleMemoryTimer = new QTimer(this);
+    m_idleMemoryTimer->setSingleShot(true);
+    m_idleMemoryTimer->setInterval(8000); // después del autoguardado, que también deja memoria libre
+    connect(m_idleMemoryTimer, &QTimer::timeout, this, &CanvasWidget::releaseIdleMemory);
+
     m_holdTimer = new QTimer(this);
     m_holdTimer->setSingleShot(true);
-    m_holdTimer->setInterval(380);
+    m_holdTimer->setInterval(520);
     connect(m_holdTimer, &QTimer::timeout, this, &CanvasWidget::triggerHoldToShape);
 
     m_laserTimer = new QTimer(this);
     m_laserTimer->setInterval(25);
-    connect(m_laserTimer, &QTimer::timeout, this, [this] {
-        const auto now = nowMs();
-        if (m_mode == InteractionMode::LaserTrail) {
-            updateLaserDirtyRect();
-            return;
-        }
-        const int maxAge = (m_laserMode == LaserMode::Dot) ? 180 : std::max(100, m_laserDurationMs);
-        if (m_laserDotFading && now - m_laserDotReleaseMs >= maxAge) {
-            m_laserTrail.clear();
-            m_laserDotFading = false;
-            m_laserTimer->stop();
-        }
-        updateLaserDirtyRect();
-    });
+    connect(m_laserTimer, &QTimer::timeout, this, &CanvasWidget::tickLaser);
 
     m_zoomAnimation = new QVariantAnimation(this);
     m_zoomAnimation->setDuration(140);
@@ -258,7 +285,7 @@ CanvasWidget::CanvasWidget(QWidget* parent)
             m_zoomStart.zoom + (m_zoomTarget.zoom - m_zoomStart.zoom) * t
         };
         emit viewportChanged(m_doc.viewport().zoom);
-        update();
+        invalidateStaticCache();
     });
     connect(m_zoomAnimation, &QVariantAnimation::finished, this, &CanvasWidget::invalidateStaticCache);
 
@@ -279,7 +306,7 @@ CanvasWidget::CanvasWidget(QWidget* parent)
     m_autosaveTimer->setInterval(3500);
     connect(m_autosaveTimer, &QTimer::timeout, this, [this] {
         if (m_mode != InteractionMode::None) {
-            m_autosaveTimer->start(3500);
+            m_autosaveTimer->start(m_saveRequested ? 200 : 3500);
             return;
         }
         writeAutosaveNow();
@@ -303,15 +330,13 @@ CanvasWidget::CanvasWidget(QWidget* parent)
 
     auto& ocrDownloader = OcrModelDownloader::instance();
     connect(&ocrDownloader, &OcrModelDownloader::downloadStarted, this, [this](OcrModelPack pack) {
-        emit toastRequested(pack == OcrModelPack::Math
-                                ? QStringLiteral("Descargando modelo matemático (primera vez)…")
-                                : QStringLiteral("Descargando modelo de escritura (primera vez)…"));
+        if (pack == OcrModelPack::Math)
+            emit toastRequested(QStringLiteral("Descargando modelo matemático (primera vez)…"));
     });
     connect(&ocrDownloader, &OcrModelDownloader::downloadProgress, this,
             [this](OcrModelPack pack, int percent, qint64 /*received*/, qint64 /*total*/) {
-                emit toastRequested(pack == OcrModelPack::Math
-                                        ? QStringLiteral("Descargando modelo matemático (%1%)…").arg(percent)
-                                        : QStringLiteral("Descargando modelo de escritura (%1%)…").arg(percent));
+                if (pack == OcrModelPack::Math)
+                    emit toastRequested(QStringLiteral("Descargando modelo matemático (%1%)…").arg(percent));
             });
     connect(&ocrDownloader, &OcrModelDownloader::downloadFinished, this, [this](OcrModelPack pack) {
         if (pack == OcrModelPack::Math) {
@@ -321,29 +346,26 @@ CanvasWidget::CanvasWidget(QWidget* parent)
             emit toastRequested(QStringLiteral("Modelo matemático listo ✓"));
             if (runPending && m_mode == InteractionMode::None && !m_selectedStrokeIds.isEmpty())
                 convertSelectionToLatex();
-        } else {
-            const bool runPending = m_pendingTextOcrAfterDownload;
-            m_pendingTextOcrAfterDownload = false;
-            emit toastRequested(QStringLiteral("Modelo de escritura listo ✓"));
-            if (runPending && m_mode == InteractionMode::None && !m_selectedStrokeIds.isEmpty())
-                convertSelectionToText();
         }
     });
     connect(&ocrDownloader, &OcrModelDownloader::downloadFailed, this,
             [this](OcrModelPack pack, const QString& error) {
-                if (pack == OcrModelPack::Math)
+                if (pack == OcrModelPack::Math) {
                     m_pendingMathOcrAfterDownload = false;
-                else
-                    m_pendingTextOcrAfterDownload = false;
-                emit toastRequested(QStringLiteral("Error al descargar modelo OCR: ") + error);
+                    emit toastRequested(QStringLiteral("Error al descargar modelo OCR: ") + error);
+                }
             });
 }
 
 CanvasWidget::~CanvasWidget() {
+    m_alive->store(false);
     finishTextEditor(false);
     m_autosaveTimer->stop();
     waitForAutosave();
+    if (m_pdfExportFuture.valid())
+        m_pdfExportFuture.wait();
     writeAutosaveNow(false);
+    waitForCoverThumbnails();
 }
 
 void CanvasWidget::setTool(ToolType tool) {
@@ -357,27 +379,24 @@ void CanvasWidget::setTool(ToolType tool) {
     const bool hadRadial = m_radialOpen;
     m_radialOpen = false;
     finishTextEditor(true);
-    if (m_tool == ToolType::Select && tool != m_tool && m_mode != InteractionMode::None)
+    if (tool != m_tool && m_mode != InteractionMode::None)
         cancelInteraction();
     if (m_polylineActive && tool != m_tool)
         finishActivePolyline();
-    if ((hasLassoSelection() || hasSelectedImage()) && tool != ToolType::Lasso && tool != ToolType::Select)
+    // Lo elegido solo sigue elegido con Seleccionar: con otra herramienta ya se va a hacer otra cosa.
+    if (tool != m_tool && (tool != ToolType::Select || (m_tool == ToolType::Lasso && hasLassoSelection())))
         clearSelection();
-    if (tool == ToolType::Lasso && m_tool != ToolType::Lasso)
-        clearSelection();
-    if (tool == ToolType::Select && m_tool == ToolType::Lasso && hasLassoSelection())
-        clearSelection();
+    if (tool != m_tool)
+        update(); // los tiradores de lo elegido cambian con la herramienta
     if (tool == ToolType::Pen || tool == ToolType::Ballpoint)
         m_lastWriteTool = tool;
+    if (tool != m_tool)
+        m_lastFillId.clear();
     m_tool = tool;
+    restoreInkOwner();
     syncActiveToolFromBank();
     if (tool == ToolType::Polyline && m_linePattern == LinePattern::Dimension)
         m_linePattern = LinePattern::Solid;
-    if (tool != ToolType::Text && tool != ToolType::Lasso && tool != ToolType::Select
-        && tool != ToolType::Shape && tool != ToolType::Polyline
-        && tool != ToolType::Pen && tool != ToolType::Ballpoint) {
-        clearSelection();
-    }
     updateCursorShape();
     if (hadRadial)
         update(radialMenuRect());
@@ -390,7 +409,7 @@ void CanvasWidget::setShapeKind(ShapeKind kind) {
 }
 
 void CanvasWidget::setPolygonSides(int sides) {
-    m_polygonSides = std::clamp(sides, 3, 12);
+    m_polygonSides = sides == kStarSides ? kStarSides : std::clamp(sides, 3, 12);
     emit stateChanged();
 }
 
@@ -436,25 +455,34 @@ void CanvasWidget::setCursorStyle(int style) {
     emit stateChanged();
 }
 
-void CanvasWidget::setShadeOpacity(double opacity) {
+void CanvasWidget::setShadeOpacity(double opacity, bool live) {
     if (!isFinite(opacity))
         return;
     const double clamped = std::clamp(opacity, 0.10, 1.0);
-    if (std::abs(m_shadeOpacity - clamped) < 1e-6)
+    if (std::abs(m_shadeOpacity - clamped) < 1e-6 && !m_styleBefore)
         return;
     m_shadeOpacity = clamped;
-    writeAppSetting(QStringLiteral("fill/opacity"), clamped);
+    if (!live)
+        writeAppSetting(QStringLiteral("fill/opacity"), clamped);
+    if (!m_lastFillId.isEmpty() && findShapeById(m_lastFillId)) {
+        recordStyleStep(live); // antes de tomarla para editar: si no, el paso de deshacer cambiaría con ella
+        findShapeById(m_lastFillId)->opacity = clamped;
+        invalidateStaticCache();
+        if (!live)
+            saveAutosave();
+    }
     emit stateChanged();
 }
 
 void CanvasWidget::setPenTip(int tip) {
-    tip = std::clamp(tip, 0, int(PenTip::Count) - 1);
+    tip = sanitizeUiPenTip(tip);
     m_penTip = tip;
     if (m_tool == ToolType::Pen || m_tool == ToolType::Ballpoint) {
         m_tool = ToolType::Pen;
         m_lastWriteTool = ToolType::Pen;
-        syncActiveToolFromBank();
     }
+    restoreInkOwner();
+    syncActiveToolFromBank();
     writeAppSetting(QStringLiteral("ink/penTip"), tip);
     emit stateChanged();
 }
@@ -485,15 +513,13 @@ void CanvasWidget::setLassoRectMode(bool rectMode) {
 }
 
 void CanvasWidget::setLassoTargetFilter(const LassoTargetFilter& filter) {
-    if (m_lassoFilter.ink == filter.ink
-        && m_lassoFilter.shapes == filter.shapes
-        && m_lassoFilter.media == filter.media) {
+    if (m_lassoFilter == filter)
         return;
-    }
     m_lassoFilter = filter;
     writeAppSetting(QStringLiteral("lasso/grabInk"), filter.ink);
+    writeAppSetting(QStringLiteral("lasso/grabHighlighter"), filter.highlighter);
     writeAppSetting(QStringLiteral("lasso/grabShapes"), filter.shapes);
-    writeAppSetting(QStringLiteral("lasso/grabMedia"), filter.media);
+    writeAppSetting(QStringLiteral("lasso/grabImages"), filter.images);
     emit stateChanged();
 }
 
@@ -545,14 +571,13 @@ void CanvasWidget::setEraserOnlyHighlight(bool onlyHighlight) {
 }
 
 void CanvasWidget::setEraserTargets(const EraserTargets& targets) {
-    if (m_eraserTargets.ink == targets.ink
-        && m_eraserTargets.highlighter == targets.highlighter
-        && m_eraserTargets.shapes == targets.shapes) {
+    if (m_eraserTargets == targets) {
         return;
     }
     m_eraserTargets = targets;
     m_eraserOnlyHighlight = !targets.ink && targets.highlighter && !targets.shapes;
     m_eraserPreserveShapes = !targets.shapes;
+    writeAppSetting(QStringLiteral("eraser/targetImages"), targets.images);
     writeAppSetting(QStringLiteral("eraser/targetInk"), targets.ink);
     writeAppSetting(QStringLiteral("eraser/targetHighlighter"), targets.highlighter);
     writeAppSetting(QStringLiteral("eraser/targetShapes"), targets.shapes);
@@ -576,6 +601,7 @@ void CanvasWidget::setInkColor(const QColor& color) {
                 : bank.palette.at(i);
             if (candidate == color || bank.palette.at(i) == color) {
                 bank.activeColorIndex = i;
+                keepActiveColorInBar(bank);
                 saveToolBank(key);
                 break;
             }
@@ -586,8 +612,7 @@ void CanvasWidget::setInkColor(const QColor& color) {
     // Cambio de color en 1 clic si hay editor de texto inline abierto
     if (m_textEditor) {
         m_textEditor->draft.color = color;
-        const ThemeConfig theme = effectiveThemeConfig(m_doc.themeId(), m_doc.customBackground());
-        m_textEditor->applyTextStyle(m_doc.viewport().zoom, color, theme.accent);
+        m_textEditor->applyTextStyle(m_doc.viewport().zoom, color);
         emit stateChanged();
         return;
     }
@@ -618,10 +643,6 @@ void CanvasWidget::setStrokeSize(double size) {
         const int slot = std::clamp(bank.activeSlot, 0, 2);
         bank.widths[size_t(slot)] = width;
         saveToolBank(key);
-        if (key == BankKey::Pen) {
-            m_penTipWidths[size_t(std::clamp(m_penTip, 0, int(PenTip::Count) - 1))] = width;
-            writeAppSetting(QStringLiteral("ink/penTipWidth%1").arg(m_penTip), width);
-        }
     }
     if (m_mode == InteractionMode::None && !m_polylineActive && hasSelection()) {
         const uint64_t revBefore = m_doc.revision();
@@ -688,8 +709,24 @@ void CanvasWidget::setStabilizer(double strength) {
     if (std::abs(m_stabilizer - clamped) < 1e-6)
         return;
     m_stabilizer = clamped;
-    m_stabilizerFilter->setStrength(VelocityGaussianStabilizer::kNoiseOnlyStrength);
     writeAppSetting(QStringLiteral("ink/stabilizer"), clamped);
+    saveToolBank(BankKey::Pen);
+    emit stateChanged();
+}
+
+void CanvasWidget::setRefineStrokeOnRelease(bool enabled) {
+    if (m_refineStrokeOnRelease == enabled)
+        return;
+    m_refineStrokeOnRelease = enabled;
+    writeAppSetting(QStringLiteral("ink/refineStrokeOnRelease"), enabled);
+    emit stateChanged();
+}
+
+void CanvasWidget::setDownstrokeContrast(bool enabled) {
+    if (m_downstrokeContrast == enabled)
+        return;
+    m_downstrokeContrast = enabled;
+    writeAppSetting(QStringLiteral("ink/downstrokeContrast"), enabled);
     emit stateChanged();
 }
 
@@ -752,6 +789,108 @@ ToolStrokeBank& CanvasWidget::bankForKey(BankKey key) {
 void CanvasWidget::saveToolBank(BankKey key) const {
     auto settings = appSettings();
     writeBankToSettings(*settings, key, bankForKey(key));
+    if (key == BankKey::Pen && m_inkOwner >= 0) {
+        const auto& w = m_penBank.widths;
+        settings->setValue(inkOwnerKey(m_inkOwner),
+                           QVariantList{w[0], w[1], w[2], m_penBank.activeSlot,
+                                        m_penBank.palette.value(m_penBank.activeColorIndex, m_color).name()});
+    }
+}
+
+// Cada lápiz, y también Figuras y Relleno, recuerda sus tamaños y su color.
+// Los cinco colores de la barra sí son los mismos para todos.
+int CanvasWidget::inkOwner() const {
+    switch (m_tool) {
+    case ToolType::Shape:
+    case ToolType::Polyline: return kShapeInk;
+    case ToolType::Fill: return kFillInk;
+    default: return m_penTip;
+    }
+}
+
+int CanvasWidget::colorInBank(ToolStrokeBank& bank, const QColor& color) {
+    for (int i = 0; i < bank.palette.size(); ++i)
+        if (bank.palette.at(i).rgb() == color.rgb())
+            return i;
+    bank.palette.append(color);
+    return int(bank.palette.size()) - 1;
+}
+
+// Escribe con ese color. Si no estaba en la barra, sale aparte mientras se use.
+void CanvasWidget::setPenColor(const QColor& color) {
+    setToolColorIndex(ToolType::Pen, colorInBank(m_penBank, color));
+}
+
+InkPreset CanvasWidget::inkPreset(ToolType tool) const {
+    const bool marker = tool == ToolType::Highlighter;
+    const ToolStrokeBank& bank = marker ? m_highlighterBank : m_penBank;
+    InkPreset p;
+    p.marker = marker;
+    p.tip = m_penTip;
+    p.color = bank.palette.value(bank.activeColorIndex, m_color);
+    p.widths = bank.widths;
+    p.slot = bank.activeSlot;
+    p.opacity = marker ? m_highlighterOpacity : 1.0;
+    p.straight = marker && m_highlighterSnapToText && m_hlStraightenOnRelease;
+    return p;
+}
+
+QColor CanvasWidget::toolColor(ToolType tool) const {
+    const QColor color = toolPalette(tool).value(activeColorIndex(tool), m_color);
+    return tool == ToolType::Highlighter || tool == ToolType::Laser ? color : resolveAdaptableInkColor(color, isCurrentSheetDark());
+}
+
+void CanvasWidget::useInkPreset(const InkPreset& preset) {
+    const bool wasBlocked = blockSignals(true); // un solo aviso, al final
+    setTool(preset.marker ? ToolType::Highlighter : ToolType::Pen);
+    if (preset.marker) {
+        setHighlighterOpacity(preset.opacity);
+        setHighlighterSnapToText(preset.straight);
+        setHighlighterStraightenOnRelease(preset.straight);
+    } else {
+        setPenTip(preset.tip);
+    }
+    ToolStrokeBank& bank = preset.marker ? m_highlighterBank : m_penBank;
+    bank.widths = preset.widths;
+    bank.activeSlot = std::clamp(preset.slot, 0, 2);
+    setToolColorIndex(m_tool, colorInBank(bank, preset.color)); // guarda y repinta
+    blockSignals(wasBlocked);
+    emit stateChanged();
+}
+
+void CanvasWidget::restoreInkOwner() {
+    const int owner = inkOwner();
+    if (owner == m_inkOwner)
+        return;
+    m_inkOwner = owner;
+    const QVariantList saved = appSettings()->value(inkOwnerKey(owner)).toList();
+    if (saved.size() < 5)
+        return;
+    for (int i = 0; i < 3; ++i)
+        m_penBank.widths[size_t(i)] = std::clamp(saved.at(i).toDouble(), 0.15, 200.0);
+    m_penBank.activeSlot = std::clamp(saved.at(3).toInt(), 0, 2);
+    if (const QColor color(saved.at(4).toString()); color.isValid())
+        setPenColor(color);
+}
+
+// La primera vez todos parten de lo que había; solo el bolígrafo empieza en azul, para distinguirse.
+void CanvasWidget::seedInkOwners() {
+    auto settings = appSettings();
+    const auto& w = m_penBank.widths;
+    for (const int owner : {int(PenTip::Fountain), int(PenTip::Ballpoint), int(PenTip::Calligraphy), kShapeInk, kFillInk}) {
+        QVariantList saved = settings->value(inkOwnerKey(owner)).toList();
+        if (saved.size() >= 5) {
+            bool index = false; // antes se guardaba el sitio en la barra, y cambiaba si otro lápiz tocaba ese color
+            if (const int i = saved.at(4).toInt(&index); index) {
+                saved[4] = m_penBank.palette.value(i, m_color).name();
+                settings->setValue(inkOwnerKey(owner), saved);
+            }
+            continue;
+        }
+        const int color = owner == int(PenTip::Ballpoint) ? bluestInBar(m_penBank.palette) : m_penBank.activeColorIndex;
+        settings->setValue(inkOwnerKey(owner), QVariantList{w[0], w[1], w[2], m_penBank.activeSlot,
+                                                              m_penBank.palette.value(color, m_color).name()});
+    }
 }
 
 QColor CanvasWidget::resolvedColorForBank(BankKey key) const {
@@ -798,31 +937,21 @@ void CanvasWidget::loadToolBanksAndSettings() {
 
     m_showAutoMeasurements = settings->value(QStringLiteral("ink/showAutoMeasurements"), false).toBool();
     m_cursorStyle = std::clamp(settings->value(QStringLiteral("ink/cursorStyle"), 0).toInt(), 0, 2);
-    m_penTip = std::clamp(settings->value(QStringLiteral("ink/penTip"), 1).toInt(), 0, int(PenTip::Count) - 1);
-    const std::array<double, 5> defaultTipWidths{1.4, 2.4, 2.2, 4.6, 3.2};
-    for (int i = 0; i < int(PenTip::Count); ++i) {
-        m_penTipWidths[size_t(i)] = std::clamp(
-            settings->value(QStringLiteral("ink/penTipWidth%1").arg(i), defaultTipWidths[size_t(i)]).toDouble(),
-            0.3, 20.0);
-    }
+    m_penTip = sanitizeUiPenTip(settings->value(QStringLiteral("ink/penTip"), 1).toInt());
     m_shadeOpacity = std::clamp(settings->value(QStringLiteral("fill/opacity"), 0.70).toDouble(), 0.10, 1.0);
-    if (const QString savedRectFill = settings->value(QStringLiteral("shape/rectFillColor")).toString(); !savedRectFill.isEmpty()) {
-        const QColor c(savedRectFill);
-        if (c.isValid())
-            m_rectFillColor = c;
-    }
-    m_rectFillOpacity = std::clamp(settings->value(QStringLiteral("shape/rectFillOpacity"), 0.22).toDouble(), 0.08, 1.0);
-    m_lastTextFontSize = std::clamp(settings->value(QStringLiteral("text/fontSize"), 22.0).toDouble(), 10.0, 96.0);
+    m_lastTextFontSize = std::clamp(settings->value(QStringLiteral("text/fontSize"), 22.0).toDouble(), 10.0, 180.0);
     m_tipPredictionEnabled = true;
     m_fountainFlickEnabled = true;
     m_smartCalcEnabled = settings->value(QStringLiteral("ink/smartCalc"), false).toBool();
-    m_highlighterTip = std::clamp(settings->value(QStringLiteral("ink/highlighterTip"), 0).toInt(), 0, 2);
+    m_highlighterTip = 1;
     m_highlighterSnapToText = settings->value(QStringLiteral("ink/highlighterSnapToText"), true).toBool();
     m_hlDrawBehindInk = true;
-    m_hlStraightenOnRelease = false;
+    m_hlStraightenOnRelease = settings->value(QStringLiteral("highlighter/straightenOnRelease"), false).toBool();
     m_hlRoundTip = false;
     m_stabilizer =
         std::clamp(settings->value(QStringLiteral("ink/stabilizer"), kStabilizerPresetValues[1]).toDouble(), 0.0, 1.0);
+    m_refineStrokeOnRelease = settings->value(QStringLiteral("ink/refineStrokeOnRelease"), true).toBool();
+    m_downstrokeContrast = settings->value(QStringLiteral("ink/downstrokeContrast"), true).toBool();
     m_stabilizerFilter->setStrength(VelocityGaussianStabilizer::kNoiseOnlyStrength);
     if (const auto custom = readCustomPressureCurve()) {
         m_pressureProfile = PressureProfile::Custom;
@@ -843,7 +972,8 @@ void CanvasWidget::loadToolBanksAndSettings() {
     m_eraserPreserveShapes = settings->value(QStringLiteral("ink/eraserPreserveShapes"), false).toBool();
     m_eraserOnlyHighlight = settings->value(QStringLiteral("ink/eraserOnlyHighlight"), false).toBool();
     const int savedEraserMode = settings->value(QStringLiteral("eraser/mode"), int(EraserMode::Stroke)).toInt();
-    m_eraserMode = (savedEraserMode == int(EraserMode::Partial)) ? EraserMode::Partial : EraserMode::Stroke;
+    m_eraserMode = EraserMode(std::clamp(savedEraserMode, 0, int(EraserMode::Area)));
+    m_eraserTargets.images = settings->value(QStringLiteral("eraser/targetImages"), false).toBool();
     if (settings->contains(QStringLiteral("eraser/targetInk"))
         || settings->contains(QStringLiteral("eraser/targetHighlighter"))
         || settings->contains(QStringLiteral("eraser/targetShapes"))) {
@@ -860,10 +990,11 @@ void CanvasWidget::loadToolBanksAndSettings() {
 
     m_lassoFilter.ink = settings->value(QStringLiteral("lasso/grabInk"), true).toBool();
     m_lassoFilter.shapes = settings->value(QStringLiteral("lasso/grabShapes"), true).toBool();
-    m_lassoFilter.media = settings->value(QStringLiteral("lasso/grabMedia"), true).toBool();
+    m_lassoFilter.highlighter = settings->value(QStringLiteral("lasso/grabHighlighter"), true).toBool();
+    m_lassoFilter.images = settings->value(QStringLiteral("lasso/grabImages"), true).toBool();
     m_lassoRectMode = false;
 
-    m_laserMode = LaserMode::Trail;
+    m_laserMode = settings->value(QStringLiteral("laser/mode"), 1).toInt() == 0 ? LaserMode::Dot : LaserMode::Trail;
     m_laserDurationMs = sanitizeLaserDuration(settings->value(QStringLiteral("laser/durationMs"), 1000).toInt());
 
     m_autoShapeOptions.line = settings->value(QStringLiteral("autoShape/line"), true).toBool();
@@ -893,10 +1024,7 @@ void CanvasWidget::loadToolBanksAndSettings() {
     m_smartGuidesEnabled = m_smartGuideOptions.enabled;
 
     auto readTabletAction = [&](const QString& key, TabletAction def) {
-        const int raw = settings->value(key, int(def)).toInt();
-        if (raw >= int(TabletAction::None) && raw <= int(TabletAction::PrevPage))
-            return static_cast<TabletAction>(raw);
-        return def;
+        return tabletActionFrom(settings->value(key), def);
     };
     m_stylusLowerAction = readTabletAction(QStringLiteral("tablet/lowerAction"), TabletAction::LastWriteTool);
     m_stylusUpperAction = readTabletAction(QStringLiteral("tablet/upperAction"), TabletAction::Eraser);
@@ -911,6 +1039,9 @@ void CanvasWidget::loadToolBanksAndSettings() {
     m_contactFilterLevel =
         std::clamp(settings->value(QStringLiteral("tablet/contactFilter"), 1).toInt(), 0, 2);
 
+    seedInkOwners();
+    m_inkOwner = -1;
+    restoreInkOwner();
     m_holdTimer->setInterval(m_holdToShapeDelayMs);
     m_eraserSize = m_eraserBank.widths[std::clamp(m_eraserBank.activeSlot, 0, 2)];
     syncActiveToolFromBank();
@@ -939,7 +1070,7 @@ void CanvasWidget::setToolWidthSlot(ToolType tool, int slot) {
     emit stateChanged();
 }
 
-void CanvasWidget::setToolFineWidth(ToolType tool, double mm) {
+void CanvasWidget::setToolFineWidth(ToolType tool, double mm, bool live) {
     if (!isFinite(mm))
         return;
     const double clamped = std::clamp(mm, 0.15, 200.0);
@@ -947,11 +1078,8 @@ void CanvasWidget::setToolFineWidth(ToolType tool, double mm) {
     auto& bank = bankForKey(key);
     const int slot = std::clamp(bank.activeSlot, 0, 2);
     bank.widths[size_t(slot)] = clamped;
-    saveToolBank(key);
-    if (key == BankKey::Pen) {
-        m_penTipWidths[size_t(std::clamp(m_penTip, 0, int(PenTip::Count) - 1))] = clamped;
-        writeAppSetting(QStringLiteral("ink/penTipWidth%1").arg(m_penTip), clamped);
-    }
+    if (!live)
+        saveToolBank(key);
     if (bankKeyForTool(m_tool) == key)
         syncActiveToolFromBank();
     clearPenCursor();
@@ -975,6 +1103,7 @@ void CanvasWidget::setToolColorIndex(ToolType tool, int idx) {
         return;
     idx = std::clamp(idx, 0, int(bank.palette.size()) - 1);
     bank.activeColorIndex = idx;
+    keepActiveColorInBar(bank);
     saveToolBank(key);
     if (key == BankKey::Laser)
         m_laserColor = resolvedColorForBank(BankKey::Laser);
@@ -1021,7 +1150,7 @@ void CanvasWidget::setToolPalette(ToolType tool, const QVector<QColor>& palette)
         return;
     const BankKey key = bankKeyForTool(tool);
     auto& bank = bankForKey(key);
-    bank.palette = std::move(cleaned);
+    bank.palette = cleaned.mid(0, 5);
     bank.activeColorIndex = std::clamp(bank.activeColorIndex, 0, int(bank.palette.size()) - 1);
     saveToolBank(key);
     if (key == BankKey::Laser)
@@ -1035,8 +1164,7 @@ void CanvasWidget::setLaserMode(LaserMode mode) {
     if (m_laserMode == mode)
         return;
     m_laserMode = mode;
-    m_laserDotFading = false;
-    m_laserTrail.clear();
+    m_laserLines.clear();
     m_laserTimer->stop();
     updateLaserDirtyRect();
     writeAppSetting(QStringLiteral("laser/mode"), int(mode));
@@ -1145,6 +1273,11 @@ void CanvasWidget::setSmartCalcEnabled(bool enabled) {
     emit stateChanged();
 }
 
+void CanvasWidget::touchOcrIdleTimer() {
+    if (m_ocrIdleUnloadTimer)
+        m_ocrIdleUnloadTimer->start();
+}
+
 void CanvasWidget::setHighlighterDrawBehindInk(bool behind) {
     if (m_hlDrawBehindInk == behind)
         return;
@@ -1243,6 +1376,14 @@ void CanvasWidget::setRadialMenuEnabled(bool enabled) {
         update(radialMenuRect());
     }
     emit stateChanged();
+}
+
+void CanvasWidget::setUiDarkMode(bool dark) {
+    if (m_uiDarkMode == dark)
+        return;
+    m_uiDarkMode = dark;
+    invalidateStaticCache();
+    update();
 }
 
 void CanvasWidget::setThemeId(ThemeId id) {
@@ -1401,15 +1542,9 @@ void CanvasWidget::zoomByFactor(double factor, const QPointF& anchor) {
     vp.x = anchor.x() - world.x() * vp.zoom;
     vp.y = anchor.y() - world.y() * vp.zoom;
     clampFiniteViewport();
-    if (!m_staticCacheDirty && !m_staticCache.isNull() && m_cacheViewport.zoom > 0.0
-        && !hasSelection() && !m_hasActiveStroke && !m_hasActiveShape && m_viewportSettleTimer) {
-        m_viewportSettleTimer->start(90);
-        update();
-    } else {
-        if (m_viewportSettleTimer)
-            m_viewportSettleTimer->stop();
-        invalidateStaticCache();
-    }
+    if (m_viewportSettleTimer)
+        m_viewportSettleTimer->stop();
+    invalidateStaticCache();
     emit viewportChanged(vp.zoom);
 }
 
@@ -1457,53 +1592,33 @@ void CanvasWidget::resetViewport() {
             return;
         }
     }
-    if (m_doc.pageFormat() != PageFormat::Infinite)
-        target = fittedSheetViewport(m_doc.pageFormat(), avail);
+    // En una pizarra, todo lo dibujado; vacía, vuelve al principio.
+    target = m_doc.pageFormat() != PageFormat::Infinite ? fittedSheetViewport(m_doc.pageFormat(), avail)
+                                                        : fittedContentViewport(m_doc.currentPage(), avail);
     animateViewport(target);
     saveAutosave();
 }
 
-void CanvasWidget::setRightPanelInset(int px) {
-    px = std::max(0, px);
-    if (m_rightPanelInset == px)
-        return;
-    const QSize prevAvail(std::max(240, width() - m_rightPanelInset), height());
-    const int delta = px - m_rightPanelInset;
-    m_rightPanelInset = px;
-    if (size().isEmpty())
-        return;
-    const QSize nextAvail = availableViewportSize();
+bool CanvasWidget::isBoardPage() const {
+    return m_doc.pageFormat() == PageFormat::Infinite && m_doc.currentPage().notesSheetRect.isEmpty()
+        && std::none_of(m_doc.images().cbegin(), m_doc.images().cend(), [](const auto& i) { return i.isPdfPage; });
+}
 
-    const auto& imgs = m_doc.images();
-    const auto pdf = std::find_if(imgs.cbegin(), imgs.cend(), [](const auto& image) {
-        return image.isPdfPage && !image.rect.isEmpty();
-    });
-    if (pdf != imgs.cend()) {
-        const Viewport prevFit = fittedPdfViewport(pdf->rect, prevAvail);
-        const Viewport& vp = m_doc.viewport();
-        const bool wasFitted = (std::abs(prevFit.x - vp.x) < 2.0
-            && std::abs(prevFit.y - vp.y) < 2.0
-            && std::abs(prevFit.zoom - vp.zoom) < 0.01) || matchesLastFit(vp);
-        if (wasFitted) {
-            const Viewport nextFit = fittedPdfViewport(pdf->rect, nextAvail);
-            animateViewport(nextFit);
-            return;
-        }
-        // Si el usuario estaba con zoom manual, desplazar suavemente el centro hacia el espacio libre
-        Viewport shifted = vp;
-        shifted.x -= delta * 0.5;
-        animateViewport(shifted);
-        return;
-    }
-    if (m_doc.pageFormat() != PageFormat::Infinite) {
-        const Viewport prevFit = fittedSheetViewport(m_doc.pageFormat(), prevAvail);
-        const Viewport& vp = m_doc.viewport();
-        const bool wasFitted = (std::abs(prevFit.x - vp.x) < 2.0
-            && std::abs(prevFit.y - vp.y) < 2.0
-            && std::abs(prevFit.zoom - vp.zoom) < 0.01) || matchesLastFit(vp);
-        if (wasFitted)
-            animateViewport(fittedSheetViewport(m_doc.pageFormat(), nextAvail));
-    }
+QRectF CanvasWidget::visibleWorldRect() const {
+    const Viewport& vp = m_doc.viewport();
+    return {-vp.x / vp.zoom, -vp.y / vp.zoom, width() / vp.zoom, height() / vp.zoom};
+}
+
+void CanvasWidget::fitDrawing(const QRectF& world) {
+    const Viewport target = fittedContentViewport(m_doc.currentPage(), availableViewportSize(), world);
+    if (isBoardPage() && target.zoom < m_doc.viewport().zoom)
+        animateViewport(target);
+}
+
+void CanvasWidget::keepViewportCenterOnResize(const QSize& oldAvail, const QSize& newAvail) {
+    Viewport& vp = m_doc.viewport();
+    vp.x += (newAvail.width() - oldAvail.width()) / 2.0;
+    vp.y += (newAvail.height() - oldAvail.height()) / 2.0;
 }
 
 void CanvasWidget::resizeEvent(QResizeEvent* event) {
@@ -1517,7 +1632,7 @@ void CanvasWidget::resizeEvent(QResizeEvent* event) {
     const auto pdf = std::find_if(imgs.cbegin(), imgs.cend(), [](const auto& image) {
         return image.isPdfPage && !image.rect.isEmpty();
     });
-    const QSize oldAvail(std::max(240, event->oldSize().width() - m_rightPanelInset), event->oldSize().height());
+    const QSize oldAvail(std::max(240, event->oldSize().width()), event->oldSize().height());
     const QSize curAvail = availableViewportSize();
     if (pdf != imgs.cend() && !size().isEmpty()) {
         const auto previous = fittedPdfViewport(pdf->rect, oldAvail);
@@ -1530,6 +1645,10 @@ void CanvasWidget::resizeEvent(QResizeEvent* event) {
             clampFiniteViewport();
             rememberFit();
             emit viewportChanged(m_doc.viewport().zoom);
+        } else if (!event->oldSize().isEmpty()) {
+            // Zoom manual: se conserva el punto que estaba en el centro (al cerrar la vista
+            // dividida la hoja no se queda pegada a la izquierda).
+            keepViewportCenterOnResize(oldAvail, curAvail);
         }
     } else if (m_doc.pageFormat() != PageFormat::Infinite && !size().isEmpty()) {
         const auto previous = fittedSheetViewport(m_doc.pageFormat(), oldAvail);
@@ -1540,6 +1659,8 @@ void CanvasWidget::resizeEvent(QResizeEvent* event) {
         const bool refit = !isInlineTextEditing() && (wasFitted || event->oldSize().isEmpty());
         if (refit)
             m_doc.viewport() = fittedSheetViewport(m_doc.pageFormat(), curAvail);
+        else if (!event->oldSize().isEmpty())
+            keepViewportCenterOnResize(oldAvail, curAvail);
         clampFiniteViewport();
         if (refit)
             rememberFit();
@@ -1689,8 +1810,8 @@ void CanvasWidget::tabletEvent(QTabletEvent* event) {
     // ~0.1 a 0.7. Histéresis: se considera aire por debajo de kTipLift y solo se re-apoya sin
     // TabletPress por encima de kTipRetouch.
     // Umbrales según Ajustes → "Filtro de toques fantasma" (Suave / Normal / Estricto).
-    static constexpr double kLiftByLevel[3] = {0.025, 0.045, 0.075};
-    static constexpr double kRetouchByLevel[3] = {0.05, 0.09, 0.15};
+    static constexpr double kLiftByLevel[3] = {0.012, 0.030, 0.075};
+    static constexpr double kRetouchByLevel[3] = {0.025, 0.060, 0.15};
     const double kTipLift = kLiftByLevel[std::clamp(m_contactFilterLevel, 0, 2)];
     const double kTipRetouch = kRetouchByLevel[std::clamp(m_contactFilterLevel, 0, 2)];
     const bool hoverButtonIsReal = !reportsPressure || event->pressure() >= kTipRetouch;
@@ -1752,11 +1873,80 @@ void CanvasWidget::tabletEvent(QTabletEvent* event) {
         log->flush();
     }
 
-    if (!prevTip && !curTip && event->type() != QEvent::TabletRelease) {
-        if (newlyPressedUpper && handleButtonTrigger(m_stylusUpperAction))
-            return;
-        if (newlyPressedLower && handleButtonTrigger(m_stylusLowerAction))
-            return;
+    if (!prevTip && !curTip) {
+        if (event->type() != QEvent::TabletRelease) {
+            if (newlyPressedUpper && handleButtonTrigger(m_stylusUpperAction))
+                return;
+            if (newlyPressedLower && handleButtonTrigger(m_stylusLowerAction))
+                return;
+        }
+        if (inkTool && reportsPressure) {
+            if (isPressEvt && (btn == Qt::LeftButton || btn == Qt::NoButton)) {
+                m_tabletPendingPress = true;
+                m_tabletPendingEraser = eraserTip || m_holdEraseUpper || m_holdEraseLower;
+                m_tabletPendingSamples.clear();
+                m_tabletPendingSamples.append({event->position(), event->pressure(),
+                                               event->xTilt(), event->yTilt(),
+                                               event->timestamp(), event->modifiers()});
+                return;
+            }
+            if (m_tabletPendingPress && event->type() == QEvent::TabletMove
+                && effectiveBtns.testFlag(Qt::LeftButton) && !m_tabletPendingSamples.isEmpty()) {
+                const auto& first = m_tabletPendingSamples.front();
+                const double travel = pointDistance(first.screenPos, event->position());
+                const qint64 elapsed = (event->timestamp() >= first.timestamp)
+                    ? qint64(event->timestamp() - first.timestamp)
+                    : 0;
+                if (travel <= 14.0 && m_tabletPendingSamples.size() < 8 && elapsed <= 65) {
+                    m_tabletPendingSamples.append({event->position(), event->pressure(),
+                                                   event->xTilt(), event->yTilt(),
+                                                   event->timestamp(), event->modifiers()});
+                    return;
+                }
+                m_tabletPendingPress = false;
+                m_tabletPendingSamples.clear();
+            } else if (m_tabletPendingPress && isReleaseEvt) {
+                const auto buffered = std::move(m_tabletPendingSamples);
+                const bool pendEraser = m_tabletPendingEraser;
+                m_tabletPendingPress = false;
+                m_tabletPendingSamples.clear();
+                if (!buffered.isEmpty()) {
+                    const QPointF p0 = buffered.front().screenPos;
+                    double maxTravel = pointDistance(p0, event->position());
+                    qsizetype bestIdx = 0;
+                    double maxP = buffered[0].pressure;
+                    for (qsizetype i = 0; i < buffered.size(); ++i) {
+                        maxTravel = std::max(maxTravel, pointDistance(p0, buffered[i].screenPos));
+                        if (buffered[i].pressure > maxP) {
+                            maxP = buffered[i].pressure;
+                            bestIdx = i;
+                        }
+                    }
+                    if (maxTravel <= 6.0 && maxP >= kTipLift) {
+                        const auto& best = buffered[bestIdx];
+                        const bool eraser = pendEraser || eraserTip || m_holdEraseUpper || m_holdEraseLower;
+                        m_tabletTipDown = true;
+                        m_tabletActive = true;
+                        m_inputEventTs = best.timestamp;
+                        beginInput(best.screenPos, best.pressure, best.tiltX, best.tiltY,
+                                   true, eraser, Qt::LeftButton, best.mods);
+                        m_inputEventTs = event->timestamp();
+                        endInput(best.screenPos, event->modifiers());
+                        m_tabletTipDown = false;
+                        m_tabletActive = false;
+                        updateHoverCursors(screenToWorld(event->position()), eraser);
+                        updateCursorShape();
+                    }
+                }
+                return;
+            } else if (m_tabletPendingPress && !effectiveBtns.testFlag(Qt::LeftButton)) {
+                m_tabletPendingPress = false;
+                m_tabletPendingSamples.clear();
+            }
+        } else if (m_tabletPendingPress) {
+            m_tabletPendingPress = false;
+            m_tabletPendingSamples.clear();
+        }
     }
 
     if (m_radialOpen && !curTip) {
@@ -1769,6 +1959,36 @@ void CanvasWidget::tabletEvent(QTabletEvent* event) {
     const bool useEraser = eraserTip || m_holdEraseUpper || m_holdEraseLower;
 
     if (!prevTip && curTip) {
+        if (m_tabletPendingPress && !m_tabletPendingSamples.isEmpty()) {
+            const auto buffered = std::move(m_tabletPendingSamples);
+            const bool pendEraser = m_tabletPendingEraser;
+            m_tabletPendingPress = false;
+            m_tabletPendingSamples.clear();
+            m_tabletTipDown = true;
+            m_tabletActive = true;
+            m_tabletLiftRun = 0;
+            m_tabletPeakPressure = event->pressure();
+            for (const auto& s : buffered)
+                m_tabletPeakPressure = std::max(m_tabletPeakPressure, s.pressure);
+            m_lastTipScreenPos = event->position();
+            const auto& s0 = buffered[0];
+            m_inputEventTs = s0.timestamp;
+            beginInput(s0.screenPos, s0.pressure, s0.tiltX, s0.tiltY,
+                       true, pendEraser || useEraser, Qt::LeftButton, s0.mods);
+            for (qsizetype i = 1; i < buffered.size(); ++i) {
+                const auto& si = buffered[i];
+                m_inputEventTs = si.timestamp;
+                moveInput(si.screenPos, si.pressure, si.tiltX, si.tiltY,
+                          true, pendEraser || useEraser, si.mods);
+            }
+            m_inputEventTs = event->timestamp();
+            moveInput(event->position(), event->pressure(), event->xTilt(), event->yTilt(),
+                      true, useEraser, event->modifiers());
+            updateCursorShape();
+            return;
+        }
+        m_tabletPendingPress = false;
+        m_tabletPendingSamples.clear();
         const QPointF world = screenToWorld(event->position());
         const qint64 now = nowMs();
         const bool doubleTap = !useEraser && m_lastTabletTapMs > 0
@@ -1778,7 +1998,7 @@ void CanvasWidget::tabletEvent(QTabletEvent* event) {
         m_lastTabletTapWorld = world;
         if (doubleTap
             && (m_tool == ToolType::Text || m_tool == ToolType::Select
-                || (m_tool == ToolType::Lasso && m_lassoFilter.media))
+                || (m_tool == ToolType::Lasso && m_lassoFilter.ink))
             && std::any_of(m_doc.texts().cbegin(), m_doc.texts().cend(), [&](const TextItem& item) {
                    return item.bounds.adjusted(-4.0, -4.0, 4.0, 4.0).contains(world);
                })) {
@@ -1858,11 +2078,6 @@ void CanvasWidget::tabletEvent(QTabletEvent* event) {
         updateHoverCursors(screenToWorld(event->position()), useEraser);
         updateCursorShape();
     }
-}
-
-void CanvasWidget::touchOcrIdleTimer() {
-    if (m_ocrIdleUnloadTimer)
-        m_ocrIdleUnloadTimer->start();
 }
 
 CanvasWidget::HoveredPdfLink CanvasWidget::pdfLinkAtWorld(const QPointF& world) const {
@@ -2040,13 +2255,21 @@ void CanvasWidget::mouseReleaseEvent(QMouseEvent* event) {
     if (m_mode == InteractionMode::Draw && event->button() != Qt::LeftButton)
         return;
     const auto delta = event->position() - m_panStartScreen;
-    const bool showMenu = m_mode == InteractionMode::Pan && m_rightClickOnSelection
-        && event->button() == Qt::RightButton && std::hypot(delta.x(), delta.y()) < 4.0;
-    m_rightClickOnSelection = false;
-    if (showMenu) {
+    const bool rightClick = m_mode == InteractionMode::Pan && event->button() == Qt::RightButton
+        && std::hypot(delta.x(), delta.y()) < 4.0;
+    const QString anchorId = rightClick ? m_rightClickAnchorId : QString();
+    m_rightClickPending = false;
+    m_rightClickAnchorId.clear();
+    if (!anchorId.isEmpty()) {
         m_mode = InteractionMode::None;
         updateCursorShape();
-        emit selectionMenuRequested(event->globalPosition().toPoint());
+        emit noteAnchorMenuRequested(event->globalPosition().toPoint(), anchorId);
+        return;
+    }
+    if (rightClick) {
+        m_mode = InteractionMode::None;
+        updateCursorShape();
+        openContextMenu(event->position());
         return;
     }
     endInput(event->position(), event->modifiers());
@@ -2077,9 +2300,9 @@ void CanvasWidget::wheelEvent(QWheelEvent* event) {
     } else {
         const QPoint angle = event->angleDelta();
         if (mods.testFlag(Qt::ShiftModifier) && angle.x() == 0)
-            scrollDelta = QPointF(angle.y() * 0.65, 0.0);
+            scrollDelta = QPointF(angle.y() * 1.2, 0.0);
         else
-            scrollDelta = QPointF(angle.x() * 0.65, angle.y() * 0.65);
+            scrollDelta = QPointF(angle.x() * 1.2, angle.y() * 1.2);
     }
     if (scrollDelta.isNull())
         return;
@@ -2103,7 +2326,6 @@ void CanvasWidget::wheelEvent(QWheelEvent* event) {
             m_viewportSettleTimer->stop();
         invalidateStaticCache();
     }
-    saveAutosave();
 }
 
 void CanvasWidget::keyPressEvent(QKeyEvent* event) {
@@ -2196,9 +2418,23 @@ void CanvasWidget::keyReleaseEvent(QKeyEvent* event) {
 }
 
 void CanvasWidget::focusOutEvent(QFocusEvent* event) {
+    if (m_textEditor && m_textEditor->hasFocus()) {
+        QWidget::focusOutEvent(event);
+        return;
+    }
+    if (m_mode != InteractionMode::None) {
+        if (m_mode == InteractionMode::Draw || m_mode == InteractionMode::Pan
+            || m_mode == InteractionMode::LaserTrail) {
+            endInput(lastHoverScreenPos(), Qt::NoModifier);
+        }
+        if (m_mode != InteractionMode::None)
+            cancelInteraction();
+    }
     m_spaceHeld = false;
     m_tabletActive = false;
     m_tabletTipDown = false;
+    m_tabletPendingPress = false;
+    m_tabletPendingSamples.clear();
     m_holdEraseUpper = false;
     m_holdEraseLower = false;
     m_lastTabletButtons = Qt::NoButton;
@@ -2276,17 +2512,16 @@ void CanvasWidget::executeTabletAction(TabletAction action, const QPointF& scree
             finishActivePolyline();
             return;
         }
-        if (hasSelection()) {
-            emit selectionMenuRequested(mapToGlobal(screenPos.toPoint()));
-        } else if (m_radialMenuEnabled) {
+        if (const int naIdx = noteAnchorIndexAtWorld(screenToWorld(screenPos)); naIdx >= 0) {
+            emit noteAnchorMenuRequested(mapToGlobal(screenPos.toPoint()), m_doc.noteAnchors().at(naIdx).id);
+        } else if (hasSelection() || !m_radialMenuEnabled) {
+            openContextMenu(screenPos);
+        } else {
             if (m_radialOpen)
                 closeRadialMenu();
             else
                 openRadialMenu(screenPos);
         }
-        return;
-    case TabletAction::ToggleCleanUi:
-        emit tabletActionTriggered(TabletAction::ToggleCleanUi, screenPos);
         return;
     }
 }
@@ -2348,8 +2583,9 @@ void CanvasWidget::dropEvent(QDropEvent* event) {
 }
 
 namespace {
-QCursor makeNativeToolCursor(ToolType tool, const QColor& ink, bool darkSheet) {
-    constexpr int kSz = 32;
+// size: solo el láser cambia de tamaño (el radio del punto).
+QCursor makeNativeToolCursor(ToolType tool, const QColor& ink, bool darkSheet, int size) {
+    const int kSz = std::max(32, 5 * size + 4);
     QPixmap pm(kSz, kSz);
     pm.fill(Qt::transparent);
     QPainter p(&pm);
@@ -2361,13 +2597,14 @@ QCursor makeNativeToolCursor(ToolType tool, const QColor& ink, bool darkSheet) {
         QColor glow = ink;
         glow.setAlpha(80);
         p.setPen(Qt::NoPen);
+        const QPointF c(kSz / 2, kSz / 2);
         p.setBrush(glow);
-        p.drawEllipse(QPointF(16, 16), 11.0, 11.0);
+        p.drawEllipse(c, size * 2.2, size * 2.2);
         p.setBrush(ink);
-        p.drawEllipse(QPointF(16, 16), 5.0, 5.0);
+        p.drawEllipse(c, size, size);
         p.setBrush(Qt::white);
-        p.drawEllipse(QPointF(16, 16), 2.0, 2.0);
-        return QCursor(pm, 16, 16);
+        p.drawEllipse(c, size * 0.4, size * 0.4);
+        return QCursor(pm, kSz / 2, kSz / 2);
     }
 
     if (tool == ToolType::Highlighter) {
@@ -2439,9 +2676,10 @@ QCursor makeNativeToolCursor(ToolType tool, const QColor& ink, bool darkSheet) {
     p.drawRoundedRect(QRectF(13.5, -3.8, 14.5, 7.6), 2.0, 2.0);
     return QCursor(pm, 2, 2);
 }
-QCursor cachedNativeToolCursor(ToolType tool, const QColor& ink, bool darkSheet) {
+QCursor cachedNativeToolCursor(ToolType tool, const QColor& ink, bool darkSheet, int size) {
     struct CacheEntry {
         int tool;
+        int size;
         QRgb rgba;
         bool dark;
         QCursor cursor;
@@ -2450,13 +2688,49 @@ QCursor cachedNativeToolCursor(ToolType tool, const QColor& ink, bool darkSheet)
     const int t = int(tool);
     const QRgb rgba = ink.rgba();
     for (const auto& entry : cache) {
-        if (entry.tool == t && entry.rgba == rgba && entry.dark == darkSheet)
+        if (entry.tool == t && entry.size == size && entry.rgba == rgba && entry.dark == darkSheet)
             return entry.cursor;
     }
-    QCursor created = makeNativeToolCursor(tool, ink, darkSheet);
+    QCursor created = makeNativeToolCursor(tool, ink, darkSheet, size);
     if (cache.size() >= 32)
         cache.removeFirst();
-    cache.append(CacheEntry{t, rgba, darkSheet, created});
+    cache.append(CacheEntry{t, size, rgba, darkSheet, created});
+    return created;
+}
+
+QCursor makeDrawingDotCursor(const QColor& ink, bool darkSheet) {
+    constexpr int kSz = 16;
+    QPixmap pm(kSz, kSz);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    const QPointF center(8.0, 8.0);
+    const QColor ring = darkSheet ? QColor(255, 255, 255, 210) : QColor(15, 23, 42, 180);
+    p.setPen(QPen(ring, 1.1));
+    p.setBrush(Qt::NoBrush);
+    p.drawEllipse(center, 2.6, 2.6);
+    p.setPen(Qt::NoPen);
+    p.setBrush(ink);
+    p.drawEllipse(center, 1.8, 1.8);
+    return QCursor(pm, 8, 8);
+}
+
+QCursor cachedDrawingDotCursor(const QColor& ink, bool darkSheet) {
+    struct DotCacheEntry {
+        QRgb rgba;
+        bool dark;
+        QCursor cursor;
+    };
+    static QVector<DotCacheEntry> cache;
+    const QRgb rgba = ink.rgba();
+    for (const auto& entry : cache) {
+        if (entry.rgba == rgba && entry.dark == darkSheet)
+            return entry.cursor;
+    }
+    QCursor created = makeDrawingDotCursor(ink, darkSheet);
+    if (cache.size() >= 32)
+        cache.removeFirst();
+    cache.append(DotCacheEntry{rgba, darkSheet, created});
     return created;
 }
 } // namespace
@@ -2470,7 +2744,9 @@ void CanvasWidget::updateCursorShape() {
     } else if (m_spaceHeld || m_tool == ToolType::Hand) {
         key.kind = 2;
     } else if (m_mode == InteractionMode::Draw && m_hasActiveStroke && m_tabletActive) {
-        key.kind = 3;
+        key.kind = 8;
+        key.color = m_color.rgba();
+        key.darkSheet = isCurrentSheetDark();
     } else if (m_tool == ToolType::Eraser || m_mode == InteractionMode::Erase
                || m_holdEraseUpper || m_holdEraseLower) {
         key.kind = 3;
@@ -2482,6 +2758,7 @@ void CanvasWidget::updateCursorShape() {
         key.tool = int(m_tool);
         key.color = col.rgba();
         key.darkSheet = isCurrentSheetDark();
+        key.size = m_tool == ToolType::Laser ? std::clamp(int(std::lround(5.0 * laserScale())), 3, 24) : 0;
     } else if (m_tool == ToolType::Select) {
         key.kind = 0;
     } else if (m_tool == ToolType::Text) {
@@ -2511,7 +2788,10 @@ void CanvasWidget::updateCursorShape() {
         setCursor(Qt::IBeamCursor);
         break;
     case 7:
-        setCursor(cachedNativeToolCursor(ToolType(key.tool), QColor::fromRgba(key.color), key.darkSheet));
+        setCursor(cachedNativeToolCursor(ToolType(key.tool), QColor::fromRgba(key.color), key.darkSheet, key.size));
+        break;
+    case 8:
+        setCursor(cachedDrawingDotCursor(QColor::fromRgba(key.color), key.darkSheet));
         break;
     default:
         setCursor(Qt::CrossCursor);

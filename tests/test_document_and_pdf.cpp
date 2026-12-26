@@ -5,19 +5,26 @@
 #include "engine/DocumentSerializer.h"
 #include "engine/GeometryEngine.h"
 #include "engine/InkEngine.h"
+#include "engine/LassoEngine.h"
 #include "engine/NotebookDocument.h"
 #include "engine/PdfEngine.h"
 #include "engine/PdfImport.h"
 #include "engine/PdfPageCache.h"
-#include "engine/SlideTemplates.h"
+#include "engine/PageBackdrop.h"
 #include "engine/StickerLibrary.h"
+#include "engine/SealLibrary.h"
 
+#include <QBuffer>
 #include <QByteArray>
+#include <QDateTime>
 #include <QDir>
+#include <QDirIterator>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QHash>
 #include <QImage>
+#include <QImageWriter>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -47,6 +54,88 @@ class TestDocumentAndPdf : public QObject {
     Q_OBJECT
 
 private slots:
+    // Vista dividida: el lienzo va de un documento a otro y cada uno conserva lo suyo, también Deshacer.
+    void historyTravelsWithItsOwnDocument() {
+        QTemporaryDir dir;
+        const auto add = [](NotebookDocument& doc, const QString& id, double x) {
+            Stroke s;
+            s.id = id;
+            s.points = {{x, 1.0, 0.5}, {x + 9.0, 7.0, 0.8}};
+            doc.appendStrokeWithUndo(s);
+        };
+        const auto ids = [](const NotebookDocument& doc) {
+            QStringList out;
+            for (int p = 0; p < doc.pageCount(); ++p)
+                for (const Stroke& s : doc.page(p).strokes)
+                    out << QStringLiteral("%1:%2:%3").arg(p).arg(s.id).arg(s.points.first().x);
+            return out;
+        };
+        NotebookDocument canvas;
+        NotebookSession b;
+        b.pages = {PageData{}, PageData{}};
+        b.currentPageIndex = 1;
+        b.filePath = dir.filePath("b.finily");
+
+        canvas.setFilePath(dir.filePath("a.finily"));
+        add(canvas, "a1", 1);
+        add(canvas, "a2", 2);
+        canvas.insertPages(1, {PageData{}});
+        add(canvas, "a3", 3);
+        QVERIFY(canvas.undo().applied); // a3 queda para Rehacer
+        const QStringList aNow = ids(canvas);
+        const auto job = canvas.prepareAutosave({}, std::nullopt, false); // un guardado de A que acaba tarde
+        NotebookSession a = canvas.leaveSession();
+        QVERIFY(a.history && a.dirty);
+        QVERIFY(!canvas.canUndo() && !canvas.canRedo());
+
+        canvas.importSession(b);
+        QVERIFY(!canvas.canUndo() && !canvas.canRedo() && !canvas.isDirty());
+        add(canvas, "b1", 11);
+        BackgroundSave::apply(canvas, job, false, true);
+        QVERIFY2(canvas.isDirty(), "el guardado de A no puede dar por guardado B");
+        add(canvas, "b2", 12);
+        const QStringList bNow = ids(canvas);
+        b = canvas.leaveSession();
+
+        canvas.importSession(a);
+        QCOMPARE(ids(canvas), aNow);
+        QVERIFY(canvas.isDirty() && canvas.filePath().endsWith("a.finily"));
+        BackgroundSave::apply(canvas, job, false, true);
+        QVERIFY2(canvas.isDirty(), "ese guardado es de antes del traslado");
+        QVERIFY(!a.history || canvas.canUndo()); // el historial se mudó, no se copió
+        QVERIFY(canvas.redo().applied);
+        QCOMPARE(ids(canvas), QStringList(aNow) << "1:a3:3");
+        for (int i = 0; i < 4; ++i)
+            QVERIFY(canvas.undo().applied);
+        QVERIFY(!canvas.canUndo());
+        QCOMPARE(ids(canvas), QStringList());
+        QCOMPARE(canvas.pageCount(), 1);
+        for (int i = 0; i < 4; ++i)
+            QVERIFY(canvas.redo().applied);
+        QCOMPARE(ids(canvas), QStringList(aNow) << "1:a3:3");
+        a = canvas.leaveSession();
+
+        canvas.importSession(b);
+        QCOMPARE(ids(canvas), bNow);
+        QVERIFY(canvas.undo().applied);
+        QVERIFY(canvas.undo().applied);
+        QVERIFY2(!canvas.canUndo(), "en B no queda nada de A por deshacer");
+        QCOMPARE(ids(canvas), QStringList());
+        QCOMPARE(canvas.pageCount(), 2);
+        QVERIFY(canvas.redo().applied);
+        QVERIFY(canvas.redo().applied);
+        QCOMPARE(ids(canvas), bNow);
+
+        // Lo que llega al disco es lo de cada uno, sin historial.
+        QVERIFY(canvas.saveToFile(canvas.filePath(), {}));
+        canvas.importSession(a);
+        QVERIFY(canvas.saveToFile(canvas.filePath(), {}));
+        NotebookDocument again;
+        QVERIFY(again.loadFromFile(dir.filePath("a.finily")));
+        QCOMPARE(ids(again), QStringList(aNow) << "1:a3:3");
+        QVERIFY(again.loadFromFile(dir.filePath("b.finily")));
+        QCOMPARE(ids(again), bNow);
+    }
     void documentSerializerRoundTrip() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
@@ -135,6 +224,12 @@ private slots:
             BackgroundTemplate::Cornell,
             BackgroundTemplate::TwoColumn,
             BackgroundTemplate::School,
+            BackgroundTemplate::Schedule,
+            BackgroundTemplate::WeekPlan,
+            BackgroundTemplate::CornellNotes,
+            BackgroundTemplate::ClassBoard,
+            BackgroundTemplate::TodoList,
+            BackgroundTemplate::Flashcards,
         };
         for (BackgroundTemplate tpl : newTpls) {
             QImage img(800, 600, QImage::Format_ARGB32);
@@ -163,23 +258,28 @@ private slots:
         p0.background = BackgroundTemplate::Cornell;
         PageData p1;
         p1.background = BackgroundTemplate::Isometric;
+        PageData p2;
+        p2.background = BackgroundTemplate::Flashcards;
         const QJsonObject settings = documentSettings(
             ShapeKind::Line, true, true, false, PressureProfile::Light, ThemeId::DarkBoard,
             BackgroundTemplate::Engineering, Viewport{}, PageFormat::A4);
-        QVERIFY(serializeDocumentToFile(filePath, {p0, p1}, 0, settings, true));
+        QVERIFY(serializeDocumentToFile(filePath, {p0, p1, p2}, 0, settings, true));
         const QJsonObject loadedRoot = loadDocumentFromFile(filePath);
         QVERIFY(!loadedRoot.isEmpty());
         QCOMPARE(loadedRoot.value("template").toInt(), int(BackgroundTemplate::Engineering));
 
         QHash<QString, QVector<ImageItem>> pdfSources;
         const QJsonArray pages = loadedRoot.value("pages").toArray();
-        QCOMPARE(pages.size(), 2);
+        QCOMPARE(pages.size(), 3);
         const PageData dp0 = deserializePage(pages[0].toObject(), pdfSources);
         const PageData dp1 = deserializePage(pages[1].toObject(), pdfSources);
         QVERIFY(dp0.background.has_value());
         QCOMPARE(*dp0.background, BackgroundTemplate::Cornell);
         QVERIFY(dp1.background.has_value());
         QCOMPARE(*dp1.background, BackgroundTemplate::Isometric);
+        const PageData dp2 = deserializePage(pages[2].toObject(), pdfSources);
+        QVERIFY(dp2.background.has_value());
+        QCOMPARE(*dp2.background, BackgroundTemplate::Flashcards);
     }
 
     void physicsSpringAndCourseStickersInstantiateCleanly() {
@@ -221,6 +321,65 @@ private slots:
             }
             QVERIFY(count >= 3);
         }
+    }
+
+    void scaledStickerKeepsAngleArcProportion() {
+        const auto tpl = findStickerTemplate(QStringLiteral("tri_exterior"));
+        QVERIFY(tpl.has_value());
+        const ThemeConfig theme = getThemeConfig(ThemeId::DarkBoard);
+        InstantiatedSticker inst =
+            instantiateSticker(*tpl, QPointF(0, 0), theme, StickerStyle::DiagramOnly, 1.0);
+        QVector<Stroke> strokes;
+        QSet<QString> ids;
+        for (const auto& sh : inst.shapes)
+            ids.insert(sh.id);
+        const QVector<ShapeItem> original = inst.shapes;
+        auto armOf = [](const QVector<ShapeItem>& shapes) {
+            for (const auto& sh : shapes)
+                if (sh.kind == ShapeKind::AngleMarker && sh.vertices.size() == 3)
+                    return QLineF(sh.vertices[0], sh.vertices[1]).length();
+            return 0.0;
+        };
+        const double before = armOf(original);
+        QVERIFY(before > 0.0);
+        scaleSelection(strokes, inst.shapes, {}, ids, QPointF(0, 0), 3.0, 3.0, nullptr, nullptr);
+        updateShapeLinks(inst.shapes, original, ids);
+        QVERIFY2(armOf(inst.shapes) > before * 2.0, "el arco del ángulo debe escalar junto con la figura");
+    }
+
+    void sealsAndFormulaCourses() {
+        const ThemeConfig dark = getThemeConfig(ThemeId::DarkBoard);
+        const ThemeConfig light = getThemeConfig(ThemeId::PaperCream);
+        QVERIFY(sealPresets().size() >= 9);
+        for (int style = 0; style < 4; ++style) {
+            for (const ThemeConfig& theme : {dark, light}) {
+                const InstantiatedSticker inst = instantiateSeal(
+                    QStringLiteral("Ejercicio"), QColor("#c2452d"), static_cast<SealStyle>(style),
+                    QPointF(100, 100), theme, 1.0);
+                QCOMPARE(inst.texts.size(), 1);
+                QCOMPARE(inst.shapes.size(), 1);
+                QCOMPARE(inst.texts[0].groupId, inst.groupId);
+                QCOMPARE(inst.shapes[0].groupId, inst.groupId);
+                // El texto queda centrado en el punto de inserción.
+                QVERIFY(qAbs(inst.texts[0].bounds.center().x() - 100.0) < 2.0);
+                QVERIFY(!renderSealThumbnail(QStringLiteral("Ejercicio"), QColor("#c2452d"),
+                                             static_cast<SealStyle>(style), QSize(120, 40), theme)
+                             .isNull());
+            }
+        }
+        // Los sellos oscuros se aclaran sobre fondo oscuro.
+        const auto onDark = instantiateSeal(QStringLiteral("X"), QColor("#1f5fa6"), SealStyle::Outline,
+                                            QPointF(), dark);
+        QVERIFY(onDark.texts[0].color.lightness() > QColor("#1f5fa6").lightness());
+
+        const QStringList courses = formulaCourses();
+        QVERIFY(courses.contains(QStringLiteral("Geometría")));
+        QVERIFY(!courses.contains(QStringLiteral("Biología")));
+        int geo = 0;
+        for (const auto& tpl : allStickerTemplates())
+            if (stickerCourse(tpl) == QStringLiteral("Geometría"))
+                ++geo;
+        QVERIFY(geo >= 6);
     }
 
     void notebookDocumentAddDeleteReorderPages() {
@@ -655,7 +814,7 @@ private slots:
             QCOMPARE(loaded->shapes[0].lineEnding, LineEnding::None);
             QCOMPARE(loaded->shapes[0].shadePattern, ShadePattern::Grid);
             QCOMPARE(loaded->shapes[0].shadeLayer, 2);
-            QCOMPARE(loaded->shapes[0].solidKind, 9);
+            QCOMPARE(loaded->shapes[0].solidKind, kLastSolidKind);
 
             QCOMPARE(loaded->texts.size(), 2);
             QCOMPARE(loaded->texts[0].fontSize, 1.0);
@@ -780,6 +939,7 @@ private slots:
         img.image = QImage(16, 12, QImage::Format_ARGB32);
         img.image.fill(Qt::blue);
         img.opacity = 0.45;
+        img.rounded = true;
         page.images.push_back(img);
 
         const auto settings = documentSettings(ShapeKind::Triangle, true, true, false,
@@ -799,22 +959,21 @@ private slots:
         QCOMPARE(restored.texts[0].italic, true);
         QCOMPARE(restored.images.size(), 1);
         QVERIFY(std::abs(restored.images[0].opacity - 0.45) < 1e-4);
+        QVERIFY(restored.images[0].rounded);
     }
     void presentationBackdropAndTextEffectsRoundTrip() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const QString path = dir.filePath(QStringLiteral("diapositivas.finily"));
-        const ThemeConfig theme = getThemeConfig(ThemeId::PaperCream);
 
         PageBackdrop backdrop;
         backdrop.solidColor = QColor(QStringLiteral("#f8f4e8"));
         backdrop.gradientEndColor = QColor(QStringLiteral("#fde68a"));
         backdrop.gradientAngleDeg = 135.0;
-        PageData slide = buildSlidePage(SlideLayoutKind::ProblemHalfBoard, theme, 3,
-                                        QStringLiteral("RM"), QStringLiteral("Semejanza"), backdrop);
-        QVERIFY(slide.backdrop.has_value());
+        PageData slide;
+        slide.backdrop = backdrop;
 
-        TextItem fx = slide.texts.first();
+        TextItem fx = test::makeText(QPointF(-560.0, -260.0), QStringLiteral("Semejanza"), 32.0);
         fx.id = QStringLiteral("fx-pill");
         fx.text = QStringLiteral("PROBLEMA 03 · Semana 04");
         fx.effect = TextEffect::Pill;
@@ -852,7 +1011,7 @@ private slots:
         }));
 
         const QString pdfPath = dir.filePath(QStringLiteral("diapositivas.pdf"));
-        QVERIFY(exportPagesToPdf(pdfPath, {slide}, theme, BackgroundTemplate::Blank,
+        QVERIFY(exportPagesToPdf(pdfPath, {slide}, getThemeConfig(ThemeId::PaperCream), BackgroundTemplate::Blank,
                                  PageFormat::Slide16x9));
         QFile pdf(pdfPath);
         QVERIFY(pdf.open(QIODevice::ReadOnly));
@@ -1026,6 +1185,8 @@ private slots:
         // Etiquetas/marcadores personalizados por página sobreviven a guardar/reabrir
         QVERIFY(reopened.setPageTitle(0, QStringLiteral("Triángulos notables")));
         QVERIFY(reopened.setPageTitle(4, QStringLiteral("Teorema de Poncelet")));
+        QVERIFY(reopened.setPageMarked(1, true));
+        QVERIFY(reopened.setPageTitle(2, QStringLiteral("Marcador"))); // así se guardaban antes las marcas
         QVERIFY(reopened.saveToFile(nbPath, NotebookDocument::DocumentToolSettings{}, false));
 
         NotebookDocument reloadedTitles;
@@ -1033,6 +1194,8 @@ private slots:
         QCOMPARE(reloadedTitles.pageTitle(0), QStringLiteral("Triángulos notables"));
         QCOMPARE(reloadedTitles.pageTitle(4), QStringLiteral("Teorema de Poncelet"));
         QVERIFY(reloadedTitles.pageTitle(1).isEmpty());
+        QVERIFY(reloadedTitles.pageMarked(1) && !reloadedTitles.pageMarked(0));
+        QVERIFY(reloadedTitles.pageMarked(2) && reloadedTitles.pageTitle(2).isEmpty());
 
         // Consultas de enlaces y marcadores PDF son seguras incluso en PDFs sin ellos
         QVERIFY(PdfPageCache::linksForPage(pdfPath, 0).isEmpty());
@@ -1131,6 +1294,483 @@ private slots:
         const QByteArray pdfBytes = pdfFile.readAll();
         QVERIFY(pdfBytes.count("/GoTo") >= 2);
 #endif
+    }
+
+    void missingLinkedPdfIsPreservedAcrossLoadAndResave() {
+        ScopedTestPaths paths;
+
+        const QString missingPdf = paths.path(QStringLiteral("inexistente/apuntes.pdf"));
+        const QRectF pdfRect(-500.0, -700.0, 1000.0, 1400.0);
+
+        PageData page;
+        page.id = QStringLiteral("page-missing-pdf");
+        ImageItem pdfImg;
+        pdfImg.id = QStringLiteral("pdf-ref-1");
+        pdfImg.rect = pdfRect;
+        pdfImg.isPdfPage = true;
+        pdfImg.pdfPageIndex = 2;
+        pdfImg.pdfSourcePath = missingPdf;
+        page.images.append(pdfImg);
+        page.strokes.append(makeLineStroke(QPointF(-100.0, 0.0), QPointF(100.0, 40.0), 8, 3.0,
+                                           ToolType::Pen, Qt::blue));
+
+        const QString firstFile = paths.path(QStringLiteral("missing_pdf_1.finily"));
+        QVERIFY(serializeDocumentToFile(firstFile, {page}, 0, QJsonObject{}, true));
+
+        NotebookDocument loaded;
+        QVERIFY(loaded.loadFromFile(firstFile, nullptr, false));
+        QCOMPARE(loaded.pageCount(), 1);
+        QCOMPARE(loaded.page(0).images.size(), 1);
+        QCOMPARE(loaded.page(0).images[0].isPdfPage, true);
+        QCOMPARE(loaded.page(0).images[0].pdfPageIndex, 2);
+        QCOMPARE(loaded.page(0).images[0].pdfSourcePath, missingPdf);
+        QCOMPARE(loaded.page(0).images[0].rect, pdfRect);
+        QCOMPARE(loaded.page(0).strokes.size(), 1);
+
+        // Un autoguardado o re-guardado posterior tampoco debe eliminar la página PDF faltante.
+        const QString secondFile = paths.path(QStringLiteral("missing_pdf_2.finily"));
+        QVERIFY(serializeDocumentToFile(secondFile, loaded.pages(), 0, QJsonObject{}, true));
+
+        NotebookDocument reloaded;
+        QVERIFY(reloaded.loadFromFile(secondFile, nullptr, false));
+        QCOMPARE(reloaded.pageCount(), 1);
+        QCOMPARE(reloaded.page(0).images.size(), 1);
+        QCOMPARE(reloaded.page(0).images[0].isPdfPage, true);
+        QCOMPARE(reloaded.page(0).images[0].pdfPageIndex, 2);
+        QCOMPARE(reloaded.page(0).images[0].pdfSourcePath, missingPdf);
+        QCOMPARE(reloaded.page(0).images[0].rect, pdfRect);
+        QCOMPARE(reloaded.page(0).strokes.size(), 1);
+    }
+
+    void pdfPageCacheEvictAndOverwriteExportedPdf() {
+        ScopedTestPaths paths;
+
+        PageData p0;
+        p0.id = QStringLiteral("evict-p0");
+        PageData p1;
+        p1.id = QStringLiteral("evict-p1");
+        NoteAnchor fwd;
+        fwd.id = QStringLiteral("evict-fwd");
+        fwd.number = 1;
+        fwd.rect = QRectF(80.0, 80.0, 120.0, 40.0);
+        fwd.targetPageId = p1.id;
+        p0.noteAnchors.append(fwd);
+
+        const QString pdfPath = paths.path(QStringLiteral("overwrite_target.pdf"));
+        QVERIFY(exportPagesToPdf(pdfPath, {p0, p1}, getThemeConfig(ThemeId::PaperLight),
+                                 BackgroundTemplate::Blank, PageFormat::A4));
+
+        // Poblar caché síncrona de render y enlaces sobre el PDF inicial de 2 páginas.
+        const QImage initialRender = PdfPageCache::renderSync(pdfPath, 0, QSize(300, 400));
+        QVERIFY(!initialRender.isNull());
+        QVERIFY(PdfPageCache::renderSync(pdfPath, 2, QSize(300, 400)).isNull());
+        Q_UNUSED(PdfPageCache::linksForPage(pdfPath, 0));
+
+        // Sobrescribir la misma ruta con 3 páginas (evictPath + escritura atómica con enlaces).
+        PageData p2;
+        p2.id = QStringLiteral("evict-p2");
+        QVERIFY(exportPagesToPdf(pdfPath, {p0, p1, p2}, getThemeConfig(ThemeId::PaperLight),
+                                 BackgroundTemplate::Blank, PageFormat::A4));
+
+        const QImage page2Render = PdfPageCache::renderSync(pdfPath, 2, QSize(300, 400));
+        QVERIFY2(!page2Render.isNull(), "Tras evictPath y sobrescritura debe poder renderizarse la página 3");
+    }
+
+    void undoStackRespectsMemoryBudget() {
+        NotebookDocument doc;
+        // Cada imagen 2300x2300 ARGB32 ocupa ~21.16 MB; 10 snapshots > 210 MB (tope = 128 MB, mín = 5).
+        for (int i = 0; i < 10; ++i) {
+            const DocumentSnapshot before = doc.currentSnapshot();
+            ImageItem bigImg;
+            bigImg.id = QStringLiteral("big-%1").arg(i);
+            bigImg.image = QImage(2300, 2300, QImage::Format_ARGB32_Premultiplied);
+            bigImg.image.fill(QColor(i * 20, 40, 80));
+            bigImg.rect = QRectF(0.0, 0.0, 500.0, 500.0);
+            doc.images().append(bigImg);
+            doc.pushUndoSnapshot(before);
+        }
+
+        int undoCount = 0;
+        while (doc.canUndo()) {
+            const auto res = doc.undo();
+            QVERIFY(res.applied);
+            ++undoCount;
+        }
+        QVERIFY2(undoCount >= 5 && undoCount < 10,
+                 qPrintable(QStringLiteral("undoCount=%1").arg(undoCount)));
+    }
+
+    void loadDocumentFromFileReportsDistinctErrors() {
+        ScopedTestPaths paths;
+
+        // 1. Archivo inexistente
+        QString errMissing;
+        QVERIFY(loadDocumentFromFile(paths.path(QStringLiteral("no_existe.finily")), &errMissing).isEmpty());
+        QVERIFY(errMissing.contains(QStringLiteral("No se pudo abrir")));
+
+        // 2. JSON dañado/truncado
+        const QString corruptPath = paths.path(QStringLiteral("corrupto.finily"));
+        {
+            QFile f(corruptPath);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("{ \"version\": 5, \"pages\": [ ");
+        }
+        QString errCorrupt;
+        QVERIFY(loadDocumentFromFile(corruptPath, &errCorrupt).isEmpty());
+        QVERIFY(errCorrupt.contains(QStringLiteral("dañado")));
+
+        // 3. Versión futura (> 5)
+        const QString futurePath = paths.path(QStringLiteral("futuro.finily"));
+        {
+            QFile f(futurePath);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(R"({"version":99,"pages":[]})");
+        }
+        QString errFuture;
+        QVERIFY(loadDocumentFromFile(futurePath, &errFuture).isEmpty());
+        QVERIFY(errFuture.contains(QStringLiteral("v99")));
+
+        // 4. Versión 5 con pages vacío / incompleto
+        const QString emptyPagesPath = paths.path(QStringLiteral("v5_vacio.finily"));
+        {
+            QFile f(emptyPagesPath);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(R"({"version":5,"pages":[]})");
+        }
+        QString errIncomplete;
+        QVERIFY(loadDocumentFromFile(emptyPagesPath, &errIncomplete).isEmpty());
+        QVERIFY(errIncomplete.contains(QStringLiteral("incompleto")));
+    }
+
+    void appendStrokeWithUndoAndRedoDelta() {
+        NotebookDocument doc;
+        QCOMPARE(doc.strokes().size(), 0);
+
+        Stroke s1 = makeLineStroke(QPointF(0, 0), QPointF(40, 10));
+        s1.id = QStringLiteral("s1");
+        Stroke s2 = makeLineStroke(QPointF(10, 20), QPointF(80, 35));
+        s2.id = QStringLiteral("s2");
+
+        doc.appendStrokeWithUndo(s1);
+        doc.appendStrokeWithUndo(s2);
+        QCOMPARE(doc.strokes().size(), 2);
+        QCOMPARE(doc.strokes().at(0).id, QStringLiteral("s1"));
+        QCOMPARE(doc.strokes().at(1).id, QStringLiteral("s2"));
+
+        const auto u1 = doc.undo();
+        QVERIFY(u1.applied);
+        QVERIFY(!u1.structureChanged);
+        QCOMPARE(doc.strokes().size(), 1);
+        QCOMPARE(doc.strokes().at(0).id, QStringLiteral("s1"));
+
+        const auto u2 = doc.undo();
+        QVERIFY(u2.applied);
+        QCOMPARE(doc.strokes().size(), 0);
+        QVERIFY(!doc.canUndo());
+
+        const auto r1 = doc.redo();
+        QVERIFY(r1.applied);
+        QCOMPARE(doc.strokes().size(), 1);
+        QCOMPARE(doc.strokes().at(0).id, QStringLiteral("s1"));
+
+        const auto r2 = doc.redo();
+        QVERIFY(r2.applied);
+        QCOMPARE(doc.strokes().size(), 2);
+        QCOMPARE(doc.strokes().at(1).id, QStringLiteral("s2"));
+        QVERIFY(!doc.canRedo());
+
+        // Mezcla con snapshot completo y cambio de página.
+        const DocumentSnapshot beforeEdit = doc.currentSnapshot();
+        doc.strokes().clear();
+        doc.pushUndoSnapshot(beforeEdit);
+        QCOMPARE(doc.strokes().size(), 0);
+        QVERIFY(doc.undo().applied);
+        QCOMPARE(doc.strokes().size(), 2);
+        QVERIFY(doc.undo().applied);
+        QCOMPARE(doc.strokes().size(), 1);
+    }
+
+    void savingKeepsOriginalImageBytes() {
+        QTemporaryDir dir;
+        QImage image(40, 30, QImage::Format_ARGB32);
+        for (int y = 0; y < 30; ++y)
+            for (int x = 0; x < 40; ++x)
+                image.setPixelColor(x, y, QColor(x * 6, y * 8, (x * y) % 255, 255 - x));
+        // Un PNG que Finily nunca escribiría igual: sin comprimir. Si lo recodifica, los bytes cambian.
+        QByteArray png;
+        QBuffer buffer(&png);
+        buffer.open(QIODevice::WriteOnly);
+        QImageWriter writer(&buffer, "PNG");
+        writer.setCompression(0);
+        QVERIFY(writer.write(image));
+        const QString encoded = QString::fromLatin1(png.toBase64());
+        const QJsonObject root{{"version", 5}, {"pages", QJsonArray{QJsonObject{{"strokes", QJsonArray{}},
+            {"images", QJsonArray{QJsonObject{{"id", "i1"}, {"rect", QJsonArray{0, 0, 40, 30}}, {"png", encoded}}}}}}}};
+        const QString path = dir.filePath(QStringLiteral("imagen.finily"));
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(QJsonDocument(root).toJson());
+        file.close();
+
+        NotebookDocument doc;
+        QVERIFY(doc.loadFromFile(path));
+        QCOMPARE(doc.images().at(0).image.convertToFormat(image.format()), image);
+        const auto savedPng = [&] {
+            return loadDocumentFromFile(path).value("pages").toArray().at(0).toObject()
+                .value("images").toArray().at(0).toObject().value("png").toString();
+        };
+        QVERIFY(serializeDocumentToFile(path, doc.pages(), 0, {}));
+        QCOMPARE(savedPng(), encoded);
+
+        // Si la imagen cambia, manda la nueva y no los bytes guardados.
+        doc.images()[0].image.setPixelColor(3, 3, Qt::red);
+        const QImage edited = doc.images().at(0).image;
+        QVERIFY(serializeDocumentToFile(path, doc.pages(), 0, {}));
+        QVERIFY(savedPng() != encoded);
+        NotebookDocument again;
+        QVERIFY(again.loadFromFile(path));
+        QCOMPARE(again.images().at(0).image.convertToFormat(edited.format()), edited);
+    }
+
+    void backgroundSaveKeepsLaterEditsPending() {
+        ScopedTestPaths paths;
+        const QString path = paths.path(QStringLiteral("fondo.finily"));
+        const NotebookDocument::DocumentToolSettings ts;
+        NotebookDocument doc;
+        QVERIFY(doc.createNotebook(path, ThemeId::DarkBoard, BackgroundTemplate::Dots,
+                                   PageFormat::Infinite, Viewport{}, ts));
+        const auto draw = [&](double y) {
+            doc.appendStrokeWithUndo(makeLineStroke(QPointF(0, y), QPointF(300, y), 4000));
+        };
+        const auto strokesOnDisk = [&] {
+            NotebookDocument saved;
+            return saved.loadFromFile(path) ? saved.strokes().size() : -1;
+        };
+
+        // Editar durante el guardado: al disco va lo que había al pedirlo y lo nuevo sigue pendiente.
+        BackgroundSave save;
+        draw(0);
+        save.start(doc.prepareAutosave(ts, std::nullopt, true, true, true), true);
+        draw(10);
+        QVERIFY(doc.isDirty());
+        auto result = save.finish(doc);
+        QVERIFY(result && result->ok && result->requested && result->current);
+        QVERIFY(doc.isDirty());
+        QCOMPARE(strokesOnDisk(), 1);
+        QVERIFY(!save.finish(doc)); // ya anotado: no se cuenta dos veces
+
+        // Dos seguidos: el segundo espera al primero, y el aviso atrasado del primero no cuenta.
+        quint64 firstId = 0;
+        save.start(doc.prepareAutosave(ts, std::nullopt, true, true, true), true, [&](quint64 id) { firstId = id; });
+        draw(20);
+        save.start(doc.prepareAutosave(ts, std::nullopt, true, true, true), true);
+        QVERIFY(firstId != 0);
+        QVERIFY(!save.finish(doc, firstId));
+        QVERIFY(doc.isDirty());
+        result = save.finish(doc);
+        QVERIFY(result && result->ok);
+        QVERIFY(!doc.isDirty());
+        QCOMPARE(strokesOnDisk(), 3);
+
+        // Cambiar de documento con un guardado en marcha: el resultado no toca al documento nuevo.
+        draw(30);
+        save.start(doc.prepareAutosave(ts, std::nullopt, true, true, true), true);
+        doc.resetNew();
+        doc.markDirty();
+        result = save.finish(doc);
+        QVERIFY(result && result->ok && !result->current);
+        QVERIFY(doc.isDirty());
+        QCOMPARE(strokesOnDisk(), 4);
+    }
+
+    void pendingSaveFinishesOnDestruction() {
+        ScopedTestPaths paths;
+        const QString path = paths.path(QStringLiteral("cierre.finily"));
+        const NotebookDocument::DocumentToolSettings ts;
+        NotebookDocument doc;
+        QVERIFY(doc.createNotebook(path, ThemeId::DarkBoard, BackgroundTemplate::Dots,
+                                   PageFormat::Infinite, Viewport{}, ts));
+        {
+            BackgroundSave save;
+            doc.appendStrokeWithUndo(makeLineStroke(QPointF(0, 0), QPointF(900, 90), 20000));
+            save.start(doc.prepareAutosave(ts, std::nullopt, true, true, true), true);
+        }
+        NotebookDocument saved;
+        QVERIFY(saved.loadFromFile(path));
+        QCOMPARE(saved.strokes().size(), 1);
+        QCOMPARE(saved.strokes().at(0).points.size(), 20001);
+        QVERIFY(QFileInfo::exists(coverThumbnailPath(path))); // y espera también a la portada
+    }
+
+    void failedBackgroundSaveStaysDirty() {
+        ScopedTestPaths paths;
+        QVERIFY(QDir().mkpath(paths.path(QStringLiteral("cerrada"))));
+        const QString folder = paths.path(QStringLiteral("cerrada"));
+        const QString path = folder + QStringLiteral("/nota.finily");
+        const NotebookDocument::DocumentToolSettings ts;
+        NotebookDocument doc;
+        QVERIFY(doc.createNotebook(path, ThemeId::DarkBoard, BackgroundTemplate::Dots,
+                                   PageFormat::Infinite, Viewport{}, ts));
+        QFile::setPermissions(folder, QFileDevice::ReadOwner | QFileDevice::ExeOwner);
+        if (QFileInfo(folder).isWritable()) {
+            QFile::setPermissions(folder, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+            QSKIP("Este usuario puede escribir en cualquier carpeta");
+        }
+        BackgroundSave save;
+        // Aunque no hubiera cambios: si el usuario pidió guardar y falló, no puede quedar como guardado.
+        save.start(doc.prepareAutosave(ts, std::nullopt, true, true, true), true);
+        auto result = save.finish(doc);
+        QVERIFY(result && !result->ok);
+        QVERIFY(doc.isDirty());
+        doc.appendStrokeWithUndo(makeLineStroke(QPointF(0, 0), QPointF(50, 50)));
+        QVERIFY(!doc.saveToFile(path, ts));
+        QVERIFY(doc.isDirty());
+        QFile::setPermissions(folder, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+
+        NotebookDocument previous;
+        QVERIFY(previous.loadFromFile(path)); // el archivo anterior sigue entero
+        NotebookDocument recovered;
+        QVERIFY(recovered.loadAutosave()); // y la copia de recuperación sabe que falta guardar
+        QVERIFY(recovered.isDirty());
+        save.start(doc.prepareAutosave(ts, std::nullopt, true, true, true), true);
+        result = save.finish(doc);
+        QVERIFY(result && result->ok);
+        QVERIFY(!doc.isDirty());
+    }
+
+    void coverIsRedrawnOnlyWhenFirstPageChanges() {
+        ScopedTestPaths paths;
+        const QString path = paths.path(QStringLiteral("portada.finily"));
+        const NotebookDocument::DocumentToolSettings ts;
+        NotebookDocument doc;
+        QVERIFY(doc.createNotebook(path, ThemeId::DarkBoard, BackgroundTemplate::Dots,
+                                   PageFormat::A4, Viewport{}, ts));
+        QVERIFY(doc.insertPages(1, {PageData{}}));
+        QVERIFY(doc.goToPage(0));
+        doc.appendStrokeWithUndo(makeLineStroke(QPointF(10, 10), QPointF(200, 200)));
+        QVERIFY(doc.saveToFile(path, ts));
+        const QString thumb = coverThumbnailPath(path);
+        // Una marca en lugar de la portada permite ver si se volvió a dibujar.
+        QImage mark(8, 8, QImage::Format_RGB32);
+        mark.fill(Qt::magenta);
+        QVERIFY(mark.save(thumb, "PNG"));
+        const auto age = [&] {
+            QFile f(thumb);
+            return f.open(QIODevice::ReadWrite)
+                && f.setFileTime(QDateTime::currentDateTime().addSecs(-600), QFileDevice::FileModificationTime);
+        };
+        QVERIFY(age());
+        QVERIFY(doc.goToPage(1));
+        doc.appendStrokeWithUndo(makeLineStroke(QPointF(10, 10), QPointF(200, 200)));
+        QVERIFY(doc.saveToFile(path, ts));
+        QCOMPARE(loadOrGenerateCoverThumbnail(path, QFileInfo(path).lastModified()).size(), QSize(8, 8));
+
+        QVERIFY(doc.goToPage(0));
+        doc.appendStrokeWithUndo(makeLineStroke(QPointF(10, 90), QPointF(200, 90)));
+        QVERIFY(doc.saveToFile(path, ts));
+        QVERIFY(loadOrGenerateCoverThumbnail(path, QFileInfo(path).lastModified()).size() != QSize(8, 8));
+
+        // «Guardar como» necesita su propia portada aunque la primera página no haya cambiado.
+        const QString copy = paths.path(QStringLiteral("portada2.finily"));
+        QVERIFY(doc.saveToFile(copy, ts, true));
+        QVERIFY(QFileInfo::exists(coverThumbnailPath(copy)));
+    }
+
+    // Con FINILY_ROUNDTRIP_DIR=carpeta comprueba (sobre copias) que abrir y guardar no altera documentos reales.
+    void realDocumentsRoundTrip() {
+        const QString source = qEnvironmentVariable("FINILY_ROUNDTRIP_DIR");
+        if (source.isEmpty())
+            QSKIP("Sin FINILY_ROUNDTRIP_DIR");
+        ScopedTestPaths paths;
+        QDirIterator it(source, {QStringLiteral("*.finily")}, QDir::Files | QDir::Hidden, QDirIterator::Subdirectories);
+        int count = 0, strokes = 0, points = 0, images = 0;
+        while (it.hasNext()) {
+            const QString original = it.next();
+            const QString path = paths.path(QStringLiteral("copia_%1.finily").arg(++count));
+            QVERIFY(QFile::copy(original, path));
+            QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+            const auto name = original.toUtf8();
+            const QJsonObject before = loadDocumentFromFile(path);
+            QElapsedTimer t;
+            t.start();
+            NotebookDocument doc;
+            QVERIFY2(doc.loadFromFile(path), name.constData());
+            const double openMs = double(t.nsecsElapsed()) / 1e6;
+            const QVector<PageData> loaded = doc.pages();
+            t.start();
+            BackgroundSave save;
+            save.start(doc.prepareAutosave({}, std::nullopt, true, true, true), true);
+            const double blockMs = double(t.nsecsElapsed()) / 1e6;
+            const auto result = save.finish(doc);
+            const double diskMs = double(t.nsecsElapsed()) / 1e6;
+            QVERIFY2(result && result->ok, name.constData());
+            const QJsonObject after = loadDocumentFromFile(path);
+            qInfo("%s: abrir %.1f · bloqueo %.1f · disco %.1f ms", name.constData(), openMs, blockMs, diskMs);
+
+            NotebookDocument again;
+            QVERIFY2(again.loadFromFile(path), name.constData());
+            QCOMPARE(again.pageCount(), int(loaded.size()));
+            QCOMPARE(again.currentPageIndex(), doc.currentPageIndex());
+            for (int p = 0; p < loaded.size(); ++p) {
+                const PageData& a = loaded.at(p);
+                const PageData& b = again.page(p);
+                QCOMPARE(b.strokes.size(), a.strokes.size());
+                QCOMPARE(b.shapes.size(), a.shapes.size());
+                QCOMPARE(b.texts.size(), a.texts.size());
+                QCOMPARE(b.images.size(), a.images.size());
+                for (int i = 0; i < a.strokes.size(); ++i) {
+                    const auto& u = a.strokes.at(i).points;
+                    const auto& v = b.strokes.at(i).points;
+                    QCOMPARE(v.size(), u.size());
+                    for (int k = 0; k < u.size(); ++k)
+                        QVERIFY(u[k].x == v[k].x && u[k].y == v[k].y && u[k].pressure == v[k].pressure
+                                && u[k].timestampMs == v[k].timestampMs && u[k].tiltX == v[k].tiltX
+                                && u[k].tiltY == v[k].tiltY);
+                    points += int(u.size());
+                }
+                for (int i = 0; i < a.images.size(); ++i) {
+                    QCOMPARE(b.images.at(i).image, a.images.at(i).image);
+                    QCOMPARE(b.images.at(i).rect, a.images.at(i).rect);
+                }
+                strokes += int(a.strokes.size());
+                images += int(a.images.size());
+                for (int i = 0; i < a.shapes.size(); ++i)
+                    QCOMPARE(b.shapes.at(i).vertices, a.shapes.at(i).vertices);
+                for (int i = 0; i < a.texts.size(); ++i)
+                    QCOMPARE(b.texts.at(i).text, a.texts.at(i).text);
+                // Todo lo demás (colores, enlaces, estilos): el JSON que llegó al disco es el del documento abierto.
+                bool valid = true;
+                QVERIFY2(after.value("pages").toArray().at(p).toObject() == serializePage(a, valid) && valid,
+                         name.constData());
+            }
+            // Las imágenes llegan al disco con los mismos bytes que tenía el archivo original.
+            for (int p = 0; p < after.value("pages").toArray().size() && before.value("version").toInt() == 5; ++p) {
+                const auto was = before.value("pages").toArray().at(p).toObject().value("images").toArray();
+                const auto now = after.value("pages").toArray().at(p).toObject().value("images").toArray();
+                QCOMPARE(now.size(), was.size());
+                for (int i = 0; i < was.size(); ++i)
+                    QVERIFY2(now.at(i).toObject().value("png") == was.at(i).toObject().value("png"), name.constData());
+            }
+            // Informativo: páginas que cambian porque al abrir se completan campos de versiones antiguas.
+            const QJsonArray oldPages = before.value("pages").toArray(), newPages = after.value("pages").toArray();
+            int different = 0;
+            for (int p = 0; p < oldPages.size(); ++p)
+                different += oldPages.at(p) != newPages.at(p);
+            if (before.value("version").toInt() == 5 && different > 0)
+                qInfo("  %d de %d páginas con el JSON distinto al original", different, int(oldPages.size()));
+        }
+        qInfo("%d documentos, %d trazos, %d puntos, %d imágenes", count, strokes, points, images);
+        QVERIFY(count > 0);
+    }
+
+    void pdfCacheIsHalvedOnModestComputers() {
+        constexpr qint64 gb = 1024LL * 1024 * 1024;
+        const auto big = PdfPageCache::limitsFor(16 * gb);
+        QCOMPARE(big.bytes, 128LL * 1024 * 1024);
+        const auto small = PdfPageCache::limitsFor(4 * gb - 200LL * 1024 * 1024);
+        QCOMPARE(small.bytes, big.bytes / 2);
+        QCOMPARE(small.thumbs, big.thumbs / 2);
+        QCOMPARE(PdfPageCache::limitsFor(0).bytes, big.bytes); // sin dato: como siempre
     }
 };
 

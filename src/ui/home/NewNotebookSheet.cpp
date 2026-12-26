@@ -1,14 +1,19 @@
 #include "ui/home/NewNotebookSheet.h"
 
+#include "engine/PageTemplates.h"
+
 #include "ui/DesignTokens.h"
 #include "ui/UiIcons.h"
 #include "ui/home/BoardColorPopover.h"
-#include "ui/home/LibraryObjects.h"
 #include "ui/home/SheetWidgets.h"
 
 #include <QApplication>
+#ifdef FINILY_DEV_SNAPSHOTS
+#include <QElapsedTimer>
+#include <QFile>
+#endif
 #include <QFileInfo>
-#include <QFontMetrics>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
@@ -17,48 +22,67 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPropertyAnimation>
-#include <QPushButton>
 #include <QScrollArea>
 #include <QVBoxLayout>
+#include <QVariantAnimation>
+
+#include "ui/home/LibraryObjects.h"
 
 #include <algorithm>
-#include <array>
 #include <cmath>
-#include <functional>
+#include <numbers>
 
 namespace finily {
 namespace {
 
-constexpr int kModalW = 880, kModalH = 600, kLeftW = 312;
-const BackgroundTemplate kTpls[] = {BackgroundTemplate::Blank, BackgroundTemplate::Grid,
-                                    BackgroundTemplate::Dots, BackgroundTemplate::Ruled};
+constexpr int kCardW = 880, kCardH = 620;
+constexpr int kOptionsW = 386;
+constexpr int kFrame = 7;
 constexpr double kSpacingScales[] = {0.8, 1.0, 1.4, 2.0};
-const char* kSpacingLabels[] = {"4 mm", "5 mm", "7 mm", "10 mm"};
 
-const std::array<QColor, 6>& quickPaperColors() {
-    static const std::array<QColor, 6> kColors = {
-        QColor("#FFFFFF"), // Blanco
-        QColor("#FAF6EA"), // Crema
-        QColor("#FCF6D6"), // Bloc amarillo
-        QColor("#EFF1F5"), // Gris papel
-        QColor("#1A1B22"), // Grafito
-        QColor("#1E2A44"), // Azul noche
+const QVector<QColor>& quickPaperColors() {
+    static const QVector<QColor> kColors = {
+        QColor("#FFFFFF"), QColor("#F8F4E8"), QColor("#EFF1F5"),
+        QColor("#16302A"), QColor("#1B2A4A"), QColor("#1A1B22"),
     };
     return kColors;
 }
 
-ThemeId themeForPaperColor(const QColor& c) {
-    const QRgb rgb = c.rgb();
-    if (rgb == getThemeConfig(ThemeId::PaperLight).background.rgb())
-        return ThemeId::PaperLight;
-    if (rgb == getThemeConfig(ThemeId::PaperCream).background.rgb())
-        return ThemeId::PaperCream;
-    if (rgb == getThemeConfig(ThemeId::DarkBoard).background.rgb())
-        return ThemeId::DarkBoard;
-    if (rgb == getThemeConfig(ThemeId::GreenBoard).background.rgb())
-        return ThemeId::GreenBoard;
-    const double lum = 0.299 * c.red() + 0.587 * c.green() + 0.114 * c.blue();
-    return (lum < 140.0) ? ThemeId::DarkBoard : ThemeId::PaperLight;
+const QStringList& quickPaperNames() {
+    static const QStringList kNames = {
+        QStringLiteral("Blanco"), QStringLiteral("Crema"), QStringLiteral("Gris"),
+        QStringLiteral("Verde"), QStringLiteral("Azul"), QStringLiteral("Negro"),
+    };
+    return kNames;
+}
+
+struct TemplateOption {
+    BackgroundTemplate tpl;
+    const char* label;
+};
+
+const QVector<TemplateOption>& specialTemplates() {
+    static const QVector<TemplateOption> kTemplates = {
+        {BackgroundTemplate::Blank, "Ninguna"},
+        {BackgroundTemplate::Schedule, "Horario"},
+        {BackgroundTemplate::WeekPlan, "Plan de la semana"},
+        {BackgroundTemplate::CornellNotes, "Apuntes Cornell"},
+        {BackgroundTemplate::ClassBoard, "Pizarra del profe"},
+        {BackgroundTemplate::TodoList, "Pendientes"},
+        {BackgroundTemplate::Flashcards, "Fichas de repaso"},
+        {BackgroundTemplate::Engineering, "Milimetrado"},
+        {BackgroundTemplate::Isometric, "Isométrica"},
+        {BackgroundTemplate::TwoColumn, "Dos columnas"},
+        {BackgroundTemplate::School, "Escolar"},
+    };
+    return kTemplates;
+}
+
+QString specialTemplateLabel(BackgroundTemplate tpl) {
+    for (const TemplateOption& opt : specialTemplates())
+        if (opt.tpl == tpl && tpl != BackgroundTemplate::Blank)
+            return QString::fromUtf8(opt.label);
+    return QStringLiteral("Ninguna");
 }
 
 QFont nbFont(qreal px, QFont::Weight weight) {
@@ -137,373 +161,232 @@ QString formatDimensionsLabel(int baseIdx, bool landscape) {
 
 } // namespace
 
-// ---------------------------------------------------------------- vista previa
-class NotebookPreview : public QWidget {
+// ---------------------------------------------------------------- cuaderno en vivo
+// El cuaderno en grande. La hoja y la tapa se dibujan una sola vez a imagen; al abrir,
+// cerrar o girar solo se colocan con perspectiva, así cada cuadro cuesta muy poco.
+class NotebookStage : public QWidget {
 public:
-    explicit NotebookPreview(QWidget* parent) : QWidget(parent) { setFixedHeight(252); }
-    void setState(const NewDocumentSpec& spec, bool showSheet, bool dark) {
+    explicit NotebookStage(QWidget* parent)
+        : QWidget(parent) {
+        m_turn = new QVariantAnimation(this);
+        m_turn->setDuration(tokens::motion::Travel);
+        m_turn->setEasingCurve(tokens::motion::glide());
+        connect(m_turn, &QVariantAnimation::valueChanged, this, [this](const QVariant& v) {
+            m_open = v.toReal();
+            update();
+        });
+        m_resize = new QVariantAnimation(this);
+        m_resize->setDuration(tokens::motion::Slide);
+        m_resize->setEasingCurve(tokens::motion::glide());
+        connect(m_resize, &QVariantAnimation::valueChanged, this, [this](const QVariant& v) {
+            m_size = v.toSizeF();
+            update();
+        });
+    }
+
+    void setState(const NewDocumentSpec& spec, bool dark) {
         m_spec = spec;
-        m_sheet = showSheet;
         m_dark = dark;
+        const QSizeF target = bookSize(spec.format);
+        if (target != m_target) {
+            m_resize->stop();
+            m_target = target;
+            if (isVisible() && !m_size.isEmpty()) {
+                m_resize->setStartValue(m_size);
+                m_resize->setEndValue(target);
+                m_resize->start();
+            } else {
+                m_size = target;
+            }
+        }
+        m_page = {}; // se redibujan al pintar
+        m_cover = {};
         update();
     }
 
-protected:
-    void paintEvent(QPaintEvent*) override {
-        QPainter p(this);
-        p.setRenderHint(QPainter::Antialiasing, true);
-        const auto pal = tokens::paletteFor(m_dark);
-        p.setPen(Qt::NoPen);
-        p.setBrush(pal.neutral);
-        p.drawRoundedRect(QRectF(rect()), 14, 14);
-
-        NotebookMeta meta;
-        meta.coverColorIndex = std::max(0, m_spec.cover.colorIndex);
-        meta.pageFormat = m_spec.format;
-        const QRectF natural = libobj::bookRect(QPointF(0, 0), m_spec.format);
-        const qreal r = formatRatio(m_spec.format);
-        const qreal availW = width() - 36.0;
-        const qreal availH = height() - 34.0;
-        const qreal cx = width() / 2.0;
-        const qreal cy = height() / 2.0;
-
-        auto drawBook = [&](const QPointF& bc, qreal w, qreal h) {
-            const qreal sy = h / natural.height();
-            const qreal sx = w / natural.width();
-            p.save();
-            p.translate(bc);
-            p.scale(sx, sy);
-            libobj::paintBook(p, QPointF(0, 0), meta, m_dark);
-            p.restore();
-        };
-
-        auto drawSheet = [&](const QRectF& sheetRect) {
-            const ThemeConfig tc = effectiveThemeConfig(m_spec.theme, m_spec.customBackground);
-            paintSoftShadow(p, sheetRect, 5, 1.0, m_dark);
-            p.setPen(Qt::NoPen);
-            p.setBrush(tc.background);
-            p.drawRoundedRect(sheetRect, 5, 5);
-            p.save();
-            QPainterPath clip;
-            clip.addRoundedRect(sheetRect, 5, 5);
-            p.setClipPath(clip);
-            paintMiniTemplate(p, sheetRect, tc, m_spec.tpl, m_spec.templateScale);
-            p.restore();
-            p.setPen(QPen(tc.isDark || m_dark ? QColor(255, 255, 255, 32) : QColor(15, 23, 42, 18), 1.0));
-            p.setBrush(Qt::NoBrush);
-            p.drawRoundedRect(sheetRect.adjusted(0.5, 0.5, -0.5, -0.5), 5, 5);
-        };
-
-        if (!m_sheet) {
-            qreal h = std::min(availH, availW / r);
-            qreal w = h * r;
-            drawBook(QPointF(cx, cy + h / 2.0), w, h);
-            return;
-        }
-
-        if (r > 1.05) {
-            const qreal shiftX = 40.0;
-            const qreal shiftY = 30.0;
-            const qreal w = std::min(availW - shiftX, (availH - shiftY) * r);
-            const qreal h = w / r;
-            const qreal totalW = w + shiftX;
-            const qreal totalH = h + shiftY;
-            const qreal x0 = cx - totalW / 2.0;
-            const qreal y0 = cy - totalH / 2.0;
-            drawBook(QPointF(x0 + w / 2.0, y0 + h), w, h);
-            drawSheet(QRectF(x0 + shiftX, y0 + shiftY, w, h));
+    void setOpen(bool open, bool animated) {
+        const qreal to = open ? 1.0 : 0.0;
+        m_turn->stop();
+        if (animated && isVisible()) {
+            m_turn->setStartValue(m_open);
+            m_turn->setEndValue(to);
+            m_turn->start();
         } else {
-            const qreal gap = 14.0;
-            const qreal h = std::min(availH, (availW - gap) / (2.0 * r));
-            const qreal w = h * r;
-            const qreal totalW = 2.0 * w + gap;
-            drawBook(QPointF(cx - totalW / 2.0 + w / 2.0, cy + h / 2.0), w, h);
-            drawSheet(QRectF(cx - totalW / 2.0 + w + gap, cy - h / 2.0, w, h));
-        }
-    }
-
-private:
-    NewDocumentSpec m_spec;
-    bool m_sheet = true, m_dark = false;
-};
-
-// ---------------------------------------------------------------- cuadrícula de muestras
-class TileGrid : public QWidget {
-    Q_OBJECT
-public:
-    using Painter = std::function<void(QPainter&, const QRectF&, int index, bool selected, bool hover)>;
-    TileGrid(int count, int cols, qreal tileH, Painter paint, QWidget* parent)
-        : QWidget(parent), m_count(count), m_cols(cols), m_tileH(tileH), m_paint(std::move(paint)) {
-        setMouseTracking(true);
-        setCursor(Qt::PointingHandCursor);
-        setFixedHeight(heightFor(width() > 0 ? width() : 520));
-    }
-    void setCurrent(int i) { m_current = i; update(); }
-    void setSelectableCount(int n) { m_selectable = n; }
-    void setDark(bool d) { m_dark = d; update(); }
-    bool dark() const { return m_dark; }
-    int heightFor(int) const {
-        const int rows = (m_count + m_cols - 1) / m_cols;
-        return int(rows * m_tileH + (rows - 1) * m_gapY);
-    }
-signals:
-    void picked(int index);
-
-protected:
-    QRectF cell(int i) const {
-        const qreal w = (width() - (m_cols - 1) * m_gapX) / m_cols;
-        return QRectF((i % m_cols) * (w + m_gapX), (i / m_cols) * (m_tileH + m_gapY), w, m_tileH);
-    }
-    int hit(const QPointF& pos) const {
-        for (int i = 0; i < m_count; ++i)
-            if (cell(i).contains(pos))
-                return i;
-        return -1;
-    }
-    void paintEvent(QPaintEvent*) override {
-        QPainter p(this);
-        p.setRenderHint(QPainter::Antialiasing, true);
-        for (int i = 0; i < m_count; ++i)
-            m_paint(p, cell(i), i, i == m_current, i == m_hover);
-    }
-    void mouseMoveEvent(QMouseEvent* e) override {
-        const int h = hit(e->position());
-        if (h != m_hover) {
-            m_hover = h;
+            m_open = to;
             update();
         }
-        setCursor((h >= 0 && h < m_selectable && isEnabled()) ? Qt::PointingHandCursor : Qt::ArrowCursor);
     }
-    void leaveEvent(QEvent*) override { m_hover = -1; update(); }
-    void mouseReleaseEvent(QMouseEvent* e) override {
-        if (!isEnabled())
-            return;
-        const int h = hit(e->position());
-        if (h >= 0 && h < m_selectable)
-            emit picked(h);
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+#ifdef FINILY_DEV_SNAPSHOTS
+        QElapsedTimer clock;
+        clock.start();
+#endif
+        if (m_page.isNull())
+            renderLayers();
+        QPainter p(this);
+        p.fillRect(rect(), sheetColors(m_dark).menu);
+        p.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
+
+        const qreal tilt = 1.0 - m_open;
+        p.setTransform(place(0.0, tilt));
+        p.drawImage(QPointF(-kMargin, -kMargin), m_page);
+
+        const qreal swing = 104.0 * m_open;
+        const QTransform cover = place(swing, tilt);
+        // Pasado el canto, la tapa ya no mira hacia nosotros y deja de verse.
+        const QPointF a = cover.map(QPointF(0, 0)), b = cover.map(QPointF(m_target.width(), 0));
+        if (swing < 90.0 && b.x() > a.x() + 0.5) {
+            p.setTransform(cover);
+            p.drawImage(QPointF(-kEdge, -kEdge), m_cover);
+            if (m_open > 0.001) {
+                p.setPen(Qt::NoPen);
+                p.setBrush(QColor(0, 0, 0, int(70 * std::sin(swing * std::numbers::pi / 180.0))));
+                p.drawPath(bookShape());
+            }
+        }
+#ifdef FINILY_DEV_SNAPSHOTS
+        // Solo desarrollo: FINILY_BOOK_TIMES=archivo apunta apertura y milisegundos de cada cuadro.
+        p.end();
+        const qint64 ns = clock.nsecsElapsed();
+        static const QString out = qEnvironmentVariable("FINILY_BOOK_TIMES");
+        if (QFile f(out); !out.isEmpty() && f.open(QIODevice::Append))
+            f.write(QStringLiteral("%1 %2\n").arg(m_open, 0, 'f', 4).arg(double(ns) / 1e6, 0, 'f', 3).toUtf8());
+#endif
     }
 
 private:
-    int m_count, m_cols;
-    qreal m_tileH;
-    Painter m_paint;
-    int m_current = 0, m_hover = -1, m_selectable = 1 << 20;
-    qreal m_gapX = 12, m_gapY = 12;
-    bool m_dark = false;
-};
+    static constexpr int kMargin = 12; // sitio para el canto de las hojas
+    static constexpr int kEdge = 2;    // borde transparente: suaviza la orilla al girar
 
-// ---------------------------------------------------------------- puntos de color (Portada / Papel + '+')
-class CoverColorDots : public QWidget {
-    Q_OBJECT
-public:
-    explicit CoverColorDots(QWidget* parent) : QWidget(parent) {
-        setFixedSize(8 * 22 + 8, 24);
-        setCursor(Qt::PointingHandCursor);
-    }
-    void setCurrent(int i) { m_current = i; update(); }
-    void setDark(bool d) { m_dark = d; update(); }
-signals:
-    void picked(int index);
-
-protected:
-    QRectF cell(int i) const { return QRectF(i * 22 + 4, 4, 16, 16); }
-    void paintEvent(QPaintEvent*) override {
-        QPainter p(this);
-        p.setRenderHint(QPainter::Antialiasing, true);
-        const auto pal = tokens::paletteFor(m_dark);
-        const auto& cols = coverColors();
-        for (int i = 0; i < cols.size(); ++i) {
-            const QRectF c = cell(i);
-            if (i == m_current) {
-                p.setPen(QPen(pal.surface, 1.8));
-                p.setBrush(Qt::NoBrush);
-                p.drawEllipse(c.adjusted(-1.4, -1.4, 1.4, 1.4));
-                p.setPen(QPen(pal.accent, 1.5));
-                p.drawEllipse(c.adjusted(-3.0, -3.0, 3.0, 3.0));
-            }
-            p.setPen(QPen(m_dark ? QColor(255, 255, 255, 45) : QColor(15, 23, 42, 35), 1.0));
-            p.setBrush(cols.at(i));
-            p.drawEllipse(c);
-        }
-    }
-    void mouseReleaseEvent(QMouseEvent* e) override {
-        for (int i = 0; i < coverColors().size(); ++i) {
-            if (cell(i).adjusted(-3, -3, 3, 3).contains(e->position())) {
-                emit picked(i);
-                return;
-            }
-        }
+    static QSizeF bookSize(PageFormat f) {
+        const qreal r = formatRatio(f);
+        const qreal w = r > 1.0 ? 250.0 : 300.0 * r / std::max(1.0, 1.25 * r);
+        return {std::round(w), std::round(w / r)};
     }
 
-private:
-    int m_current = 0;
-    bool m_dark = false;
-};
-
-class PaperColorRow : public QWidget {
-    Q_OBJECT
-public:
-    explicit PaperColorRow(QWidget* parent) : QWidget(parent) {
-        setFixedSize(7 * 24 + 8, 26);
-        setCursor(Qt::PointingHandCursor);
+    // Coloca el plano de la tapa u hoja: gira por el lomo `swing` grados y luego todo
+    // el cuaderno queda ladeado según `tilt`. Perspectiva de 1500 px, como en la maqueta.
+    QTransform place(qreal swing, qreal tilt) const {
+        const auto rad = [](qreal d) { return d * std::numbers::pi / 180.0; };
+        const qreal s = rad(-swing), rx = rad(5.0 * tilt), ry = rad(-20.0 * tilt);
+        // Con poco alto se centra y se encoge, para que la tapa nunca se corte.
+        const QPointF center(width() / 2.0, std::max(height() / 2.0, height() - 192.0));
+        const qreal fit = std::min(1.0, (height() - 20.0) / (m_size.height() * 1.06));
+        const qreal w = m_size.width() * fit, h = m_size.height() * fit;
+        const auto at = [&](qreal u, qreal v) {
+            qreal x = -w / 2.0 + u * w * std::cos(s), y = (v - 0.5) * h, z = -u * w * std::sin(s);
+            const qreal y1 = y * std::cos(rx) - z * std::sin(rx), z1 = y * std::sin(rx) + z * std::cos(rx);
+            const qreal x2 = x * std::cos(ry) + z1 * std::sin(ry), z2 = -x * std::sin(ry) + z1 * std::cos(ry);
+            const qreal k = 1500.0 / (1500.0 - z2);
+            return center + QPointF(x2 * k, y1 * k);
+        };
+        const qreal iw = m_target.width(), ih = m_target.height();
+        QTransform t;
+        QTransform::quadToQuad(QPolygonF({{0, 0}, {iw, 0}, {iw, ih}, {0, ih}}),
+                               QPolygonF({at(0, 0), at(1, 0), at(1, 1), at(0, 1)}), t);
+        return t;
     }
-    void setCurrent(int i) { m_current = i; update(); }
-    void setMoreActive(bool on) { m_moreActive = on; update(); }
-    void setMoreColor(const QColor& c) { m_moreColor = c; update(); }
-    void setDark(bool d) { m_dark = d; update(); }
 
-signals:
-    void picked(int index);
-    void moreClicked();
+    // Esquinas de 5 px junto al lomo y 16 px al otro lado.
+    QPainterPath bookShape() const {
+        const qreal w = m_target.width(), h = m_target.height(), a = 5.0, b = 16.0;
+        QPainterPath s;
+        s.moveTo(a, 0);
+        s.lineTo(w - b, 0);
+        s.arcTo(w - 2 * b, 0, 2 * b, 2 * b, 90, -90);
+        s.lineTo(w, h - b);
+        s.arcTo(w - 2 * b, h - 2 * b, 2 * b, 2 * b, 0, -90);
+        s.lineTo(a, h);
+        s.arcTo(0, h - 2 * a, 2 * a, 2 * a, 270, -90);
+        s.lineTo(0, a);
+        s.arcTo(0, 0, 2 * a, 2 * a, 180, -90);
+        return s;
+    }
 
-protected:
-    QRectF cell(int i) const { return QRectF(i * 24 + 5, 4, 18, 18); }
+    QImage layer(int margin) const {
+        const qreal dpr = devicePixelRatioF();
+        QImage img((m_target + QSizeF(2 * margin, 2 * margin)).toSize() * dpr, QImage::Format_ARGB32_Premultiplied);
+        img.setDevicePixelRatio(dpr);
+        img.fill(Qt::transparent);
+        return img;
+    }
 
-    void paintEvent(QPaintEvent*) override {
-        QPainter p(this);
-        p.setRenderHint(QPainter::Antialiasing, true);
-        const auto pal = tokens::paletteFor(m_dark);
-        const auto& cols = quickPaperColors();
-        for (int i = 0; i < int(cols.size()); ++i) {
-            const QRectF c = cell(i);
-            if (i == m_current) {
-                p.setPen(QPen(pal.surface, 1.8));
-                p.setBrush(Qt::NoBrush);
-                p.drawEllipse(c.adjusted(-1.3, -1.3, 1.3, 1.3));
-                p.setPen(QPen(pal.accent, 1.5));
-                p.drawEllipse(c.adjusted(-3.0, -3.0, 3.0, 3.0));
-            }
-            p.setPen(QPen(m_dark ? QColor(255, 255, 255, 48) : QColor(15, 23, 42, 36), 1.0));
-            p.setBrush(cols.at(i));
-            p.drawEllipse(c);
+    void renderLayers() {
+        const QPainterPath shape = bookShape();
+        const QRectF box(QPointF(0, 0), m_target);
+
+        m_page = layer(kMargin);
+        {
+            QPainter p(&m_page);
+            p.setRenderHint(QPainter::Antialiasing);
+            p.translate(kMargin, kMargin);
+            p.setPen(Qt::NoPen);
+            const auto sheetEdge = [&](qreal in, qreal dx, qreal dy, const QColor& c) {
+                p.setBrush(c);
+                p.drawRoundedRect(box.adjusted(in + dx, in + dy, dx - in, dy - in), 15, 15);
+            };
+            // Las hojas de detrás son del mismo papel, un poco en sombra (o más claras si es oscuro).
+            const QColor paper = effectiveThemeConfig(m_spec.theme, m_spec.customBackground).background;
+            const auto behind = [&](qreal amount) {
+                const qreal to = isDarkPaper(paper) ? 1.0 : 0.0;
+                const auto mix = [&](float c) { return float(c + (to - c) * amount); };
+                return QColor::fromRgbF(mix(paper.redF()), mix(paper.greenF()), mix(paper.blueF()));
+            };
+            sheetEdge(2, 7, 6, behind(0.26));
+            sheetEdge(1, 4, 3, behind(0.15));
+            p.setBrush(paper);
+            p.drawPath(shape);
+            p.setClipPath(shape);
+            p.setOpacity(isPageTemplate(m_spec.tpl) ? 1.0 : 0.45); // en pequeño la trama se ve más cerrada
+            paintPattern(p, box, m_spec.tpl, 32.0 * m_spec.templateScale * box.width() / (box.width() > box.height() ? 1123.0 : 794.0), isDarkPaper(paper));
         }
 
-        const QRectF r = cell(int(cols.size()));
-        const bool ringOn = m_moreActive || (m_current < 0 && m_moreColor.isValid());
-        if (ringOn) {
-            p.setBrush(Qt::NoBrush);
-            p.setPen(QPen(pal.surface, 1.8));
-            p.drawEllipse(r.adjusted(-1.3, -1.3, 1.3, 1.3));
-            p.setPen(QPen(pal.accent, 1.5));
-            p.drawEllipse(r.adjusted(-3.0, -3.0, 3.0, 3.0));
-        }
-        QConicalGradient cg(r.center(), 90.0);
-        cg.setColorAt(0.0 / 6.0, QColor(0xE7, 0x8F, 0xA8));
-        cg.setColorAt(1.0 / 6.0, QColor(0xE1, 0xC0, 0xA2));
-        cg.setColorAt(2.0 / 6.0, QColor(0xED, 0xE0, 0x9A));
-        cg.setColorAt(3.0 / 6.0, QColor(0x92, 0xBF, 0xA9));
-        cg.setColorAt(4.0 / 6.0, QColor(0x92, 0xB5, 0xDD));
-        cg.setColorAt(5.0 / 6.0, QColor(0xB3, 0xA2, 0xDC));
-        cg.setColorAt(1.0, QColor(0xE7, 0x8F, 0xA8));
-        p.setPen(QPen(m_dark ? QColor(255, 255, 255, 41) : QColor(15, 23, 42, 31), 1.0));
-        p.setBrush(cg);
-        p.drawEllipse(r);
-
-        const QRectF inner = r.adjusted(3.0, 3.0, -3.0, -3.0);
-        const bool customDot = (m_current < 0 && m_moreColor.isValid());
+        m_cover = layer(kEdge);
+        QPainter p(&m_cover);
+        p.setRenderHint(QPainter::Antialiasing);
+        p.translate(kEdge, kEdge);
+        const QColor base = coverColors().at(std::clamp(m_spec.cover.colorIndex, 0, int(coverColors().size()) - 1));
         p.setPen(Qt::NoPen);
-        p.setBrush(customDot ? m_moreColor : pal.surface);
-        p.drawEllipse(inner);
-
-        QColor plusColor = pal.icon;
-        if (customDot) {
-            const double lum = 0.299 * m_moreColor.red() + 0.587 * m_moreColor.green() + 0.114 * m_moreColor.blue();
-            plusColor = (lum < 140.0) ? QColor(0xF4, 0xF4, 0xF5) : QColor(0x18, 0x18, 0x1B);
-        }
-        paintUiIcon(&p, QRectF(r.center().x() - 4.5, r.center().y() - 4.5, 9.0, 9.0),
-                    QStringLiteral("plus"), plusColor);
-    }
-
-    void mouseReleaseEvent(QMouseEvent* e) override {
-        for (int i = 0; i < int(quickPaperColors().size()); ++i) {
-            if (cell(i).adjusted(-3, -3, 3, 3).contains(e->position())) {
-                emit picked(i);
-                return;
-            }
-        }
-        if (cell(int(quickPaperColors().size())).adjusted(-3, -3, 3, 3).contains(e->position()))
-            emit moreClicked();
-    }
-
-private:
-    int m_current = 0;
-    bool m_moreActive = false;
-    QColor m_moreColor;
-    bool m_dark = false;
-};
-
-// ---------------------------------------------------------------- botón desplegable + popover de formatos
-class FormatPickerButton : public QWidget {
-    Q_OBJECT
-public:
-    explicit FormatPickerButton(QWidget* parent) : QWidget(parent) {
-        setFixedHeight(38);
-        setCursor(Qt::PointingHandCursor);
-        setMouseTracking(true);
-    }
-    void setState(int baseIndex, bool landscape, bool dark) {
-        m_baseIndex = std::clamp(baseIndex, 0, 5);
-        m_landscape = landscape;
-        m_dark = dark;
-        update();
-    }
-
-signals:
-    void clicked();
-
-protected:
-    void paintEvent(QPaintEvent*) override {
-        QPainter p(this);
-        p.setRenderHint(QPainter::Antialiasing, true);
-        const auto pal = tokens::paletteFor(m_dark);
-        p.setPen(QPen(m_hover ? pal.borderPop : pal.border, 1.0));
-        p.setBrush(m_hover ? pal.hover : pal.field);
-        p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 10, 10);
-
-        const PageFormat fmt = resolvePageFormat(m_baseIndex, m_landscape);
-        const qreal r = formatRatio(fmt);
-        const qreal maxSide = 14.0;
-        const qreal sw = (r >= 1.0) ? maxSide : maxSide * r;
-        const qreal sh = (r >= 1.0) ? maxSide / r : maxSide;
-        const QRectF page(12.0 + (14.0 - sw) / 2.0, (height() - sh) / 2.0, sw, sh);
-        p.setPen(QPen(pal.text, 1.35));
+        p.setBrush(base);
+        p.drawPath(shape);
+        p.setClipPath(shape);
+        if (!m_spec.cover.designId.isEmpty())
+            libobj::paintCoverDesign(p, box, base, m_spec.cover.designId);
+        p.fillRect(QRectF(0, 0, 13, box.height()), QColor(0, 0, 0, 61));
+        p.fillRect(QRectF(13, 0, 2, box.height()), QColor(255, 255, 255, 36));
+        QLinearGradient sheen(0, 0, box.width() * 0.5, box.width() * 0.18);
+        sheen.setColorAt(0.0, QColor(255, 255, 255, 61));
+        sheen.setColorAt(1.0, QColor(255, 255, 255, 0));
+        p.fillRect(box, sheen);
+        p.setClipping(false);
+        p.setPen(QPen(QColor(255, 255, 255, 50), 1.0));
         p.setBrush(Qt::NoBrush);
-        p.drawRoundedRect(page, 2.0, 2.0);
-
-        const QString title = baseFormatTitle(m_baseIndex);
-        const QFont tf = nbFont(12.5, QFont::DemiBold);
-        p.setFont(tf);
-        p.setPen(pal.text);
-        p.drawText(QRectF(34, 0, 64, height()), Qt::AlignVCenter | Qt::AlignLeft, title);
-
-        const int dimX = 34 + QFontMetrics(tf).horizontalAdvance(title) + 8;
-        p.setFont(nbFont(11, QFont::Normal));
-        p.setPen(pal.muted);
-        p.drawText(QRectF(dimX, 0, std::max(0, width() - dimX - 30), height()),
-                   Qt::AlignVCenter | Qt::AlignLeft, formatDimensionsLabel(m_baseIndex, m_landscape));
-
-        paintUiIcon(&p, QRectF(width() - 24, (height() - 14) / 2.0, 14, 14), QStringLiteral("chevD"), pal.muted);
-    }
-    void enterEvent(QEnterEvent*) override { m_hover = true; update(); }
-    void leaveEvent(QEvent*) override { m_hover = false; update(); }
-    void mouseReleaseEvent(QMouseEvent* e) override {
-        if (e->button() == Qt::LeftButton && rect().contains(e->pos()))
-            emit clicked();
+        p.drawPath(shape);
+        if (m_spec.cover.designId.isEmpty() && m_spec.cover.iconIndex > 0) {
+            const qreal d = std::min(box.width(), box.height()) * 0.32;
+            paintUiIcon(&p, QRectF(box.center().x() - d / 2 + 6, box.center().y() - d / 2, d, d),
+                        coverSymbol(m_spec.cover.iconIndex), QColor(255, 255, 255, 235), QStringLiteral("folder"));
+        }
     }
 
-private:
-    int m_baseIndex = 0;
-    bool m_landscape = false;
-    bool m_hover = false;
+    NewDocumentSpec m_spec;
     bool m_dark = false;
+    qreal m_open = 0.0; // 0 tapa cerrada, 1 abierta
+    QSizeF m_size, m_target;
+    QImage m_page, m_cover;
+    QVariantAnimation* m_turn = nullptr;
+    QVariantAnimation* m_resize = nullptr;
 };
 
+// ---------------------------------------------------------------- tamaños de hoja
 class FormatPopover : public QWidget {
     Q_OBJECT
     Q_PROPERTY(qreal progress READ progress WRITE setProgress)
 public:
     static constexpr int kMargin = 20;
-    static constexpr int kRowH = 36;
+    static constexpr int kRowH = 44;
     static constexpr int kPad = 8;
 
     explicit FormatPopover(QWidget* parent)
@@ -522,7 +405,7 @@ public:
 
     qreal progress() const { return m_progress; }
     void setProgress(qreal p) {
-        m_progress = std::clamp(p, 0.0, 1.0);
+        m_progress = p;
         update();
     }
     bool isClosing() const { return m_closing; }
@@ -542,33 +425,21 @@ public:
         m_hover = -1;
         setGeometry(parentWidget()->rect());
 
-        const int w = std::max(anchorInParent.width(), 276);
+        const int w = 300;
         const int h = kPad * 2 + 6 * kRowH;
-        const int x = std::clamp(anchorInParent.left(), 12, std::max(12, width() - w - 12));
+        const int x = std::clamp(anchorInParent.right() - w - 8, 12, std::max(12, width() - w - 12));
         int y = anchorInParent.bottom() + 6;
         if (y + h > height() - 12 && anchorInParent.top() - 6 - h >= 12)
             y = anchorInParent.top() - 6 - h;
         y = std::clamp(y, 12, std::max(12, height() - h - 12));
         m_cardRect = QRect(x, y, w, h);
 
-        if (parentWidget()->isVisible() && !tokens::reducedMotion()) {
-            m_grabbing = true;
-            m_backdrop = blurBackdropImage(parentWidget()->grab(m_cardRect).toImage(), 11);
-            m_grabbing = false;
-        } else {
-            m_backdrop = QImage();
-        }
-
         setProgress(0.0);
         show();
         raise();
         setFocus(Qt::PopupFocusReason);
 
-        m_anim->setDuration(tokens::motion::duration(tokens::motion::Base));
-        m_anim->setEasingCurve(tokens::motion::curve(tokens::motion::out()));
-        m_anim->setStartValue(0.0);
-        m_anim->setEndValue(1.0);
-        m_anim->start();
+        tokens::motion::run(m_anim, 0.0, true);
     }
 
     void closePopover() {
@@ -576,12 +447,7 @@ public:
             return;
         m_closing = true;
         setAttribute(Qt::WA_TransparentForMouseEvents, true);
-        m_anim->stop();
-        m_anim->setDuration(tokens::motion::duration(tokens::motion::Fast));
-        m_anim->setEasingCurve(tokens::motion::curve(tokens::motion::in()));
-        m_anim->setStartValue(m_progress);
-        m_anim->setEndValue(0.0);
-        m_anim->start();
+        tokens::motion::run(m_anim, m_progress, false);
     }
 
 signals:
@@ -599,20 +465,11 @@ protected:
     }
 
     void paintEvent(QPaintEvent*) override {
-        if (m_grabbing)
-            return;
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing, true);
-        if (!tokens::reducedMotion()) {
-            const qreal sc = m_closing ? (0.98 + 0.02 * m_progress) : (0.96 + 0.04 * m_progress);
-            const QPointF o(m_cardRect.center().x(), m_cardRect.top());
-            p.translate(o);
-            p.scale(sc, sc);
-            p.translate(-o);
-        }
-        p.setOpacity(m_progress);
+        tokens::motion::applyEntry(p, m_progress, QPointF(m_cardRect.center().x(), m_cardRect.top()));
         const auto pal = tokens::paletteFor(m_dark);
-        paintLiquidGlassPanel(p, QRectF(m_cardRect), 14.0, m_backdrop, homePaletteFor(m_dark), m_dark);
+        paintSheetPanel(p, QRectF(m_cardRect), tokens::radius::Panel, sheetColors(m_dark).menu, m_dark);
 
         for (int i = 0; i < 6; ++i) {
             const QRectF r(m_cardRect.left() + kPad, m_cardRect.top() + kPad + i * kRowH,
@@ -621,7 +478,7 @@ protected:
             if (active || i == m_hover) {
                 p.setPen(Qt::NoPen);
                 p.setBrush(active ? pal.soft : pal.hover);
-                p.drawRoundedRect(r.adjusted(0, 1, 0, -1), 8, 8);
+                p.drawRoundedRect(r.adjusted(0, 1, 0, -1), 13, 13);
             }
 
             const PageFormat fmt = resolvePageFormat(i, m_landscape);
@@ -634,14 +491,14 @@ protected:
             p.setBrush(Qt::NoBrush);
             p.drawRoundedRect(icon, 2.0, 2.0);
 
-            p.setFont(nbFont(12.5, active ? QFont::DemiBold : QFont::Medium));
+            p.setFont(nbFont(16, active ? QFont::DemiBold : QFont::Medium));
             p.setPen(pal.text);
-            p.drawText(QRectF(r.left() + 34, r.top(), 66, r.height()),
+            p.drawText(QRectF(r.left() + 36, r.top(), 66, r.height()),
                        Qt::AlignVCenter | Qt::AlignLeft, baseFormatTitle(i));
 
-            p.setFont(nbFont(11, QFont::Normal));
+            p.setFont(nbFont(14, QFont::Normal));
             p.setPen(pal.muted);
-            p.drawText(QRectF(r.left() + 94, r.top(), r.width() - 122, r.height()),
+            p.drawText(QRectF(r.left() + 106, r.top(), r.width() - 136, r.height()),
                        Qt::AlignVCenter | Qt::AlignLeft, formatDimensionsLabel(i, m_landscape));
 
             if (active)
@@ -688,7 +545,6 @@ protected:
 
 private:
     QRect m_cardRect;
-    QImage m_backdrop;
     QPropertyAnimation* m_anim = nullptr;
     qreal m_progress = 1.0;
     int m_currentBase = 0;
@@ -696,400 +552,381 @@ private:
     bool m_landscape = false;
     bool m_dark = false;
     bool m_closing = false;
-    bool m_grabbing = false;
 };
 
-// ---------------------------------------------------------------- selector ancho Vertical | Horizontal
-class OrientationToggle : public QWidget {
+// ---------------------------------------------------------------- galería de portadas y plantillas
+class GalleryHeader : public SheetPiece {
     Q_OBJECT
 public:
-    explicit OrientationToggle(QWidget* parent) : QWidget(parent) {
-        setFixedHeight(32);
-        setCursor(Qt::PointingHandCursor);
+    GalleryHeader(const QString& title, QWidget* parent = nullptr)
+        : SheetPiece(parent)
+        , m_title(title) {
+        setFixedHeight(52);
+        setMouseTracking(true);
     }
-    void setLandscape(bool landscape) { m_landscape = landscape; update(); }
-    void setSupported(bool on) {
-        if (m_supported != on) {
-            m_supported = on;
-            setCursor(on ? Qt::PointingHandCursor : Qt::ArrowCursor);
-            update();
-        }
-    }
-    void setDark(bool d) { m_dark = d; update(); }
 
 signals:
-    void orientationPicked(bool landscape);
+    void backClicked();
 
 protected:
-    QRectF segRect(int idx) const {
-        const qreal pad = 3.0;
-        const qreal w = (width() - 2.0 * pad) / 2.0;
-        return QRectF(pad + idx * w, pad, w, height() - 2.0 * pad);
-    }
+    QRectF backRect() const { return QRectF(kFrame, 8, 38, 38); }
 
     void paintEvent(QPaintEvent*) override {
         QPainter p(this);
-        p.setRenderHint(QPainter::Antialiasing, true);
-        const auto pal = tokens::paletteFor(m_dark);
-        p.setOpacity(m_supported ? 1.0 : 0.45);
-        p.setPen(QPen(pal.border, 1.0));
-        p.setBrush(pal.field);
-        p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 9, 9);
+        begin(p);
+        const QRectF br = backRect();
+        p.setPen(QPen(m_c.edge, 0.75));
+        p.setBrush(m_hoverBack ? (m_dark ? QColor(0x36, 0x36, 0x3B) : QColor(0xE8, 0xE8, 0xED)) : m_c.group);
+        p.drawEllipse(br.adjusted(0.5, 0.5, -0.5, -0.5));
+        paintUiIcon(&p, QRectF(br.center().x() - 9, br.center().y() - 9, 18, 18),
+                    QStringLiteral("chevL"), m_c.text);
+        p.setFont(nbFont(17, QFont::DemiBold));
+        p.setPen(m_c.text);
+        p.drawText(QRectF(kFrame + 50, 2, width() - 50, height() - 2), Qt::AlignLeft | Qt::AlignVCenter, m_title);
+    }
 
-        const int active = m_landscape ? 1 : 0;
-        const QString labels[2] = {QStringLiteral("Vertical"), QStringLiteral("Horizontal")};
-        const QFont lf(nbFont(11.5, QFont::DemiBold));
-        const QFont mf(nbFont(11.5, QFont::Medium));
-        for (int i = 0; i < 2; ++i) {
-            const QRectF sr = segRect(i);
-            const bool on = (i == active);
-            if (on) {
-                p.setPen(QPen(pal.border, 0.8));
-                p.setBrush(pal.surface);
-                p.drawRoundedRect(sr, 7, 7);
-            }
-            const QColor ink = on ? pal.text : pal.muted;
-            const QFont& f = on ? lf : mf;
-            p.setFont(f);
-            const qreal pw = (i == 0) ? 8.0 : 12.0;
-            const qreal ph = (i == 0) ? 11.5 : 8.0;
-            const int tw = QFontMetrics(f).horizontalAdvance(labels[i]);
-            const qreal contentW = pw + 7.0 + tw;
-            const qreal x0 = sr.center().x() - contentW / 2.0;
-            const QRectF pageIcon(x0, sr.center().y() - ph / 2.0, pw, ph);
-            p.setPen(QPen(ink, 1.3));
-            p.setBrush(Qt::NoBrush);
-            p.drawRoundedRect(pageIcon, 1.8, 1.8);
-
-            p.setPen(ink);
-            p.drawText(QRectF(pageIcon.right() + 7.0, sr.top(), tw + 2.0, sr.height()),
-                       Qt::AlignVCenter | Qt::AlignLeft, labels[i]);
+    void mouseMoveEvent(QMouseEvent* e) override {
+        const bool h = backRect().contains(e->position());
+        if (h != m_hoverBack) {
+            m_hoverBack = h;
+            setCursor(h ? Qt::PointingHandCursor : Qt::ArrowCursor);
+            update();
         }
+    }
+
+    void leaveEvent(QEvent*) override {
+        m_hoverBack = false;
+        setCursor(Qt::ArrowCursor);
+        update();
     }
 
     void mouseReleaseEvent(QMouseEvent* e) override {
-        if (!m_supported || e->button() != Qt::LeftButton)
-            return;
-        for (int i = 0; i < 2; ++i) {
-            if (segRect(i).contains(e->position())) {
-                emit orientationPicked(i == 1);
-                return;
-            }
-        }
+        if (e->button() == Qt::LeftButton && backRect().adjusted(-4, -4, 4, 4).contains(e->position()))
+            emit backClicked();
     }
 
 private:
-    bool m_landscape = false;
-    bool m_supported = true;
-    bool m_dark = false;
+    QString m_title;
+    bool m_hoverBack = false;
+};
+
+class GalleryTile : public SheetPiece {
+    Q_OBJECT
+public:
+    GalleryTile(QString label, QString designId, QWidget* parent = nullptr)
+        : SheetPiece(parent)
+        , m_label(std::move(label))
+        , m_designId(std::move(designId))
+        , m_isCover(true) {
+        init();
+    }
+
+    GalleryTile(QString label, BackgroundTemplate tpl, QWidget* parent = nullptr)
+        : SheetPiece(parent)
+        , m_label(std::move(label))
+        , m_tpl(tpl)
+        , m_isCover(false) {
+        init();
+    }
+
+    void setCoverColor(const QColor& color) {
+        if (m_color != color) {
+            m_color = color;
+            update();
+        }
+    }
+
+    void setSelected(bool on) {
+        if (m_selected != on) {
+            m_selected = on;
+            update();
+        }
+    }
+
+signals:
+    void clicked();
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this);
+        begin(p);
+        const QRectF thumb(kFrame, kFrame - (m_hover ? 3.0 : 0.0), width() - 2.0 * kFrame, 168.0);
+
+        if (m_isCover) {
+            QPainterPath shape;
+            const qreal rl = 4.0, rr = 10.0;
+            shape.moveTo(thumb.left() + rl, thumb.top());
+            shape.lineTo(thumb.right() - rr, thumb.top());
+            shape.quadTo(thumb.right(), thumb.top(), thumb.right(), thumb.top() + rr);
+            shape.lineTo(thumb.right(), thumb.bottom() - rr);
+            shape.quadTo(thumb.right(), thumb.bottom(), thumb.right() - rr, thumb.bottom());
+            shape.lineTo(thumb.left() + rl, thumb.bottom());
+            shape.quadTo(thumb.left(), thumb.bottom(), thumb.left(), thumb.bottom() - rl);
+            shape.lineTo(thumb.left(), thumb.top() + rl);
+            shape.quadTo(thumb.left(), thumb.top(), thumb.left() + rl, thumb.top());
+            p.setPen(Qt::NoPen);
+            p.setBrush(m_color);
+            p.drawPath(shape);
+            p.save();
+            p.setClipPath(shape);
+            libobj::paintCoverDesign(p, thumb, m_color, m_designId);
+            p.fillRect(QRectF(thumb.left(), thumb.top(), 8.0, thumb.height()), QColor(0, 0, 0, 44));
+            p.fillRect(QRectF(thumb.left() + 8.0, thumb.top(), 1.2, thumb.height()), QColor(255, 255, 255, 36));
+            QLinearGradient sheen(thumb.topLeft(), QPointF(thumb.left() + thumb.width() * 0.55, thumb.top() + thumb.height() * 0.3));
+            sheen.setColorAt(0.0, QColor(255, 255, 255, 58));
+            sheen.setColorAt(1.0, QColor(255, 255, 255, 0));
+            p.fillRect(thumb, sheen);
+            p.restore();
+            p.setPen(QPen(m_c.sep, 0.75));
+            p.setBrush(Qt::NoBrush);
+            p.drawPath(shape);
+        } else {
+            QPainterPath clip;
+            clip.addRoundedRect(thumb, 6.0, 6.0);
+            p.fillPath(clip, m_color);
+            p.save();
+            p.setClipPath(clip);
+            paintPattern(p, thumb, m_tpl, 12.0, isDarkPaper(m_color));
+            p.restore();
+            p.setPen(QPen(m_c.sep, 0.75));
+            p.setBrush(Qt::NoBrush);
+            p.drawRoundedRect(thumb.adjusted(0.5, 0.5, -0.5, -0.5), 6.0, 6.0);
+        }
+
+        if (m_selected) {
+            p.setPen(QPen(kMarkBlue, 3.0));
+            p.setBrush(Qt::NoBrush);
+            p.drawRoundedRect(thumb.adjusted(-4.5, -4.5, 4.5, 4.5), m_isCover ? 12.0 : 9.0, m_isCover ? 12.0 : 9.0);
+        }
+
+        p.setFont(nbFont(13, m_selected ? QFont::DemiBold : QFont::Medium));
+        p.setPen(m_selected ? m_c.text : m_c.text2);
+        p.drawText(QRectF(0, thumb.bottom() + 7.0, width(), 20.0), Qt::AlignHCenter | Qt::AlignVCenter, m_label);
+    }
+
+    void enterEvent(QEnterEvent*) override { m_hover = true; update(); }
+    void leaveEvent(QEvent*) override { m_hover = false; update(); }
+    void mouseReleaseEvent(QMouseEvent* e) override {
+        if (e->button() == Qt::LeftButton && rect().contains(e->pos()))
+            emit clicked();
+    }
+
+private:
+    void init() {
+        setFixedSize((kOptionsW - 28) / 3 + 2 * kFrame, 201);
+        setCursor(Qt::PointingHandCursor);
+        setAttribute(Qt::WA_Hover, true);
+    }
+
+    QString m_label;
+    QString m_designId;
+    BackgroundTemplate m_tpl = BackgroundTemplate::Blank;
+    QColor m_color = QColor(QStringLiteral("#8FBCA6"));
+    bool m_isCover = true;
+    bool m_selected = false;
+    bool m_hover = false;
 };
 
 // ---------------------------------------------------------------- hoja principal
 NewNotebookSheet::NewNotebookSheet(QWidget* parent)
     : GlassSheet(parent) {
-    setCardWidth(kModalW);
-    setHeaderVisible(false);
+    setCardWidth(kCardW);
+    setCardHeight(kCardH);
     setBodyMargins(0, 0, 0, 0);
-    bodyLayout()->setSpacing(0);
-
-    auto* shell = new QWidget(this);
-    shell->setAttribute(Qt::WA_StyledBackground, false);
-    shell->setAutoFillBackground(false);
-    shell->setFixedSize(kModalW, kModalH);
-    auto* row = new QHBoxLayout(shell);
-    row->setContentsMargins(0, 0, 0, 0);
+    auto* row = new QHBoxLayout();
+    row->setContentsMargins(0, 8, 18, 18);
     row->setSpacing(0);
-    bodyLayout()->addWidget(shell);
+    bodyLayout()->addLayout(row, 1);
 
-    // ---- izquierda
-    m_left = new QWidget(shell);
-    m_left->setAttribute(Qt::WA_StyledBackground, false);
-    m_left->setAutoFillBackground(false);
-    m_left->setFixedWidth(kLeftW);
-    auto* lc = new QVBoxLayout(m_left);
-    lc->setContentsMargins(18, 18, 18, 18);
-    lc->setSpacing(14);
-    m_preview = new NotebookPreview(m_left);
-    lc->addWidget(m_preview);
-
-    m_nameEdit = new QLineEdit(m_left);
-    m_nameEdit->setPlaceholderText(QStringLiteral("Título del cuaderno"));
-    m_nameEdit->setFixedHeight(30);
-    lc->addWidget(m_nameEdit);
+    // ---- izquierda: el cuaderno y su nombre
+    auto* left = new QVBoxLayout();
+    left->setContentsMargins(6, 0, 6, 0);
+    left->setSpacing(0);
+    m_stage = new NotebookStage(cardWidget());
+    left->addWidget(m_stage, 1);
+    m_nameEdit = makeSheetName(QStringLiteral("Nombre del cuaderno"), cardWidget());
+    m_nameEdit->setMaximumWidth(300);
+    left->addWidget(m_nameEdit, 0, Qt::AlignHCenter);
+    m_nameEdit->setMinimumWidth(300);
+    left->addSpacing(73);
+    row->addLayout(left, 1);
     connect(m_nameEdit, &QLineEdit::returnPressed, this, [this] { onConfirmed(); });
 
-    m_formatBlock = new QWidget(m_left);
-    m_formatBlock->setAttribute(Qt::WA_StyledBackground, false);
-    m_formatBlock->setAutoFillBackground(false);
-    auto* fc = new QVBoxLayout(m_formatBlock);
-    fc->setContentsMargins(0, 0, 0, 0);
-    fc->setSpacing(8);
-    fc->addWidget(makeKicker(QStringLiteral("Formato"), m_formatBlock, false));
+    // ---- derecha: Portada | Hoja y las filas comunes
+    QVBoxLayout* col = nullptr;
+    auto* scroll = makeSheetScroll(kOptionsW, cardWidget(), &col);
+    row->addWidget(scroll);
+    // Las muestras de las galerías llevan un marco que sobresale kFrame del dibujo.
+    scroll->setFixedWidth(kOptionsW + 2 * kFrame + 7);
+    scroll->widget()->setMaximumWidth(kOptionsW + 2 * kFrame);
 
-    m_formatBtn = new FormatPickerButton(m_formatBlock);
-    fc->addWidget(m_formatBtn);
+    const auto block = [&] {
+        auto* w = new QWidget;
+        auto* c = new QVBoxLayout(w);
+        c->setContentsMargins(kFrame, 0, kFrame, 0);
+        c->setSpacing(0);
+        w->setFixedWidth(kOptionsW + 2 * kFrame);
+        col->addWidget(w);
+        return c;
+    };
 
-    m_orientToggle = new OrientationToggle(m_formatBlock);
-    connect(m_orientToggle, &OrientationToggle::orientationPicked, this, &NewNotebookSheet::setLandscapeOrientation);
-    fc->addWidget(m_orientToggle);
-    lc->addWidget(m_formatBlock);
-    lc->addStretch(1);
+    m_tabs = new SegControl({QStringLiteral("Portada"), QStringLiteral("Hoja")});
+    m_tabs->setFixedHeight(40);
+    block()->addWidget(m_tabs);
+    connect(m_tabs, &SegControl::picked, this, [this](int i) { showTab(i, true); });
 
-    m_folderChip = new InfoChip(QStringLiteral("folder"), QStringLiteral("Sin carpeta"), true, false, m_left);
-    m_folderChip->setMaxWidth(150);
-    m_tagChip = new InfoChip(QStringLiteral("hash"), QStringLiteral("Etiqueta"), false, true, m_left);
-    m_tagChip->setMaxWidth(120);
-    auto* chipRow = new QHBoxLayout();
-    chipRow->setContentsMargins(0, 0, 0, 0);
-    chipRow->setSpacing(6);
-    chipRow->addWidget(m_folderChip);
-    chipRow->addWidget(m_tagChip);
-    chipRow->addStretch(1);
-    lc->addLayout(chipRow);
-
-    m_cta = makeCtaButton(QStringLiteral("Crear cuaderno"), m_left, false);
-    connect(m_cta, &QPushButton::clicked, this, [this] { onConfirmed(); });
-    lc->addWidget(m_cta);
-    row->addWidget(m_left);
-
-    m_divider = new QWidget(shell);
-    m_divider->setFixedWidth(1);
-    row->addWidget(m_divider);
-
-    // ---- derecha
-    m_right = new QWidget(shell);
-    m_right->setAttribute(Qt::WA_StyledBackground, false);
-    m_right->setAutoFillBackground(false);
-    auto* rc = new QVBoxLayout(m_right);
-    rc->setContentsMargins(0, 0, 0, 0);
-    m_scroll = new QScrollArea(m_right);
-    m_scroll->setWidgetResizable(true);
-    m_scroll->setFrameShape(QFrame::NoFrame);
-    m_scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    m_scroll->viewport()->setAutoFillBackground(false);
-    m_scroll->viewport()->setAttribute(Qt::WA_StyledBackground, false);
-    auto* inner = new QWidget();
-    inner->setAttribute(Qt::WA_StyledBackground, false);
-    inner->setAutoFillBackground(false);
-    auto* ic = new QVBoxLayout(inner);
-    ic->setContentsMargins(24, 20, 24, 18);
-    ic->setSpacing(16);
-
-    // Portada: 8 colores + fila única (clásica, subir imagen, más portadas).
-    auto* coverSec = new QVBoxLayout();
-    coverSec->setSpacing(8);
-    auto* coverHdr = new QHBoxLayout();
-    coverHdr->setContentsMargins(0, 0, 44, 0);
-    coverHdr->addWidget(makeKicker(QStringLiteral("Portada"), inner, false));
-    coverHdr->addStretch(1);
-    m_coverDots = new CoverColorDots(inner);
-    connect(m_coverDots, &CoverColorDots::picked, this, [this](int i) {
+    QVBoxLayout* cover = block();
+    m_coverBlock = cover->parentWidget();
+    cover->addWidget(makeSheetLabel(QStringLiteral("Color"), m_coverBlock));
+    m_coverDots = new ColorDots(m_coverBlock);
+    m_coverDots->setColors(coverColors(), coverColorNames());
+    cover->addWidget(m_coverDots);
+    connect(m_coverDots, &ColorDots::picked, this, [this](int i) {
         m_spec.cover.colorIndex = i;
         refreshState();
     });
-    coverHdr->addWidget(m_coverDots);
-    coverSec->addLayout(coverHdr);
-
-    m_covers = new TileGrid(
-        1, 5, 110,
-        [this](QPainter& p, const QRectF& c, int /*i*/, bool sel, bool hover) {
-            const auto pal = tokens::paletteFor(m_covers->dark());
-            const QRectF r = c.adjusted(0.75, 0.75, -0.75, -0.75);
-            p.setPen(sel ? QPen(pal.accent, 1.5) : Qt::NoPen);
-            p.setBrush(pal.neutral);
-            p.drawRoundedRect(r, 11, 11);
-            NotebookMeta meta;
-            meta.coverColorIndex = std::max(0, m_spec.cover.colorIndex);
-            const qreal s = 68.0 / std::max<qreal>(1.0, libobj::bookRect(QPointF(0, 0), meta.pageFormat).width());
-            const QPointF bc(c.center().x(), c.bottom() - 11.0 - (hover && !sel ? 2.0 : 0.0));
-            p.save();
-            p.translate(bc);
-            p.scale(s, s);
-            libobj::paintBook(p, QPointF(0, 0), meta, m_covers->dark());
-            p.restore();
-        },
-        inner);
-    m_covers->setSelectableCount(1);
-    connect(m_covers, &TileGrid::picked, this, [this](int) {
-        m_spec.cover.iconIndex = 0;
+    cover->addWidget(makeSheetLabel(QStringLiteral("Símbolo"), m_coverBlock));
+    QStringList symbols;
+    for (int i = 0; i < symbolNames().size(); ++i)
+        symbols.append(coverSymbol(i));
+    m_symbols = new SymbolDots(symbols, int(symbols.size()), kOptionsW, m_coverBlock);
+    cover->addWidget(m_symbols);
+    connect(m_symbols, &SymbolDots::picked, this, [this](int i) {
+        m_spec.cover.iconIndex = i;
+        m_spec.cover.designId.clear();
         refreshState();
     });
-    coverSec->addWidget(m_covers);
-    ic->addLayout(coverSec);
 
-    // Hoja: 6 tonos de papel + '+' libre + 4 plantillas.
-    m_pageBlock = new QWidget(inner);
-    m_pageBlock->setAttribute(Qt::WA_StyledBackground, false);
-    m_pageBlock->setAutoFillBackground(false);
-    auto* pageSec = new QVBoxLayout(m_pageBlock);
-    pageSec->setContentsMargins(0, 0, 0, 0);
-    pageSec->setSpacing(8);
-    auto* pageHdr = new QHBoxLayout();
-    pageHdr->setContentsMargins(0, 0, 0, 0);
-    pageHdr->addWidget(makeKicker(QStringLiteral("Hoja"), m_pageBlock, false));
-    pageHdr->addStretch(1);
-    m_paperColors = new PaperColorRow(m_pageBlock);
-    connect(m_paperColors, &PaperColorRow::picked, this, [this](int i) {
-        if (i >= 0 && i < int(quickPaperColors().size())) {
-            if (m_colorPop && m_colorPop->isVisible())
-                m_colorPop->closePopover();
-            applyPaperColor(quickPaperColors().at(i));
-        }
+    cover->addWidget(makeSheetLabel(QStringLiteral("Diseño"), m_coverBlock));
+    m_galleryRow = new FormGroup(m_coverBlock);
+    m_galleryRow->addRow(QStringLiteral("Portadas"));
+    cover->addWidget(m_galleryRow);
+    connect(m_galleryRow, &FormGroup::rowClicked, this, [this] { showCoverGallery(true); });
+
+    auto* gallery = new QVBoxLayout;
+    gallery->setContentsMargins(0, 0, 0, 0);
+    gallery->setSpacing(7);
+    m_gallery = new QWidget;
+    m_gallery->setLayout(gallery);
+    m_gallery->setFixedWidth(kOptionsW + 2 * kFrame);
+    col->addWidget(m_gallery);
+    m_galleryHead = new GalleryHeader(QStringLiteral("Portadas"), m_gallery);
+    gallery->addWidget(m_galleryHead);
+    connect(m_galleryHead, &GalleryHeader::backClicked, this, [this] { showCoverGallery(false); });
+    auto* tiles = new QGridLayout;
+    tiles->setContentsMargins(0, 0, 0, 0);
+    tiles->setHorizontalSpacing(0);
+    tiles->setVerticalSpacing(9);
+    gallery->addLayout(tiles);
+    const auto& designs = libobj::coverDesigns();
+    for (int i = 0; i < designs.size(); ++i) {
+        const QString designId = QString::fromLatin1(designs.at(i).id);
+        auto* tile = new GalleryTile(QString::fromUtf8(designs.at(i).label), designId, m_gallery);
+        m_coverTiles.append(tile);
+        tiles->addWidget(tile, i / 3, i % 3);
+        connect(tile, &GalleryTile::clicked, this, [this, designId] {
+            m_spec.cover.designId = designId;
+            if (!designId.isEmpty())
+                m_spec.cover.iconIndex = 0;
+            refreshState();
+        });
+    }
+    m_gallery->hide();
+
+    QVBoxLayout* page = block();
+    m_pageBlock = page->parentWidget();
+    page->addWidget(makeSheetLabel(QStringLiteral("Papel"), m_pageBlock));
+    m_paperDots = new ColorDots(m_pageBlock);
+    m_paperDots->setColors(quickPaperColors(), quickPaperNames());
+    page->addWidget(m_paperDots);
+    connect(m_paperDots, &ColorDots::picked, this, [this](int i) {
+        closePopovers();
+        applyPaperColor(quickPaperColors().at(i));
     });
-    pageHdr->addWidget(m_paperColors);
-    pageSec->addLayout(pageHdr);
-    m_pages = new TileGrid(
-        4, 4, 110,
-        [this](QPainter& p, const QRectF& c, int i, bool sel, bool hover) {
-            const auto pal = tokens::paletteFor(m_pages->dark());
-            const ThemeConfig tc = effectiveThemeConfig(m_spec.theme, m_spec.customBackground);
-            const QRectF r = c.adjusted(0.75, 0.75, -0.75, -0.75);
-            p.save();
-            p.translate(0, hover && !sel ? -2 : 0);
-            p.setPen(QPen(sel ? pal.accent : pal.borderPop, sel ? 1.5 : 1.0));
-            p.setBrush(tc.background);
-            p.drawRoundedRect(r, 11, 11);
-            QPainterPath clip;
-            clip.addRoundedRect(r.adjusted(1, 1, -1, -1), 10, 10);
-            p.setClipPath(clip);
-            paintMiniTemplate(p, r, tc, kTpls[i], m_spec.templateScale);
-            p.restore();
-        },
-        m_pageBlock);
-    m_pages->setSelectableCount(4);
-    connect(m_pages, &TileGrid::picked, this, [this](int i) {
-        m_spec.tpl = kTpls[i];
+    page->addWidget(makeSheetLabel(QStringLiteral("Trama"), m_pageBlock));
+    m_templates = new TemplateTiles(kOptionsW, m_pageBlock);
+    page->addWidget(m_templates);
+    connect(m_templates, &TemplateTiles::picked, this, [this](BackgroundTemplate tpl) {
+        m_spec.tpl = tpl;
         refreshState();
     });
-    pageSec->addWidget(m_pages);
-    ic->addWidget(m_pageBlock);
-
-    // Trama en cuaderno: 4 muestras visuales (4 / 5 / 7 / 10 mm).
-    m_spacingBlock = new QWidget(inner);
-    m_spacingBlock->setAttribute(Qt::WA_StyledBackground, false);
-    m_spacingBlock->setAutoFillBackground(false);
-    auto* spSec = new QVBoxLayout(m_spacingBlock);
-    spSec->setContentsMargins(0, 0, 0, 0);
-    spSec->setSpacing(8);
-    auto* spHdr = new QHBoxLayout();
-    spHdr->setContentsMargins(0, 0, 0, 0);
-    spHdr->addWidget(makeKicker(QStringLiteral("Trama"), m_spacingBlock, false));
-    spHdr->addStretch(1);
-    m_spacingLabel = new QLabel(QStringLiteral("5 mm"), m_spacingBlock);
-    m_spacingLabel->setFont(nbFont(11, QFont::Medium));
-    spHdr->addWidget(m_spacingLabel);
-    spSec->addLayout(spHdr);
-
-    m_spacings = new TileGrid(
-        4, 5, 92,
-        [this](QPainter& p, const QRectF& c, int i, bool sel, bool hover) {
-            const bool active = m_spec.tpl != BackgroundTemplate::Blank;
-            const auto pal = tokens::paletteFor(m_spacings->dark());
-            const ThemeConfig tc = effectiveThemeConfig(m_spec.theme, m_spec.customBackground);
-            const QRectF r = c.adjusted(0.75, 0.75, -0.75, -21.0);
-            p.save();
-            p.setOpacity(active ? 1.0 : 0.42);
-            p.translate(0, (active && hover && !sel) ? -1.5 : 0.0);
-            p.setPen(QPen((sel && active) ? pal.accent : pal.borderPop, (sel && active) ? 1.5 : 1.0));
-            p.setBrush(tc.background);
-            p.drawRoundedRect(r, 10, 10);
-            QPainterPath clip;
-            clip.addRoundedRect(r.adjusted(1, 1, -1, -1), 9, 9);
-            p.setClipPath(clip);
-            const BackgroundTemplate previewTpl = active ? m_spec.tpl : BackgroundTemplate::Dots;
-            paintMiniTemplate(p, r, tc, previewTpl, kSpacingScales[i]);
-            p.restore();
-
-            p.save();
-            p.setOpacity(active ? 1.0 : 0.50);
-            p.setFont(nbFont(10.5, (sel && active) ? QFont::DemiBold : QFont::Medium));
-            p.setPen((sel && active) ? pal.text : pal.muted);
-            p.drawText(QRectF(c.left(), c.bottom() - 16.0, c.width(), 15.0), Qt::AlignCenter,
-                       QString::fromUtf8(kSpacingLabels[i]));
-            p.restore();
-        },
-        m_spacingBlock);
-    m_spacings->setSelectableCount(4);
-    connect(m_spacings, &TileGrid::picked, this, [this](int i) {
+    page->addSpacing(16);
+    m_tplRow = new FormGroup(m_pageBlock);
+    m_tplRow->addRow(QStringLiteral("Plantillas"));
+    page->addWidget(m_tplRow);
+    connect(m_tplRow, &FormGroup::rowClicked, this, [this] { showTemplateGallery(true); });
+    page->addWidget(makeSheetLabel(QStringLiteral("Tamaño de la trama"), m_pageBlock));
+    m_spacing = new SegControl({QStringLiteral("4 mm"), QStringLiteral("5 mm"), QStringLiteral("7 mm"),
+                                QStringLiteral("10 mm")}, m_pageBlock);
+    page->addWidget(m_spacing);
+    connect(m_spacing, &SegControl::picked, this, [this](int i) {
         m_spec.templateScale = kSpacingScales[i];
         refreshState();
     });
-    spSec->addWidget(m_spacings);
-    ic->addWidget(m_spacingBlock);
-    ic->addStretch(1);
 
-    m_scroll->setWidget(inner);
-    rc->addWidget(m_scroll);
-    row->addWidget(m_right, 1);
+    auto* tplGallery = new QVBoxLayout;
+    tplGallery->setContentsMargins(0, 0, 0, 0);
+    tplGallery->setSpacing(7);
+    m_tplGallery = new QWidget;
+    m_tplGallery->setLayout(tplGallery);
+    m_tplGallery->setFixedWidth(kOptionsW + 2 * kFrame);
+    col->addWidget(m_tplGallery);
+    m_tplGalleryHead = new GalleryHeader(QStringLiteral("Plantillas"), m_tplGallery);
+    tplGallery->addWidget(m_tplGalleryHead);
+    connect(m_tplGalleryHead, &GalleryHeader::backClicked, this, [this] { showTemplateGallery(false); });
+    auto* tplGrid = new QGridLayout;
+    tplGrid->setContentsMargins(0, 0, 0, 0);
+    tplGrid->setHorizontalSpacing(0);
+    tplGrid->setVerticalSpacing(9);
+    tplGallery->addLayout(tplGrid);
+    const auto& specTpls = specialTemplates();
+    for (int i = 0; i < specTpls.size(); ++i) {
+        const BackgroundTemplate tpl = specTpls.at(i).tpl;
+        auto* tile = new GalleryTile(QString::fromUtf8(specTpls.at(i).label), tpl, m_tplGallery);
+        m_tplTiles.append(tile);
+        tplGrid->addWidget(tile, i / 3, i % 3);
+        connect(tile, &GalleryTile::clicked, this, [this, tpl] {
+            m_spec.tpl = tpl;
+            refreshState();
+        });
+    }
+    m_tplGallery->hide();
 
-    m_closeBtn = makeModalCloseButton(m_right);
-    m_closeBtn->move(kModalW - kLeftW - 1 - 40, 12);
-    connect(m_closeBtn, &QPushButton::clicked, this, [this] { closeSheet(false); });
-    m_closeBtn->raise();
+    // Solo en la pestaña Portada: medidas y dónde se guarda.
+    auto* rows = block();
+    m_rowsBlock = rows->parentWidget();
+    rows->addSpacing(18);
+    m_rows = new FormGroup;
+    m_rows->addRow(QStringLiteral("Tamaño"));
+    m_orient = new SegControl({QStringLiteral("Vertical"), QStringLiteral("Horizontal")});
+    m_rows->addRow(QStringLiteral("Orientación"), m_orient, 258);
+    rows->addWidget(m_rows);
+    rows->addSpacing(18);
+    m_place = new FormGroup;
+    m_place->addRow(QStringLiteral("Carpeta"));
+    m_place->addRow(QStringLiteral("Etiqueta"));
+    rows->addWidget(m_place);
+    col->addStretch(1);
+    connect(m_orient, &SegControl::picked, this, [this](int i) { setLandscapeOrientation(i == 1); });
+    connect(m_rows, &FormGroup::rowClicked, this, &NewNotebookSheet::openRow);
+    connect(m_place, &FormGroup::rowClicked, this, [this](int row) { openRow(row + 2); });
 
     // Popovers hermanos en HomeScreen (evita Qt::Popup).
     m_formatPop = new FormatPopover(parent);
     connect(m_formatPop, &FormatPopover::picked, this, &NewNotebookSheet::selectBaseFormat);
-    connect(m_formatBtn, &FormatPickerButton::clicked, this, [this] {
-        if (!m_formatPop)
-            return;
-        if (m_formatPop->isVisible() && !m_formatPop->isClosing()) {
-            m_formatPop->closePopover();
-            return;
-        }
-        if (m_colorPop) m_colorPop->closePopover();
-        if (m_locPop) m_locPop->closePopover();
-        if (m_tagPop) m_tagPop->closePopover();
-        const QPoint tl = parentWidget() ? m_formatBtn->mapTo(parentWidget(), QPoint(0, 0)) : QPoint();
-        m_formatPop->popup(QRect(tl, m_formatBtn->size()), baseFormatIndex(m_spec.format), m_landscape);
-    });
 
     m_colorPop = new BoardColorPopover(parent);
-    connect(m_colorPop, &BoardColorPopover::colorChanged, this, [this](const QColor& c) {
-        applyPaperColor(c);
-    });
-    connect(m_colorPop, &BoardColorPopover::closed, this, [this] {
-        if (m_paperColors)
-            m_paperColors->setMoreActive(false);
-    });
-    connect(m_paperColors, &PaperColorRow::moreClicked, this, [this] {
-        if (!m_colorPop)
-            return;
-        if (m_colorPop->isVisible() && !m_colorPop->isClosing()) {
-            m_colorPop->closePopover();
-            return;
-        }
-        if (m_formatPop) m_formatPop->closePopover();
-        if (m_locPop) m_locPop->closePopover();
-        if (m_tagPop) m_tagPop->closePopover();
-        const QColor currentBg = effectiveThemeConfig(m_spec.theme, m_spec.customBackground).background;
-        m_paperColors->setMoreActive(true);
-        m_colorPop->openAnchoredTo(cardRect(), currentBg, isDarkMode());
+    connect(m_colorPop, &BoardColorPopover::colorChanged, this, &NewNotebookSheet::applyPaperColor);
+    connect(m_paperDots, &ColorDots::moreClicked, this, [this] {
+        closePopovers();
+        m_colorPop->openAt(m_paperDots->moreRectIn(parentWidget()),
+                           effectiveThemeConfig(m_spec.theme, m_spec.customBackground).background, isDarkMode());
     });
 
     m_locPop = new LocationPopover(parent);
     connect(m_locPop, &LocationPopover::picked, this, [this](const QString& rel) {
         m_spec.folderRelativePath = rel;
         refreshState();
-    });
-    connect(m_folderChip, &InfoChip::clicked, this, [this] {
-        if (!m_locPop)
-            return;
-        if (m_locPop->isVisible() && !m_locPop->isClosing()) {
-            m_locPop->closePopover();
-            return;
-        }
-        if (m_formatPop) m_formatPop->closePopover();
-        if (m_colorPop) m_colorPop->closePopover();
-        if (m_tagPop) m_tagPop->closePopover();
-        QVector<LocationEntry> entries;
-        entries.append({QString(), QStringLiteral("Sin carpeta"), 0, 0});
-        for (const FolderMeta& f : m_folders)
-            entries.append({f.relativePath, f.name, f.depth + 1, f.colorIndex});
-        m_locPop->setEntries(entries);
-        m_locPop->setCurrent(m_spec.folderRelativePath);
-        const QPoint tl = parentWidget() ? m_folderChip->mapTo(parentWidget(), QPoint(0, 0)) : QPoint();
-        m_locPop->popup(QRect(tl, m_folderChip->size()));
     });
 
     m_tagPop = new TagPickPopover(parent);
@@ -1098,21 +935,63 @@ NewNotebookSheet::NewNotebookSheet(QWidget* parent)
         refreshState();
     });
     connect(m_tagPop, &TagPickPopover::newTagRequested, this, &NewNotebookSheet::tagCreateRequested);
-    connect(m_tagChip, &InfoChip::clicked, this, [this] {
-        if (!m_tagPop)
-            return;
-        if (m_tagPop->isVisible() && !m_tagPop->isClosing()) {
-            m_tagPop->closePopover();
-            return;
-        }
-        if (m_formatPop) m_formatPop->closePopover();
-        if (m_colorPop) m_colorPop->closePopover();
-        if (m_locPop) m_locPop->closePopover();
+}
+
+void NewNotebookSheet::openRow(int row) {
+    const bool wasOpen = (row == 0 && m_formatPop->isVisible() && !m_formatPop->isClosing())
+        || (row == 2 && m_locPop->isVisible() && !m_locPop->isClosing())
+        || (row == 3 && m_tagPop->isVisible() && !m_tagPop->isClosing());
+    closePopovers();
+    if (wasOpen || !parentWidget())
+        return;
+    const QRect anchor = row < 2 ? m_rows->rowRectIn(parentWidget(), row) : m_place->rowRectIn(parentWidget(), row - 2);
+    if (row == 0) {
+        m_formatPop->popup(anchor, baseFormatIndex(m_spec.format), m_landscape);
+    } else if (row == 2) {
+        m_locPop->setEntries(locationEntries(m_folders, QStringLiteral("Ninguna")));
+        m_locPop->setCurrent(m_spec.folderRelativePath);
+        m_locPop->popup(anchor);
+    } else if (row == 3) {
         m_tagPop->setTags(m_tags);
         m_tagPop->setSelectedTags(m_spec.tagIds);
-        const QPoint tl = parentWidget() ? m_tagChip->mapTo(parentWidget(), QPoint(0, 0)) : QPoint();
-        m_tagPop->popup(QRect(tl, m_tagChip->size()));
-    });
+        m_tagPop->popup(anchor);
+    }
+}
+
+void NewNotebookSheet::showCoverGallery(bool open) {
+    m_tplGallery->hide();
+    m_pageBlock->hide();
+    m_coverBlock->setVisible(!open);
+    m_gallery->setVisible(open);
+    m_tabs->setVisible(!open && !m_editCoverOnly);
+    m_rowsBlock->setVisible(!open && !m_editCoverOnly);
+    m_stage->setOpen(false, true);
+    if (open)
+        refreshState();
+}
+
+void NewNotebookSheet::showTemplateGallery(bool open) {
+    m_gallery->hide();
+    m_coverBlock->hide();
+    m_pageBlock->setVisible(!open);
+    m_tplGallery->setVisible(open);
+    m_tabs->setVisible(!open && !m_editCoverOnly);
+    m_rowsBlock->hide();
+    m_stage->setOpen(true, true);
+    if (open)
+        refreshState();
+}
+
+void NewNotebookSheet::showTab(int tab, bool animated) {
+    closePopovers();
+    m_gallery->hide();
+    m_tplGallery->hide();
+    m_tabs->setVisible(!m_editCoverOnly);
+    m_rowsBlock->setVisible(tab == 0 && !m_editCoverOnly);
+    m_tabs->setCurrent(tab, animated);
+    m_coverBlock->setVisible(tab == 0);
+    m_pageBlock->setVisible(tab == 1);
+    m_stage->setOpen(tab == 1, animated);
 }
 
 void NewNotebookSheet::setFolders(const QVector<FolderMeta>& folders) {
@@ -1121,24 +1000,21 @@ void NewNotebookSheet::setFolders(const QVector<FolderMeta>& folders) {
 
 void NewNotebookSheet::setTags(const QVector<TagInfo>& tags) {
     m_tags = tags;
-    if (m_tagPop)
-        m_tagPop->setTags(tags);
+    m_tagPop->setTags(tags);
     refreshState();
 }
 
 void NewNotebookSheet::closePopovers(bool immediate) {
     if (immediate) {
-        if (m_formatPop) m_formatPop->hide();
-        if (m_colorPop) m_colorPop->hide();
-        if (m_locPop) m_locPop->hide();
-        if (m_tagPop) m_tagPop->hide();
-        if (m_paperColors) m_paperColors->setMoreActive(false);
+        for (QWidget* w : {static_cast<QWidget*>(m_formatPop), static_cast<QWidget*>(m_colorPop),
+                           static_cast<QWidget*>(m_locPop), static_cast<QWidget*>(m_tagPop)})
+            w->hide();
         return;
     }
-    if (m_formatPop) m_formatPop->closePopover();
-    if (m_colorPop) m_colorPop->closePopover();
-    if (m_locPop) m_locPop->closePopover();
-    if (m_tagPop) m_tagPop->closePopover();
+    m_formatPop->closePopover();
+    m_colorPop->hide();
+    m_locPop->closePopover();
+    m_tagPop->closePopover();
 }
 
 void NewNotebookSheet::onClosing() {
@@ -1151,40 +1027,18 @@ void NewNotebookSheet::hideEvent(QHideEvent* event) {
 }
 
 void NewNotebookSheet::applyDark(bool dark) {
-    const auto pal = tokens::paletteFor(dark);
-    m_divider->setStyleSheet(QStringLiteral("background:%1;").arg(pal.border.name(QColor::HexArgb)));
-    styleModalTitleEdit(m_nameEdit, dark, 15.0);
-    styleModalCloseButton(m_closeBtn, dark);
-    m_scroll->setStyleSheet(QStringLiteral(
-        "QScrollArea{background:transparent;border:none;}"
-        "QScrollBar:vertical{background:transparent;width:8px;margin:6px 2px 6px 0;}"
-        "QScrollBar::handle:vertical{background:%1;border-radius:4px;min-height:24px;}"
-        "QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{height:0px;}"
-        "QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical{background:transparent;}")
-                                .arg(pal.borderPop.name(QColor::HexArgb)));
-    m_spacingLabel->setStyleSheet(QStringLiteral("QLabel{color:%1;background:transparent;}")
-                                      .arg(pal.muted.name()));
-    m_formatBtn->setState(baseFormatIndex(m_spec.format), m_landscape, dark);
-    m_orientToggle->setDark(dark);
-    m_coverDots->setDark(dark);
-    m_covers->setDark(dark);
-    m_pages->setDark(dark);
-    m_spacings->setDark(dark);
-    m_paperColors->setDark(dark);
-    m_paperColors->setMoreActive(false);
-    m_folderChip->setDark(dark);
-    m_tagChip->setDark(dark);
-    if (m_formatPop) m_formatPop->setDark(dark);
-    if (m_colorPop) m_colorPop->setDark(dark);
-    if (m_locPop) m_locPop->setDark(dark);
-    if (m_tagPop) m_tagPop->setDark(dark);
+    m_formatPop->setDark(dark);
+    m_colorPop->setDark(dark);
+    m_locPop->setDark(dark);
+    m_tagPop->setDark(dark);
+    m_isDark = dark;
 }
 
 void NewNotebookSheet::applyPaperColor(const QColor& color) {
     if (!color.isValid())
         return;
     m_spec.customBackground = color;
-    m_spec.theme = themeForPaperColor(color);
+    m_spec.theme = themeForPaper(color);
     refreshState();
 }
 
@@ -1207,24 +1061,16 @@ void NewNotebookSheet::openCreate(const QString& folderRelativePath, const HomeP
     m_spec.kind = DocumentKind::Notebook;
     m_spec.format = PageFormat::A4;
     m_spec.customBackground = quickPaperColors().at(0);
-    m_spec.theme = themeForPaperColor(m_spec.customBackground);
+    m_spec.theme = themeForPaper(m_spec.customBackground);
     m_spec.tpl = BackgroundTemplate::Grid;
     m_spec.templateScale = 1.0;
     m_spec.cover = CoverStyle{2, 0};
     m_spec.folderRelativePath = folderRelativePath;
 
-    applyDark(dark);
-    m_formatBlock->show();
-    m_pageBlock->show();
-    m_spacingBlock->show();
-    m_folderChip->show();
-    m_tagChip->show();
-    m_cta->setText(QStringLiteral("Crear cuaderno"));
-    m_nameEdit->setText(QStringLiteral("Cuaderno sin título"));
-    openSheet(pal, dark);
-    refreshState();
-    m_nameEdit->setFocus();
-    m_nameEdit->selectAll();
+    configureHeader(QStringLiteral("Nuevo cuaderno"), QStringLiteral("Crear"));
+    m_nameEdit->clear();
+    m_nameEdit->setPlaceholderText(nextUntitledName(QStringLiteral("Cuaderno")));
+    present(pal, dark);
 }
 
 void NewNotebookSheet::openEditCover(const NotebookMeta& meta, const HomePalette& pal, bool dark) {
@@ -1238,88 +1084,72 @@ void NewNotebookSheet::openEditCover(const NotebookMeta& meta, const HomePalette
     m_landscape = isFormatLandscape(meta.pageFormat);
     m_spec.templateScale = meta.templateScale;
     m_spec.cover = CoverStyle{std::clamp(meta.coverColorIndex, 0, LibraryStore::kCoverColorCount - 1),
-                              std::clamp(meta.coverIconIndex, 0, 7)};
+                              std::clamp(meta.coverIconIndex, 0, 7),
+                              meta.coverDesign};
 
-    applyDark(dark);
-    m_formatBlock->hide();
-    m_pageBlock->hide();
-    m_spacingBlock->hide();
-    m_folderChip->hide();
-    m_tagChip->hide();
-    m_cta->setText(QStringLiteral("Guardar portada"));
+    configureHeader(QStringLiteral("Cambiar portada"), QStringLiteral("Guardar"));
     m_nameEdit->setText(QFileInfo(meta.path).completeBaseName());
-    m_nameEdit->setEnabled(false);
-    openSheet(pal, dark);
-    refreshState();
+    present(pal, dark);
 }
 
-QString NewNotebookSheet::tagChipLabel() const {
-    if (m_spec.tagIds.isEmpty())
-        return QStringLiteral("Etiqueta");
-    if (m_spec.tagIds.size() == 1) {
-        for (const TagInfo& t : m_tags) {
-            if (t.id == m_spec.tagIds.first())
-                return t.name;
-        }
-        return QStringLiteral("1 etiqueta");
-    }
-    return QStringLiteral("%1 etiquetas").arg(m_spec.tagIds.size());
+// Deja todo listo antes de abrir: la hoja entra como una foto ya terminada.
+void NewNotebookSheet::present(const HomePalette& pal, bool dark) {
+    applyDark(dark);
+    setCardHeight(m_editCoverOnly ? 540 : kCardH);
+    m_tabs->setVisible(!m_editCoverOnly);
+    m_rowsBlock->setVisible(!m_editCoverOnly);
+    m_nameEdit->setEnabled(!m_editCoverOnly);
+    showCoverGallery(false);
+    showTab(0, false);
+    refreshState();
+    openSheet(pal, dark);
 }
 
 void NewNotebookSheet::refreshState() {
-    m_nameEdit->setEnabled(!m_editCoverOnly);
-    const int coverIdx = std::clamp(m_spec.cover.colorIndex, 0, LibraryStore::kCoverColorCount - 1);
-    m_coverDots->setCurrent(coverIdx);
-    m_covers->setCurrent(0);
-    m_covers->update();
+    const int colIdx = std::clamp(m_spec.cover.colorIndex, 0, LibraryStore::kCoverColorCount - 1);
+    m_coverDots->setCurrent(colIdx);
+    m_symbols->setCurrent(std::clamp(m_spec.cover.iconIndex, 0, 7));
 
-    const int baseIdx = baseFormatIndex(m_spec.format);
-    m_formatBtn->setState(baseIdx, m_landscape, isDarkMode());
-    m_orientToggle->setSupported(formatSupportsOrientation(m_spec.format));
-    m_orientToggle->setLandscape(m_spec.format == PageFormat::Slide16x9 ? true : m_landscape);
-
-    const ThemeConfig paperTc = effectiveThemeConfig(m_spec.theme, m_spec.customBackground);
-    const QRgb bgRgb = paperTc.background.rgb();
-    int pi = -1;
-    const auto& papers = quickPaperColors();
-    for (int i = 0; i < int(papers.size()); ++i) {
-        if (papers.at(i).rgb() == bgRgb) {
-            pi = i;
-            break;
-        }
+    m_galleryRow->setValue(0, libobj::coverDesignLabel(m_spec.cover.designId));
+    const QColor coverCol = coverColors().at(colIdx);
+    const auto& designs = libobj::coverDesigns();
+    for (int i = 0; i < m_coverTiles.size() && i < designs.size(); ++i) {
+        m_coverTiles[i]->setCoverColor(coverCol);
+        m_coverTiles[i]->setSelected(m_spec.cover.designId == QLatin1String(designs.at(i).id));
     }
-    m_paperColors->setCurrent(pi);
-    m_paperColors->setMoreColor(pi < 0 ? paperTc.background : QColor());
 
-    int ti = 1;
+    const QColor paper = effectiveThemeConfig(m_spec.theme, m_spec.customBackground).background;
+    m_tplRow->setValue(0, specialTemplateLabel(m_spec.tpl));
+    const auto& specTpls = specialTemplates();
+    for (int i = 0; i < m_tplTiles.size() && i < specTpls.size(); ++i) {
+        m_tplTiles[i]->setCoverColor(paper);
+        const bool isSpecial = m_spec.tpl != BackgroundTemplate::Blank && m_spec.tpl != BackgroundTemplate::Grid
+            && m_spec.tpl != BackgroundTemplate::Dots && m_spec.tpl != BackgroundTemplate::Ruled;
+        m_tplTiles[i]->setSelected(i == 0 ? !isSpecial : m_spec.tpl == specTpls.at(i).tpl);
+    }
+    int quick = -1;
+    for (int i = 0; i < quickPaperColors().size(); ++i)
+        if (quickPaperColors().at(i).rgb() == paper.rgb())
+            quick = i;
+    m_paperDots->setMore(true, quick < 0 ? paper : QColor());
+    m_paperDots->setCurrent(quick);
+    m_templates->setPaper(paper);
+    m_templates->setCurrent(isPageTemplate(m_spec.tpl) ? BackgroundTemplate::Blank : m_spec.tpl);
+
+    int spacing = 1;
     for (int i = 0; i < 4; ++i)
-        if (kTpls[i] == m_spec.tpl)
-            ti = i;
-    m_pages->setCurrent(ti);
-    m_pages->update();
+        if (std::abs(m_spec.templateScale - kSpacingScales[i]) < std::abs(m_spec.templateScale - kSpacingScales[spacing]))
+            spacing = i;
+    m_spacing->setCurrent(spacing);
+    m_spacing->setActive(m_spec.tpl != BackgroundTemplate::Blank && !isPageTemplate(m_spec.tpl));
 
-    int si = 1;
-    double bestDiff = 1e9;
-    for (int i = 0; i < 4; ++i) {
-        const double d = std::abs(m_spec.templateScale - kSpacingScales[i]);
-        if (d < bestDiff) {
-            bestDiff = d;
-            si = i;
-        }
-    }
-    const bool hasPattern = (m_spec.tpl != BackgroundTemplate::Blank);
-    m_spacings->setEnabled(hasPattern);
-    m_spacings->setCurrent(si);
-    m_spacings->update();
-    m_spacingLabel->setText(hasPattern ? QString::fromUtf8(kSpacingLabels[si])
-                                       : QStringLiteral("No aplica en hoja lisa"));
-
-    m_folderChip->setText(m_spec.folderRelativePath.isEmpty()
-                              ? QStringLiteral("Sin carpeta")
-                              : m_spec.folderRelativePath.section(QLatin1Char('/'), -1));
-    m_tagChip->setDashed(m_spec.tagIds.isEmpty());
-    m_tagChip->setText(tagChipLabel());
-    m_preview->setState(m_spec, !m_editCoverOnly, isDarkMode());
+    m_rows->setValue(0, baseFormatTitle(baseFormatIndex(m_spec.format)));
+    m_orient->setActive(formatSupportsOrientation(m_spec.format));
+    m_orient->setCurrent(m_spec.format == PageFormat::Slide16x9 || (m_landscape && m_spec.format != PageFormat::Square) ? 1 : 0);
+    m_place->setValue(0, m_spec.folderRelativePath.isEmpty() ? QStringLiteral("Ninguna")
+                                                            : m_spec.folderRelativePath.section(QLatin1Char('/'), -1));
+    m_place->setValue(1, tagSummary(m_tags, m_spec.tagIds));
+    m_stage->setState(m_spec, m_isDark);
 }
 
 void NewNotebookSheet::onConfirmed() {
@@ -1331,7 +1161,7 @@ void NewNotebookSheet::onConfirmed() {
         return;
     }
     const QString clean = LibraryStore::sanitizeBaseName(m_nameEdit->text());
-    m_spec.title = clean.isEmpty() ? QStringLiteral("Cuaderno sin título") : clean;
+    m_spec.title = clean.isEmpty() ? m_nameEdit->placeholderText() : clean;
     closeSheet(true);
     emit notebookSubmitted(m_spec);
 }

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(finily VERSION 0.5.1 LANGUAGES CXX)
+project(finily VERSION 0.6.0 LANGUAGES CXX)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type (Release, RelWithDebInfo, Debug)" FORCE)
@@ -33,12 +33,16 @@ add_library(finily_engine STATIC
     src/engine/NotebookDocument.cpp
     src/engine/InkEngine.h
     src/engine/InkEngine.cpp
+    src/engine/PageTemplates.cpp
+    src/engine/PageTemplates.h
     src/engine/LiveStroke.h
     src/engine/LiveStroke.cpp
     src/engine/GeometryEngine.h
     src/engine/GeometryInternal.h
     src/engine/GeometryEngine.cpp
     src/engine/GeometryEditing.cpp
+    src/engine/GeometrySnap.cpp
+    src/engine/ShapeRecognition.cpp
     src/engine/SmartGuides.h
     src/engine/SmartGuides.cpp
     src/engine/RegionGeometry.h
@@ -56,30 +60,24 @@ add_library(finily_engine STATIC
     src/engine/StickerCatalogGeometry.cpp
     src/engine/StickerCatalogScience.cpp
     src/engine/StickerLibrary.cpp
+    src/engine/FormulaCatalog.h
+    src/engine/FormulaCatalog.cpp
+    src/engine/SealLibrary.h
+    src/engine/SealLibrary.cpp
     src/engine/UpdateManager.h
     src/engine/UpdateManager.cpp
-    src/engine/ImageVectorizer.h
-    src/engine/ImageVectorizer.cpp
-    src/engine/ImageTextExtractor.h
-    src/engine/ImageTextExtractor.cpp
     src/engine/TextEngine.h
     src/engine/TextEngine.cpp
-    src/engine/SlideTemplates.h
-    src/engine/SlideTemplates.cpp
-    src/engine/SlideBlocks.h
-    src/engine/SlideBlocks.cpp
+    src/engine/PageBackdrop.h
+    src/engine/PageBackdrop.cpp
+    src/engine/MathRenderEngine.h
+    src/engine/MathRenderEngine.cpp
     src/engine/OnnxRuntimeLoader.h
     src/engine/OnnxRuntimeLoader.cpp
     src/engine/OcrModelDownloader.h
     src/engine/OcrModelDownloader.cpp
-    src/engine/MathRenderEngine.h
-    src/engine/MathRenderEngine.cpp
     src/engine/MathOcrEngine.h
     src/engine/MathOcrEngine.cpp
-    src/engine/HandwritingOcrEngine.h
-    src/engine/HandwritingOcrEngine.cpp
-    src/engine/SpellChecker.h
-    src/engine/SpellChecker.cpp
     src/engine/MathEvaluator.h
     src/engine/MathEvaluator.cpp
     src/engine/SmartCalc.h
@@ -95,9 +93,18 @@ set(FINILY_APP_SOURCES
     src/ui/CanvasWidget.h
     src/ui/CanvasWidgetInternal.h
     src/ui/CanvasWidget.cpp
+    src/ui/CanvasCrop.cpp
     src/ui/CanvasDocument.cpp
+    src/ui/CanvasInputInternal.h
     src/ui/CanvasInput.cpp
+    src/ui/CanvasInputErase.cpp
+    src/ui/CanvasInputInk.cpp
+    src/ui/CanvasInputLasso.cpp
+    src/ui/CanvasInputSelect.cpp
+    src/ui/CanvasInputShapes.cpp
+    src/ui/CanvasInputText.cpp
     src/ui/CanvasRender.cpp
+    src/ui/CanvasNotes.cpp
     src/ui/CanvasSelection.cpp
     src/ui/GpuCanvasSurface.h
     src/ui/GpuCanvasSurface.cpp
@@ -105,18 +112,48 @@ set(FINILY_APP_SOURCES
     src/ui/FloatingToolbar.cpp
     src/ui/ToolbarPopovers.cpp
     src/ui/DesignTokens.h
+    src/ui/Motion.h
+    src/ui/Motion.cpp
+    src/ui/Notices.h
+    src/ui/Notices.cpp
+    src/ui/ToolShortcuts.h
     src/ui/editor/EditorTheme.h
     src/ui/editor/EditorTheme.cpp
     src/ui/editor/EditorColorPopover.h
     src/ui/editor/EditorColorPopover.cpp
+    src/ui/editor/EditorBar.h
+    src/ui/editor/EditorBar.cpp
+    src/ui/editor/EditorToolsBar.h
+    src/ui/editor/EditorToolsBar.cpp
+    src/ui/editor/EditorOptionsBar.h
+    src/ui/editor/EditorOptionsBar.cpp
+    src/ui/editor/EditorSelectionItems.cpp
+    src/ui/editor/EditorPenDrawing.h
+    src/ui/editor/EditorPenDrawing.cpp
+    src/ui/editor/EditorPenEditor.h
+    src/ui/editor/EditorPenEditor.cpp
     src/ui/editor/EditorChrome.h
     src/ui/editor/EditorChrome.cpp
     src/ui/editor/EditorToolPanels.h
     src/ui/editor/EditorToolPanels.cpp
+    src/ui/editor/EditorShapePanels.cpp
     src/ui/editor/EditorSidePanels.h
     src/ui/editor/EditorSidePanels.cpp
-    src/ui/editor/EditorContextCapsules.h
-    src/ui/editor/EditorContextCapsules.cpp
+    src/ui/editor/EditorLibraryPage.h
+    src/ui/editor/EditorLibraryPage.cpp
+    src/ui/editor/EditorEdgeMarkCapsule.h
+    src/ui/editor/EditorEdgeMarkCapsule.cpp
+    src/ui/editor/EditorSheet.h
+    src/ui/editor/EditorSheet.cpp
+    src/ui/editor/EditorPageOps.h
+    src/ui/editor/EditorPageThumbs.h
+    src/ui/editor/EditorPageThumbs.cpp
+    src/ui/editor/EditorPagesPopover.h
+    src/ui/editor/EditorPagesPopover.cpp
+    src/ui/editor/EditorPagesViewer.h
+    src/ui/editor/EditorPagesViewer.cpp
+    src/ui/editor/EditorExportSheet.h
+    src/ui/editor/EditorExportSheet.cpp
     src/ui/editor/EditorModals.h
     src/ui/editor/EditorModals.cpp
     src/ui/UiIcons.h
@@ -135,17 +172,13 @@ set(FINILY_APP_SOURCES
     src/ui/home/ObjectCard.h
     src/ui/home/ObjectCard.cpp
     src/ui/home/LibraryViews.h
+    src/ui/home/StoreCards.h
+    src/ui/home/StoreCards.cpp
     src/ui/home/LibraryViews.cpp
-    src/ui/home/SettingsView.h
-    src/ui/home/SettingsView.cpp
-    src/ui/home/PressureCalibration.h
-    src/ui/home/PressureCalibration.cpp
     src/ui/home/FolderCards.h
     src/ui/home/FolderCards.cpp
     src/ui/home/NotebookCards.h
     src/ui/home/NotebookCards.cpp
-    src/ui/home/CreateMenu.h
-    src/ui/home/CreateMenu.cpp
     src/ui/home/HomeMenu.h
     src/ui/home/HomeMenu.cpp
     src/ui/home/TrashCards.h
@@ -162,8 +195,6 @@ set(FINILY_APP_SOURCES
     src/ui/home/NewBoardSheet.cpp
     src/ui/home/NewNotebookSheet.h
     src/ui/home/NewNotebookSheet.cpp
-    src/ui/home/NewPresentationSheet.h
-    src/ui/home/NewPresentationSheet.cpp
     src/ui/home/MoveToSheet.h
     src/ui/home/MoveToSheet.cpp
     src/ui/home/UpdateBanner.h
@@ -175,6 +206,9 @@ set(FINILY_APP_SOURCES
     src/ui/SplitReferencePane.cpp
     src/ui/MainWindow.h
     src/ui/MainWindow.cpp
+    src/ui/MainWindowSplit.cpp
+    src/ui/WacomPadListener.h
+    src/ui/WacomPadListener.cpp
 )
 
 add_executable(finily ${FINILY_APP_SOURCES})
@@ -201,11 +235,6 @@ qt_add_resources(finily_engine "finily_fonts"
         resources/fonts/Kalam.ttf
         resources/fonts/STIXTwoText.ttf
 )
-qt_add_resources(finily_engine "finily_dict"
-    PREFIX "/"
-    FILES
-        resources/dict/es_freq.txt
-)
 file(GLOB FINILY_ICON_FILES RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/*/*.svg")
 qt_add_resources(finily "finily_icons"
@@ -215,6 +244,7 @@ qt_add_resources(finily "finily_icons"
 
 if(FINILY_DEV_SNAPSHOTS)
     target_compile_definitions(finily PRIVATE FINILY_DEV_SNAPSHOTS=1)
+    target_sources(finily PRIVATE src/dev/Bench.cpp)
 endif()
 
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/finily-version.txt" "${PROJECT_VERSION}\n")
@@ -261,22 +291,25 @@ if(FINILY_BUILD_TESTS)
     finily_add_test(test_ink_and_live tests/test_ink_and_live.cpp)
     finily_add_test(test_ink_replay tests/test_ink_replay.cpp)
     finily_add_test(test_geometry_and_regions tests/test_geometry_and_regions.cpp)
-    finily_add_test(test_vectorizer_and_extract tests/test_vectorizer_and_extract.cpp)
     finily_add_test(test_smart_guides tests/test_smart_guides.cpp)
     finily_add_test(test_lasso tests/test_lasso.cpp)
     finily_add_test(test_document_and_pdf tests/test_document_and_pdf.cpp)
     finily_add_test(test_text_and_slides tests/test_text_and_slides.cpp)
     finily_add_test(test_math_render tests/test_math_render.cpp)
     finily_add_test(test_math_ocr tests/test_math_ocr.cpp)
-    finily_add_test(test_handwriting_ocr tests/test_handwriting_ocr.cpp)
-    finily_add_test(test_spell_checker tests/test_spell_checker.cpp)
     finily_add_test(test_math_eval tests/test_math_eval.cpp)
     finily_add_test(test_smart_calc tests/test_smart_calc.cpp)
     finily_add_test(test_library_store tests/test_library_store.cpp)
+    finily_add_test(test_page_ops tests/test_page_ops.cpp)
     finily_add_test(test_updates tests/test_updates.cpp)
     finily_add_test(test_gpu_canvas tests/test_gpu_canvas.cpp)
     target_sources(test_gpu_canvas PRIVATE src/ui/GpuCanvasSurface.cpp)
     target_link_libraries(test_gpu_canvas PRIVATE Qt6::Widgets Qt6::OpenGL Qt6::OpenGLWidgets)
     target_compile_definitions(test_gpu_canvas PRIVATE FINILY_HAS_GPU_CANVAS=1)
     set_target_properties(test_gpu_canvas PROPERTIES AUTOMOC ON)
+    # El lienzo real, con los objetos ya compilados de la app (sin compilarlos otra vez).
+    finily_add_test(test_canvas_paint tests/test_canvas_paint.cpp)
+    target_sources(test_canvas_paint PRIVATE $<FILTER:$<TARGET_OBJECTS:finily>,EXCLUDE,/src/main\\.cpp|/src/dev/>)
+    get_target_property(FINILY_APP_LIBS finily LINK_LIBRARIES)
+    target_link_libraries(test_canvas_paint PRIVATE ${FINILY_APP_LIBS})
 endif()

@@ -1,3 +1,4 @@
+#include "engine/PageTemplates.h"
 #include "engine/DocumentSerializer.h"
 
 #include "core/Utils.h"
@@ -5,9 +6,11 @@
 #include "engine/InkEngine.h"
 #include "engine/PdfEngine.h"
 #include "engine/PdfPageCache.h"
-#include "engine/SlideTemplates.h"
+#include "engine/PageBackdrop.h"
 
 #include <QBuffer>
+#include <QCache>
+#include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
@@ -21,10 +24,17 @@
 #include <QSaveFile>
 #include <QStandardPaths>
 #include <QTemporaryFile>
+#include <QThread>
+#include <QThreadPool>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <future>
+#include <system_error>
+#include <type_traits>
 #include <utility>
+#include <vector>
 
 namespace finily {
 namespace {
@@ -47,6 +57,8 @@ QJsonObject strokeJson(const Stroke& s) {
             {"points", points}};
     if (s.pressureProfile == PressureProfile::Custom)
         o.insert(QStringLiteral("pressureCurve"), pressureCurveToJson(s.pressureCurve));
+    if (s.downstrokeContrast)
+        o.insert(QStringLiteral("downstrokeContrast"), true);
     return o;
 }
 
@@ -110,9 +122,11 @@ QJsonObject shapeJson(const ShapeItem& shape) {
     return result;
 }
 
+// PNG ya codificado de las imágenes añadidas en esta sesión, por cacheKey (cambia si cambia un solo píxel).
+// Las que venían en el archivo llevan sus bytes en ImageItem::pngBytes. Coste en KB, con tope.
 struct PngCache {
     QMutex mutex;
-    QHash<qint64, QString> entries;
+    QCache<qint64, QByteArray> entries{32 * 1024};
 };
 
 PngCache& pngCache() {
@@ -120,18 +134,96 @@ PngCache& pngCache() {
     return cache;
 }
 
+QByteArray pngBytes(const ImageItem& item) {
+    const QImage& image = item.image;
+    if (!item.pngBytes.isEmpty() && item.pngKey == image.cacheKey())
+        return item.pngBytes;
+    {
+        QMutexLocker locker(&pngCache().mutex);
+        if (const QByteArray* known = pngCache().entries.object(image.cacheKey()))
+            return *known;
+    }
+    QByteArray png;
+    QBuffer buffer(&png);
+    buffer.open(QIODevice::WriteOnly);
+    if (!image.save(&buffer, "PNG"))
+        return {};
+    png.squeeze();
+    QMutexLocker locker(&pngCache().mutex);
+    pngCache().entries.insert(image.cacheKey(), new QByteArray(png), 1 + png.size() / 1024);
+    return png;
+}
+
+QJsonValue base64Json(const QByteArray& bytes) {
+    const QByteArray encoded = bytes.toBase64();
+    return QJsonValue(QLatin1StringView(encoded)); // sin pasar por UTF-16: la mitad de memoria
+}
+
+QByteArray bytesFromBase64Json(const QJsonValue& value) {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
+    return value.toStringView().visit([](auto text) {
+        if constexpr (std::is_same_v<decltype(text), QLatin1StringView>)
+            return QByteArray::fromBase64(QByteArray::fromRawData(text.data(), text.size()));
+        else
+            return QByteArray::fromBase64(text.toString().toLatin1());
+    });
+#else
+    return QByteArray::fromBase64(value.toString().toLatin1());
+#endif
+}
+
 QMutex& coverThumbMutex() {
     static QMutex mutex;
     return mutex;
 }
 
+// Un solo hilo: las portadas se escriben en el orden en que se pidieron.
+QThreadPool& coverPool() {
+    static QThreadPool* pool = [] {
+        auto* p = new QThreadPool;
+        p->setMaxThreadCount(1);
+        qAddPostRoutine(waitForCoverThumbnails);
+        return p;
+    }();
+    return *pool;
+}
+
+struct CoverRequests {
+    QMutex mutex;
+    QHash<QString, quint64> latest;
+    quint64 counter = 0;
+};
+
+CoverRequests& coverRequests() {
+    static CoverRequests requests;
+    return requests;
+}
+
+QString coverThumbnailFile(const QString& notebookPath) {
+    const QString abs = QFileInfo(notebookPath).absoluteFilePath();
+    const QByteArray hash = QCryptographicHash::hash(abs.toUtf8(), QCryptographicHash::Sha1).toHex();
+    return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
+           + QStringLiteral("/thumbs/") + QString::fromLatin1(hash) + QStringLiteral("-v2.png");
+}
+
+QImage readFreshCover(const QString& file, const QDateTime& notebookModified) {
+    const QFileInfo info(file);
+    if (!info.exists() || (notebookModified.isValid() && info.lastModified() < notebookModified.addSecs(-2)))
+        return {};
+    QImage cached(file);
+    cached.setDevicePixelRatio(2.0);
+    return cached;
+}
+
 void saveCoverThumbnailUnlocked(const QString& notebookPath, const QImage& thumbnail) {
-    const QString thumbPath = coverThumbnailPath(notebookPath);
+    const QString thumbPath = coverThumbnailFile(notebookPath);
     if (thumbnail.isNull()) {
         QFile::remove(thumbPath);
         return;
     }
     QDir().mkpath(QFileInfo(thumbPath).absolutePath());
+    // Miniatura del formato anterior (siempre vertical).
+    QFile::remove(QString(thumbPath).replace(QStringLiteral("-v2.png"), QStringLiteral(".png")));
     QSaveFile file(thumbPath);
     if (!file.open(QIODevice::WriteOnly))
         return;
@@ -147,7 +239,6 @@ bool pageHasContent(const PageData& page) {
         || !page.images.isEmpty() || !page.texts.isEmpty();
 }
 
-constexpr QSize kCoverThumbSize(132, 170);
 
 } // namespace
 
@@ -165,7 +256,8 @@ QJsonObject documentSettings(ShapeKind kind, bool hold, bool guides, bool swap,
                              int coverIconIndex,
                              const QColor& customBackground,
                              DocumentKind docKind,
-                             const PressureCurve& pressureCurve) {
+                             const PressureCurve& pressureCurve,
+                             const QString& coverDesign) {
     QJsonObject obj{{"shapeKind", int(kind)},
                     {"holdToShapeEnabled", hold},
                     {"smartGuidesEnabled", guides},
@@ -180,6 +272,8 @@ QJsonObject documentSettings(ShapeKind kind, bool hold, bool guides, bool swap,
         obj.insert(QStringLiteral("coverColor"), coverColorIndex);
     if (coverIconIndex > 0)
         obj.insert(QStringLiteral("coverIcon"), coverIconIndex);
+    if (!coverDesign.isEmpty())
+        obj.insert(QStringLiteral("coverDesign"), coverDesign);
     if (customBackground.isValid())
         obj.insert(QStringLiteral("customBackground"), customBackground.name(QColor::HexRgb));
     obj.insert(QStringLiteral("docKind"), int(docKind));
@@ -240,9 +334,10 @@ QJsonObject serializePage(const PageData& document, bool& valid) {
         texts.append(obj);
     }
     for (const auto& image : document.images) {
-        const bool linkedPdf = image.isPdfPage && image.pdfPageIndex >= 0
-            && !image.pdfSourcePath.isEmpty() && QFileInfo::exists(image.pdfSourcePath);
-        if (!linkedPdf && image.image.isNull())
+        const bool hasLinkedPdfRef = image.isPdfPage && image.pdfPageIndex >= 0
+            && !image.pdfSourcePath.isEmpty();
+        const bool linkedPdfExists = hasLinkedPdfRef && QFileInfo::exists(image.pdfSourcePath);
+        if (!hasLinkedPdfRef && image.image.isNull())
             continue;
         const QJsonArray rectJson{image.rect.x(), image.rect.y(),
                                   image.rect.width(), image.rect.height()};
@@ -258,8 +353,7 @@ QJsonObject serializePage(const PageData& document, bool& valid) {
         if (image.baseLayer)
             value.insert(QStringLiteral("baseLayer"), true);
         if (!image.animatedBytes.isEmpty()) {
-            value.insert(QStringLiteral("animatedData"),
-                         QString::fromLatin1(image.animatedBytes.toBase64()));
+            value.insert(QStringLiteral("animatedData"), base64Json(image.animatedBytes));
             if (image.animatedPaused)
                 value.insert(QStringLiteral("animatedPaused"), true);
         }
@@ -269,32 +363,19 @@ QJsonObject serializePage(const PageData& document, bool& valid) {
             value.insert(QStringLiteral("stickerSourcePath"), image.stickerSourcePath);
         if (image.flippedH)
             value.insert(QStringLiteral("flippedH"), true);
+        if (image.rounded)
+            value.insert(QStringLiteral("rounded"), true);
         if (std::abs(image.rotationDeg) > 1e-4)
             value.insert(QStringLiteral("rotationDeg"), image.rotationDeg);
         // Las páginas PDF enlazadas a su archivo origen se renderizan a demanda desde PdfPageCache;
         // omitir el PNG base64 evita archivos .finily / autosave.json de cientos de MB.
-        if (!linkedPdf) {
-            const qint64 key = image.image.cacheKey();
-            QString encoded;
-            {
-                QMutexLocker locker(&pngCache().mutex);
-                encoded = pngCache().entries.value(key);
+        if (!linkedPdfExists && !image.image.isNull()) {
+            const QByteArray png = pngBytes(image);
+            if (png.isEmpty()) {
+                valid = false;
+                return {};
             }
-            if (encoded.isEmpty()) {
-                QByteArray png;
-                QBuffer buffer(&png);
-                buffer.open(QIODevice::WriteOnly);
-                if (!image.image.save(&buffer, "PNG")) {
-                    valid = false;
-                    return {};
-                }
-                encoded = QString::fromLatin1(png.toBase64());
-                QMutexLocker locker(&pngCache().mutex);
-                if (pngCache().entries.size() >= 256)
-                    pngCache().entries.clear();
-                pngCache().entries.insert(key, encoded);
-            }
-            value.insert("png", encoded);
+            value.insert("png", base64Json(png));
         }
         images.append(value);
     }
@@ -309,6 +390,8 @@ QJsonObject serializePage(const PageData& document, bool& valid) {
         page.insert("pageBackground", int(*document.background));
     if (!document.title.trimmed().isEmpty())
         page.insert("title", document.title.trimmed().left(120));
+    if (document.marked)
+        page.insert("marked", true);
     if (!document.id.isEmpty())
         page.insert("pageId", document.id);
     if (!document.notesSourcePageId.isEmpty())
@@ -415,33 +498,100 @@ bool serializeDocumentToFile(const QString& path, const QVector<PageData>& pages
     return writeSerializedDocumentToFile(path, serialized, currentPage, std::move(root), newFile);
 }
 
-QJsonObject loadDocumentFromFile(const QString& path) {
+QJsonObject loadDocumentFromFile(const QString& path, QString* outError) {
+    if (outError)
+        outError->clear();
     QFile file(path);
-    if (!file.open(QIODevice::ReadOnly))
+    if (!file.open(QIODevice::ReadOnly)) {
+        if (outError)
+            *outError = QStringLiteral("No se pudo abrir el archivo: %1").arg(file.errorString());
         return {};
+    }
     QJsonParseError error;
     const auto doc = QJsonDocument::fromJson(file.readAll(), &error);
-    if (error.error != QJsonParseError::NoError || !doc.isObject())
+    if (error.error != QJsonParseError::NoError || !doc.isObject()) {
+        if (outError)
+            *outError = QStringLiteral("El archivo está dañado o no es un cuaderno Finily válido.");
         return {};
+    }
     const auto root = doc.object();
     const int version = root.value("version").toInt();
-    if (version < 1 || version > 5)
+    if (version > 5) {
+        if (outError) {
+            *outError = QStringLiteral(
+                "Este cuaderno fue creado con una versión más reciente de Finily (v%1). Actualiza la app para abrirlo.")
+                            .arg(version);
+        }
         return {};
-    if (version < 5 && !root.value("strokes").isArray())
+    }
+    if (version < 1) {
+        if (outError)
+            *outError = QStringLiteral("El formato del cuaderno no es válido o está incompleto.");
         return {};
+    }
+    if (version < 5 && !root.value("strokes").isArray()) {
+        if (outError)
+            *outError = QStringLiteral("El formato del cuaderno no es válido o está incompleto.");
+        return {};
+    }
     if (version == 5) {
-        if (!root.value("pages").isArray() || root.value("pages").toArray().isEmpty())
+        if (!root.value("pages").isArray() || root.value("pages").toArray().isEmpty()) {
+            if (outError)
+                *outError = QStringLiteral("El formato del cuaderno no es válido o está incompleto.");
             return {};
+        }
         for (const auto& value : root.value("pages").toArray()) {
-            if (!value.isObject() || !value.toObject().value("strokes").isArray())
+            if (!value.isObject() || !value.toObject().value("strokes").isArray()) {
+                if (outError)
+                    *outError = QStringLiteral("El formato del cuaderno no es válido o está incompleto.");
                 return {};
+            }
         }
     }
     return root;
 }
 
+QVector<QVector<DecodedImage>> decodePageImages(const QJsonArray& pages) {
+    struct Task {
+        QJsonValue png;
+        DecodedImage* out;
+    };
+    QVector<QVector<DecodedImage>> result(pages.size());
+    std::vector<Task> tasks;
+    for (qsizetype p = 0; p < pages.size(); ++p) {
+        const QJsonArray images = pages.at(p).toObject().value("images").toArray();
+        result[p].resize(images.size());
+        for (qsizetype i = 0; i < images.size(); ++i) {
+            const QJsonValue png = images.at(i).toObject().value("png");
+            if (png.isString())
+                tasks.push_back({png, &result[p][i]});
+        }
+    }
+    std::atomic_size_t next{0};
+    const auto work = [&] {
+        for (size_t i = next++; i < tasks.size(); i = next++) {
+            DecodedImage& out = *tasks[i].out;
+            out.png = bytesFromBase64Json(tasks[i].png);
+            out.image = QImage::fromData(out.png, "PNG");
+        }
+    };
+    const size_t helpers = std::min<size_t>(tasks.size(), std::clamp(QThread::idealThreadCount(), 1, 4));
+    std::vector<std::future<void>> running;
+    try {
+        for (size_t i = 1; i < helpers; ++i)
+            running.push_back(std::async(std::launch::async, work));
+    } catch (const std::system_error&) {
+        // Sin hilos disponibles: este mismo termina el trabajo.
+    }
+    work();
+    for (auto& helper : running)
+        helper.get();
+    return result;
+}
+
 PageData deserializePage(const QJsonObject& root,
-                         QHash<QString, QVector<ImageItem>>& pdfSources) {
+                         QHash<QString, QVector<ImageItem>>& pdfSources,
+                         const QVector<DecodedImage>& decodedImages) {
     QVector<Stroke> loaded;
     for (const auto& value : root.value("strokes").toArray()) {
         if (!value.isObject())
@@ -465,6 +615,7 @@ PageData deserializePage(const QJsonObject& root,
                 s.pressureProfile = PressureProfile::Light; // Custom sin curva válida
         }
         s.pressureSensitivity = std::clamp(o.value("pressureSensitivity").toDouble(0.5), 0.0, 1.0);
+        s.downstrokeContrast = o.value("downstrokeContrast").toBool(false);
         s.tool = ToolType(tool);
         s.linePattern = LinePattern(pattern);
         s.id = o.value("id").toString();
@@ -537,7 +688,7 @@ PageData deserializePage(const QJsonObject& root,
             shape.linePattern = LinePattern::Solid;
         }
         shape.label = o.value("label").toString().left(512);
-        shape.solidKind = std::clamp(o.value("solidKind").toInt(0), 0, 9);
+        shape.solidKind = std::clamp(o.value("solidKind").toInt(0), 0, kLastSolidKind);
         shape.dimensionGap = o.value("dimensionGap").toDouble(-1.0);
         shape.shapeVariant = o.value("shapeVariant").toInt(-1);
         shape.fromShapeTool = o.value("fromShapeTool").toBool(false);
@@ -642,8 +793,9 @@ PageData deserializePage(const QJsonObject& root,
         loadedShapes.append(shape);
     }
     QVector<ImageItem> loadedImages;
-    for (const auto& value : root.value("images").toArray()) {
-        const auto o = value.toObject();
+    const QJsonArray imageArray = root.value("images").toArray();
+    for (qsizetype index = 0; index < imageArray.size(); ++index) {
+        const auto o = imageArray.at(index).toObject();
         const auto r = o.value("rect").toArray();
         if (r.size() != 4)
             continue;
@@ -667,12 +819,15 @@ PageData deserializePage(const QJsonObject& root,
         image.opacity = std::clamp(o.value("opacity").toDouble(1.0), 0.05, 1.0);
         image.pdfSourcePath = o.value("pdfSourcePath").toString();
         image.pdfPageIndex = o.value("pdfPageIndex").toInt(-1);
-        const QString pngStr = o.value("png").toString();
-        if (!pngStr.isEmpty())
-            image.image = QImage::fromData(QByteArray::fromBase64(pngStr.toLatin1()), "PNG");
-        const QString animStr = o.value("animatedData").toString();
-        if (!animStr.isEmpty()) {
-            image.animatedBytes = QByteArray::fromBase64(animStr.toLatin1());
+        if (index < decodedImages.size()) {
+            image.image = decodedImages.at(index).image;
+            image.pngBytes = decodedImages.at(index).png;
+            image.pngKey = image.image.cacheKey();
+        } else {
+            image.image = QImage::fromData(bytesFromBase64Json(o.value("png")), "PNG");
+        }
+        if (const QByteArray animated = bytesFromBase64Json(o.value("animatedData")); !animated.isEmpty()) {
+            image.animatedBytes = animated;
             image.animatedPaused = o.value("animatedPaused").toBool(false);
             if (image.image.isNull())
                 image.image = QImage::fromData(image.animatedBytes);
@@ -680,13 +835,15 @@ PageData deserializePage(const QJsonObject& root,
         image.isSticker = o.value("isSticker").toBool(false);
         image.stickerSourcePath = o.value("stickerSourcePath").toString();
         image.flippedH = o.value("flippedH").toBool(false);
+        image.rounded = o.value("rounded").toBool(false);
         const double rot = o.value("rotationDeg").toDouble(0.0);
         image.rotationDeg = isFinite(rot) ? rot : 0.0;
-        const bool validLinkedPdf = image.isPdfPage && image.pdfPageIndex >= 0
-            && !image.pdfSourcePath.isEmpty() && QFileInfo::exists(image.pdfSourcePath);
-        if (validLinkedPdf) {
+        const bool hasLinkedPdfRef = image.isPdfPage && image.pdfPageIndex >= 0
+            && !image.pdfSourcePath.isEmpty();
+        if (hasLinkedPdfRef) {
             // Carga diferida: no rasterizar todas las páginas del PDF al abrir; PdfPageCache
-            // renderiza bajo demanda la página visible a escala 1:1.
+            // renderiza bajo demanda la página visible a escala 1:1 (y si falta el archivo,
+            // se conserva la referencia para no perder la página en el autoguardado).
             Q_UNUSED(pdfSources);
             loadedImages.append(image);
         } else if (!image.image.isNull()) {
@@ -762,7 +919,7 @@ PageData deserializePage(const QJsonObject& root,
     std::optional<BackgroundTemplate> background;
     const int storedBackground = root.value("pageBackground").toInt(-1);
     if (storedBackground >= int(BackgroundTemplate::Blank)
-        && storedBackground <= int(BackgroundTemplate::School)) {
+        && storedBackground <= int(kLastBackgroundTemplate)) {
         background = BackgroundTemplate(storedBackground);
     }
     std::optional<PageBackdrop> backdrop;
@@ -812,7 +969,10 @@ PageData deserializePage(const QJsonObject& root,
     outPage.viewport = viewport;
     outPage.background = background;
     outPage.backdrop = backdrop;
-    outPage.title = title;
+    // Antes una página marcada se guardaba con ese nombre.
+    const bool oldMark = title == QLatin1String("Marcador");
+    outPage.title = oldMark ? QString() : title;
+    outPage.marked = oldMark || root.value("marked").toBool(false);
     outPage.id = pageId;
     outPage.noteAnchors = std::move(loadedAnchors);
     outPage.notesSourcePageId = notesSourcePageId;
@@ -852,17 +1012,70 @@ QImage renderPageThumbnail(const PageData& page, ThemeId themeId,
             break;
         }
     }
-    for (const auto& item : images)
-        bounds = bounds.united(item.rect);
-    for (const auto& item : strokes)
-        bounds = bounds.united(item.bounds);
-    for (const auto& item : shapes)
-        bounds = bounds.united(item.bounds);
-    for (const auto& item : texts)
-        bounds = bounds.united(item.bounds);
+    QVector<QRectF> itemRects;
+    itemRects.reserve(images.size() + strokes.size() + shapes.size() + texts.size());
+    for (const auto& item : images) {
+        if (!item.rect.isEmpty() && isFinite(item.rect.left()) && isFinite(item.rect.top()))
+            itemRects.append(item.rect);
+    }
+    for (const auto& item : strokes) {
+        if (!item.bounds.isEmpty() && isFinite(item.bounds.left()) && isFinite(item.bounds.top()))
+            itemRects.append(item.bounds);
+    }
+    for (const auto& item : shapes) {
+        if (!item.bounds.isEmpty() && isFinite(item.bounds.left()) && isFinite(item.bounds.top()))
+            itemRects.append(item.bounds);
+    }
+    for (const auto& item : texts) {
+        if (!item.bounds.isEmpty() && isFinite(item.bounds.left()) && isFinite(item.bounds.top()))
+            itemRects.append(item.bounds);
+    }
+    if (!hasPdfPage) {
+        for (const QRectF& r : itemRects)
+            bounds = bounds.united(r);
+    }
+    const bool infiniteSheet = !hasPdfPage && page.notesSheetRect.isEmpty()
+                               && sheetRectForPageFormat(pageFormat).isEmpty();
     if (bounds.isEmpty() || !isFinite(bounds.left()) || !isFinite(bounds.top())
         || !isFinite(bounds.width()) || !isFinite(bounds.height())) {
         bounds = QRectF(0, 0, 1000, 700);
+    } else if (infiniteSheet) {
+        // Si una pizarra infinita tiene un elemento aislado muy lejos del núcleo de notas,
+        // encuadrar la zona densa alrededor de la mediana para que la miniatura sea legible.
+        if ((bounds.width() > 1400.0 || bounds.height() > 1050.0) && itemRects.size() >= 3) {
+            QVector<double> xs;
+            QVector<double> ys;
+            xs.reserve(itemRects.size());
+            ys.reserve(itemRects.size());
+            for (const QRectF& r : itemRects) {
+                xs.append(r.center().x());
+                ys.append(r.center().y());
+            }
+            const auto midIdx = xs.size() / 2;
+            std::nth_element(xs.begin(), xs.begin() + midIdx, xs.end());
+            std::nth_element(ys.begin(), ys.begin() + midIdx, ys.end());
+            const QPointF medCenter(xs[midIdx], ys[midIdx]);
+            QRectF denseBounds;
+            int denseCount = 0;
+            for (const QRectF& r : itemRects) {
+                if (std::abs(r.center().x() - medCenter.x()) <= 680.0
+                    && std::abs(r.center().y() - medCenter.y()) <= 520.0) {
+                    denseBounds = denseBounds.united(r);
+                    ++denseCount;
+                }
+            }
+            if (denseCount * 5 >= itemRects.size() * 2 && !denseBounds.isEmpty())
+                bounds = denseBounds;
+        }
+        bounds = bounds.adjusted(-28, -28, 28, 28);
+        if (bounds.width() < 260.0) {
+            const double pad = (260.0 - bounds.width()) * 0.5;
+            bounds.adjust(-pad, 0, pad, 0);
+        }
+        if (bounds.height() < 195.0) {
+            const double pad = (195.0 - bounds.height()) * 0.5;
+            bounds.adjust(0, -pad, 0, pad);
+        }
     } else if (sheetRectForPageFormat(pageFormat).isEmpty()) {
         bounds = bounds.adjusted(-28, -28, 28, 28);
     }
@@ -872,8 +1085,11 @@ QImage renderPageThumbnail(const PageData& page, ThemeId themeId,
     if (!isFinite(zoom) || zoom <= 0.0)
         return image;
 
+    // El doble de píxeles va en la escala del pintor: la tinta calcula con ella su grosor mínimo.
+    image.setDevicePixelRatio(1.0);
     QPainter painter(&image);
     painter.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
+    painter.scale(2.0, 2.0);
     painter.translate(size.width() / 2.0, size.height() / 2.0);
     painter.scale(zoom, zoom);
     painter.translate(-bounds.center());
@@ -889,8 +1105,13 @@ QImage renderPageThumbnail(const PageData& page, ThemeId themeId,
         drawPageBackdrop(painter, sheet.isEmpty() ? visibleWorld : sheet, *page.backdrop);
         painter.restore();
     }
-    drawBackgroundTemplate(painter, page.background.value_or(fallbackTpl), theme,
+    painter.save();
+    // En pequeño la trama se ve más cerrada y se atenúa; a tamaño real, o si es una lámina, va entera.
+    const BackgroundTemplate tpl = page.background.value_or(fallbackTpl);
+    painter.setOpacity(zoom >= 0.5 || isPageTemplate(tpl) ? 1.0 : 0.42);
+    drawBackgroundTemplate(painter, tpl, theme,
                            Viewport{0, 0, zoom}, visibleWorld, templateScale, sheet);
+    painter.restore();
     for (bool pdf : {true, false}) {
         for (const auto& item : images) {
             if (item.isPdfPage != pdf)
@@ -904,20 +1125,7 @@ QImage renderPageThumbnail(const PageData& page, ThemeId themeId,
                 pixels = PdfPageCache::renderSync(item.pdfSourcePath, item.pdfPageIndex, thumbPx);
             }
             if (!pixels.isNull()) {
-                painter.save();
-                if (item.opacity < 0.999)
-                    painter.setOpacity(painter.opacity() * item.opacity);
-                if (!item.isPdfPage && (item.flippedH || std::abs(item.rotationDeg) > 1e-3)) {
-                    const QPointF c = item.rect.center();
-                    painter.translate(c);
-                    if (std::abs(item.rotationDeg) > 1e-3)
-                        painter.rotate(item.rotationDeg);
-                    if (item.flippedH)
-                        painter.scale(-1.0, 1.0);
-                    painter.translate(-c);
-                }
-                painter.drawImage(item.rect, pixels);
-                painter.restore();
+                drawImageItem(painter, item, pixels);
             }
         }
     }
@@ -939,21 +1147,83 @@ QImage renderPageThumbnail(const PageData& page, ThemeId themeId,
     }
     for (const auto& item : texts)
         drawTextItem(painter, item);
+    painter.end();
+    image.setDevicePixelRatio(2.0);
     return image;
 }
 
 QString coverThumbnailPath(const QString& notebookPath) {
-    const QString abs = QFileInfo(notebookPath).absoluteFilePath();
-    const QByteArray hash = QCryptographicHash::hash(abs.toUtf8(), QCryptographicHash::Sha1).toHex();
-    return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
-           + QStringLiteral("/thumbs/") + QString::fromLatin1(hash) + QStringLiteral(".png");
+    waitForCoverThumbnails();
+    return coverThumbnailFile(notebookPath);
+}
+
+QSize coverThumbSize(PageFormat format, const PageData& page) {
+    // Misma proporción que la tarjeta de Inicio: si no coincide, se recorta lo escrito.
+    const auto pdf = std::find_if(page.images.cbegin(), page.images.cend(),
+                                  [](const ImageItem& item) { return item.isPdfPage; });
+    if (pdf != page.images.cend())
+        return pdf->rect.width() > pdf->rect.height() ? QSize(228, 140) : QSize(150, 196);
+    if (format == PageFormat::Infinite)
+        return {228, 160};
+    if (format == PageFormat::Square)
+        return {151, 164};
+    const QRectF sheet = sheetRectForPageFormat(format);
+    return sheet.width() > sheet.height() ? QSize(215, 160) : QSize(139, 200);
 }
 
 void saveCoverThumbnail(const QString& notebookPath, const QImage& thumbnail) {
     if (notebookPath.isEmpty())
         return;
+    waitForCoverThumbnails();
     QMutexLocker locker(&coverThumbMutex());
     saveCoverThumbnailUnlocked(notebookPath, thumbnail);
+}
+
+void queueCoverThumbnail(const QString& notebookPath, PageData firstPage, ThemeId themeId,
+                         BackgroundTemplate fallbackTpl, PageFormat pageFormat,
+                         double templateScale, const QColor& customBackground) {
+    if (notebookPath.isEmpty())
+        return;
+    // Copia propia de los trazos: dibujar rellena su caché mutable, que la interfaz también usa.
+    for (Stroke& stroke : firstPage.strokes) {
+        stroke.cachedPath = QPainterPath();
+        stroke.cachedShapeHash = 0;
+    }
+    quint64 ticket = 0;
+    {
+        QMutexLocker locker(&coverRequests().mutex);
+        ticket = ++coverRequests().counter;
+        coverRequests().latest.insert(notebookPath, ticket);
+    }
+    coverPool().start([=, page = std::move(firstPage)] {
+        {
+            QMutexLocker locker(&coverRequests().mutex);
+            if (coverRequests().latest.value(notebookPath) != ticket)
+                return;
+            coverRequests().latest.remove(notebookPath);
+        }
+        const QImage thumb = pageHasContent(page)
+            ? renderPageThumbnail(page, themeId, fallbackTpl, pageFormat, coverThumbSize(pageFormat, page),
+                                  clampTemplateScale(templateScale), customBackground)
+            : QImage();
+        QMutexLocker locker(&coverThumbMutex());
+        saveCoverThumbnailUnlocked(notebookPath, thumb);
+    });
+}
+
+void queueCoverThumbnailStillValid(const QString& notebookPath) {
+    if (notebookPath.isEmpty())
+        return;
+    coverPool().start([notebookPath] {
+        QMutexLocker locker(&coverThumbMutex());
+        QFile thumb(coverThumbnailFile(notebookPath));
+        if (thumb.exists() && thumb.open(QIODevice::ReadWrite))
+            thumb.setFileTime(QDateTime::currentDateTime(), QFileDevice::FileModificationTime);
+    });
+}
+
+void waitForCoverThumbnails() {
+    coverPool().waitForDone();
 }
 
 void updateCoverThumbnailForPages(const QString& notebookPath, const QVector<PageData>& pages,
@@ -967,7 +1237,7 @@ void updateCoverThumbnailForPages(const QString& notebookPath, const QVector<Pag
         return;
     }
     const QImage thumb = renderPageThumbnail(pages.first(), themeId, fallbackTpl,
-                                             pageFormat, kCoverThumbSize,
+                                             pageFormat, coverThumbSize(pageFormat, pages.first()),
                                              clampTemplateScale(templateScale),
                                              customBackground);
     saveCoverThumbnail(notebookPath, thumb);
@@ -976,9 +1246,10 @@ void updateCoverThumbnailForPages(const QString& notebookPath, const QVector<Pag
 void moveCoverThumbnail(const QString& oldNotebookPath, const QString& newNotebookPath) {
     if (oldNotebookPath.isEmpty() || newNotebookPath.isEmpty())
         return;
+    waitForCoverThumbnails();
     QMutexLocker locker(&coverThumbMutex());
-    const QString oldThumb = coverThumbnailPath(oldNotebookPath);
-    const QString newThumb = coverThumbnailPath(newNotebookPath);
+    const QString oldThumb = coverThumbnailFile(oldNotebookPath);
+    const QString newThumb = coverThumbnailFile(newNotebookPath);
     if (QFileInfo::exists(oldThumb)) {
         QDir().mkpath(QFileInfo(newThumb).absolutePath());
         QFile::remove(newThumb);
@@ -989,31 +1260,20 @@ void moveCoverThumbnail(const QString& oldNotebookPath, const QString& newNotebo
 void removeCoverThumbnail(const QString& notebookPath) {
     if (notebookPath.isEmpty())
         return;
+    waitForCoverThumbnails();
     QMutexLocker locker(&coverThumbMutex());
-    QFile::remove(coverThumbnailPath(notebookPath));
+    QFile::remove(coverThumbnailFile(notebookPath));
 }
 
-QImage loadOrGenerateCoverThumbnail(const QString& notebookPath, const QDateTime& notebookModified) {
-    if (notebookPath.isEmpty())
-        return {};
-    QMutexLocker locker(&coverThumbMutex());
-    const QString thumbPath = coverThumbnailPath(notebookPath);
-    const QFileInfo thumbInfo(thumbPath);
-    if (thumbInfo.exists()
-        && (!notebookModified.isValid() || thumbInfo.lastModified() >= notebookModified.addSecs(-2))) {
-        QImage cached(thumbPath);
-        if (!cached.isNull()) {
-            cached.setDevicePixelRatio(2.0);
-            return cached;
-        }
-    }
-
+namespace {
+// Lee el documento y dibuja su primera página; vacía si no hay nada que enseñar.
+QImage renderCoverFromFile(const QString& notebookPath) {
     const QJsonObject root = loadDocumentFromFile(notebookPath);
     if (root.isEmpty())
         return {};
     const int themeInt = std::clamp(root.value("theme").toInt(0), 0, int(ThemeId::PaperCream));
     const int tplInt = std::clamp(root.value("template").toInt(int(BackgroundTemplate::Dots)),
-                                  0, int(BackgroundTemplate::School));
+                                  0, int(kLastBackgroundTemplate));
     const PageFormat pageFmt =
         pageFormatFromInt(root.value("pageFormat").toInt(int(PageFormat::Infinite)));
     const double tplScale = clampTemplateScale(root.value("templateScale").toDouble(1.0));
@@ -1029,14 +1289,22 @@ QImage loadOrGenerateCoverThumbnail(const QString& notebookPath, const QDateTime
     }
     QHash<QString, QVector<ImageItem>> pdfSources;
     const PageData firstPage = deserializePage(firstPageObj, pdfSources);
-    if (!pageHasContent(firstPage)) {
-        QFile::remove(thumbPath);
+    if (!pageHasContent(firstPage))
         return {};
-    }
-    const QImage generated = renderPageThumbnail(firstPage, static_cast<ThemeId>(themeInt),
-                                                 static_cast<BackgroundTemplate>(tplInt),
-                                                 pageFmt, kCoverThumbSize, tplScale,
-                                                 customBg.isValid() ? customBg : QColor());
+    return renderPageThumbnail(firstPage, static_cast<ThemeId>(themeInt),
+                               static_cast<BackgroundTemplate>(tplInt), pageFmt, coverThumbSize(pageFmt, firstPage), tplScale,
+                               customBg.isValid() ? customBg : QColor());
+}
+} // namespace
+
+QImage loadOrGenerateCoverThumbnail(const QString& notebookPath, const QDateTime& notebookModified) {
+    if (notebookPath.isEmpty())
+        return {};
+    waitForCoverThumbnails();
+    QMutexLocker locker(&coverThumbMutex());
+    if (const QImage cached = readFreshCover(coverThumbnailFile(notebookPath), notebookModified); !cached.isNull())
+        return cached;
+    const QImage generated = renderCoverFromFile(notebookPath);
     saveCoverThumbnailUnlocked(notebookPath, generated);
     return generated;
 }
@@ -1071,6 +1339,8 @@ NotebookFileMeta readNotebookMetadata(const QString& path) {
         QStringLiteral("\"templateScale\"\\s*:\\s*([0-9]+(?:\\.[0-9]+)?)"));
     static const QRegularExpression coverRe(QStringLiteral("\"coverColor\"\\s*:\\s*(-?\\d+)"));
     static const QRegularExpression coverIconRe(QStringLiteral("\"coverIcon\"\\s*:\\s*(\\d+)"));
+    static const QRegularExpression coverDesignRe(
+        QStringLiteral("\"coverDesign\"\\s*:\\s*\"([a-z0-9_-]{1,24})\""));
     static const QRegularExpression customBgRe(
         QStringLiteral("\"customBackground\"\\s*:\\s*\"(#[0-9A-Fa-f]{6,8})\""));
 
@@ -1124,7 +1394,7 @@ NotebookFileMeta readNotebookMetadata(const QString& path) {
     }
     if ((!tail.isEmpty() && lastMatchInt(tail, tplRe, val)) || lastMatchInt(head, tplRe, val)) {
         anyMatched = true;
-        if (val >= 0 && val <= int(BackgroundTemplate::School))
+        if (val >= 0 && val <= int(kLastBackgroundTemplate))
             meta.tpl = static_cast<BackgroundTemplate>(val);
     }
     if ((!tail.isEmpty() && lastMatchDouble(tail, scaleRe, dval)) || lastMatchDouble(head, scaleRe, dval)) {
@@ -1150,6 +1420,19 @@ NotebookFileMeta readNotebookMetadata(const QString& path) {
         || (!tail.isEmpty() && firstMatchInt(tail, coverIconRe, val))) {
         anyMatched = true;
         meta.coverIconIndex = std::clamp(val, 0, 7);
+    }
+    const auto matchString = [](const QString& text, const QRegularExpression& re, QString& out) {
+        const auto match = re.match(text);
+        if (!match.hasMatch())
+            return false;
+        out = match.captured(1);
+        return true;
+    };
+    QString designId;
+    if (matchString(head, coverDesignRe, designId)
+        || (!tail.isEmpty() && matchString(tail, coverDesignRe, designId))) {
+        anyMatched = true;
+        meta.coverDesign = designId;
     }
     auto matchColor = [](const QString& text, const QRegularExpression& re, QColor& out) -> bool {
         const auto match = re.match(text);

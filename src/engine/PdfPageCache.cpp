@@ -1,11 +1,15 @@
 #include "PdfPageCache.h"
 
 #include <QCoreApplication>
+#include <QDir>
+#include <QFileInfo>
+#include <QFont>
 #include <QHash>
 #include <QMetaObject>
 #include <QMutex>
 #include <QMutexLocker>
 #include <QPainter>
+#include <QPen>
 
 #include <cmath>
 
@@ -30,17 +34,54 @@
 #include <thread>
 #include <unordered_map>
 
+#if defined(Q_OS_WIN)
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#elif defined(Q_OS_UNIX)
+#include <unistd.h>
+#endif
+
 namespace finily {
 
 void drawPdfPage(QPainter& p, const ImageItem& page, const Viewport& vp, double dpr,
                  const QRectF& visibleWorld) {
     auto drawFallback = [&] {
-        if (!page.image.isNull())
-            p.drawImage(page.rect, page.image);
+        const QImage ov = PdfPageCache::instance().cachedOverview(page.pdfSourcePath, page.pdfPageIndex);
+        const QImage& fallback = !ov.isNull() ? ov : page.image;
+        if (!fallback.isNull()) {
+            p.save();
+            p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+            p.drawImage(page.rect, fallback);
+            p.restore();
+            return true;
+        }
+        return false;
     };
     if (page.pdfPageIndex < 0 || page.pdfSourcePath.isEmpty() || page.rect.width() <= 0.0
         || page.rect.height() <= 0.0 || vp.zoom <= 0.0 || dpr <= 0.0) {
         drawFallback();
+        return;
+    }
+    if (!QFileInfo::exists(page.pdfSourcePath)) {
+        if (!drawFallback()) {
+            p.save();
+            const QPen border(QColor(148, 163, 184), 2.0 / std::max(0.1, vp.zoom), Qt::DashLine);
+            p.setPen(border);
+            p.setBrush(QColor(248, 250, 252));
+            p.drawRect(page.rect);
+            p.setPen(QColor(71, 85, 105));
+            QFont font = p.font();
+            const double px = std::clamp(page.rect.width() * 0.032, 12.0, 28.0);
+            font.setPixelSize(int(std::lround(px)));
+            font.setWeight(QFont::Medium);
+            p.setFont(font);
+            const QString fileName = QFileInfo(page.pdfSourcePath).fileName();
+            p.drawText(page.rect.adjusted(24.0, 24.0, -24.0, -24.0),
+                       Qt::AlignCenter | Qt::TextWordWrap,
+                       QStringLiteral("PDF no encontrado\n%1").arg(fileName));
+            p.restore();
+        }
         return;
     }
 
@@ -92,6 +133,19 @@ void drawPdfPage(QPainter& p, const ImageItem& page, const Viewport& vp, double 
 namespace {
 
 constexpr qint64 kBudgetBytes = 128LL * 1024 * 1024;
+constexpr int kMaxThumbs = 96;
+
+qint64 totalMemoryBytes() {
+#if defined(Q_OS_WIN)
+    MEMORYSTATUSEX st{};
+    st.dwLength = sizeof(st);
+    return GlobalMemoryStatusEx(&st) ? qint64(st.ullTotalPhys) : 0;
+#elif defined(_SC_PHYS_PAGES)
+    return qint64(sysconf(_SC_PHYS_PAGES)) * qint64(sysconf(_SC_PAGESIZE));
+#else
+    return 0;
+#endif
+}
 // Hasta este tamaño se renderiza la página completa: el render con recorte de QtPdf
 // (setScaledClipRect) desplaza el contenido 1-12 px según la posición del recorte.
 // Solo con zoom extremo se cae a recortes (leve desfase aceptable frente a 100+ MB).
@@ -135,9 +189,45 @@ QString tileKey(const QString& path, int page) {
 
 } // namespace
 
+struct SyncDocEntry {
+    std::unique_ptr<QPdfDocument> doc;
+    quint64 used = 0;
+};
+
+struct SyncDocPool {
+    std::mutex mutex;
+    std::unordered_map<std::string, SyncDocEntry> docs;
+    QHash<QString, QVector<PdfLinkItem>> linksCache;
+    QHash<QString, QVector<PdfBookmarkItem>> bookmarksCache;
+    quint64 tick = 0;
+
+    QPdfDocument* acquireLocked(const QString& path) {
+        const std::string key = path.toStdString();
+        auto it = docs.find(key);
+        if (it == docs.end()) {
+            if (docs.size() >= kMaxSyncDocs) {
+                auto victim = docs.begin();
+                for (auto cur = docs.begin(); cur != docs.end(); ++cur)
+                    if (cur->second.used < victim->second.used)
+                        victim = cur;
+                docs.erase(victim);
+            }
+            auto doc = std::make_unique<QPdfDocument>();
+            if (doc->load(path) != QPdfDocument::Error::None)
+                return nullptr;
+            it = docs.emplace(key, SyncDocEntry{std::move(doc), ++tick}).first;
+        } else {
+            it->second.used = ++tick;
+        }
+        return it->second.doc.get();
+    }
+};
+
 struct PdfPageCache::Impl {
+    SyncDocPool syncPool;
     struct Entry {
         PdfPageCache::Tile tile;
+        QImage overview;
         quint64 used = 0;
     };
     struct ThumbEntry {
@@ -151,24 +241,28 @@ struct PdfPageCache::Impl {
     QSet<QString> thumbPending;
     quint64 tick = 0;
     qint64 bytes = 0;
+    const PdfPageCache::Limits limits = PdfPageCache::limitsFor(totalMemoryBytes());
 
     std::mutex qMutex;
     std::condition_variable qCv;
+    std::condition_variable evictCv;
     std::deque<Job> queue;           // prioridad alta: tiles del lienzo visible
     std::deque<Job> thumbQueue;      // prioridad baja: miniaturas del panel lateral
+    QSet<QString> evictPaths;
     bool stop = false;
     std::thread worker;
 
     void evict() {
-        while (bytes > kBudgetBytes && entries.size() > 1) {
+        while (bytes > limits.bytes && entries.size() > 1) {
             auto victim = entries.begin();
             for (auto it = entries.begin(); it != entries.end(); ++it)
                 if (it->used < victim->used)
                     victim = it;
             bytes -= victim->tile.image.sizeInBytes();
+            bytes -= victim->overview.sizeInBytes();
             entries.erase(victim);
         }
-        while (thumbs.size() > 96) {
+        while (thumbs.size() > limits.thumbs) {
             auto victim = thumbs.begin();
             for (auto it = thumbs.begin(); it != thumbs.end(); ++it)
                 if (it->used < victim->used)
@@ -198,14 +292,22 @@ PdfPageCache::PdfPageCache() : d(new Impl) {
         quint64 docTick = 0;
         for (;;) {
             Job job;
+            QSet<QString> toEvict;
             {
                 std::unique_lock<std::mutex> lock(d->qMutex);
                 d->qCv.wait(lock, [this] {
-                    return d->stop || !d->queue.empty() || !d->thumbQueue.empty();
+                    return d->stop || !d->evictPaths.isEmpty()
+                        || !d->queue.empty() || !d->thumbQueue.empty();
                 });
-                if (d->stop)
+                if (d->stop) {
+                    d->evictPaths.clear();
+                    d->evictCv.notify_all();
                     break;
-                if (!d->queue.empty()) {
+                }
+                if (!d->evictPaths.isEmpty()) {
+                    toEvict = std::move(d->evictPaths);
+                    d->evictPaths.clear();
+                } else if (!d->queue.empty()) {
                     job = d->queue.back(); // LIFO: lo último pedido en el lienzo
                     d->queue.pop_back();
                 } else {
@@ -213,7 +315,26 @@ PdfPageCache::PdfPageCache() : d(new Impl) {
                     d->thumbQueue.pop_back();
                 }
             }
+            if (!toEvict.isEmpty()) {
+                for (auto it = docs.begin(); it != docs.end();) {
+                    const QString docPath = QString::fromStdString(it->first);
+#ifdef Q_OS_WIN
+                    const bool match = std::any_of(toEvict.cbegin(), toEvict.cend(), [&](const QString& ep) {
+                        return docPath.compare(ep, Qt::CaseInsensitive) == 0;
+                    });
+#else
+                    const bool match = toEvict.contains(docPath);
+#endif
+                    if (match)
+                        it = docs.erase(it);
+                    else
+                        ++it;
+                }
+                d->evictCv.notify_all();
+                continue;
+            }
             const std::string key = job.path.toStdString();
+            QPdfDocument* doc = nullptr;
             auto it = docs.find(key);
             if (it == docs.end()) {
                 if (docs.size() >= kMaxWorkerDocs) {
@@ -224,13 +345,14 @@ PdfPageCache::PdfPageCache() : d(new Impl) {
                     docs.erase(victim);
                 }
                 auto loaded = std::make_unique<QPdfDocument>();
-                if (loaded->load(job.path) != QPdfDocument::Error::None)
-                    loaded.reset();
-                it = docs.emplace(key, OpenDoc{std::move(loaded), ++docTick}).first;
+                if (loaded->load(job.path) == QPdfDocument::Error::None) {
+                    doc = loaded.get();
+                    docs.emplace(key, OpenDoc{std::move(loaded), ++docTick});
+                }
             } else {
                 it->second.used = ++docTick;
+                doc = it->second.doc.get();
             }
-            QPdfDocument* doc = it->second.doc.get();
             const QImage image = doc ? renderOnWhite(*doc, job.page, job.scaled, job.clip) : QImage();
             const QString k = tileKey(job.path, job.page);
             if (job.isThumbnail) {
@@ -259,6 +381,17 @@ PdfPageCache::PdfPageCache() : d(new Impl) {
                         auto& e = d->entries[k];
                         d->bytes += image.sizeInBytes() - e.tile.image.sizeInBytes();
                         e.tile = {image, job.clip, job.scaled};
+                        if (job.clip == QRect(QPoint(0, 0), job.scaled)) {
+                            const int maxDim = std::max(image.width(), image.height());
+                            const QImage nextOv = (maxDim > 1600)
+                                ? image.scaled(1600, 1600, Qt::KeepAspectRatio, Qt::SmoothTransformation)
+                                : image;
+                            if (!nextOv.isNull()
+                                && (e.overview.isNull() || nextOv.width() > e.overview.width())) {
+                                d->bytes += nextOv.sizeInBytes() - e.overview.sizeInBytes();
+                                e.overview = nextOv;
+                            }
+                        }
                         e.used = ++d->tick;
                         d->evict();
                     }
@@ -271,13 +404,23 @@ PdfPageCache::PdfPageCache() : d(new Impl) {
             }
         }
     });
-    if (qApp)
-        connect(qApp, &QCoreApplication::aboutToQuit, this, [this] { d->shutdown(); });
+    if (qApp) {
+        connect(qApp, &QCoreApplication::aboutToQuit, this, [this] { shutdown(); });
+        qAddPostRoutine([] {
+            PdfPageCache::instance().shutdown();
+        });
+    }
 }
 
 PdfPageCache::~PdfPageCache() {
-    d->shutdown();
+    shutdown();
     delete d;
+}
+
+PdfPageCache::Limits PdfPageCache::limitsFor(qint64 totalMemoryBytes) {
+    // Un equipo "de 4 GB" anuncia algo menos; 4,5 deja margen. 0 = no se sabe.
+    const bool modest = totalMemoryBytes > 0 && totalMemoryBytes <= 4608LL * 1024 * 1024;
+    return modest ? Limits{kBudgetBytes / 2, kMaxThumbs / 2} : Limits{kBudgetBytes, kMaxThumbs};
 }
 
 PdfPageCache& PdfPageCache::instance() {
@@ -324,6 +467,21 @@ PdfPageCache::Tile PdfPageCache::requestTile(const QString& path, int page, QSiz
     return have;
 }
 
+QImage PdfPageCache::cachedOverview(const QString& path, int page) const {
+    if (path.isEmpty() || page < 0)
+        return {};
+    const QString k = tileKey(path, page);
+    QMutexLocker lock(&d->mutex);
+    const auto it = d->entries.constFind(k);
+    if (it == d->entries.constEnd())
+        return {};
+    if (!it->overview.isNull())
+        return it->overview;
+    if (!it->tile.image.isNull() && it->tile.clip == QRect(QPoint(0, 0), it->tile.scaled))
+        return it->tile.image;
+    return {};
+}
+
 QImage PdfPageCache::requestThumbnail(const QString& path, int page, QSize size) {
     if (path.isEmpty() || page < 0 || size.isEmpty())
         return {};
@@ -350,53 +508,10 @@ QImage PdfPageCache::requestThumbnail(const QString& path, int page, QSize size)
     return {};
 }
 
-namespace {
-
-struct SyncDocEntry {
-    std::unique_ptr<QPdfDocument> doc;
-    quint64 used = 0;
-};
-
-struct SyncDocPool {
-    std::mutex mutex;
-    std::unordered_map<std::string, SyncDocEntry> docs;
-    QHash<QString, QVector<PdfLinkItem>> linksCache;
-    QHash<QString, QVector<PdfBookmarkItem>> bookmarksCache;
-    quint64 tick = 0;
-
-    QPdfDocument* acquireLocked(const QString& path) {
-        const std::string key = path.toStdString();
-        auto it = docs.find(key);
-        if (it == docs.end()) {
-            if (docs.size() >= kMaxSyncDocs) {
-                auto victim = docs.begin();
-                for (auto cur = docs.begin(); cur != docs.end(); ++cur)
-                    if (cur->second.used < victim->second.used)
-                        victim = cur;
-                docs.erase(victim);
-            }
-            auto doc = std::make_unique<QPdfDocument>();
-            if (doc->load(path) != QPdfDocument::Error::None)
-                return nullptr;
-            it = docs.emplace(key, SyncDocEntry{std::move(doc), ++tick}).first;
-        } else {
-            it->second.used = ++tick;
-        }
-        return it->second.doc.get();
-    }
-};
-
-SyncDocPool& syncDocPool() {
-    static SyncDocPool pool;
-    return pool;
-}
-
-} // namespace
-
 QImage PdfPageCache::renderSync(const QString& path, int page, QSize size) {
     if (path.isEmpty() || page < 0 || size.isEmpty())
         return {};
-    auto& pool = syncDocPool();
+    auto& pool = PdfPageCache::instance().d->syncPool;
     std::lock_guard<std::mutex> lock(pool.mutex);
     QPdfDocument* doc = pool.acquireLocked(path);
     return doc ? renderOnWhite(*doc, page, size) : QImage();
@@ -409,7 +524,7 @@ QImage PdfPageCache::renderCropSync(const QString& path, int page, const QRectF&
     const QRectF nr = normRect.intersected(QRectF(0.0, 0.0, 1.0, 1.0));
     if (nr.width() <= 1e-4 || nr.height() <= 1e-4)
         return {};
-    auto& pool = syncDocPool();
+    auto& pool = PdfPageCache::instance().d->syncPool;
     std::lock_guard<std::mutex> lock(pool.mutex);
     QPdfDocument* doc = pool.acquireLocked(path);
     if (!doc || page >= doc->pageCount())
@@ -448,7 +563,7 @@ QVector<PdfLinkItem> PdfPageCache::linksForPage(const QString& path, int page) {
     if (path.isEmpty() || page < 0)
         return {};
     const QString key = tileKey(path, page);
-    auto& pool = syncDocPool();
+    auto& pool = PdfPageCache::instance().d->syncPool;
     std::lock_guard<std::mutex> lock(pool.mutex);
     if (const auto it = pool.linksCache.constFind(key); it != pool.linksCache.constEnd())
         return it.value();
@@ -500,7 +615,7 @@ QVector<PdfLinkItem> PdfPageCache::linksForPage(const QString& path, int page) {
 QVector<PdfBookmarkItem> PdfPageCache::bookmarksFor(const QString& path) {
     if (path.isEmpty())
         return {};
-    auto& pool = syncDocPool();
+    auto& pool = PdfPageCache::instance().d->syncPool;
     std::lock_guard<std::mutex> lock(pool.mutex);
     if (const auto it = pool.bookmarksCache.constFind(path); it != pool.bookmarksCache.constEnd())
         return it.value();
@@ -685,7 +800,7 @@ QVector<QRectF> PdfPageCache::textSelectionRects(const QString& path, int page,
     QVector<QRectF> out;
     if (path.isEmpty() || page < 0)
         return out;
-    auto& pool = syncDocPool();
+    auto& pool = PdfPageCache::instance().d->syncPool;
     std::lock_guard<std::mutex> lock(pool.mutex);
     QPdfDocument* doc = pool.acquireLocked(path);
     if (!doc || page >= doc->pageCount())
@@ -699,8 +814,8 @@ QVector<QRectF> PdfPageCache::textSelectionRects(const QString& path, int page,
     const QPointF p2(std::clamp(endNorm.x(), 0.0, 1.0) * ptSize.width(),
                      std::clamp(endNorm.y(), 0.0, 1.0) * ptSize.height());
     QPdfSelection sel = doc->getSelection(page, p1, p2);
-    if (!sel.isValid() || sel.text().trimmed().isEmpty()) {
-        // Pequeña tolerancia vertical por si el trazo empieza ligeramente arriba/abajo de la línea base.
+    if ((!sel.isValid() || sel.text().trimmed().isEmpty()) && std::abs(p1.y() - p2.y()) < 10.0) {
+        // Pequeña tolerancia vertical solo en arrastres de un renglón (en multi-renglón min/max cruzaría esquinas).
         const QPointF lo(std::min(p1.x(), p2.x()), std::max(0.0, std::min(p1.y(), p2.y()) - 4.0));
         const QPointF hi(std::max(p1.x(), p2.x()), std::min(ptSize.height(), std::max(p1.y(), p2.y()) + 4.0));
         sel = doc->getSelection(page, lo, hi);
@@ -760,6 +875,110 @@ QVector<QRectF> PdfPageCache::textSelectionRects(const QString& path, int page,
             out.append(box);
     }
     return out;
+}
+
+void PdfPageCache::shutdown() {
+    d->shutdown();
+    std::lock_guard<std::mutex> lock(d->syncPool.mutex);
+    d->syncPool.docs.clear();
+    d->syncPool.linksCache.clear();
+    d->syncPool.bookmarksCache.clear();
+}
+
+void PdfPageCache::evictPath(const QString& path) {
+    if (path.isEmpty())
+        return;
+    const QString clean = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
+    auto matchesPrefix = [&](const QString& key) {
+#ifdef Q_OS_WIN
+        return key.startsWith(path + QLatin1Char('|'), Qt::CaseInsensitive)
+            || key.startsWith(clean + QLatin1Char('|'), Qt::CaseInsensitive);
+#else
+        return key.startsWith(path + QLatin1Char('|'))
+            || key.startsWith(clean + QLatin1Char('|'));
+#endif
+    };
+    auto matchesPath = [&](const QString& other) {
+#ifdef Q_OS_WIN
+        return other.compare(path, Qt::CaseInsensitive) == 0
+            || QDir::cleanPath(other).compare(clean, Qt::CaseInsensitive) == 0;
+#else
+        return other == path || QDir::cleanPath(other) == clean;
+#endif
+    };
+
+    {
+        QMutexLocker lock(&d->mutex);
+        for (auto it = d->entries.begin(); it != d->entries.end();) {
+            if (matchesPrefix(it.key())) {
+                d->bytes -= it->tile.image.sizeInBytes();
+                d->bytes -= it->overview.sizeInBytes();
+                it = d->entries.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        for (auto it = d->pending.begin(); it != d->pending.end();) {
+            if (matchesPrefix(it.key()))
+                it = d->pending.erase(it);
+            else
+                ++it;
+        }
+        for (auto it = d->thumbs.begin(); it != d->thumbs.end();) {
+            if (matchesPrefix(it.key()))
+                it = d->thumbs.erase(it);
+            else
+                ++it;
+        }
+        for (auto it = d->thumbPending.begin(); it != d->thumbPending.end();) {
+            if (matchesPrefix(*it))
+                it = d->thumbPending.erase(it);
+            else
+                ++it;
+        }
+    }
+
+    {
+        std::unique_lock<std::mutex> qlock(d->qMutex);
+        auto pruneQueue = [&](std::deque<Job>& q) {
+            q.erase(std::remove_if(q.begin(), q.end(), [&](const Job& j) { return matchesPath(j.path); }),
+                    q.end());
+        };
+        pruneQueue(d->queue);
+        pruneQueue(d->thumbQueue);
+        if (!d->stop) {
+            d->evictPaths.insert(path);
+            if (clean != path)
+                d->evictPaths.insert(clean);
+            d->qCv.notify_one();
+            if (std::this_thread::get_id() != d->worker.get_id()) {
+                d->evictCv.wait(qlock, [this] { return d->stop || d->evictPaths.isEmpty(); });
+            }
+        }
+    }
+
+    {
+        auto& pool = d->syncPool;
+        std::lock_guard<std::mutex> slock(pool.mutex);
+        for (auto it = pool.docs.begin(); it != pool.docs.end();) {
+            if (matchesPath(QString::fromStdString(it->first)))
+                it = pool.docs.erase(it);
+            else
+                ++it;
+        }
+        for (auto it = pool.bookmarksCache.begin(); it != pool.bookmarksCache.end();) {
+            if (matchesPath(it.key()))
+                it = pool.bookmarksCache.erase(it);
+            else
+                ++it;
+        }
+        for (auto it = pool.linksCache.begin(); it != pool.linksCache.end();) {
+            if (matchesPrefix(it.key()))
+                it = pool.linksCache.erase(it);
+            else
+                ++it;
+        }
+    }
 }
 
 } // namespace finily

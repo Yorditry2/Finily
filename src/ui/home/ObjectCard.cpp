@@ -22,9 +22,6 @@
 
 namespace finily {
 namespace {
-constexpr qreal kVisTop = 12.0;
-constexpr qreal kNameTop = kVisTop + libobj::kVisualHeight + 11.0;
-
 QPainterPath starIconPath(const QRectF& target) {
     // Misma geometría que resources/icons/ui/star.svg (viewBox 24x24).
     static constexpr QPointF pts[10] = {
@@ -66,7 +63,6 @@ private:
 
 ObjectCard::ObjectCard(QWidget* parent)
     : QWidget(parent) {
-    setFixedSize(kCardWidth, kCardHeight);
     setCursor(Qt::PointingHandCursor);
     setAttribute(Qt::WA_StyledBackground, false);
     setAttribute(Qt::WA_Hover, true);
@@ -74,10 +70,6 @@ ObjectCard::ObjectCard(QWidget* parent)
     setMouseTracking(true);
 
     m_hoverAnim = new QPropertyAnimation(this, "hoverProgress", this);
-    m_hoverAnim->setDuration(tokens::motion::Fast);
-    m_hoverAnim->setEasingCurve(tokens::motion::out());
-
-    m_pressAnim = new QPropertyAnimation(this, "pressScale", this);
 }
 
 void ObjectCard::setHoverProgress(qreal v) {
@@ -85,69 +77,31 @@ void ObjectCard::setHoverProgress(qreal v) {
     update();
 }
 
-void ObjectCard::setPressScale(qreal v) {
-    m_pressScale = v;
-    update();
-}
-
-void ObjectCard::setAppearScale(qreal v) {
-    m_appearScale = v;
-    if (!m_appearFadeAnim)
-        m_appearOpacity = std::clamp((v - 0.8) / 0.2, 0.0, 1.0);
-    update();
-}
-
 void ObjectCard::playPopIn() {
-    if (m_appearAnim) {
-        m_appearAnim->stop();
-        m_appearAnim->deleteLater();
-        m_appearAnim = nullptr;
-    }
     if (m_appearFadeAnim) {
         m_appearFadeAnim->stop();
         m_appearFadeAnim->deleteLater();
         m_appearFadeAnim = nullptr;
     }
 
-    if (tokens::reducedMotion()) {
-        m_appearScale = 1.0;
-        m_appearOpacity = 0.0;
-        auto* fade = new QVariantAnimation(this);
-        fade->setDuration(tokens::motion::Reduced);
-        fade->setEasingCurve(QEasingCurve::Linear);
-        fade->setStartValue(0.0);
-        fade->setEndValue(1.0);
-        connect(fade, &QVariantAnimation::valueChanged, this, [this](const QVariant& val) {
-            m_appearOpacity = std::clamp(val.toReal(), 0.0, 1.0);
-            update();
-        });
-        connect(fade, &QVariantAnimation::finished, this, [this, fade]() {
-            if (m_appearFadeAnim == fade)
-                m_appearFadeAnim = nullptr;
-            m_appearOpacity = 1.0;
-            update();
-        });
-        m_appearFadeAnim = fade;
-        fade->start(QAbstractAnimation::DeleteWhenStopped);
-        return;
-    }
-
-    m_appearScale = 0.8;
     m_appearOpacity = 0.0;
-    auto* anim = new QPropertyAnimation(this, "appearScale", this);
-    anim->setDuration(tokens::motion::Slow);
-    anim->setEasingCurve(tokens::motion::spring());
-    anim->setStartValue(0.8);
-    anim->setEndValue(1.0);
-    connect(anim, &QPropertyAnimation::finished, this, [this, anim]() {
-        if (m_appearAnim == anim)
-            m_appearAnim = nullptr;
-        m_appearScale = 1.0;
+    auto* fade = new QVariantAnimation(this);
+    fade->setDuration(tokens::motion::Fade);
+    fade->setEasingCurve(QEasingCurve::Linear);
+    fade->setStartValue(0.0);
+    fade->setEndValue(1.0);
+    connect(fade, &QVariantAnimation::valueChanged, this, [this](const QVariant& val) {
+        m_appearOpacity = std::clamp(val.toReal(), 0.0, 1.0);
+        update();
+    });
+    connect(fade, &QVariantAnimation::finished, this, [this, fade]() {
+        if (m_appearFadeAnim == fade)
+            m_appearFadeAnim = nullptr;
         m_appearOpacity = 1.0;
         update();
     });
-    m_appearAnim = anim;
-    anim->start(QAbstractAnimation::DeleteWhenStopped);
+    m_appearFadeAnim = fade;
+    fade->start(QAbstractAnimation::DeleteWhenStopped);
 }
 
 void ObjectCard::setPalette(const HomePalette& pal, bool dark) {
@@ -186,6 +140,23 @@ void ObjectCard::setFavoriteBadge(bool on) {
     update();
 }
 
+void ObjectCard::setFavoriteButton(bool on) {
+    m_favoriteButton = on;
+    update();
+}
+
+void ObjectCard::setDots(const QVector<QColor>& dots) {
+    m_dots = dots;
+    update();
+}
+
+void ObjectCard::setPicking(bool on) {
+    if (m_picking == on)
+        return;
+    m_picking = on;
+    update();
+}
+
 void ObjectCard::setShowDetail(bool show) {
     if (m_showDetail == show)
         return;
@@ -200,31 +171,37 @@ void ObjectCard::setShowMoreButton(bool show) {
     update();
 }
 
-qreal ObjectCard::visualLift() const {
-    return tokens::reducedMotion() ? 0.0 : m_hover * 3.0;
+QRectF ObjectCard::tile() const {
+    return QRectF(0, 0, width(), height() - 51);
 }
 
-QPointF ObjectCard::visualBottomCenter() const {
-    return QPointF(width() / 2.0, kVisTop + libobj::kVisualHeight - visualLift());
+QColor ObjectCard::tileColor() const {
+    return m_dark ? QColor(QStringLiteral("#2a2a2e")) : QColor(QStringLiteral("#e4e4ea"));
 }
 
-QRectF ObjectCard::visualBounds(const QPointF& bc) const {
-    return QRectF(bc.x() - 92.0, bc.y() - libobj::kVisualHeight, 184.0, libobj::kVisualHeight);
+// Marco igual para todo: fondo, contenido recortado y filo fino.
+void ObjectCard::paintFrame(QPainter& painter) {
+    const qreal radius = 16.0;
+    QPainterPath outline;
+    outline.addRoundedRect(tile().adjusted(0.5, 0.5, -0.5, -0.5), radius, radius);
+    painter.fillPath(outline, tileColor());
+    painter.save();
+    painter.setClipPath(outline);
+    paintTile(painter, tile());
+    painter.restore();
+    painter.setPen(QPen(sheetColors(m_dark).sep, 0.75));
+    painter.setBrush(Qt::NoBrush);
+    painter.drawPath(outline);
 }
 
 bool ObjectCard::isActionButtonAt(const QPointF& pos) const {
-    return m_showMoreButton && moreButtonRect().adjusted(-3, -3, 3, 3).contains(pos);
-}
-
-void ObjectCard::paintVisualWithLift(QPainter& painter, const QPointF& bc, qreal lift) {
-    Q_UNUSED(lift);
-    paintVisual(painter, bc);
+    if (m_picking)
+        return false;
+    return (m_showMoreButton && moreButtonRect().contains(pos)) || (m_favoriteButton && starRect().contains(pos));
 }
 
 QRect ObjectCard::visualRectInCard() const {
-    const QPointF bc = visualBottomCenter();
-    const QRectF raw = visualBounds(bc).adjusted(-6.0, -4.0, 6.0, 10.0);
-    return raw.toAlignedRect().intersected(rect());
+    return tile().toAlignedRect().intersected(rect());
 }
 
 QPixmap ObjectCard::grabVisualPixmap() const {
@@ -239,67 +216,44 @@ QPixmap ObjectCard::grabVisualPixmap() const {
     p.setRenderHint(QPainter::Antialiasing, true);
     p.setRenderHint(QPainter::SmoothPixmapTransform, true);
     p.translate(-r.topLeft());
-    const_cast<ObjectCard*>(this)->paintVisualWithLift(p, visualBottomCenter(), 0.0);
+    const_cast<ObjectCard*>(this)->paintFrame(p);
     p.end();
     return pix;
 }
 
+// Botones redondos sobre la tarjeta: estrella arriba a la derecha (como .fv en la maqueta).
 QRectF ObjectCard::moreButtonRect() const {
-    return QRectF(width() - 36.0, 10.0, 28.0, 28.0);
+    const QRectF v = tile();
+    return QRectF(v.right() - 46.0, v.bottom() - 46.0, 36.0, 36.0);
 }
 
-void ObjectCard::startPressAnim(qreal target, int durationMs, const QEasingCurve& curve) {
-    if (!m_pressAnim)
-        return;
-    m_pressAnim->stop();
-    m_pressAnim->setDuration(durationMs);
-    m_pressAnim->setEasingCurve(curve);
-    m_pressAnim->setStartValue(m_pressScale);
-    m_pressAnim->setEndValue(target);
-    m_pressAnim->start();
+QRectF ObjectCard::starRect() const {
+    const QRectF v = tile();
+    return QRectF(v.right() - 44.0, v.top() + 10.0, 34.0, 34.0);
 }
 
 void ObjectCard::paintEvent(QPaintEvent*) {
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
 
-    if (m_appearOpacity < 1.0 || m_appearScale != 1.0) {
+    if (m_appearOpacity < 1.0)
         painter.setOpacity(m_appearOpacity);
-        const QPointF center = QRectF(rect()).center();
-        painter.translate(center);
-        painter.scale(m_appearScale, m_appearScale);
-        painter.translate(-center);
-    }
 
     const tokens::Palette tk = tokens::paletteFor(m_dark);
 
-    // Solo selección (.obj.sel) o destino de arrastre (.obj.drop) pintan caja; nunca en hover.
-    if (m_selected || m_dropTarget) {
-        const QColor borderCol = m_dropTarget
-            ? tk.accent
-            : (m_dark ? QColor(255, 255, 255, 56) : QColor(24, 24, 27, 41));
-        painter.setPen(QPen(borderCol, 1.5));
-        painter.setBrush(tk.hover);
-        painter.drawRoundedRect(QRectF(rect()).adjusted(0.75, 0.75, -0.75, -0.75), 14.0, 14.0);
-    }
-
-    const QPointF bc = visualBottomCenter();
     const qreal itemOpacity = contentOpacity();
 
     painter.save();
-    painter.setOpacity(painter.opacity() * itemOpacity);
-    if (m_pressScale != 1.0) {
-        painter.translate(bc);
-        painter.scale(m_pressScale, m_pressScale);
-        painter.translate(-bc);
-    }
-    paintVisualWithLift(painter, bc, visualLift());
+    painter.setOpacity(painter.opacity() * itemOpacity * (m_picking && m_selected ? 0.62 : 1.0));
+    paintFrame(painter);
     painter.restore();
 
-    const qreal w = width() - 20.0;
+    const qreal nameTop = tile().bottom() + 11.0;
+    const qreal detailTop = nameTop + 22.0;
+    const qreal w = width() - 4.0;
     QFont nf = QApplication::font();
-    nf.setPixelSize(14);
-    nf.setWeight(QFont::Medium);
+    nf.setPixelSize(15);
+    nf.setWeight(QFont::DemiBold);
     painter.save();
     painter.setOpacity(painter.opacity() * itemOpacity);
     painter.setFont(nf);
@@ -310,16 +264,15 @@ void ObjectCard::paintEvent(QPaintEvent*) {
         if (!m_highlight.isEmpty()) {
             const int at = shown.indexOf(m_highlight, 0, Qt::CaseInsensitive);
             if (at >= 0) {
-                const qreal tw = fm.horizontalAdvance(shown);
-                const qreal x0 = 10 + (w - tw) / 2.0 + fm.horizontalAdvance(shown.left(at));
+                const qreal x0 = 2.0 + fm.horizontalAdvance(shown.left(at));
                 const qreal mw = fm.horizontalAdvance(shown.mid(at, m_highlight.size()));
                 painter.setPen(Qt::NoPen);
                 painter.setBrush(m_dark ? QColor(250, 204, 21, 80) : QColor(250, 204, 21, 115));
-                painter.drawRoundedRect(QRectF(x0 - 1, kNameTop + 0.5, mw + 2, 19), 3, 3);
+                painter.drawRoundedRect(QRectF(x0 - 1, nameTop + 0.5, mw + 2, 19), 3, 3);
                 painter.setPen(m_pal.text);
             }
         }
-        painter.drawText(QRectF(10, kNameTop, w, 20), Qt::AlignHCenter | Qt::AlignVCenter, shown);
+        painter.drawText(QRectF(2, nameTop, w, 20), Qt::AlignLeft | Qt::AlignVCenter, shown);
     }
 
     if (!m_renameError.isEmpty()) {
@@ -329,7 +282,7 @@ void ObjectCard::paintEvent(QPaintEvent*) {
         const QString errShown = QFontMetrics(ef).elidedText(m_renameError, Qt::ElideRight, int(width() - 24));
         const qreal tw = QFontMetrics(ef).horizontalAdvance(errShown);
         const qreal pw = std::min(width() - 12.0, tw + 14.0);
-        const QRectF pill((width() - pw) / 2.0, kNameTop + 25.0, pw, 18.0);
+        const QRectF pill(0.0, nameTop + 25.0, pw, 18.0);
         painter.setPen(Qt::NoPen);
         painter.setBrush(tk.dangerSoft);
         painter.drawRoundedRect(pill, 6.0, 6.0);
@@ -338,37 +291,63 @@ void ObjectCard::paintEvent(QPaintEvent*) {
         painter.drawText(pill, Qt::AlignCenter, errShown);
     } else if (m_showDetail) {
         QFont df = QApplication::font();
-        df.setPixelSize(12);
+        df.setPixelSize(13);
+        df.setWeight(QFont::Medium);
         painter.setFont(df);
+        const int dotsW = m_dots.isEmpty() ? 0 : int(m_dots.size()) * 6 + 3 + 5;
+        const QString line = QFontMetrics(df).elidedText(m_hasDetailOverride ? m_detailOverride : detailText(),
+                                                         Qt::ElideMiddle, int(w) - dotsW);
+        const int tw = QFontMetrics(df).horizontalAdvance(line);
+        constexpr qreal textLeft = 2.0;
+        qreal x = textLeft;
+        for (const QColor& dot : m_dots) { // montados uno sobre otro, con borde del fondo
+            painter.setPen(QPen(tk.bg, 1.5));
+            painter.setBrush(dot);
+            painter.drawEllipse(QRectF(x - 0.75, detailTop + 3.25, 10.5, 10.5));
+            x += 6;
+        }
         painter.setPen(m_pal.muted);
-        painter.drawText(QRectF(10, kNameTop + 21, w, 17), Qt::AlignHCenter | Qt::AlignVCenter,
-                         QFontMetrics(df).elidedText(m_hasDetailOverride ? m_detailOverride : detailText(),
-                                                     Qt::ElideMiddle, int(w)));
+        painter.drawText(QRectF(textLeft + dotsW, detailTop, tw + 2, 18),
+                         Qt::AlignLeft | Qt::AlignVCenter, line);
     }
     painter.restore();
 
-    if (m_favoriteBadge) {
-        const qreal fadeOut = m_showMoreButton ? (1.0 - std::clamp((m_hover - 0.2) / 0.4, 0.0, 1.0)) : 1.0;
-        if (fadeOut > 0.01) {
-            painter.save();
-            painter.setOpacity(painter.opacity() * fadeOut);
-            painter.setPen(Qt::NoPen);
-            painter.setBrush(tk.faint);
-            painter.drawPath(starIconPath(QRectF(width() - 30.0, 14.0, 15.0, 15.0)));
-            painter.restore();
-        }
+    if (m_picking) {
+        const QRectF v = tile();
+        const QRectF mark(v.right() - 38.0, v.top() + 10.0, 28.0, 28.0);
+        const QColor blue = kMarkBlue;
+        painter.setPen(m_selected ? QPen(Qt::white, 2.0) : QPen(QColor(0, 0, 0, 70), 1.0));
+        painter.setBrush(m_selected ? blue : QColor(255, 255, 255, 225));
+        painter.drawEllipse(mark.adjusted(1, 1, -1, -1));
+        if (m_selected)
+            paintUiIcon(&painter, mark.adjusted(6, 6, -6, -6), QStringLiteral("check"), Qt::white);
+        return;
     }
 
-    if (m_showMoreButton && m_hover > 0.5) {
-        const QRectF mb = moreButtonRect();
-        painter.save();
-        painter.setOpacity(painter.opacity() * ((m_hover - 0.5) * 2.0));
-        painter.setPen(QPen(m_pal.border, 1));
-        painter.setBrush(m_pal.surface);
-        painter.drawEllipse(mb);
-        paintUiIcon(&painter, mb.adjusted(6, 6, -6, -6), QStringLiteral("more"), m_pal.icon);
-        painter.restore();
+    const qreal shown = std::clamp((m_hover - 0.3) / 0.7, 0.0, 1.0);
+    const SheetColors sc = sheetColors(m_dark);
+    painter.save();
+    if (m_favoriteBadge || (m_favoriteButton && shown > 0.0)) {
+        const QRectF at = starRect();
+        painter.setOpacity(m_appearOpacity * (m_favoriteBadge ? 1.0 : shown));
+        painter.setPen(QPen(sc.edge, 0.75));
+        painter.setBrush(m_favoriteBadge ? sc.menu : QColor(20, 20, 23, 185));
+        painter.drawEllipse(at);
+        const QPainterPath star = starIconPath(at.adjusted(6, 6, -6, -6));
+        if (m_favoriteBadge)
+            painter.fillPath(star, QColor(0xF5, 0xA3, 0x00));
+        else
+            painter.strokePath(star, QPen(Qt::white, 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
     }
+    if (m_showMoreButton && shown > 0.0) {
+        const QRectF at = moreButtonRect();
+        painter.setOpacity(m_appearOpacity * shown);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(QColor(20, 20, 23, 185));
+        painter.drawEllipse(at);
+        paintUiIcon(&painter, at.adjusted(6, 6, -6, -6), QStringLiteral("more"), Qt::white);
+    }
+    painter.restore();
 }
 
 bool ObjectCard::event(QEvent* event) {
@@ -376,15 +355,14 @@ bool ObjectCard::event(QEvent* event) {
         && (event->type() == QEvent::UngrabMouse || event->type() == QEvent::TouchCancel
             || event->type() == QEvent::Hide || event->type() == QEvent::WindowDeactivate)) {
         m_longPressTimer->stop();
-        m_pressed = false;
     }
     return QWidget::event(event);
 }
 
 void ObjectCard::enterEvent(QEnterEvent*) {
     m_hoverAnim->stop();
-    m_hoverAnim->setDuration(tokens::motion::duration(tokens::motion::Fast));
-    m_hoverAnim->setEasingCurve(tokens::motion::curve(tokens::motion::out()));
+    m_hoverAnim->setDuration(tokens::motion::Slide);
+    m_hoverAnim->setEasingCurve(tokens::motion::easeOut());
     m_hoverAnim->setStartValue(m_hover);
     m_hoverAnim->setEndValue(1.0);
     m_hoverAnim->start();
@@ -394,19 +372,11 @@ void ObjectCard::leaveEvent(QEvent*) {
     if (m_longPressTimer)
         m_longPressTimer->stop();
     m_hoverAnim->stop();
-    m_hoverAnim->setDuration(tokens::motion::duration(tokens::motion::Fast));
-    m_hoverAnim->setEasingCurve(tokens::motion::curve(tokens::motion::in()));
+    m_hoverAnim->setDuration(tokens::motion::Slide);
+    m_hoverAnim->setEasingCurve(tokens::motion::easeOut());
     m_hoverAnim->setStartValue(m_hover);
     m_hoverAnim->setEndValue(0.0);
     m_hoverAnim->start();
-
-    if (m_pressed) {
-        m_pressed = false;
-        if (tokens::reducedMotion())
-            setPressScale(1.0);
-        else
-            startPressAnim(1.0, tokens::motion::Base, tokens::motion::spring());
-    }
 }
 
 void ObjectCard::mousePressEvent(QMouseEvent* event) {
@@ -416,15 +386,7 @@ void ObjectCard::mousePressEvent(QMouseEvent* event) {
         m_longPressed = false;
         if (m_longPressTimer)
             m_longPressTimer->stop();
-        if (!m_renameEdit && !isActionButtonAt(event->position())) {
-            m_pressed = true;
-            m_canStartDrag = true;
-            if (!tokens::reducedMotion())
-                startPressAnim(0.96, 90, tokens::motion::in());
-        } else {
-            m_pressed = false;
-            m_canStartDrag = false;
-        }
+        m_canStartDrag = !m_renameEdit && !isActionButtonAt(event->position());
         event->accept();
         return;
     }
@@ -433,19 +395,13 @@ void ObjectCard::mousePressEvent(QMouseEvent* event) {
 
 void ObjectCard::mouseMoveEvent(QMouseEvent* event) {
     if (m_longPressTimer && m_longPressTimer->isActive()) {
-        if ((event->position().toPoint() - m_pressPos).manhattanLength() >= std::max(10, QApplication::startDragDistance())) {
+        if ((event->position().toPoint() - m_pressPos).manhattanLength() >= std::max(10, QApplication::startDragDistance()))
             m_longPressTimer->stop();
-            m_pressed = false;
-        }
     }
     if ((event->buttons() & Qt::LeftButton) && m_canStartDrag && !m_draggingOut && !m_renameEdit) {
         if ((event->position().toPoint() - m_pressPos).manhattanLength() >= QApplication::startDragDistance()) {
             m_draggingOut = true;
             m_canStartDrag = false;
-            m_pressed = false;
-            if (m_pressAnim)
-                m_pressAnim->stop();
-            setPressScale(1.0);
             emit dragStarted(this, event->globalPosition().toPoint());
             event->accept();
             return;
@@ -461,16 +417,7 @@ void ObjectCard::mouseReleaseEvent(QMouseEvent* event) {
         const bool wasLongPressed = m_longPressed;
         m_longPressed = false;
         const bool wasDraggingOut = m_draggingOut;
-        const bool wasPressed = m_pressed;
-        m_pressed = false;
         m_canStartDrag = false;
-
-        if (wasPressed) {
-            if (tokens::reducedMotion())
-                setPressScale(1.0);
-            else
-                startPressAnim(1.0, tokens::motion::Base, tokens::motion::spring());
-        }
 
         if (wasDraggingOut || wasLongPressed) {
             m_draggingOut = false;
@@ -479,7 +426,17 @@ void ObjectCard::mouseReleaseEvent(QMouseEvent* event) {
         }
 
         if (rect().contains(event->pos())) {
-            if (m_showMoreButton && moreButtonRect().adjusted(-3, -3, 3, 3).contains(event->position())) {
+            if (m_picking) {
+                emit selectionClicked(this, event->modifiers() | Qt::ControlModifier);
+                event->accept();
+                return;
+            }
+            if (m_favoriteButton && starRect().contains(event->position())) {
+                emit favoriteToggled(this);
+                event->accept();
+                return;
+            }
+            if (m_showMoreButton && moreButtonRect().contains(event->position())) {
                 emit menuRequested(mapToGlobal(moreButtonRect().bottomLeft().toPoint() + QPoint(0, 4)));
                 event->accept();
                 return;
@@ -514,25 +471,24 @@ void ObjectCard::updateRenameStyle() {
     if (!m_renameEdit)
         return;
     const tokens::Palette tk = tokens::paletteFor(m_dark);
-    const QColor borderCol = m_renameError.isEmpty() ? tk.accent : tk.danger;
+    const QColor borderCol = m_renameError.isEmpty() ? kMarkBlue : tk.danger;
     m_renameEdit->setStyleSheet(QStringLiteral(
-        "QLineEdit { background: %1; color: %2; border: 1.5px solid %3; border-radius: 6px;"
-        " padding: 0 4px; selection-background-color: %4; selection-color: %2; }")
-        .arg(tk.surface.name(), tk.text.name(), borderCol.name(), tk.soft.name(QColor::HexArgb)));
+        "QLineEdit { background: %1; color: %2; border: 1.5px solid %3; border-radius: 9px;"
+        " padding: 0 4px; selection-background-color: rgba(10,132,255,0.24); selection-color: %2; }")
+        .arg(tk.surface.name(), tk.text.name(), borderCol.name()));
 }
 
 void ObjectCard::openRenameEditor(const QString& initialText) {
     if (m_renameEdit)
         return;
     m_renameEdit = new QLineEdit(initialText, this);
-    m_renameEdit->setAlignment(Qt::AlignCenter);
     m_renameEdit->setFrame(false);
     QFont nf = QApplication::font();
-    nf.setPixelSize(14);
-    nf.setWeight(QFont::Medium);
+    nf.setPixelSize(15);
+    nf.setWeight(QFont::DemiBold);
     m_renameEdit->setFont(nf);
     updateRenameStyle();
-    m_renameEdit->setGeometry(8, int(kNameTop) - 3, width() - 16, 26);
+    m_renameEdit->setGeometry(0, int(tile().bottom()) + 7, std::min(width(), 360), 28);
     m_renameEdit->installEventFilter(new RenameKeyFilter(m_renameEdit, [this] { finishRename(false); }));
     connect(m_renameEdit, &QLineEdit::textChanged, this, [this] {
         if (!m_renameError.isEmpty()) {

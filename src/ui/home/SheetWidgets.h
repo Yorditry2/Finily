@@ -12,60 +12,68 @@
 #include <QVector>
 #include <QWidget>
 
-class QGraphicsOpacityEffect;
+class QLabel;
 class QPropertyAnimation;
-class QPushButton;
+class QScrollArea;
+class QVariantAnimation;
+class QVBoxLayout;
 
 namespace finily {
 
-// Widgets propios de las tarjetas laterales (mockups 04 y 06). Todos se pintan
-// con QPainter y leen sus colores de tokens::paletteFor(dark): así ningún tema
-// del sistema puede alterarlos.
-
-// Héroe superior: fondo del documento en vivo, chip de tipo, cierre y título editable.
-class SheetHero : public QWidget {
+// ---------------------------------------------------------------- piezas iOS
+// Base de los controles de las hojas. Se pintan opacos sobre el color de la hoja:
+// al animarse no obligan a repintar la biblioteca que hay detrás.
+class SheetPiece : public QWidget {
     Q_OBJECT
 public:
-    explicit SheetHero(const QString& chipText, const QString& chipIcon, QWidget* parent = nullptr,
-                       int height = 148);
-    // Modo carpeta (mockup 06): fondo neutro liso y la carpeta grande al centro.
-    void setFolder(int colorIndex, int iconIndex);
-    QLineEdit* titleEdit() const { return m_title; }
-    void setDark(bool dark);
-    void setLook(const ThemeConfig& theme, BackgroundTemplate tpl, double scale);
+    explicit SheetPiece(QWidget* parent = nullptr);
+    virtual void setDark(bool dark);
+    void setUnder(const QColor& under) { m_under = under; } // fuera de una hoja: color de lo que tiene detrás
+
+protected:
+    void begin(QPainter& p) const;       // suavizado + fondo
+    void paintGroup(QPainter& p) const;  // grupo redondeado a todo el tamaño
+    void slideTo(int from, int to, bool animated);
+    qreal phase() const;                 // 0..1 (muelle, puede pasarse un poco)
+    SheetColors m_c;
+    bool m_dark = false;
+    int m_prev = -1, m_current = -1, m_hover = -1;
+
+private:
+    QVariantAnimation* m_anim = nullptr;
+    QColor m_under;
+};
+
+// Segmentado con pastilla que se desliza.
+class SegControl : public SheetPiece {
+    Q_OBJECT
+public:
+    explicit SegControl(const QStringList& labels, QWidget* parent = nullptr);
+    void setCurrent(int index, bool animated = true);
+    int current() const { return m_current; }
+    void setActive(bool on); // apagado: se ve tenue y no responde
 
 signals:
-    void closeClicked();
+    void picked(int index);
 
 protected:
     void paintEvent(QPaintEvent*) override;
     void mousePressEvent(QMouseEvent* e) override;
-    void mouseMoveEvent(QMouseEvent* e) override;
 
 private:
-    QRectF closeRect() const;
-    QLineEdit* m_title = nullptr;
-    QString m_chipText, m_chipIcon;
-    ThemeConfig m_theme = getThemeConfig(ThemeId::DarkBoard);
-    BackgroundTemplate m_tpl = BackgroundTemplate::Grid;
-    double m_scale = 1.0;
-    bool m_dark = false;
-    bool m_folderMode = false;
-    int m_folderColor = 0, m_folderIcon = 0;
+    QStringList m_labels;
+    bool m_active = true;
 };
 
-// Fila de muestras circulares de 26 px repartidas a lo ancho (más botón '+' opcional).
-class SwatchRow : public QWidget {
+// Colores redondos dentro de un grupo, con «+» opcional para un color libre.
+class ColorDots : public SheetPiece {
     Q_OBJECT
 public:
-    explicit SwatchRow(QWidget* parent = nullptr);
-    void setColors(const QVector<QColor>& colors, const QStringList& names);
-    void setCurrent(int index);
-    void setDark(bool dark);
-    void setShowMoreButton(bool on);
-    void setMoreActive(bool on);
-    void setMoreColor(const QColor& c);
-    QPointF moreCenterInWidget() const;
+    explicit ColorDots(QWidget* parent = nullptr);
+    void setColors(const QVector<QColor>& colors, const QStringList& names = {});
+    void setCurrent(int index, bool animated = true); // -1: el color libre
+    void setMore(bool show, const QColor& custom = {});
+    QRect moreRectIn(const QWidget* ancestor) const; // el punto «Otro color»
 
 signals:
     void picked(int index);
@@ -73,153 +81,110 @@ signals:
 
 protected:
     void paintEvent(QPaintEvent*) override;
-    void mouseReleaseEvent(QMouseEvent* e) override;
+    void mousePressEvent(QMouseEvent* e) override;
+    bool event(QEvent* e) override;
 
 private:
-    QRectF cellRect(int i) const;
+    int count() const { return int(m_colors.size()) + (m_showMore ? 1 : 0); }
+    int hit(const QPointF& pos) const;
+    QRectF cell(int i) const;
     QVector<QColor> m_colors;
     QStringList m_names;
-    int m_current = 0;
-    bool m_dark = false;
     bool m_showMore = false;
-    bool m_moreActive = false;
-    QColor m_moreColor;
+    QColor m_custom;
 };
 
-// Cuatro muestras de plantilla (liso, cuadrícula, puntos, rayado) en neutro fijo.
-class TemplateRow : public QWidget {
+// Símbolos en círculos; el nombre vacío es «sin símbolo».
+class SymbolDots : public SheetPiece {
     Q_OBJECT
 public:
-    explicit TemplateRow(QWidget* parent = nullptr);
-    void setCurrent(BackgroundTemplate t);
-    void setDark(bool dark);
+    SymbolDots(const QStringList& icons, int columns, int width, QWidget* parent = nullptr);
+    void setCurrent(int index, bool animated = true);
 
 signals:
-    void picked(BackgroundTemplate t);
-
-protected:
-    void paintEvent(QPaintEvent*) override;
-    void mouseReleaseEvent(QMouseEvent* e) override;
-
-private:
-    QRectF cellRect(int i) const;
-    BackgroundTemplate m_current = BackgroundTemplate::Grid;
-    bool m_dark = false;
-};
-
-// Regla de trama en mm con pulgar arrastrable y botones − / +.
-class MmRuler : public QWidget {
-    Q_OBJECT
-public:
-    static constexpr double kMin = 3.0, kMax = 12.0, kStep = 0.5;
-    explicit MmRuler(QWidget* parent = nullptr);
-    double value() const { return m_value; }
-    void setValue(double mm);
-    void setDark(bool dark);
-
-signals:
-    void valueChanged(double mm);
+    void picked(int index);
 
 protected:
     void paintEvent(QPaintEvent*) override;
     void mousePressEvent(QMouseEvent* e) override;
     void mouseMoveEvent(QMouseEvent* e) override;
-    void mouseReleaseEvent(QMouseEvent* e) override;
+    void leaveEvent(QEvent*) override;
 
 private:
-    QRectF stepperRect() const;
-    QRectF trackRect() const;
-    double valueAt(qreal x) const;
-    void commit(double mm);
-    double m_value = 5.0;
-    bool m_dragging = false;
-    bool m_dark = false;
+    int hit(const QPointF& pos) const;
+    QRectF cell(int i) const;
+    QStringList m_icons;
+    int m_cols;
 };
 
-// Chip informativo (ícono + texto + chevron opcional).
-class InfoChip : public QWidget {
+// Las cuatro plantillas de hoja: lisa, cuadrícula, puntos y rayada.
+class TemplateTiles : public SheetPiece {
     Q_OBJECT
 public:
-    InfoChip(const QString& icon, const QString& text, bool chevron, bool dashed, QWidget* parent = nullptr);
-    void setText(const QString& text);
-    void setMaxWidth(int maxWidth);
-    void setDashed(bool dashed);
-    void setDark(bool dark);
+    explicit TemplateTiles(int width, QWidget* parent = nullptr);
+    void setCurrent(BackgroundTemplate tpl, bool animated = true);
+    void setPaper(const QColor& paper);
 
 signals:
-    void clicked();
+    void picked(finily::BackgroundTemplate tpl);
 
 protected:
     void paintEvent(QPaintEvent*) override;
-    void mouseReleaseEvent(QMouseEvent*) override;
+    void mousePressEvent(QMouseEvent* e) override;
 
 private:
-    QString m_icon, m_text;
-    int m_maxWidth = 180;
-    bool m_chevron, m_dashed, m_dark = false;
+    QRectF cell(int i) const;
+
+    QColor m_paper = Qt::white;
 };
 
-// Etiqueta de sección: 10 px, mayúsculas, espaciada.
-QWidget* makeKicker(const QString& text, QWidget* parent, bool dark);
+// Grupo de filas: título a la izquierda y valor con flecha, o un control, a la derecha.
+class FormGroup : public SheetPiece {
+    Q_OBJECT
+public:
+    explicit FormGroup(QWidget* parent = nullptr);
+    int addRow(const QString& title);
+    int addRow(const QString& title, SheetPiece* control, int controlWidth);
+    void setValue(int row, const QString& value);
+    void setDanger(bool on) { m_danger = on; } // acción suelta en rojo («Eliminar etiqueta»)
+    QRect rowRectIn(const QWidget* ancestor, int row) const; // para anclar menús
+    void setDark(bool dark) override;
 
-// Botón principal «Crear …» (38 px, acento).
-QPushButton* makeCtaButton(const QString& text, QWidget* parent, bool dark);
+signals:
+    void rowClicked(int row);
 
-// Reaplica el tema claro/oscuro a kickers y botones CTA dentro de un contenedor.
+protected:
+    void paintEvent(QPaintEvent*) override;
+    void resizeEvent(QResizeEvent*) override;
+    void mouseMoveEvent(QMouseEvent* e) override;
+    void mouseReleaseEvent(QMouseEvent* e) override;
+    void leaveEvent(QEvent*) override;
+
+private:
+    struct Row {
+        QString title, value;
+        SheetPiece* control = nullptr;
+        int controlWidth = 0;
+    };
+    QVector<Row> m_rows;
+    bool m_danger = false;
+};
+
+// Cuadrícula, puntos o renglones con la separación en píxeles (vistas previas).
+void paintPattern(QPainter& p, const QRectF& area, BackgroundTemplate tpl, qreal step, bool darkPaper);
+bool isDarkPaper(const QColor& paper);
+ThemeId themeForPaper(const QColor& paper);
+QString tagSummary(const QVector<TagInfo>& tags, const QStringList& ids); // «Ninguna», «Física», «2 etiquetas»
+
+// Rótulo de sección y campo de nombre de las hojas.
+QLabel* makeSheetLabel(const QString& text, QWidget* parent);
+QString nextUntitledName(const QString& kind); // «Cuaderno sin título (27)»
+QLineEdit* makeSheetName(const QString& placeholder, QWidget* parent);
+// Zona desplazable de una hoja; `width` es el ancho útil de sus grupos.
+QScrollArea* makeSheetScroll(int width, QWidget* parent, QVBoxLayout** column);
+
+// Reaplica el tema claro/oscuro a las piezas de una hoja.
 void refreshSheetWidgetsTheme(QWidget* root, bool dark);
-
-// Controles compartidos de modales centrados (Pizarra / Cuaderno / Carpeta).
-QPushButton* makeModalCloseButton(QWidget* parent);
-void styleModalCloseButton(QPushButton* btn, bool dark);
-void styleModalTitleEdit(QLineEdit* edit, bool dark, qreal fontSizePx = 15.0);
-
-// Ocho círculos de 28 px de dos tonos (banda superior = solapa), mockup 06.
-class DotRow : public QWidget {
-    Q_OBJECT
-public:
-    explicit DotRow(QWidget* parent = nullptr);
-    void setCurrent(int index);
-    void setDark(bool dark);
-
-signals:
-    void picked(int index);
-
-protected:
-    void paintEvent(QPaintEvent*) override;
-    void mouseReleaseEvent(QMouseEvent* e) override;
-    void mouseMoveEvent(QMouseEvent* e) override;
-    void leaveEvent(QEvent*) override;
-
-private:
-    QRectF cellRect(int i) const;
-    int hit(const QPointF& pos) const;
-    int m_current = 0, m_hover = -1;
-    bool m_dark = false;
-};
-
-// Rejilla de 14 botones (sin ícono + 13) en 7 columnas.
-class IconGrid : public QWidget {
-    Q_OBJECT
-public:
-    explicit IconGrid(QWidget* parent = nullptr);
-    void setCurrent(int index);
-    void setDark(bool dark);
-
-signals:
-    void picked(int index);
-
-protected:
-    void paintEvent(QPaintEvent*) override;
-    void mouseReleaseEvent(QMouseEvent* e) override;
-    void mouseMoveEvent(QMouseEvent* e) override;
-    void leaveEvent(QEvent*) override;
-
-private:
-    QRectF cellRect(int i) const;
-    int hit(const QPointF& pos) const;
-    int m_current = 0, m_hover = -1;
-    bool m_dark = false;
-};
 
 struct LocationEntry {
     QString relativePath; // "" = raíz «Carpetas»
@@ -227,6 +192,8 @@ struct LocationEntry {
     int depth = 0;
     int colorIndex = 0;
 };
+
+QVector<LocationEntry> locationEntries(const QVector<FolderMeta>& folders, const QString& rootLabel);
 
 // Menú flotante del selector «Dentro de»: árbol con sangría y marca de selección.
 class LocationPopover : public QWidget {
@@ -263,14 +230,12 @@ private:
     QVector<LocationEntry> m_entries;
     QString m_current;
     QRect m_cardRect;
-    QImage m_backdrop;
     QPropertyAnimation* m_anim = nullptr;
     qreal m_progress = 1.0;
     int m_scrollY = 0;
     int m_hover = -1;
     bool m_dark = false;
     bool m_closing = false;
-    bool m_grabbingBackdrop = false;
 };
 
 // Popover Liquid Glass para asignar etiquetas o crear una inline desde una hoja.
@@ -314,16 +279,13 @@ private:
     QStringList m_selected;
     QRect m_cardRect;
     QRect m_lastAnchor;
-    QImage m_backdrop;
     QLineEdit* m_newEdit = nullptr;
-    QGraphicsOpacityEffect* m_editOpacity = nullptr;
     QPropertyAnimation* m_anim = nullptr;
     qreal m_progress = 1.0;
     int m_scrollY = 0;
     int m_hover = -1;
     bool m_dark = false;
     bool m_closing = false;
-    bool m_grabbingBackdrop = false;
     bool m_hasAnchor = false;
 };
 

@@ -12,6 +12,8 @@
 #include <QVector>
 
 #include <cstdint>
+#include <functional>
+#include <future>
 #include <optional>
 
 namespace finily {
@@ -39,6 +41,7 @@ public:
         bool writeNotebook = false;
         bool saveCoverThumb = false;
         bool deferCoverThumb = false;
+        bool coverStillValid = false; // la primera página no cambió desde la última portada
         uint64_t revision = 0;
         uint64_t sessionEpoch = 0;
         bool sessionDirty = false;
@@ -148,6 +151,8 @@ public:
     bool insertPages(int index, const QVector<PageData>& pages);
     QString pageTitle(int index) const;
     bool setPageTitle(int index, const QString& title);
+    bool pageMarked(int index) const;
+    bool setPageMarked(int index, bool marked);
     bool movePages(QVector<int> indices, int destination);
     bool duplicatePages(QVector<int> indices);
     QVector<PageData> copyPages(QVector<int> indices) const;
@@ -163,6 +168,7 @@ public:
     bool canUndo() const { return !m_undoStack.isEmpty(); }
     bool canRedo() const { return !m_redoStack.isEmpty(); }
     void pushUndoSnapshot(const DocumentSnapshot& before);
+    void appendStrokeWithUndo(Stroke stroke);
     void pushPageHistory();
     HistoryRestoreResult undo();
     HistoryRestoreResult redo();
@@ -176,16 +182,20 @@ public:
     bool saveToFile(const QString& path, const DocumentToolSettings& toolSettings,
                     bool newFile = false);
     bool loadFromFile(const QString& path, DocumentToolSettings* outToolSettings = nullptr,
-                      bool isAutosaveRestore = false);
+                      bool isAutosaveRestore = false, QString* outError = nullptr);
     bool loadAutosave(DocumentToolSettings* outToolSettings = nullptr);
 
     AutosaveJob prepareAutosave(const DocumentToolSettings& toolSettings,
                                 const std::optional<DocumentSnapshot>& currentPageOverride = std::nullopt,
                                 bool renderCoverThumb = true,
-                                bool deferCoverRender = false) const;
+                                bool deferCoverRender = false,
+                                bool forceNotebook = false) const;
     static bool executeAutosaveJob(AutosaveJob job);
 
     NotebookSession exportSession() const;
+    // Como exportSession, pero se lleva también el historial: el documento se va a cambiar por otro.
+    NotebookSession leaveSession();
+    // Si la sesión trae historial se lo queda (la sesión se queda sin él).
     void importSession(const NotebookSession& session);
 
     QImage pageThumbnail(int index, const QSize& size, double templateScale = 1.0) const;
@@ -196,8 +206,20 @@ private:
         int pageIndex = 0;
         DocumentSnapshot content;
         QVector<PageData> pages;
+        bool isStrokeAppend = false;
+        QString appendedStrokeId;
+        std::optional<Stroke> deltaStroke;
+        qint64 estimatedBytes = 0;
     };
 
+    struct History {
+        QVector<HistoryEntry> undo;
+        QVector<HistoryEntry> redo;
+        qint64 undoBytes = 0;
+    };
+
+    static qint64 estimateEntryBytes(const HistoryEntry& entry);
+    void enforceUndoBudget();
     HistoryRestoreResult restoreHistoryEntry(QVector<HistoryEntry>& source,
                                              QVector<HistoryEntry>& destination);
     void ensureValidState();
@@ -206,6 +228,7 @@ private:
     int m_currentPageIndex = 0;
     QVector<HistoryEntry> m_undoStack;
     QVector<HistoryEntry> m_redoStack;
+    qint64 m_undoTotalBytes = 0;
     QString m_filePath;
     uint64_t m_revision = 0;
     uint64_t m_savedRevision = 0;
@@ -218,6 +241,36 @@ private:
     CoverStyle m_cover;
     QColor m_customBackground;
     DocumentKind m_documentKind = DocumentKind::Notebook;
+};
+
+// Guardado en segundo plano. Solo hay uno en marcha: quien quiera guardar o cambiar de documento
+// llama antes a finish(), así que un guardado viejo nunca pisa a uno nuevo.
+class BackgroundSave {
+public:
+    struct Result {
+        bool ok = false;
+        bool wroteNotebook = false;
+        bool requested = false; // lo pidió el usuario (no es el autoguardado)
+        bool current = false;   // el documento abierto sigue siendo el que se guardó
+    };
+
+    BackgroundSave() = default;
+    ~BackgroundSave();
+    BackgroundSave(const BackgroundSave&) = delete;
+    BackgroundSave& operator=(const BackgroundSave&) = delete;
+
+    bool isRunning() const; // el disco sigue trabajando
+    // onDone se llama desde el otro hilo con el número de este guardado, para pasárselo a finish().
+    void start(NotebookDocument::AutosaveJob job, bool requested, std::function<void(quint64)> onDone = {});
+    // Espera lo pendiente y anota en el documento lo que llegó al disco. Con número, solo si sigue siendo ese.
+    std::optional<Result> finish(NotebookDocument& doc, quint64 id = 0);
+    static Result apply(NotebookDocument& doc, const NotebookDocument::AutosaveJob& job, bool requested, bool ok);
+
+private:
+    std::future<bool> m_future;
+    NotebookDocument::AutosaveJob m_job; // sin páginas: solo lo necesario para anotar el resultado
+    bool m_requested = false;
+    quint64 m_id = 0;
 };
 
 } // namespace finily

@@ -2,18 +2,22 @@
 #include "ui/editor/EditorTheme.h"
 
 #include "core/Utils.h"
+#include "engine/InkEngine.h"
 #include "ui/UiIcons.h"
 #include "ui/home/HomeTheme.h"
 
 #include <QApplication>
 #include <QConicalGradient>
+#include <QDateTime>
 #include <QFontMetricsF>
+#include <QGraphicsEffect>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QTabletEvent>
 #include <QVariantAnimation>
+#include <QWheelEvent>
 
 #include <algorithm>
 #include <cmath>
@@ -21,50 +25,28 @@
 namespace finily {
 
 EditorPalette editorPaletteFor(bool dark) {
-    const tokens::Palette tk = tokens::paletteFor(dark);
+    const tokens::Palette t = tokens::paletteFor(dark);
     EditorPalette pal;
-    if (dark) {
-        pal.bg = QColor("#1A1B22");
-        pal.deskNb = QColor("#121318");
-        pal.sheet = QColor("#20222B");
-        pal.grid = QColor(255, 255, 255, 14);
-        pal.surfaceGlass = QColor(30, 31, 40, 230);
-        pal.surfaceSolid = QColor("#1E1F28");
-        pal.subtle = QColor("#2A2C38");
-        pal.tabsBg = QColor("#131419");
-        pal.border = QColor(255, 255, 255, 23);
-        pal.borderSoft = QColor(255, 255, 255, 15);
-        pal.checkOff = QColor(255, 255, 255, 72);
-        pal.text = QColor("#F4F4F5");
-        pal.muted = QColor("#9397A5");
-        pal.icon = QColor("#D4D4D8");
-        pal.hover = QColor(255, 255, 255, 15);
-        pal.danger = QColor("#F87171");
-        pal.glassHi = QColor(255, 255, 255, 22);
-    } else {
-        pal.bg = QColor("#FBFBFA");
-        pal.deskNb = QColor("#F1F1EF");
-        pal.sheet = QColor("#FFFFFF");
-        pal.grid = QColor(15, 23, 42, 14);
-        pal.surfaceGlass = QColor(255, 255, 255, 224);
-        pal.surfaceSolid = QColor("#FFFFFF");
-        pal.subtle = QColor("#F4F4F5");
-        pal.tabsBg = QColor("#F1F1EF");
-        pal.border = QColor(15, 23, 42, 20);
-        pal.borderSoft = QColor(15, 23, 42, 15);
-        pal.checkOff = QColor(0, 0, 0, 64);
-        pal.text = QColor("#18181B");
-        pal.muted = QColor("#71717A");
-        pal.icon = QColor("#3F3F46");
-        pal.hover = QColor(24, 24, 27, 15);
-        pal.danger = QColor("#DC2626");
-        pal.glassHi = QColor(255, 255, 255, 235);
-    }
-    pal.accent = tk.accent;
-    pal.accentFg = tk.accentFg;
+    pal.bg = t.bg;
+    pal.surfaceSolid = pal.panel = t.surface;
+    pal.subtle = t.raised;
+    pal.grouped = dark ? t.surface : t.raised;
+    pal.card = dark ? t.raised : t.surface;
+    pal.border = pal.borderSoft = t.borderPop;
+    pal.checkOff = dark ? QColor(255, 255, 255, 72) : QColor(0, 0, 0, 64);
+    pal.text = pal.icon = t.text;
+    pal.muted = pal.text2 = t.muted;
+    pal.hover = pal.fill1 = t.hover;
+    pal.fill2 = t.soft;
+    pal.sep = t.border;
+    pal.segThumb = t.knob;
+    pal.accent = t.accent;
+    pal.accentFg = t.accentFg;
+    pal.accentText = t.accentText;
+    pal.danger = t.danger;
     pal.unsavedAmber = QColor("#F59E0B");
-    pal.selectionBlue = QColor("#2563EB");
-    pal.veil = QColor(15, 23, 42, 72);
+    pal.selectionBlue = kMarkBlue;
+    pal.veil = t.scrim;
     return pal;
 }
 
@@ -92,118 +74,55 @@ QColor resolveAdaptableInkColor(const QColor& stored, bool sheetDark) {
     return stored;
 }
 
-QEasingCurve editorEasingOut() {
-    QEasingCurve c(QEasingCurve::BezierSpline);
-    c.addCubicBezierSegment(QPointF(0.22, 1.0), QPointF(0.36, 1.0), QPointF(1.0, 1.0));
-    return c;
+QColor inkOnPanel(const QColor& ink, const EditorPalette& pal) {
+    const auto lum = [](const QColor& c) {
+        return 0.299 * c.redF() + 0.587 * c.greenF() + 0.114 * c.blueF();
+    };
+    return std::abs(lum(ink) - lum(pal.panel)) < 0.09 ? pal.text : ink;
 }
 
-QEasingCurve editorEasingIn() {
-    QEasingCurve c(QEasingCurve::BezierSpline);
-    c.addCubicBezierSegment(QPointF(0.4, 0.0), QPointF(1.0, 1.0), QPointF(1.0, 1.0));
-    return c;
-}
-
-QEasingCurve editorEasingSpring() {
-    QEasingCurve c(QEasingCurve::BezierSpline);
-    c.addCubicBezierSegment(QPointF(0.34, 1.45), QPointF(0.64, 1.0), QPointF(1.0, 1.0));
-    return c;
+QString editorSearchKey(const QString& text) {
+    QString out;
+    const QString split = text.toLower().normalized(QString::NormalizationForm_D);
+    out.reserve(split.size());
+    for (const QChar c : split)
+        if (c.category() != QChar::Mark_NonSpacing)
+            out.append(c);
+    return out;
 }
 
 void paintEditorSwatch(QPainter& p, const QRectF& circleRect, const QColor& color,
                        bool active, const EditorPalette& pal) {
     p.save();
     p.setRenderHint(QPainter::Antialiasing, true);
+    const bool dark = pal.text.lightness() > 128;
+    const qreal lum = 0.299 * color.red() + 0.587 * color.green() + 0.114 * color.blue();
     if (active) {
-        p.setPen(QPen(pal.text, 2.0));
+        const QColor ring = (lum > 235.0 || (lum < 45.0 && dark)) ? pal.text2 : color;
+        p.setPen(QPen(ring, 2.5));
         p.setBrush(Qt::NoBrush);
-        p.drawEllipse(circleRect.adjusted(-3.0, -3.0, 3.0, 3.0));
+        p.drawEllipse(circleRect.adjusted(-1.0, -1.0, 1.0, 1.0));
+        const QRectF inner = circleRect.adjusted(2.2, 2.2, -2.2, -2.2);
+        p.setPen(QPen(dark ? QColor(255, 255, 255, 51) : QColor(0, 0, 0, 41), 0.75));
+        p.setBrush(color);
+        p.drawEllipse(inner);
+    } else {
+        // El blanco sobre la barra blanca (o el negro sobre la oscura) necesita un borde que se vea.
+        const bool faint = dark ? lum < 60.0 : lum > 225.0;
+        p.setPen(faint ? QPen(pal.text2, 1.25) : QPen(dark ? QColor(255, 255, 255, 51) : QColor(0, 0, 0, 41), 0.75));
+        p.setBrush(color);
+        p.drawEllipse(circleRect);
     }
-    p.setPen(QPen(QColor(15, 23, 42, 36), 1.0));
-    p.setBrush(color);
-    p.drawEllipse(circleRect);
     p.restore();
 }
 
-void paintEditorRainbowSwatch(QPainter& p, const QRectF& circleRect, bool active,
-                              const EditorPalette& pal) {
+void paintMenuChevron(QPainter& p, const QPointF& center, qreal size, const QColor& color) {
+    const qreal u = size / 24.0;
     p.save();
     p.setRenderHint(QPainter::Antialiasing, true);
-    if (active) {
-        p.setPen(QPen(pal.text, 2.0));
-        p.setBrush(Qt::NoBrush);
-        p.drawEllipse(circleRect.adjusted(-3.0, -3.0, 3.0, 3.0));
-    }
-    QConicalGradient grad(circleRect.center(), 90.0);
-    grad.setColorAt(0.00, QColor("#E5484D"));
-    grad.setColorAt(0.17, QColor("#F59E0B"));
-    grad.setColorAt(0.33, QColor("#22A06B"));
-    grad.setColorAt(0.50, QColor("#3B82F6"));
-    grad.setColorAt(0.67, QColor("#8B5CF6"));
-    grad.setColorAt(0.84, QColor("#EC4899"));
-    grad.setColorAt(1.00, QColor("#E5484D"));
-    p.setPen(QPen(QColor(15, 23, 42, 36), 1.0));
-    p.setBrush(grad);
-    p.drawEllipse(circleRect);
-    p.restore();
-}
-
-void paintEditorWidthSlot(QPainter& p, const QRectF& rect, qreal pillThickness,
-                          bool active, bool hovered, const QColor& inkColor,
-                          const EditorPalette& pal) {
-    p.save();
-    p.setRenderHint(QPainter::Antialiasing, true);
-    if (active) {
-        p.setPen(Qt::NoPen);
-        p.setBrush(pal.accent);
-        p.drawRoundedRect(rect, 8.0, 8.0);
-    } else if (hovered) {
-        p.setPen(Qt::NoPen);
-        p.setBrush(pal.hover);
-        p.drawRoundedRect(rect, 8.0, 8.0);
-    }
-    // Punto: el diámetro crece con el grosor (pillThickness 2..8 → 8..22 px).
-    const qreal t = std::clamp((pillThickness - 2.0) / 6.0, 0.0, 1.0);
-    const qreal d = 8.0 + t * 14.0;
-    p.setPen(Qt::NoPen);
-    p.setBrush(active ? pal.accentFg : inkColor);
-    p.drawEllipse(rect.center(), d * 0.5, d * 0.5);
-    p.restore();
-}
-
-void paintEditorSubChevron(QPainter& p, const QRectF& btnRect, const QColor& color) {
-    p.save();
-    p.setRenderHint(QPainter::Antialiasing, true);
-    QColor c = color;
-    c.setAlphaF(0.35);
-    p.setPen(Qt::NoPen);
-    p.setBrush(c);
-    const qreal r = btnRect.right() - 3.5;
-    const qreal b = btnRect.bottom() - 3.5;
-    QPainterPath tri;
-    tri.moveTo(r, b);
-    tri.lineTo(r - 3.5, b);
-    tri.lineTo(r, b - 3.5);
-    tri.closeSubpath();
-    p.drawPath(tri);
-    p.restore();
-}
-
-void paintEditorFamilyCorner(QPainter& p, const QRectF& btnRect, const QColor& color) {
-    p.save();
-    p.setRenderHint(QPainter::Antialiasing, true);
-    QColor c = color;
-    c.setAlphaF(0.50);
-    p.setPen(Qt::NoPen);
-    p.setBrush(c);
-    QPainterPath tri;
-    const qreal r = btnRect.right() - 5.0;
-    const qreal b = btnRect.bottom() - 5.0;
-    tri.moveTo(r, b);
-    tri.lineTo(r - 5.0, b);
-    tri.lineTo(r, b - 5.0);
-    tri.closeSubpath();
-    p.drawPath(tri);
+    p.setBrush(Qt::NoBrush);
+    p.setPen(QPen(color, 2.2 * u, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    p.drawPolyline(QPolygonF{center + QPointF(-6 * u, -3 * u), center + QPointF(0, 3 * u), center + QPointF(6 * u, -3 * u)});
     p.restore();
 }
 
@@ -340,6 +259,51 @@ void paintLineEndingGlyph(QPainter& p, const QRectF& box, int endingVariant, con
     p.restore();
 }
 
+void paintPenBrushSample(QPainter& p, const QRectF& box, int tipId, qreal mm, const QColor& color,
+                         double pressureSensitivity) {
+    p.save();
+    p.setRenderHint(QPainter::Antialiasing, true);
+    const qreal x0 = box.left() + 2.0;
+    const qreal x1 = box.right() - 2.0;
+    const qreal cy = box.center().y();
+    const qreal amp = box.height() * 0.28;
+
+    Stroke sample;
+    sample.id = QStringLiteral("preview");
+    sample.tool = ToolType::Pen;
+    sample.tipStyle = tipId;
+    sample.color = color;
+    sample.size = std::clamp<double>(mm * 1.35, 1.3, 14.0);
+    sample.linePattern = LinePattern::Solid;
+    sample.hasHardwarePressure = true;
+    sample.pressureSensitivity = pressureSensitivity;
+    sample.opacity = 1.0;
+
+    constexpr int kSteps = 32;
+    sample.points.reserve(kSteps + 1);
+    for (int i = 0; i <= kSteps; ++i) {
+        const qreal t = qreal(i) / kSteps;
+        const qreal x = x0 + (x1 - x0) * t;
+        const qreal y = cy - std::sin(t * 6.28318530718) * amp;
+        const double endFade = std::clamp(std::min(t, 1.0 - t) / 0.14, 0.25, 1.0);
+        const double pressure =
+            (0.20 + 0.78 * std::abs(std::sin(t * 5.6))) * endFade;
+        sample.points.push_back({x, y, pressure, qint64(i) * 8, 0.0, 0.0});
+    }
+    drawStroke(p, sample, false);
+    p.restore();
+}
+
+void paintEditorKnob(QPainter& p, const QPointF& center, qreal radius) {
+    p.save();
+    p.setPen(Qt::NoPen);
+    p.setBrush(QColor(0, 0, 0, 56)); // filo: en claro, un botón blanco sobre blanco se pierde
+    p.drawEllipse(center, radius + 0.75, radius + 0.75);
+    p.setBrush(Qt::white);
+    p.drawEllipse(center, radius, radius);
+    p.restore();
+}
+
 QString editorScrollAreaStyle(bool dark) {
     const QString thumb = dark ? QStringLiteral("rgba(255, 255, 255, 56)")
                                : QStringLiteral("rgba(24, 24, 27, 48)");
@@ -366,11 +330,6 @@ EditorGlassCard::EditorGlassCard(QWidget* parent)
     m_pal = editorPaletteFor(false);
 }
 
-void EditorGlassCard::setRole(Role role) {
-    m_role = role;
-    update();
-}
-
 void EditorGlassCard::setCornerRadius(qreal radius) {
     m_radius = radius;
     update();
@@ -386,75 +345,14 @@ void EditorGlassCard::applyEditorTheme(bool dark) {
     update();
 }
 
-void EditorGlassCard::setRevealProgress(qreal progress) {
-    const qreal clamped = std::clamp(progress, 0.0, 1.0);
-    if (std::abs(clamped - m_reveal) < 1e-4)
-        return;
-    m_reveal = clamped;
-    update();
-}
-
-void EditorGlassCard::clearBackdrop() {
-    m_blurredBackdrop = QImage();
-    update();
-}
-
-void EditorGlassCard::refreshBackdrop(QWidget* canvasSource) {
-    if (m_grabbingBackdrop || !canvasSource || tokens::reducedMotion() || !isVisible()) {
-        m_blurredBackdrop = QImage();
-        return;
-    }
-    const QPoint topLeft = mapTo(canvasSource, QPoint(0, 0));
-    const QRect srcRect(topLeft, size());
-    const QRect bounded = srcRect.intersected(canvasSource->rect());
-    if (bounded.isEmpty()) {
-        m_blurredBackdrop = QImage();
-        return;
-    }
-    m_grabbingBackdrop = true;
-    const QPixmap snap = canvasSource->grab(bounded);
-    m_grabbingBackdrop = false;
-    m_blurredBackdrop = blurBackdropImage(snap.toImage(), 12);
-    update();
-}
-
 void EditorGlassCard::paintEvent(QPaintEvent*) {
+    if (width() < 2 || height() < 2)
+        return;
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
-    if (m_reveal < 0.999)
-        p.setOpacity(m_reveal);
-
-    const QRectF frame = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
-    if (frame.isEmpty())
-        return;
-
-    const bool useGlass = (m_role == Role::BarGlass || m_role == Role::SidePanel || m_role == Role::ContextCapsule);
-
-    QPainterPath clip;
-    clip.addRoundedRect(frame, m_radius, m_radius);
-
-    p.save();
-    p.setClipPath(clip);
-    if (useGlass && !m_blurredBackdrop.isNull() && !tokens::reducedMotion()) {
-        p.drawImage(frame, m_blurredBackdrop);
-        p.fillRect(frame, m_pal.surfaceGlass);
-    } else if (useGlass && !tokens::reducedMotion()) {
-        p.fillRect(frame, m_pal.surfaceGlass);
-    } else {
-        p.fillRect(frame, m_pal.surfaceSolid);
-    }
-
-    if (m_radius >= 10.0) {
-        const qreal inset = std::min(m_radius * 0.45, frame.width() * 0.25);
-        p.setPen(QPen(m_pal.glassHi, 1.0));
-        p.drawLine(QPointF(frame.left() + inset, frame.top() + 1.0),
-                   QPointF(frame.right() - inset, frame.top() + 1.0));
-    }
-    p.restore();
-
+    p.setBrush(m_grouped ? m_pal.grouped : m_pal.panel);
     p.setPen(QPen(m_pal.border, 1.0));
-    p.setBrush(Qt::NoBrush);
-    p.drawRoundedRect(frame, m_radius, m_radius);
+    p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), m_radius, m_radius);
 }
 
 void EditorGlassCard::tabletEvent(QTabletEvent* event) {
@@ -465,7 +363,7 @@ void EditorGlassCard::tabletEvent(QTabletEvent* event) {
 
 EditorLineEdit::EditorLineEdit(QWidget* parent)
     : QLineEdit(parent) {
-    setFont(editorFont(11.5, QFont::Medium));
+    setFont(editorFont(13.0, QFont::Medium));
     applyEditorTheme(false);
 }
 
@@ -478,18 +376,15 @@ void EditorLineEdit::applyEditorTheme(bool dark) {
         "  border: 1px solid %3;"
         "  border-radius: 7px;"
         "  padding: 4px 8px;"
-        "  selection-background-color: %4;"
-        "  selection-color: %5;"
+        "  selection-background-color: rgba(10,132,255,0.24);"
+        "  selection-color: %2;"
         "}"
         "QLineEdit:focus {"
-        "  border: 1px solid %6;"
+        "  border: 1px solid %2;"
         "}")
                       .arg(pal.subtle.name(QColor::HexArgb),
                            pal.text.name(QColor::HexRgb),
-                           pal.border.name(QColor::HexArgb),
-                           pal.accent.name(QColor::HexRgb),
-                           pal.accentFg.name(QColor::HexRgb),
-                           pal.text.name(QColor::HexRgb)));
+                           pal.border.name(QColor::HexArgb)));
 }
 
 bool EditorLineEdit::event(QEvent* e) {
@@ -516,6 +411,79 @@ bool EditorLineEdit::event(QEvent* e) {
     return QLineEdit::event(e);
 }
 
+// ---------------- EditorSearchField ----------------
+
+EditorSearchField::EditorSearchField(const QString& placeholder, QWidget* parent)
+    : EditorLineEdit(parent) {
+    setPlaceholderText(placeholder);
+    setFont(editorFont(15.0, QFont::Medium));
+    setFixedHeight(42);
+    connect(this, &QLineEdit::textChanged, this, [this] { update(); });
+    applySearchTheme(false);
+}
+
+void EditorSearchField::setLook(qreal iconX, qreal iconSize, int radius) {
+    m_iconX = iconX;
+    m_iconSize = iconSize;
+    m_radius = radius;
+    applySearchTheme(m_dark);
+}
+
+void EditorSearchField::setSolid(bool solid) {
+    m_solid = solid;
+    applySearchTheme(m_dark);
+}
+
+void EditorSearchField::applySearchTheme(bool dark) {
+    m_dark = dark;
+    m_pal = editorPaletteFor(dark);
+    QPalette pal = palette();
+    pal.setColor(QPalette::PlaceholderText, m_pal.text2);
+    setStyleSheet(QStringLiteral("QLineEdit { background: %1; color: %2; border: none; border-radius: %4px;"
+                                 " padding: 0px 36px 1px %5px; placeholder-text-color: %3;"
+                                 " selection-background-color: rgba(10,132,255,0.24); selection-color: %2; }")
+                      .arg((m_solid ? m_pal.surfaceSolid : m_pal.fill1).name(QColor::HexArgb), m_pal.text.name(),
+                           m_pal.text2.name(QColor::HexArgb))
+                      .arg(m_radius)
+                      .arg(qRound(m_iconSize > 0.0 ? m_iconX + m_iconSize + 8.0 : m_iconX)));
+    setPalette(pal);
+}
+
+QRectF EditorSearchField::clearRect() const {
+    return QRectF(width() - 34.0, 0.0, 34.0, height());
+}
+
+void EditorSearchField::paintEvent(QPaintEvent* e) {
+    EditorLineEdit::paintEvent(e);
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    if (m_iconSize > 0.0)
+        paintUiIcon(&p, QRectF(m_iconX, height() * 0.5 - m_iconSize * 0.5, m_iconSize, m_iconSize), QStringLiteral("search"), m_pal.text2);
+    if (!text().isEmpty())
+        paintUiIcon(&p, QRectF(clearRect().center() - QPointF(8.0, 7.0), QSizeF(14.0, 14.0)),
+                    QStringLiteral("x"), m_pal.text2);
+}
+
+void EditorSearchField::keyPressEvent(QKeyEvent* e) {
+    if (e->key() == Qt::Key_Escape) {
+        if (text().isEmpty())
+            emit escapePressed();
+        else
+            clear();
+        e->accept();
+        return;
+    }
+    EditorLineEdit::keyPressEvent(e);
+}
+
+void EditorSearchField::mousePressEvent(QMouseEvent* e) {
+    if (e->button() == Qt::LeftButton && !text().isEmpty() && clearRect().contains(e->position())) {
+        clear();
+        return;
+    }
+    EditorLineEdit::mousePressEvent(e);
+}
+
 // ---------------- EditorIconButton ----------------
 
 EditorIconButton::EditorIconButton(const QString& iconName, const QString& iconPack, QWidget* parent)
@@ -536,34 +504,10 @@ void EditorIconButton::setIcon(const QString& name, const QString& pack) {
     update();
 }
 
-void EditorIconButton::setDynamicPenMode(bool enabled, const QColor& nibColor) {
-    m_dynamicPen = enabled;
-    m_dynamicHl = false;
-    m_dynamicColor = nibColor;
-    update();
-}
-
-void EditorIconButton::setDynamicHighlighterMode(bool enabled, const QColor& barColor) {
-    m_dynamicHl = enabled;
-    m_dynamicPen = false;
-    m_dynamicColor = barColor;
-    update();
-}
-
 void EditorIconButton::setActive(bool active) {
     if (m_active == active)
         return;
     m_active = active;
-    update();
-}
-
-void EditorIconButton::setShowSubChevron(bool show) {
-    m_showSubChev = show;
-    update();
-}
-
-void EditorIconButton::setShowFamilyCorner(bool show) {
-    m_showFamilyCorner = show;
     update();
 }
 
@@ -616,18 +560,9 @@ void EditorIconButton::paintEvent(QPaintEvent*) {
         fg.setAlphaF(0.32);
 
     const QRectF ir(r.center().x() - m_iconPx * 0.5, r.center().y() - m_iconPx * 0.5, m_iconPx, m_iconPx);
-    if (m_dynamicPen) {
-        paintDynamicPenIcon(&p, ir, fg, m_dynamicColor);
-    } else if (m_dynamicHl) {
-        paintDynamicHighlighterIcon(&p, ir, fg, m_dynamicColor);
-    } else if (!m_iconName.isEmpty()) {
+    if (!m_iconName.isEmpty())
         paintUiIcon(&p, ir, m_iconName, fg, m_iconPack);
-    }
 
-    if (m_showSubChev)
-        paintEditorSubChevron(p, r, fg);
-    if (m_showFamilyCorner)
-        paintEditorFamilyCorner(p, r, fg);
 }
 
 void EditorIconButton::enterEvent(QEnterEvent*) {
@@ -673,13 +608,6 @@ EditorSegControl::EditorSegControl(QWidget* parent)
     setFocusPolicy(Qt::NoFocus);
     setFixedHeight(34);
     m_pal = editorPaletteFor(false);
-    m_slideAnim = new QVariantAnimation(this);
-    m_slideAnim->setDuration(200);
-    m_slideAnim->setEasingCurve(editorEasingSpring());
-    connect(m_slideAnim, &QVariantAnimation::valueChanged, this, [this](const QVariant& v) {
-        m_animPos = v.toReal();
-        update();
-    });
 }
 
 void EditorSegControl::setOptions(const QStringList& labels) {
@@ -690,24 +618,40 @@ void EditorSegControl::setOptions(const QStringList& labels) {
     update();
 }
 
+void EditorSegControl::setLabels(const QStringList& labels) {
+    if (labels.size() != m_labels.size())
+        setOptions(labels);
+    m_labels = labels;
+    update();
+}
+
 void EditorSegControl::setCurrentIndex(int index) {
     if (m_labels.isEmpty())
         return;
     const int clamped = (index < 0) ? -1 : std::clamp(index, 0, int(m_labels.size()) - 1);
     if (m_current == clamped)
         return;
-    const qreal from = (m_current >= 0) ? m_animPos : qreal(std::max(0, clamped));
     m_current = clamped;
-    if (clamped >= 0 && !tokens::reducedMotion() && isVisible()) {
-        m_slideAnim->stop();
-        m_slideAnim->setStartValue(from);
-        m_slideAnim->setEndValue(qreal(clamped));
-        m_slideAnim->start();
-    } else {
-        m_slideAnim->stop();
-        m_animPos = qreal(std::max(0, clamped));
+    const qreal target = qreal(std::max(0, clamped));
+    if (m_anim)
+        m_anim->stop();
+    if (!isVisible()) {
+        m_animPos = target;
         update();
+        return;
     }
+    if (!m_anim) {
+        m_anim = new QVariantAnimation(this);
+        m_anim->setDuration(tokens::motion::Slide);
+        m_anim->setEasingCurve(tokens::motion::easeOut());
+        connect(m_anim, &QVariantAnimation::valueChanged, this, [this](const QVariant& v) {
+            m_animPos = v.toReal();
+            update();
+        });
+    }
+    m_anim->setStartValue(m_animPos);
+    m_anim->setEndValue(target);
+    m_anim->start();
 }
 
 void EditorSegControl::applyEditorTheme(bool dark) {
@@ -742,33 +686,32 @@ void EditorSegControl::paintEvent(QPaintEvent*) {
 
     const QRectF track(rect());
     p.setPen(Qt::NoPen);
-    p.setBrush(m_dark ? QColor("#12141A") : m_pal.subtle);
-    p.drawRoundedRect(track, 12.0, 12.0);
+    p.setBrush(m_strong ? m_pal.fill2 : m_pal.fill1);
+    p.drawRoundedRect(track, track.height() * 0.5, track.height() * 0.5);
 
     if (m_labels.isEmpty())
         return;
 
     const qreal pad = 3.0;
     const qreal cellW = (track.width() - pad * 2.0) / qreal(m_labels.size());
+    const qreal rad = track.height() * 0.5 - pad;
 
-    // Indicador deslizante con curva spring
+    // Pastilla que se desliza con muelle
     if (m_current >= 0) {
-        const QRectF ind(pad + m_animPos * cellW, pad, cellW, track.height() - pad * 2.0);
-        p.setBrush(m_dark ? QColor("#2A2E38") : m_pal.surfaceSolid);
-        p.drawRoundedRect(ind, 9.0, 9.0);
+        const QRectF ind(std::min(pad + m_animPos * cellW, track.width() - pad - cellW * 0.96), pad,
+                         cellW, track.height() - pad * 2.0);
+        p.setBrush(QColor(0, 0, 0, m_dark ? 40 : 28));
+        p.drawRoundedRect(ind.translated(0.0, 1.0), rad, rad);
+        p.setBrush(m_pal.segThumb);
+        p.drawRoundedRect(ind, rad, rad);
     }
 
-    p.setFont(editorFont(12.5, QFont::Medium));
+    const qreal px = height() >= 34 ? 14.0 : 12.5;
     for (int i = 0; i < m_labels.size(); ++i) {
         const QRectF cell(pad + i * cellW, pad, cellW, track.height() - pad * 2.0);
         const bool on = (i == m_current);
-        if (!on && i == m_hovered) {
-            p.setPen(Qt::NoPen);
-            p.setBrush(m_pal.hover);
-            p.drawRoundedRect(cell, 9.0, 9.0);
-        }
-        p.setFont(editorFont(12.5, on ? QFont::DemiBold : QFont::Medium));
-        p.setPen(on ? m_pal.text : (m_dark ? QColor("#A1A1AA") : m_pal.muted));
+        p.setFont(editorFont(px, on ? QFont::DemiBold : QFont::Medium));
+        p.setPen(on || i == m_hovered ? m_pal.text : m_pal.text2);
         p.drawText(cell, Qt::AlignCenter, m_labels.at(i));
     }
 }
@@ -850,13 +793,10 @@ void EditorChipButton::applyEditorTheme(bool dark) {
 }
 
 QSize EditorChipButton::sizeHint() const {
-    const QFontMetricsF fm(editorFont(11.0, QFont::DemiBold));
-    qreal w = 20.0 + std::ceil(fm.horizontalAdvance(m_text));
-    if (!m_iconName.isEmpty())
-        w += 18.0;
-    if (m_dotColor.isValid())
-        w += 15.0;
-    return {int(std::ceil(w)), 27};
+    const QFontMetricsF fm(editorFont(14.0, m_checked ? QFont::DemiBold : QFont::Medium));
+    const qreal w = 26.0 + std::ceil(fm.horizontalAdvance(m_text)) + (m_iconName.isEmpty() ? 0.0 : 28.0)
+        + (m_dotColor.isValid() ? 22.0 : 0.0);
+    return {int(std::ceil(w)), 38};
 }
 
 QSize EditorChipButton::minimumSizeHint() const {
@@ -866,36 +806,27 @@ QSize EditorChipButton::minimumSizeHint() const {
 void EditorChipButton::paintEvent(QPaintEvent*) {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
-
     const QRectF r(rect());
-    p.setPen(Qt::NoPen);
-    if (m_checked)
-        p.setBrush(m_pal.accent);
-    else if (m_hovered)
-        p.setBrush(m_pal.hover);
-    else
-        p.setBrush(m_pal.subtle);
-    p.drawRoundedRect(r, r.height() * 0.5, r.height() * 0.5);
-
-    QColor fg = m_checked ? m_pal.accentFg : (m_danger ? m_pal.danger : m_pal.muted);
-    if (!m_checked && m_hovered && !m_danger)
-        fg = m_pal.text;
-
-    qreal x = r.left() + 10.0;
+    if (m_checked || m_hovered) {
+        p.setPen(Qt::NoPen);
+        p.setBrush(m_checked ? m_pal.accent : m_pal.hover);
+        p.drawRoundedRect(r, r.height() * 0.5, r.height() * 0.5);
+    }
+    const QColor ink = m_checked ? m_pal.accentFg : (m_danger ? m_pal.danger : (m_hovered ? m_pal.text : m_pal.text2));
+    qreal x = r.left() + 13.0;
     if (m_dotColor.isValid()) {
-        p.setPen(QPen(QColor(15, 23, 42, 40), 1.0));
+        p.setPen(QPen(m_pal.sep, 1.0));
         p.setBrush(m_dotColor);
-        p.drawEllipse(QRectF(x, r.center().y() - 5.0, 10.0, 10.0));
-        x += 15.0;
+        p.drawEllipse(QRectF(x, r.center().y() - 7.0, 14.0, 14.0));
+        x += 22.0;
     }
     if (!m_iconName.isEmpty()) {
-        paintUiIcon(&p, QRectF(x, r.center().y() - 6.5, 13.0, 13.0), m_iconName, fg, m_iconPack);
-        x += 18.0;
+        paintUiIcon(&p, QRectF(x, r.center().y() - 10.0, 20.0, 20.0), m_iconName, ink, m_iconPack);
+        x += 28.0;
     }
-    p.setFont(editorFont(11.0, QFont::DemiBold));
-    p.setPen(fg);
-    p.drawText(QRectF(x, r.top(), r.right() - 10.0 - x, r.height()),
-               Qt::AlignCenter, m_text);
+    p.setFont(editorFont(14.0, m_checked ? QFont::DemiBold : QFont::Medium));
+    p.setPen(ink);
+    p.drawText(QRectF(x, r.top(), r.right() - 13.0 - x, r.height()), Qt::AlignCenter, m_text);
 }
 
 void EditorChipButton::enterEvent(QEnterEvent*) {
@@ -923,164 +854,12 @@ void EditorChipButton::tabletEvent(QTabletEvent* e) {
     e->ignore();
 }
 
-// ---------------- EditorSwitch ----------------
-
-EditorSwitch::EditorSwitch(QWidget* parent)
-    : QWidget(parent) {
-    setFixedSize(32, 18);
-    setCursor(Qt::PointingHandCursor);
-    setFocusPolicy(Qt::NoFocus);
-    m_pal = editorPaletteFor(false);
-}
-
-void EditorSwitch::setChecked(bool checked) {
-    if (m_checked == checked)
-        return;
-    m_checked = checked;
-    update();
-}
-
-void EditorSwitch::applyEditorTheme(bool dark) {
-    m_dark = dark;
-    m_pal = editorPaletteFor(dark);
-    update();
-}
-
-void EditorSwitch::paintEvent(QPaintEvent*) {
-    QPainter p(this);
-    p.setRenderHint(QPainter::Antialiasing, true);
-    const QRectF r(rect());
-    p.setPen(Qt::NoPen);
-    p.setBrush(m_checked ? m_pal.accent : m_pal.border);
-    p.drawRoundedRect(r, 9.0, 9.0);
-
-    const qreal kx = m_checked ? 16.0 : 2.0;
-    p.setBrush(m_checked ? m_pal.accentFg : QColor("#FFFFFF"));
-    p.drawEllipse(QRectF(kx, 2.0, 14.0, 14.0));
-}
-
-void EditorSwitch::mouseReleaseEvent(QMouseEvent* e) {
-    if (e->button() != Qt::LeftButton || !rect().contains(e->pos()))
-        return;
-    m_checked = !m_checked;
-    update();
-    emit toggled(m_checked);
-}
-
-void EditorSwitch::tabletEvent(QTabletEvent* e) {
-    e->ignore();
-}
-
-// ---------------- EditorCheckBox ----------------
-
-EditorCheckBox::EditorCheckBox(const QString& title, const QString& subtitle, QWidget* parent)
-    : QWidget(parent),
-      m_title(title),
-      m_subtitle(subtitle) {
-    setCursor(Qt::PointingHandCursor);
-    setMouseTracking(true);
-    setFocusPolicy(Qt::NoFocus);
-    m_pal = editorPaletteFor(false);
-}
-
-void EditorCheckBox::setText(const QString& title, const QString& subtitle) {
-    m_title = title;
-    m_subtitle = subtitle;
-    updateGeometry();
-    update();
-}
-
-void EditorCheckBox::setChecked(bool checked) {
-    if (m_checked == checked)
-        return;
-    m_checked = checked;
-    update();
-}
-
-void EditorCheckBox::applyEditorTheme(bool dark) {
-    m_dark = dark;
-    m_pal = editorPaletteFor(dark);
-    update();
-}
-
-QSize EditorCheckBox::sizeHint() const {
-    const int h = m_subtitle.isEmpty() ? 28 : 42;
-    return {200, h};
-}
-
-QSize EditorCheckBox::minimumSizeHint() const {
-    return {120, m_subtitle.isEmpty() ? 26 : 38};
-}
-
-void EditorCheckBox::paintEvent(QPaintEvent*) {
-    QPainter p(this);
-    p.setRenderHint(QPainter::Antialiasing, true);
-
-    const QRectF r(rect());
-    if (m_hovered) {
-        p.setPen(Qt::NoPen);
-        p.setBrush(m_pal.hover);
-        p.drawRoundedRect(r, 8.0, 8.0);
-    }
-
-    const QRectF box(r.left() + 6.0, m_subtitle.isEmpty() ? (r.center().y() - 8.0) : (r.top() + 7.0), 16.0, 16.0);
-    if (m_checked) {
-        p.setPen(Qt::NoPen);
-        p.setBrush(m_pal.accent);
-        p.drawRoundedRect(box, 5.0, 5.0);
-        p.setPen(QPen(m_pal.accentFg, 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-        QPainterPath chk;
-        chk.moveTo(box.left() + 3.5, box.center().y() + 0.3);
-        chk.lineTo(box.left() + 6.7, box.bottom() - 4.0);
-        chk.lineTo(box.right() - 3.5, box.top() + 4.3);
-        p.drawPath(chk);
-    } else {
-        p.setPen(QPen(m_pal.checkOff, 1.5));
-        p.setBrush(Qt::NoBrush);
-        p.drawRoundedRect(box.adjusted(0.75, 0.75, -0.75, -0.75), 4.5, 4.5);
-    }
-
-    const qreal tx = box.right() + 9.0;
-    const qreal tw = std::max<qreal>(40.0, r.right() - tx - 6.0);
-    p.setFont(editorFont(12.0, QFont::Medium));
-    p.setPen(m_pal.text);
-    if (m_subtitle.isEmpty()) {
-        p.drawText(QRectF(tx, r.top(), tw, r.height()), Qt::AlignLeft | Qt::AlignVCenter, m_title);
-    } else {
-        p.drawText(QRectF(tx, r.top() + 4.0, tw, 17.0), Qt::AlignLeft | Qt::AlignVCenter, m_title);
-        p.setFont(editorFont(10.5, QFont::Normal));
-        p.setPen(m_pal.muted);
-        p.drawText(QRectF(tx, r.top() + 21.0, tw, 15.0), Qt::AlignLeft | Qt::AlignVCenter, m_subtitle);
-    }
-}
-
-void EditorCheckBox::enterEvent(QEnterEvent*) {
-    m_hovered = true;
-    update();
-}
-
-void EditorCheckBox::leaveEvent(QEvent*) {
-    m_hovered = false;
-    update();
-}
-
-void EditorCheckBox::mouseReleaseEvent(QMouseEvent* e) {
-    if (e->button() != Qt::LeftButton || !rect().contains(e->pos()))
-        return;
-    m_checked = !m_checked;
-    update();
-    emit toggled(m_checked);
-}
-
-void EditorCheckBox::tabletEvent(QTabletEvent* e) {
-    e->ignore();
-}
-
 // ---------------- EditorSlider ----------------
 
+// Un solo estilo y tamaño para todos los deslizadores del editor.
 EditorSlider::EditorSlider(QWidget* parent)
     : QWidget(parent) {
-    setFixedHeight(20);
+    setFixedHeight(22);
     setCursor(Qt::PointingHandCursor);
     setFocusPolicy(Qt::NoFocus);
     m_pal = editorPaletteFor(false);
@@ -1093,13 +872,9 @@ void EditorSlider::setRange(double minVal, double maxVal, double step) {
     setValue(m_value);
 }
 
-void EditorSlider::setExponent(double exp) {
-    m_exponent = std::clamp(exp, 0.25, 4.0);
-    update();
-}
-
 void EditorSlider::setValue(double value) {
-    const double clamped = std::clamp(value, m_min, m_max);
+    // Los valores heredados pueden exceder la pista. Solo el gesto aplica los límites.
+    const double clamped = value;
     if (std::abs(clamped - m_value) < 1e-6)
         return;
     m_value = clamped;
@@ -1112,12 +887,22 @@ void EditorSlider::applyEditorTheme(bool dark) {
     update();
 }
 
+void EditorSlider::setFillColor(const QColor& color) {
+    if (m_fill == color)
+        return;
+    m_fill = color;
+    update();
+}
+
+qreal EditorSlider::knobRadius() const {
+    return 8.0;
+}
+
 void EditorSlider::updateFromX(qreal x) {
-    const qreal left = 7.0;
-    const qreal right = std::max<qreal>(left + 1.0, width() - 7.0);
+    const qreal left = knobRadius() + 1.0;
+    const qreal right = std::max<qreal>(left + 1.0, width() - left);
     const double t = std::clamp((x - left) / (right - left), 0.0, 1.0);
-    const double curved = (std::abs(m_exponent - 1.0) > 1e-4) ? std::pow(t, m_exponent) : t;
-    double raw = m_min + curved * (m_max - m_min);
+    double raw = m_min + t * (m_max - m_min);
     if (m_step > 0.0)
         raw = m_min + std::round((raw - m_min) / m_step) * m_step;
     raw = std::clamp(raw, m_min, m_max);
@@ -1132,24 +917,20 @@ void EditorSlider::paintEvent(QPaintEvent*) {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
 
-    const qreal left = 7.0;
-    const qreal right = std::max<qreal>(left + 1.0, width() - 7.0);
+    const qreal kr = knobRadius();
+    const qreal left = kr + 1.0;
+    const qreal right = std::max<qreal>(left + 1.0, width() - left);
     const qreal cy = height() * 0.5;
-    const qreal trackW = right - left;
-    const double norm = std::clamp((m_value - m_min) / (m_max - m_min), 0.0, 1.0);
-    const qreal frac = (std::abs(m_exponent - 1.0) > 1e-4) ? std::pow(norm, 1.0 / m_exponent) : norm;
-    const qreal knobX = left + frac * trackW;
+    const qreal frac = std::clamp((m_value - m_min) / (m_max - m_min), 0.0, 1.0);
+    const qreal knobX = left + frac * (right - left);
 
     p.setPen(Qt::NoPen);
-    p.setBrush(m_pal.border);
-    p.drawRoundedRect(QRectF(left, cy - 2.0, trackW, 4.0), 2.0, 2.0);
+    p.setBrush(m_pal.fill2);
+    p.drawRoundedRect(QRectF(0.0, cy - 2.0, width(), 4.0), 2.0, 2.0);
+    p.setBrush(m_fill.isValid() ? m_fill : m_pal.accent);
+    p.drawRoundedRect(QRectF(0.0, cy - 2.0, std::max<qreal>(4.0, knobX), 4.0), 2.0, 2.0);
 
-    p.setBrush(m_pal.accent);
-    p.drawRoundedRect(QRectF(left, cy - 2.0, std::max<qreal>(0.0, knobX - left), 4.0), 2.0, 2.0);
-
-    p.setBrush(m_pal.surfaceSolid);
-    p.setPen(QPen(m_pal.accent, 2.0));
-    p.drawEllipse(QPointF(knobX, cy), 6.0, 6.0);
+    paintEditorKnob(p, QPointF(knobX, cy), kr);
 }
 
 void EditorSlider::mousePressEvent(QMouseEvent* e) {
@@ -1175,414 +956,169 @@ void EditorSlider::tabletEvent(QTabletEvent* e) {
     e->ignore();
 }
 
-// ---------------- EditorWedgeSlider ----------------
+// ---------------- EditorScrollView ----------------
 
-EditorWedgeSlider::EditorWedgeSlider(QWidget* parent)
+EditorScrollView::EditorScrollView(QWidget* parent)
     : QWidget(parent) {
-    setFixedSize(130, 28);
     setMouseTracking(true);
-    setCursor(Qt::PointingHandCursor);
     setFocusPolicy(Qt::NoFocus);
     m_pal = editorPaletteFor(false);
-
-    m_anim = new QVariantAnimation(this);
-    m_anim->setDuration(200);
-    m_anim->setEasingCurve(editorEasingOut());
-    connect(m_anim, &QVariantAnimation::valueChanged, this, [this](const QVariant& v) {
-        m_displayValue = v.toDouble();
-        update();
-    });
 }
 
-void EditorWedgeSlider::setRange(double minVal, double maxVal, double step) {
-    m_min = minVal;
-    m_max = std::max(minVal + 0.0001, maxVal);
-    m_step = std::max(0.0001, step);
-    m_value = std::clamp(m_value, m_min, m_max);
-    m_displayValue = std::clamp(m_displayValue, m_min, m_max);
-    update();
-}
-
-void EditorWedgeSlider::setValue(double value, bool animated) {
-    const double clamped = std::clamp(value, m_min, m_max);
-    if (std::abs(clamped - m_value) < 1e-6 && std::abs(clamped - m_displayValue) < 1e-6)
-        return;
-    m_value = clamped;
-    if (animated && !m_dragging && !tokens::reducedMotion() && isVisible()) {
-        m_anim->stop();
-        m_anim->setStartValue(m_displayValue);
-        m_anim->setEndValue(m_value);
-        m_anim->start();
-    } else {
-        m_anim->stop();
-        m_displayValue = m_value;
-        update();
-    }
-}
-
-void EditorWedgeSlider::setThumbColor(const QColor& color) {
-    if (m_thumbColor == color)
-        return;
-    m_thumbColor = color;
-    update();
-}
-
-void EditorWedgeSlider::setCompact(bool compact) {
-    if (m_compact == compact)
-        return;
-    m_compact = compact;
-    setFixedSize(compact ? 100 : 130, compact ? 26 : 28);
-    update();
-}
-
-void EditorWedgeSlider::setEraserStyle(bool isEraser) {
-    if (m_eraserStyle == isEraser)
-        return;
-    m_eraserStyle = isEraser;
-    update();
-}
-
-void EditorWedgeSlider::applyEditorTheme(bool dark) {
+void EditorScrollView::applyEditorTheme(bool dark) {
     m_dark = dark;
     m_pal = editorPaletteFor(dark);
     update();
 }
 
-// Grosor por 3 puntos configurables (2026-11-30): tocar un punto lo elige;
-// tocar el punto ya activo abre un slider en el mismo sitio para ajustar su tamaño.
-namespace {
-constexpr int kWidthPresetCount = 3;
-constexpr double kWidthPresetDefaultT[kWidthPresetCount] = {0.08, 0.25, 0.55};
+qreal EditorScrollView::maxOffset() const {
+    return std::max(0.0, m_contentH - height());
 }
 
-double EditorWedgeSlider::presetValue(int index) const {
-    return m_presets[std::clamp(index, 0, kWidthPresetCount - 1)];
-}
-
-void EditorWedgeSlider::loadPresets() {
-    for (int i = 0; i < kWidthPresetCount; ++i) {
-        double v = m_min + kWidthPresetDefaultT[i] * (m_max - m_min);
-        if (m_step > 0.0)
-            v = m_min + std::round((v - m_min) / m_step) * m_step;
-        if (!m_presetKey.isEmpty()) {
-            bool ok = false;
-            const double stored = readAppSetting(m_presetKey + QStringLiteral("/%1").arg(i)).toDouble(&ok);
-            if (ok && std::isfinite(stored) && stored > 0.0)
-                v = stored;
-        }
-        m_presets[i] = std::clamp(v, m_min, m_max);
-    }
-}
-
-void EditorWedgeSlider::savePresets() const {
-    if (m_presetKey.isEmpty())
-        return;
-    for (int i = 0; i < kWidthPresetCount; ++i)
-        writeAppSetting(m_presetKey + QStringLiteral("/%1").arg(i), m_presets[i]);
-}
-
-void EditorWedgeSlider::setPresetKey(const QString& key) {
-    if (m_presetKey == key && m_presets[0] > 0.0)
-        return;
-    m_presetKey = key;
-    m_editing = false;
-    loadPresets();
+void EditorScrollView::setContentHeight(qreal h) {
+    m_contentH = h;
+    m_hover = -1;
+    setOffset(m_offset);
     update();
 }
 
-int EditorWedgeSlider::activePreset() const {
-    int best = 0;
-    double bestDist = std::numeric_limits<double>::max();
-    for (int i = 0; i < kWidthPresetCount; ++i) {
-        const double d = std::abs(presetValue(i) - m_value);
-        if (d < bestDist) {
-            bestDist = d;
-            best = i;
-        }
+void EditorScrollView::setOffset(qreal y) {
+    const qreal next = std::clamp(y, 0.0, maxOffset());
+    if (qFuzzyCompare(next + 1.0, m_offset + 1.0))
+        return;
+    m_offset = next;
+    update();
+    emit scrolled(m_offset);
+}
+
+void EditorScrollView::scrollTo(qreal y, bool animate) {
+    if (m_anim)
+        m_anim->stop();
+    const qreal target = std::clamp(y, 0.0, maxOffset());
+    if (!animate || !isVisible()) {
+        setOffset(target);
+        return;
     }
-    return best;
-}
-
-int EditorWedgeSlider::presetAt(qreal x) const {
-    const qreal slot = qreal(width()) / kWidthPresetCount;
-    return std::clamp(int(x / slot), 0, kWidthPresetCount - 1);
-}
-
-double EditorWedgeSlider::valueFromTrackX(qreal x) const {
-    const qreal left = 12.0;
-    const qreal right = std::max<qreal>(left + 1.0, width() - 12.0);
-    const double t = std::clamp((x - left) / (right - left), 0.0, 1.0);
-    // Curva progresiva (cuadrática): más precisión en grosores finos y medios.
-    const double curved = t * t;
-    double v = m_min + curved * (m_max - m_min);
-    if (m_step > 0.0)
-        v = m_min + std::round((v - m_min) / m_step) * m_step;
-    return std::clamp(v, m_min, m_max);
-}
-
-void EditorWedgeSlider::updateFromX(qreal x) {
-    double raw;
-    if (m_editing) {
-        raw = valueFromTrackX(x);
-        m_presets[m_editIndex] = raw;
-    } else {
-        raw = presetValue(presetAt(x));
+    if (!m_anim) {
+        m_anim = new QVariantAnimation(this);
+        m_anim->setEasingCurve(tokens::motion::easeOut());
+        connect(m_anim, &QVariantAnimation::valueChanged, this, [this](const QVariant& v) {
+            setOffset(v.toReal());
+        });
     }
-    m_anim->stop();
-    m_displayValue = raw;
-    if (std::abs(raw - m_value) >= 1e-6) {
-        m_value = raw;
-        update();
-        emit valueChanged(m_value);
-    } else {
-        update();
-    }
+    m_anim->setDuration(tokens::motion::Slide);
+    m_anim->setStartValue(m_offset);
+    m_anim->setEndValue(target);
+    m_anim->start();
 }
 
-void EditorWedgeSlider::paintEvent(QPaintEvent*) {
+void EditorScrollView::paintEvent(QPaintEvent* e) {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
-
-    const qreal cy = height() * 0.5;
-    const QColor dotColor = m_thumbColor.isValid() ? m_thumbColor : m_pal.text;
-    const QColor outline = m_dark ? QColor(255, 255, 255, 70) : QColor(15, 23, 42, 60);
-
-    if (m_editing) {
-        // Slider progresivo para ajustar el tamaño del punto activo.
-        const qreal left = 12.0;
-        const qreal right = std::max<qreal>(left + 1.0, width() - 12.0);
-        const double norm = std::clamp((m_value - m_min) / (m_max - m_min), 0.0, 1.0);
-        const qreal t = std::sqrt(norm);
-        const qreal x = left + t * (right - left);
-        p.setPen(QPen(m_dark ? QColor(255, 255, 255, 40) : QColor(15, 23, 42, 34), 4.0, Qt::SolidLine, Qt::RoundCap));
-        p.drawLine(QPointF(left, cy), QPointF(right, cy));
-        p.setPen(QPen(m_pal.accent, 4.0, Qt::SolidLine, Qt::RoundCap));
-        p.drawLine(QPointF(left, cy), QPointF(x, cy));
-        const qreal r = 3.0 + t * (height() * 0.5 - 5.0);
-        p.setPen(QPen(m_dark ? QColor("#FFFFFF") : m_pal.surfaceSolid, 2.0));
-        p.setBrush(m_eraserStyle ? m_pal.muted : dotColor);
-        p.drawEllipse(QPointF(x, cy), std::max<qreal>(r, 5.0), std::max<qreal>(r, 5.0));
-        return;
+    p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+    // El contenido no se sale de las esquinas redondeadas del panel.
+    if (const auto* card = qobject_cast<const EditorGlassCard*>(parentWidget())) {
+        QPainterPath clip;
+        clip.addRoundedRect(QRectF(-x() + 1.0, -y() + 1.0, card->width() - 2.0, card->height() - 2.0),
+                            card->cornerRadius() - 1.0, card->cornerRadius() - 1.0);
+        p.setClipPath(clip);
     }
-
-    const qreal slot = qreal(width()) / kWidthPresetCount;
-    const qreal maxR = std::min(slot, qreal(height())) * 0.5 - 2.0;
-    const int active = activePreset();
-
-    for (int i = 0; i < kWidthPresetCount; ++i) {
-        const QPointF c(slot * (i + 0.5), cy);
-        // El tamaño dibujado refleja el valor real del punto dentro del rango.
-        const qreal t = std::clamp((m_presets[i] - m_min) / (m_max - m_min), 0.0, 1.0);
-        const qreal r = 2.0 + std::pow(t, 0.7) * std::max<qreal>(1.0, maxR - 3.5);
-
-        if (i == active) {
-            QColor bg = m_pal.accent;
-            bg.setAlphaF(0.18);
-            p.setPen(QPen(m_pal.accent, 1.6));
-            p.setBrush(bg);
-            p.drawEllipse(c, maxR, maxR);
-        } else if (i == m_hoverPreset) {
-            p.setPen(Qt::NoPen);
-            p.setBrush(m_dark ? QColor(255, 255, 255, 18) : QColor(15, 23, 42, 14));
-            p.drawEllipse(c, maxR, maxR);
-        }
-
-        if (m_eraserStyle) {
-            p.setPen(QPen(i == active ? m_pal.text : m_pal.muted, 1.5));
-            p.setBrush(m_dark ? QColor(244, 244, 245, 30) : QColor(24, 24, 27, 20));
-        } else {
-            p.setPen(QPen(outline, 1.0));
-            p.setBrush(dotColor);
-        }
-        p.drawEllipse(c, r, r);
-    }
-}
-
-void EditorWedgeSlider::mousePressEvent(QMouseEvent* e) {
-    if (e->button() != Qt::LeftButton)
-        return;
-    m_dragging = true;
-    emit draggingChanged(true);
-    if (m_editing) {
-        updateFromX(e->position().x());
-        return;
-    }
-    const int idx = presetAt(e->position().x());
-    if (idx == activePreset() && std::abs(presetValue(idx) - m_value) < 1e-6) {
-        // Segundo toque sobre el punto activo: abrir el ajuste de su tamaño.
-        m_editing = true;
-        m_justOpened = true;
-        m_editIndex = idx;
-        update();
-    }
-}
-
-void EditorWedgeSlider::mouseMoveEvent(QMouseEvent* e) {
-    if (m_editing) {
-        if (m_dragging)
-            updateFromX(e->position().x());
-        return;
-    }
-    const int h = presetAt(e->position().x());
-    if (h != m_hoverPreset) {
-        m_hoverPreset = h;
-        update();
-    }
-}
-
-void EditorWedgeSlider::leaveEvent(QEvent*) {
-    m_hoverPreset = -1;
-    if (m_editing && !m_dragging) {
-        m_editing = false;
-        savePresets();
-    }
-    update();
-}
-
-void EditorWedgeSlider::mouseReleaseEvent(QMouseEvent* e) {
-    if (!m_dragging || e->button() != Qt::LeftButton)
-        return;
-    m_dragging = false;
-    if (m_editing) {
-        if (m_justOpened) {
-            m_justOpened = false; // queda abierto esperando el ajuste
-        } else {
-            savePresets();        // sigue abierto; se cierra al salir el cursor
-        }
-    } else if (rect().contains(e->position().toPoint())) {
-        updateFromX(e->position().x());
-    }
-    emit draggingChanged(false);
-}
-
-void EditorWedgeSlider::tabletEvent(QTabletEvent* e) {
-    e->ignore();
-}
-
-// ---------------- EditorOpacitySlider ----------------
-
-EditorOpacitySlider::EditorOpacitySlider(QWidget* parent)
-    : QWidget(parent) {
-    setFixedHeight(28);
-    setCursor(Qt::PointingHandCursor);
-    setFocusPolicy(Qt::NoFocus);
-    m_pal = editorPaletteFor(false);
-}
-
-void EditorOpacitySlider::setRange(double minVal, double maxVal, double step) {
-    m_min = minVal;
-    m_max = std::max(minVal + 0.0001, maxVal);
-    m_step = std::max(0.0001, step);
-    m_value = std::clamp(m_value, m_min, m_max);
-    update();
-}
-
-void EditorOpacitySlider::setValue(double value) {
-    const double clamped = std::clamp(value, m_min, m_max);
-    if (std::abs(clamped - m_value) < 1e-6)
-        return;
-    m_value = clamped;
-    update();
-}
-
-void EditorOpacitySlider::setColor(const QColor& color) {
-    if (m_color == color)
-        return;
-    m_color = color;
-    update();
-}
-
-void EditorOpacitySlider::applyEditorTheme(bool dark) {
-    m_dark = dark;
-    m_pal = editorPaletteFor(dark);
-    update();
-}
-
-void EditorOpacitySlider::updateFromX(qreal x) {
-    const qreal left = 8.0;
-    const qreal right = std::max<qreal>(left + 1.0, width() - 8.0);
-    const double t = std::clamp((x - left) / (right - left), 0.0, 1.0);
-    double raw = m_min + t * (m_max - m_min);
-    if (m_step > 0.0)
-        raw = m_min + std::round((raw - m_min) / m_step) * m_step;
-    raw = std::clamp(raw, m_min, m_max);
-    if (std::abs(raw - m_value) >= 1e-6) {
-        m_value = raw;
-        update();
-        emit valueChanged(m_value);
-    }
-}
-
-void EditorOpacitySlider::paintEvent(QPaintEvent*) {
-    QPainter p(this);
-    p.setRenderHint(QPainter::Antialiasing, true);
-
-    const QRectF track(4.0, (height() - 8.0) * 0.5, std::max<qreal>(8.0, width() - 8.0), 8.0);
-    QPainterPath clip;
-    clip.addRoundedRect(track, 4.0, 4.0);
-
-    // Damero 4x4 + degradado transparente -> color sólido
     p.save();
-    p.setClipPath(clip);
-    const QColor cA = m_dark ? QColor("#1F222B") : QColor("#FFFFFF");
-    const QColor cB = m_dark ? QColor("#2A2D36") : QColor("#E4E4E7");
-    p.fillRect(track, cA);
-    constexpr qreal cell = 4.0;
-    p.setPen(Qt::NoPen);
-    p.setBrush(cB);
-    for (int row = 0; row < 2; ++row) {
-        for (qreal x = track.left() + (row % 2) * cell; x < track.right(); x += cell * 2.0) {
-            p.drawRect(QRectF(x, track.top() + row * cell, cell, cell));
-        }
-    }
-    QLinearGradient grad(track.left(), 0.0, track.right(), 0.0);
-    QColor c0 = m_color; c0.setAlpha(0);
-    QColor c1 = m_color; c1.setAlpha(255);
-    grad.setColorAt(0.0, c0);
-    grad.setColorAt(1.0, c1);
-    p.fillRect(track, grad);
+    p.translate(0.0, -m_offset);
+    paintContent(p, QRectF(e->rect()).translated(0.0, m_offset));
     p.restore();
-
-    const qreal t = std::clamp((m_value - m_min) / (m_max - m_min), 0.0, 1.0);
-    const qreal cx = std::clamp(track.left() + 4.0 + t * (track.width() - 8.0), 9.0, width() - 9.0);
-    const qreal cy = height() * 0.5;
-    const qreal r = 8.0; // 16x16 px
-
-    p.setPen(QPen(m_dark ? QColor(255, 255, 255, 102) : QColor(15, 23, 42, 64), 1.5));
-    p.setBrush(Qt::NoBrush);
-    p.drawEllipse(QPointF(cx, cy), r + 1.5, r + 1.5);
-
-    p.setPen(QPen(m_dark ? QColor("#171A22") : m_pal.surfaceSolid, 2.0));
-    p.setBrush(m_dark ? QColor("#1F222B") : QColor("#FFFFFF"));
-    p.drawEllipse(QPointF(cx, cy), r, r);
-
-    QColor fillCol = m_color;
-    fillCol.setAlphaF(std::clamp(0.35 + m_value * 0.75, 0.25, 1.0));
-    p.setPen(Qt::NoPen);
-    p.setBrush(fillCol);
-    p.drawEllipse(QPointF(cx, cy), r - 1.0, r - 1.0);
-}
-
-void EditorOpacitySlider::mousePressEvent(QMouseEvent* e) {
-    if (e->button() == Qt::LeftButton) {
-        m_dragging = true;
-        updateFromX(e->position().x());
+    if (m_showBar && maxOffset() > 1.0) {
+        const qreal h = std::max(28.0, height() * height() / m_contentH);
+        const qreal y = 2.0 + (height() - h - 4.0) * m_offset / maxOffset();
+        p.setPen(Qt::NoPen);
+        p.setBrush(m_pal.fill2);
+        p.drawRoundedRect(QRectF(width() - 6.0, y, 3.0, h), 1.5, 1.5);
     }
 }
 
-void EditorOpacitySlider::mouseMoveEvent(QMouseEvent* e) {
-    if (m_dragging)
-        updateFromX(e->position().x());
+void EditorScrollView::resizeEvent(QResizeEvent*) {
+    setOffset(m_offset);
 }
 
-void EditorOpacitySlider::mouseReleaseEvent(QMouseEvent* e) {
-    if (m_dragging && e->button() == Qt::LeftButton) {
-        updateFromX(e->position().x());
-        m_dragging = false;
+void EditorScrollView::wheelEvent(QWheelEvent* e) {
+    e->accept();
+    if (!e->pixelDelta().isNull()) {
+        if (m_anim)
+            m_anim->stop();
+        setOffset(m_offset - wheelScroll(*e).y());
+        return;
+    }
+    const bool running = m_anim && m_anim->state() == QAbstractAnimation::Running;
+    const qreal from = running ? m_anim->endValue().toReal() : m_offset;
+    scrollTo(from - wheelScroll(*e).y(), true);
+}
+
+void EditorScrollView::mousePressEvent(QMouseEvent* e) {
+    if (m_anim)
+        m_anim->stop();
+    m_pressed = e->button() == Qt::LeftButton;
+    m_dragging = false;
+    m_pressY = m_lastY = e->position().y();
+    m_pressOffset = m_offset;
+    m_velocity = 0.0;
+    m_lastMs = QDateTime::currentMSecsSinceEpoch();
+    e->accept();
+}
+
+void EditorScrollView::mouseMoveEvent(QMouseEvent* e) {
+    const qreal y = e->position().y();
+    if (m_pressed && (e->buttons() & Qt::LeftButton)) {
+        if (!m_dragging && std::abs(y - m_pressY) > 8.0 && maxOffset() > 0.0) {
+            m_dragging = true;
+            m_pressY = y;
+            m_hover = -1;
+        }
+        if (m_dragging) {
+            const qint64 now = QDateTime::currentMSecsSinceEpoch();
+            const qreal v = (m_lastY - y) / std::max<qint64>(1, now - m_lastMs);
+            m_velocity = m_velocity * 0.6 + v * 0.4;
+            m_lastMs = now;
+            m_lastY = y;
+            setOffset(m_pressOffset + m_pressY - y);
+        }
+        return;
+    }
+    const int h = itemAt(QPointF(e->position().x(), y + m_offset));
+    if (h != m_hover) {
+        m_hover = h;
+        setCursor(h >= 0 ? Qt::PointingHandCursor : Qt::ArrowCursor);
+        update();
     }
 }
 
-void EditorOpacitySlider::tabletEvent(QTabletEvent* e) {
+void EditorScrollView::mouseReleaseEvent(QMouseEvent* e) {
+    const bool dragged = m_dragging;
+    m_dragging = m_pressed = false;
+    if (dragged) {
+        const bool still = QDateTime::currentMSecsSinceEpoch() - m_lastMs > 80;
+        if (!still && std::abs(m_velocity) > 0.15)
+            scrollTo(m_offset + std::clamp(m_velocity, -4.0, 4.0) * 220.0, true);
+        return;
+    }
+    if (!rect().contains(e->position().toPoint()))
+        return;
+    const int i = itemAt(QPointF(e->position().x(), e->position().y() + m_offset));
+    if (i < 0)
+        return;
+    if (e->button() == Qt::LeftButton)
+        itemTapped(i);
+    else if (e->button() == Qt::RightButton)
+        itemMenu(i);
+}
+
+void EditorScrollView::leaveEvent(QEvent*) {
+    if (m_hover != -1) {
+        m_hover = -1;
+        update();
+    }
+}
+
+void EditorScrollView::tabletEvent(QTabletEvent* e) {
     e->ignore();
 }
 

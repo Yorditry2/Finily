@@ -8,7 +8,7 @@
 namespace finily {
 namespace {
 
-constexpr qint64 kMaxHookMs = 60; // duración máxima de un gancho recortable
+constexpr qint64 kMaxHookMs = 35; // duración máxima de un gancho recortable
 
 constexpr double kTailLength = 90.0; // unidades del mundo que pueden cambiar al final
 constexpr double kHorizonMs = 16.0;      // cuánto adelantar la punta (~1 cuadro de pantalla)
@@ -48,6 +48,70 @@ double angleBetween(double ax, double ay, double bx, double by) {
         return 0.0;
     }
     return std::acos(std::clamp((ax * bx + ay * by) / (la * lb), -1.0, 1.0));
+}
+
+// Primer índice (contando desde 0) hasta el cual sobra el inicio de `pts` (micro-gancho de apoyo), o 0.
+qsizetype entryHookEnd(const QVector<StrokePoint>& pts, double maxEntryHook, double total) {
+    const qsizetype n = pts.size();
+    double typical = 0.0;
+    {
+        QVector<double> pr;
+        pr.reserve(n);
+        for (const auto& p : pts)
+            pr.append(p.pressure);
+        std::nth_element(pr.begin(), pr.begin() + n / 2, pr.end());
+        typical = pr[n / 2];
+    }
+    if (typical < 0.05)
+        return 0;
+
+    qsizetype best = 0;
+    double bestAngle = 0.0;
+    double hook = 0.0;
+    for (qsizetype k = 1; k <= n - 3; ++k) {
+        hook += segLen(pts[k - 1], pts[k]);
+        if (hook > maxEntryHook || hook > total * 0.12)
+            break;
+        const qint64 hookMs = std::llabs(pts[k].timestampMs - pts[0].timestampMs);
+        if (hookMs > 16)
+            break;
+        const double win = std::max(hook * 2.5, maxEntryHook * 1.5);
+        qsizetype j = k;
+        double walked = 0.0;
+        double half = -1.0;
+        qsizetype mid = k;
+        while (j + 1 < n && walked < win) {
+            walked += segLen(pts[j], pts[j + 1]);
+            ++j;
+            if (half < 0.0 && walked >= win * 0.5) {
+                half = walked;
+                mid = j;
+            }
+        }
+        if (walked < win * 0.8 || mid == k || mid == j)
+            continue;
+        const double inX = pts[k].x - pts[0].x;
+        const double inY = pts[k].y - pts[0].y;
+        const double outX = pts[mid].x - pts[k].x;
+        const double outY = pts[mid].y - pts[k].y;
+        const double out1X = pts[j].x - pts[mid].x;
+        const double out1Y = pts[j].y - pts[mid].y;
+        const double corner = angleBetween(inX, inY, outX, outY);
+        const double bend = angleBetween(outX, outY, out1X, out1Y);
+        const double inChord = std::hypot(inX, inY);
+        const double outChord = std::hypot(pts[j].x - pts[k].x, pts[j].y - pts[k].y);
+        double pressure = 0.0;
+        for (qsizetype i = 0; i < k; ++i)
+            pressure += pts[i].pressure;
+        pressure /= double(k);
+        const bool sharp =
+            corner > 1.95 && bend < corner * 0.30 && outChord > walked * 0.9;
+        if (sharp && inChord > hook * 0.8 && pressure < typical * 0.22 && corner > bestAngle) {
+            best = k;
+            bestAngle = corner;
+        }
+    }
+    return best;
 }
 
 // Primer índice (contando desde 0) a partir del cual sobra el final de `pts`, o -1.
@@ -115,8 +179,8 @@ qsizetype hookStart(const QVector<StrokePoint>& pts, double maxHook, double tota
         pressure /= double(n - k - 1);
         const double inChord = std::hypot(pts[k].x - pts[j].x, pts[k].y - pts[j].y);
         const bool sharp =
-            corner > 0.96 /* ~55° */ && bend < corner * 0.35 && inChord > walked * 0.9;
-        if (sharp && chord > hook * 0.8 && pressure < typical * 0.75 && corner > bestAngle) {
+            corner > 1.30 && bend < corner * 0.32 && inChord > walked * 0.9;
+        if (sharp && chord > hook * 0.8 && pressure < typical * 0.50 && corner > bestAngle) {
             best = k;
             bestAngle = corner;
         }
@@ -304,7 +368,7 @@ QRectF liveDirtyRect(const Stroke& stroke, double zoom) {
     // real que puede cambiar en el extremo final del trazo.
     const bool isCalligraphy =
         (stroke.tool == ToolType::Pen && stroke.tipStyle == int(PenTip::Calligraphy));
-    const double minTailWorld = isCalligraphy ? 26.0 : 12.0;
+    const double minTailWorld = isCalligraphy ? 26.0 : std::max(12.0, stroke.size * 2.5);
     const double tailLength = std::max(minTailWorld, kTailLength / std::max(1.0, zoom));
     double walked = 0.0;
     for (qsizetype i = stroke.points.size() - 1; i >= 0; --i) {
@@ -313,8 +377,9 @@ QRectF liveDirtyRect(const Stroke& stroke, double zoom) {
             walked += std::hypot(stroke.points[i + 1].x - stroke.points[i].x,
                                  stroke.points[i + 1].y - stroke.points[i].y);
         }
-        // >= 8 puntos: el suavizado centrado aún mueve los últimos InkSmoother::kRadius.
-        if (walked >= tailLength && stroke.points.size() - i >= 8) {
+        // >= 10 puntos: el suavizado centrado (hasta radius = 8) y su vecina Catmull-Rom
+        // pueden desplazar los últimos puntos del tramo activo.
+        if (walked >= tailLength && stroke.points.size() - i >= 10) {
             break;
         }
     }
@@ -343,19 +408,28 @@ bool trimPenHooks(Stroke& stroke, double zoom) {
     for (qsizetype i = 1; i < stroke.points.size(); ++i) {
         total += segLen(stroke.points[i - 1], stroke.points[i]);
     }
-    const double maxHook = 6.0 / std::max(zoom, 1e-6); // ~6 px de pantalla
+    const double maxHook = 4.5 / std::max(zoom, 1e-6); // ~4.5 px de pantalla
     if (total * zoom < 8.0 || total < maxHook * 5.0) { // puntos y tildes no se recortan
         return false;
     }
     bool trimmed = false;
-    if (const qsizetype cut = hookStart(stroke.points, maxHook, total); cut > 0) {
-        stroke.points.resize(cut);
-        trimmed = true;
+    if (stroke.points.size() >= 10 && total * zoom >= 12.0) {
+        const double maxEntryHook = 2.5 / std::max(zoom, 1e-6);
+        if (const qsizetype cutEntry = entryHookEnd(stroke.points, maxEntryHook, total); cutEntry > 0) {
+            stroke.points.erase(stroke.points.begin(), stroke.points.begin() + cutEntry);
+            trimmed = true;
+        }
     }
-    QVector<StrokePoint> rev(stroke.points.rbegin(), stroke.points.rend());
-    if (const qsizetype cut = hookStart(rev, maxHook, total); cut > 0) {
-        stroke.points.remove(0, stroke.points.size() - cut);
-        trimmed = true;
+    if (stroke.points.size() >= 8) {
+        double postTotal = 0.0;
+        for (qsizetype i = 1; i < stroke.points.size(); ++i)
+            postTotal += segLen(stroke.points[i - 1], stroke.points[i]);
+        if (postTotal * zoom >= 8.0 && postTotal >= maxHook * 5.0) {
+            if (const qsizetype cut = hookStart(stroke.points, maxHook, postTotal); cut > 0) {
+                stroke.points.resize(cut);
+                trimmed = true;
+            }
+        }
     }
     return trimmed;
 }
@@ -394,8 +468,8 @@ bool taperPenFlick(Stroke& stroke, double zoom) {
         travel += std::hypot(pts[k].x - pts[k - 1].x, pts[k].y - pts[k - 1].y);
     }
     const double speed = travel * zoom / double(dt);
-    // < 0.42 px/ms: soltó con calma. >= ~1.57 px/ms: remate completo.
-    const double k = std::clamp((speed - 0.42) / 1.15, 0.0, 1.0);
+    // < 0.52 px/ms: escritura normal sin alterar el trazo. >= ~1.42 px/ms: remate completo.
+    const double k = std::clamp((speed - 0.52) / 0.90, 0.0, 1.0);
     if (k <= 0.0) {
         return false;
     }
@@ -415,7 +489,7 @@ bool taperPenFlick(Stroke& stroke, double zoom) {
     if (uLen > 1e-6) {
         const double dirX = ux / uLen;
         const double dirY = uy / uLen;
-        const double extLen = std::min({k * std::clamp(speed * 5.0, 2.5, 9.0) / zoom, baseTotal * 0.22});
+        const double extLen = std::min({k * std::clamp(speed * 2.4, 1.8, 4.8) / zoom, baseTotal * 0.14});
         if (extLen * zoom >= 1.5) {
             const StrokePoint endPt = pts.back();
             const double pEnd = std::max(0.05, endPt.pressure);
@@ -445,7 +519,7 @@ bool taperPenFlick(Stroke& stroke, double zoom) {
         dist[i] = dist[i - 1] + std::hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
     }
     const double total = dist.back();
-    const double taper = std::min({k * stroke.size * 5.0, k * 42.0 / zoom, total * 0.32});
+    const double taper = std::min({k * stroke.size * 3.0, k * 18.0 / zoom, total * 0.24});
     if (taper * zoom < 2.0) {
         return false;
     }
@@ -624,10 +698,34 @@ void InkSmoother::push(Stroke& stroke) {
             ? 1e-6
             : (m_minStep > 0.0 ? m_minStep * 2.5 : 2.2);
         if (lIn > minCornerStep && lOut > minCornerStep) {
-            const double cosTheta = (vIn.x() * vOut.x() + vIn.y() * vOut.y()) / (lIn * lOut);
-            if (cosTheta < 0.35) {
-                const double sharpness = std::clamp((0.35 - cosTheta) / 0.45, 0.0, 1.0);
-                localSigma *= (1.0 - 0.90 * sharpness);
+            double minCos = (vIn.x() * vOut.x() + vIn.y() * vOut.y()) / (lIn * lOut);
+            if (stroke.hasHardwarePressure && r >= 2) {
+                const double targetChord = std::max(localSigma * 1.4, m_minStep * 3.0);
+                auto findAnchor = [&](int dir) {
+                    qsizetype idx = i;
+                    double walked = 0.0;
+                    for (qsizetype d = 1; d <= r; ++d) {
+                        const qsizetype prevIdx = idx;
+                        idx = i + dir * d;
+                        walked += std::hypot(m_raw[idx].x() - m_raw[prevIdx].x(),
+                                             m_raw[idx].y() - m_raw[prevIdx].y());
+                        if (walked >= targetChord)
+                            break;
+                    }
+                    return m_raw[idx];
+                };
+                const QPointF cIn = m_raw[i] - findAnchor(-1);
+                const QPointF cOut = findAnchor(1) - m_raw[i];
+                const double lcIn = std::hypot(cIn.x(), cIn.y());
+                const double lcOut = std::hypot(cOut.x(), cOut.y());
+                if (lcIn > minCornerStep && lcOut > minCornerStep) {
+                    const double cosChord = (cIn.x() * cOut.x() + cIn.y() * cOut.y()) / (lcIn * lcOut);
+                    minCos = std::min(minCos, cosChord);
+                }
+            }
+            if (minCos < 0.42) {
+                const double sharpness = std::clamp((0.42 - minCos) / 0.52, 0.0, 1.0);
+                localSigma *= (1.0 - 0.92 * sharpness);
             }
         }
         if (!stroke.hasHardwarePressure && m_minStep > 0.0) {
@@ -658,6 +756,325 @@ void InkSmoother::push(Stroke& stroke) {
         pts[i].x = sx / sw;
         pts[i].y = sy / sw;
     }
+}
+
+// ---------------- MidpointBezierStrokeBuilder (OpenBoard + Xournal++) ----------------
+
+StrokePoint MidpointBezierStrokeBuilder::mixPoint(const StrokePoint& a, const StrokePoint& b, double t) {
+    return {
+        a.x + (b.x - a.x) * t,
+        a.y + (b.y - a.y) * t,
+        a.pressure + (b.pressure - a.pressure) * t,
+        a.timestampMs + qint64(std::llround(double(b.timestampMs - a.timestampMs) * t)),
+        a.tiltX + (b.tiltX - a.tiltX) * t,
+        a.tiltY + (b.tiltY - a.tiltY) * t,
+    };
+}
+
+void MidpointBezierStrokeBuilder::reset() {
+    m_controlPoints.clear();
+    m_velHistory.clear();
+    m_lastCommitted = {};
+    m_liveTip = {};
+    m_minDist = 0.0;
+    m_maxSubstep = 1.5;
+    m_zoom = 1.0;
+    m_twoSigmaV2 = 0.0;
+    m_active = false;
+    m_hasLiveTip = false;
+}
+
+void MidpointBezierStrokeBuilder::begin(Stroke& stroke, const StrokePoint& p0,
+                                        double minDistWorld, double maxSubstepWorld,
+                                        double zoom, double velocitySigmaPxMs) {
+    m_controlPoints.clear();
+    m_controlPoints.append(p0);
+    m_velHistory.clear();
+    m_velHistory.append({p0, 0.0});
+    m_lastCommitted = p0;
+    m_liveTip = p0;
+    m_minDist = std::max(1e-4, minDistWorld);
+    m_maxSubstep = std::max(0.25, maxSubstepWorld);
+    m_zoom = std::max(1e-4, zoom);
+    m_twoSigmaV2 = (velocitySigmaPxMs > 1e-6) ? (2.0 * velocitySigmaPxMs * velocitySigmaPxMs) : 0.0;
+    m_active = true;
+    m_hasLiveTip = false;
+    stroke.points.clear();
+    stroke.points.append(p0);
+}
+
+// Fiel a StrokeStabilizer::VelocityGaussian::averageAndPaint de Xournal++:
+// pondera muestras previas según la suma acumulada de velocidades en pantalla (px/ms).
+// A velocidad normal/rápida el peso decae en 1 muestra (cero retraso); en trazos lentos
+// promedia suavemente las últimas muestras sin mover jamás lo ya dibujado.
+StrokePoint MidpointBezierStrokeBuilder::filterVelocityGaussian(const StrokePoint& raw) {
+    if (m_twoSigmaV2 <= 0.0 || m_velHistory.isEmpty())
+        return raw;
+
+    const StrokePoint& prevRaw = m_velHistory.front().pt;
+    const double dt = std::max(1.0, double(raw.timestampMs - prevRaw.timestampMs));
+    const double vScreen = segLen(prevRaw, raw) * m_zoom / dt;
+    m_velHistory.prepend({raw, vScreen});
+    if (m_velHistory.size() > 8)
+        m_velHistory.resize(8);
+
+    double wx = 0.0, wy = 0.0, wp = 0.0, wtx = 0.0, wty = 0.0;
+    double wSum = 0.0;
+    double sumVel = 0.0;
+    qsizetype keep = 0;
+    for (qsizetype i = 0; i < m_velHistory.size(); ++i) {
+        const double w = (i == 0) ? 1.0 : std::exp(-(sumVel * sumVel) / m_twoSigmaV2);
+        if (w < 0.02)
+            break;
+        sumVel += m_velHistory[i].screenVelPxMs;
+        wx += w * m_velHistory[i].pt.x;
+        wy += w * m_velHistory[i].pt.y;
+        wp += w * m_velHistory[i].pt.pressure;
+        wtx += w * m_velHistory[i].pt.tiltX;
+        wty += w * m_velHistory[i].pt.tiltY;
+        wSum += w;
+        keep = i + 1;
+    }
+    if (keep > 0 && keep < m_velHistory.size())
+        m_velHistory.resize(keep);
+    if (wSum <= 1e-9)
+        return raw;
+
+    StrokePoint out = raw;
+    out.x = wx / wSum;
+    out.y = wy / wSum;
+    out.pressure = wp / wSum;
+    out.tiltX = wtx / wSum;
+    out.tiltY = wty / wSum;
+    return out;
+}
+
+void MidpointBezierStrokeBuilder::emitSubdividedLine(Stroke& stroke,
+                                                     const StrokePoint& a,
+                                                     const StrokePoint& b,
+                                                     QVector<StrokePoint>* outNewSegment) const {
+    const double len = segLen(a, b);
+    if (len < 1e-6)
+        return;
+    const int steps = std::clamp(int(std::ceil(len / m_maxSubstep)), 1, 10);
+    if (outNewSegment) {
+        outNewSegment->clear();
+        outNewSegment->reserve(steps + 1);
+        outNewSegment->append(a);
+    }
+    for (int k = 1; k <= steps; ++k) {
+        const StrokePoint p = mixPoint(a, b, double(k) / double(steps));
+        stroke.points.append(p);
+        if (outNewSegment)
+            outNewSegment->append(p);
+    }
+}
+
+void MidpointBezierStrokeBuilder::emitQuadBezier(Stroke& stroke,
+                                                 const StrokePoint& startMid,
+                                                 const StrokePoint& ctrl,
+                                                 const StrokePoint& endMid,
+                                                 QVector<StrokePoint>* outNewSegment) const {
+    const double approxLen = segLen(startMid, ctrl) + segLen(ctrl, endMid);
+    if (approxLen < 1e-6)
+        return;
+    const int steps = std::clamp(int(std::ceil(approxLen / m_maxSubstep)), 3, 12);
+    if (outNewSegment) {
+        outNewSegment->clear();
+        outNewSegment->reserve(steps + 1);
+        outNewSegment->append(startMid);
+    }
+    for (int k = 1; k <= steps; ++k) {
+        const double t = double(k) / double(steps);
+        const double u = 1.0 - t;
+        StrokePoint p;
+        p.x = u * u * startMid.x + 2.0 * u * t * ctrl.x + t * t * endMid.x;
+        p.y = u * u * startMid.y + 2.0 * u * t * ctrl.y + t * t * endMid.y;
+        p.pressure = u * u * startMid.pressure + 2.0 * u * t * ctrl.pressure + t * t * endMid.pressure;
+        p.tiltX = u * u * startMid.tiltX + 2.0 * u * t * ctrl.tiltX + t * t * endMid.tiltX;
+        p.tiltY = u * u * startMid.tiltY + 2.0 * u * t * ctrl.tiltY + t * t * endMid.tiltY;
+        p.timestampMs = startMid.timestampMs
+            + qint64(std::llround(double(endMid.timestampMs - startMid.timestampMs) * t));
+        stroke.points.append(p);
+        if (outNewSegment)
+            outNewSegment->append(p);
+    }
+}
+
+bool MidpointBezierStrokeBuilder::move(Stroke& stroke, const StrokePoint& rawPt,
+                                       QVector<StrokePoint>* outNewSegment) {
+    if (outNewSegment)
+        outNewSegment->clear();
+    if (!m_active || m_controlPoints.isEmpty())
+        return false;
+
+    // Equivalente a THICKEN_FIRST_POINT_REQUEST de Xournal++ (StrokeHandler.cpp:84):
+    // si el primer punto entró con presión baja y sube antes de salir del radio inicial,
+    // reparar también el historial inicial para no arrastrar el 0.02 de contacto aéreo.
+    if (m_controlPoints.size() == 1 && stroke.hasHardwarePressure) {
+        const double prelimDist = std::hypot(rawPt.x - m_controlPoints.back().x,
+                                             rawPt.y - m_controlPoints.back().y);
+        if (prelimDist < m_minDist && rawPt.pressure > m_controlPoints.back().pressure) {
+            for (auto& h : m_velHistory)
+                h.pt.pressure = std::max(h.pt.pressure, rawPt.pressure);
+            m_controlPoints.back().pressure = rawPt.pressure;
+            m_lastCommitted.pressure = rawPt.pressure;
+            if (!stroke.points.isEmpty())
+                stroke.points[0].pressure = rawPt.pressure;
+        }
+    }
+
+    const StrokePoint pt = filterVelocityGaussian(rawPt);
+    m_liveTip = pt;
+    m_hasLiveTip = true;
+
+    StrokePoint& lastCtrl = m_controlPoints.back();
+    const double dx = pt.x - lastCtrl.x;
+    const double dy = pt.y - lastCtrl.y;
+    const double dist = std::hypot(dx, dy);
+
+    bool accept = (dist >= m_minDist);
+    // Detección de cúspide (Xournal++ Deadzone::cuspDetection): si el trazo gira > 90°
+    // tras al menos 45% de minDist, aceptamos la esquina de inmediato para no redondear vértices.
+    if (!accept && m_controlPoints.size() >= 2 && dist >= m_minDist * 0.45) {
+        const StrokePoint& prevCtrl = m_controlPoints[m_controlPoints.size() - 2];
+        const double px = lastCtrl.x - prevCtrl.x;
+        const double py = lastCtrl.y - prevCtrl.y;
+        if (px * dx + py * dy < 0.0) {
+            accept = true;
+            m_velHistory.clear();
+            m_velHistory.append({pt, 0.0});
+        }
+    }
+    if (!accept)
+        return false;
+
+    if (m_controlPoints.size() == 1) {
+        const StrokePoint m01 = mixPoint(lastCtrl, pt, 0.5);
+        emitSubdividedLine(stroke, m_lastCommitted, m01, outNewSegment);
+        m_lastCommitted = m01;
+        m_controlPoints.append(pt);
+        return true;
+    }
+
+    const StrokePoint endMid = mixPoint(lastCtrl, pt, 0.5);
+    emitQuadBezier(stroke, m_lastCommitted, lastCtrl, endMid, outNewSegment);
+    m_lastCommitted = endMid;
+    m_controlPoints.append(pt);
+    return true;
+}
+
+void MidpointBezierStrokeBuilder::finish(Stroke& stroke, const StrokePoint& endPt,
+                                         QVector<StrokePoint>* outNewSegment) {
+    if (outNewSegment)
+        outNewSegment->clear();
+    if (!m_active || m_controlPoints.isEmpty())
+        return;
+
+    const StrokePoint& lastCtrl = m_controlPoints.back();
+    if (m_controlPoints.size() >= 2 && segLen(lastCtrl, endPt) > m_maxSubstep * 0.5) {
+        emitQuadBezier(stroke, m_lastCommitted, lastCtrl, endPt, outNewSegment);
+    } else if (segLen(m_lastCommitted, endPt) > 1e-4) {
+        emitSubdividedLine(stroke, m_lastCommitted, endPt, outNewSegment);
+    }
+    m_lastCommitted = endPt;
+    m_liveTip = endPt;
+    m_hasLiveTip = false;
+    m_active = false;
+}
+
+bool refineStrokePreservingCorners(Stroke& stroke, double zoom) {
+    auto& pts = stroke.points;
+    const qsizetype n = pts.size();
+    if (n < 5)
+        return false;
+
+    const double chordTarget = 5.0 / std::max(zoom, 0.25);
+    QVector<bool> pinned(n, false);
+    QVector<double> cosChord(n, 1.0);
+    pinned[0] = true;
+    pinned[n - 1] = true;
+
+    for (qsizetype i = 1; i + 1 < n; ++i) {
+        const double ax = pts[i].x - pts[i - 1].x;
+        const double ay = pts[i].y - pts[i - 1].y;
+        const double bx = pts[i + 1].x - pts[i].x;
+        const double by = pts[i + 1].y - pts[i].y;
+        const double la = std::hypot(ax, ay);
+        const double lb = std::hypot(bx, by);
+        if (la < 1e-6 || lb < 1e-6) {
+            pinned[i] = true;
+            continue;
+        }
+        const double cosAdj = (ax * bx + ay * by) / (la * lb);
+        if (cosAdj < 0.55)
+            pinned[i] = true;
+
+        auto walkAnchor = [&](int dir) {
+            qsizetype idx = i;
+            double walked = 0.0;
+            while (true) {
+                const qsizetype nextIdx = idx + dir;
+                if (nextIdx < 0 || nextIdx >= n)
+                    break;
+                walked += segLen(pts[idx], pts[nextIdx]);
+                idx = nextIdx;
+                if (walked >= chordTarget)
+                    break;
+            }
+            return QPointF(pts[idx].x, pts[idx].y);
+        };
+        const QPointF pPrev = walkAnchor(-1);
+        const QPointF pNext = walkAnchor(1);
+        const double cxIn = pts[i].x - pPrev.x();
+        const double cyIn = pts[i].y - pPrev.y();
+        const double cxOut = pNext.x() - pts[i].x;
+        const double cyOut = pNext.y() - pts[i].y;
+        const double lcIn = std::hypot(cxIn, cyIn);
+        const double lcOut = std::hypot(cxOut, cyOut);
+        if (lcIn > 1e-6 && lcOut > 1e-6)
+            cosChord[i] = std::clamp((cxIn * cxOut + cyIn * cyOut) / (lcIn * lcOut), -1.0, 1.0);
+    }
+
+    // En cada racha contigua donde la cuerda gira fuerte (< 0.45), fijar el vértice más agudo.
+    for (qsizetype i = 1; i + 1 < n; ++i) {
+        if (cosChord[i] >= 0.45)
+            continue;
+        qsizetype j = i;
+        qsizetype minIdx = i;
+        while (j + 1 < n - 1 && cosChord[j + 1] < 0.45) {
+            ++j;
+            if (cosChord[j] < cosChord[minIdx])
+                minIdx = j;
+        }
+        pinned[minIdx] = true;
+        i = j;
+    }
+
+    auto taubinStep = [&](const QVector<StrokePoint>& src, double weight) {
+        QVector<StrokePoint> dst = src;
+        for (qsizetype i = 1; i + 1 < n; ++i) {
+            if (pinned[i])
+                continue;
+            const double dPrev = std::max(segLen(src[i - 1], src[i]), 1e-4);
+            const double dNext = std::max(segLen(src[i], src[i + 1]), 1e-4);
+            const double denom = dPrev + dNext;
+            const double avgX = (dNext * src[i - 1].x + dPrev * src[i + 1].x) / denom;
+            const double avgY = (dNext * src[i - 1].y + dPrev * src[i + 1].y) / denom;
+            dst[i].x = src[i].x + weight * (avgX - src[i].x);
+            dst[i].y = src[i].y + weight * (avgY - src[i].y);
+        }
+        return dst;
+    };
+
+    QVector<StrokePoint> work = pts;
+    for (int pass = 0; pass < 2; ++pass) {
+        work = taubinStep(work, 0.44);
+        work = taubinStep(work, -0.20);
+    }
+
+    pts = std::move(work);
+    return true;
 }
 
 } // namespace finily

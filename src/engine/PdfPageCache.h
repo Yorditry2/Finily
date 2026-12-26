@@ -37,6 +37,14 @@ class PdfPageCache : public QObject {
 public:
     static PdfPageCache& instance();
 
+    // Topes de la caché: la mitad en equipos con 4 GB o menos. La página que se está viendo se
+    // conserva siempre a su resolución exacta, aunque ella sola pase del tope.
+    struct Limits {
+        qint64 bytes = 0;
+        int thumbs = 0;
+    };
+    static Limits limitsFor(qint64 totalMemoryBytes);
+
     struct Tile {
         QImage image;
         QRect clip;   // zona que cubre, en píxeles de la página escalada a `scaled`
@@ -46,6 +54,10 @@ public:
     // Devuelve el último tile listo para esa página (puede ser nulo o de otra escala)
     // y encola uno nuevo si no cubre `visibleClip` a la escala `scaled` exacta.
     Tile requestTile(const QString& path, int page, QSize scaled, QRect visibleClip);
+
+    // Devuelve una vista general de página completa ya renderizada (hasta ~1600 px) si existe,
+    // para evitar huecos o bordes bruscos al alejar el zoom tras una vista recortada en alta resolución.
+    QImage cachedOverview(const QString& path, int page) const;
 
     // Devuelve una miniatura cacheada si ya existe; si no, la encola en segundo plano
     // (sin bloquear la UI) y emite `thumbnailRendered(path, page)` al terminar.
@@ -67,6 +79,11 @@ public:
     // Rectángulos normalizados [0..1] por línea del texto PDF seleccionado entre dos puntos.
     static QVector<QRectF> textSelectionRects(const QString& path, int page,
                                               const QPointF& startNorm, const QPointF& endNorm);
+
+    // Cierra handles abiertos y descarta entradas cacheadas para `path` (permite sobrescribir/borrar en Windows).
+    void evictPath(const QString& path);
+    // Cierra hilos y documentos abiertos antes de destruir QCoreApplication.
+    void shutdown();
 
 signals:
     void pageRendered(const QString& path, int page);

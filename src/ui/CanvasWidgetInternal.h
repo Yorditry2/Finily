@@ -17,6 +17,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <QScrollBar>
+
 #include <functional>
 
 namespace finily {
@@ -39,6 +41,9 @@ public:
         setLineWrapMode(QPlainTextEdit::NoWrap);
         setTabChangesFocus(false);
         setMouseTracking(true);
+        // El recuadro siempre es tan alto como el texto: nada se desplaza ni se esconde.
+        for (QScrollBar* bar : {verticalScrollBar(), horizontalScrollBar()})
+            connect(bar, &QScrollBar::valueChanged, bar, [bar] { bar->setValue(0); });
     }
 
     TextItem draft;
@@ -92,7 +97,7 @@ public:
                 visualLines += (lay && lay->lineCount() > 0) ? lay->lineCount() : 1;
             }
             const int lineCount = std::max(1, visualLines);
-            const int targetH = std::max(32, int(std::ceil(fm.lineSpacing() * lineCount)) + 16);
+            const int targetH = std::max(32, int(std::ceil(fm.lineSpacing() * lineCount)) + 20);
             resize(width(), targetH);
             return;
         }
@@ -101,24 +106,27 @@ public:
         for (const QString& ln : lines)
             maxW = std::max(maxW, fm.horizontalAdvance(ln));
         const int lineCount = std::max(1, int(lines.size()));
-        const int targetH = std::max(32, int(std::ceil(fm.lineSpacing() * lineCount)) + 16);
+        const int targetH = std::max(32, int(std::ceil(fm.lineSpacing() * lineCount)) + 20);
         const int targetW = std::max(minW, int(std::ceil(maxW)) + 30);
         resize(targetW, targetH);
     }
 
-    void applyTextStyle(double zoom, const QColor& textColor, const QColor& borderColor) {
+    void applyTextStyle(double zoom, const QColor& textColor) {
         zoomFactor = std::max(0.1, zoom);
         const double pxSize = std::max(10.0, draft.fontSize * zoomFactor);
         setFont(textFont(pxSize, draft.fontFamilyIndex, draft.bold, draft.italic));
         applyWrapMode();
         adjustSizeToText(180);
-        const auto bg = textColor.lightness() > 140
-            ? QStringLiteral("rgba(12,18,32,0.88)")
-            : QStringLiteral("rgba(255,255,255,0.92)");
+        applyColors(textColor);
+    }
+
+    // Sin fondo: se escribe sobre la propia hoja, con un marco fino.
+    void applyColors(const QColor& textColor) {
         setStyleSheet(QStringLiteral(
-            "QPlainTextEdit { background: %1; color: %2; border: 1.5px solid %3;"
-            " border-radius: 6px; padding: 3px 6px; }")
-            .arg(bg, textColor.name(), borderColor.name()));
+            "QPlainTextEdit { background: transparent; color: %1; border: 1.5px solid %2;"
+            " border-radius: 8px; padding: 3px 6px;"
+            " selection-background-color: rgba(10,132,255,0.24); selection-color: %1; }")
+            .arg(textColor.name(), kMarkBlue.name()));
     }
 
     void finish(bool accept) {
@@ -144,7 +152,7 @@ protected:
             QColor pill = draft.wrapWidth > 0.0 ? QColor(148, 163, 184, 205)
                                                 : QColor(148, 163, 184, 125);
             if (wrapHandleActive || wrapHandleHovered)
-                pill = QColor(96, 165, 250, 235);
+                pill = kMarkBlue;
             p.setPen(Qt::NoPen);
             p.setBrush(pill);
             p.drawRoundedRect(QRectF(handle.adjusted(3, 6, -3, -6)), 4.0, 4.0);

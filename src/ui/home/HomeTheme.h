@@ -14,6 +14,7 @@
 #include <QWidget>
 
 class QPainter;
+class QWheelEvent;
 
 namespace finily {
 
@@ -28,9 +29,7 @@ struct HomePalette {
     QColor muted;
     QColor accent;
     QColor accentHover;
-    QColor tint;
     QColor hover;
-    QColor cardActionBg;
     QColor danger;
     QColor accentFg;
     QColor icon;
@@ -38,6 +37,27 @@ struct HomePalette {
 };
 
 HomePalette homePaletteFor(bool dark);
+
+// Los mismos tokens, con los nombres que usan las ventanas y los menús.
+struct SheetColors {
+    QColor group;   // grupo de filas
+    QColor menu;    // ventanas, menús y avisos
+    QColor fill;    // botones y campos en reposo
+    QColor fill2;   // lo mismo al pasar el cursor
+    QColor knob;    // pastilla que se desliza
+    QColor sep;     // separador fino
+    QColor edge;    // borde de la hoja
+    QColor text, text2, text3;
+    QColor accent, accentFg;
+    QColor danger, dangerFg;
+    QColor scrim;
+};
+SheetColors sheetColors(bool dark);
+
+// Tema guardado de la app: solo claro u oscuro.
+enum HomeThemeMode { ThemeLight = 0, ThemeDark = 1 };
+int savedThemeMode();
+void saveThemeMode(int mode);
 QString homeScreenStylesheet(const HomePalette& pal, bool dark);
 
 const QVector<QColor>& coverColors();
@@ -46,17 +66,17 @@ const QStringList& symbolNames();
 
 QString relativeDateLabel(const QDateTime& when);
 QIcon homeGlyph(const QString& kind, const QColor& color);
-QIcon symbolGlyph(int iconIndex, const QColor& color);
+// Símbolo de portada (0 = ninguno): mismo orden que symbolNames(), con los dibujos de las carpetas.
+QString coverSymbol(int index);
+QIcon symbolGlyph(int index, const QColor& color);
 
-QImage blurBackdropImage(const QImage& source, int radius = 10);
-void paintLiquidGlassPanel(QPainter& painter, const QRectF& rect, qreal radius,
-                           const QImage& blurredBackdrop, const HomePalette& pal, bool dark);
-void paintToastGlass(QPainter& painter, const QRectF& rect, qreal radius, const QImage& backdrop);
-void paintEditorialFolder(QPainter& painter, const QRectF& bounds, const QColor& baseColor,
-                          int iconIndex, bool dark);
+// Todo lo que flota: relleno liso y un borde fino que lo separa. Sin sombras.
+void paintSheetPanel(QPainter& painter, const QRectF& rect, qreal radius, const QColor& fill, bool dark);
 void paintMiniTemplate(QPainter& painter, const QRectF& area, const ThemeConfig& theme,
                        BackgroundTemplate tpl, double scale = 1.0);
-void paintSoftShadow(QPainter& painter, const QRectF& rect, qreal radius, qreal lift, bool dark);
+// Lo que avanza una lista con este giro de rueda (180 px por paso) o gesto del panel táctil.
+QPointF wheelScroll(const QWheelEvent& event);
+constexpr int kScrollStep = 60; // para las listas de Qt, que avanzan tres de estos por paso
 
 class FinilyBadge : public QWidget {
 public:

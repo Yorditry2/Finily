@@ -3,6 +3,7 @@
 #include "ui/home/HomeTheme.h"
 
 #include <QImage>
+#include <QPixmap>
 #include <QRect>
 #include <QVector>
 #include <QWidget>
@@ -10,15 +11,16 @@
 #include <functional>
 
 class QPropertyAnimation;
-class QTimer;
 
 namespace finily {
 
-// Fila de un menú contextual del Inicio (mockup 07).
+// Fila de un menú contextual. «Tiles», tres botones
+// grandes en fila; «Pair», un nombre con dos botones a la derecha (los botones van en children).
 struct HomeMenuItem {
-    enum class Kind { Action, Separator, Header, Swatches, Check };
+    enum class Kind { Action, Separator, Header, Swatches, Check, Tiles, Pair };
     Kind kind = Kind::Action;
     QString icon;
+    QString pack = QStringLiteral("ui"); // carpeta del icono
     QString label;
     QString shortcut;
     bool danger = false;
@@ -52,6 +54,13 @@ struct HomeMenuItem {
         i.checkToggled = std::move(onToggle);
         return i;
     }
+    static HomeMenuItem row(Kind kind, const QString& label, const QVector<HomeMenuItem>& buttons) {
+        HomeMenuItem i;
+        i.kind = kind;
+        i.label = label;
+        i.children = buttons;
+        return i;
+    }
     static HomeMenuItem sep() {
         HomeMenuItem i;
         i.kind = Kind::Separator;
@@ -72,13 +81,20 @@ class HomeMenu : public QWidget {
     Q_PROPERTY(qreal progress READ progress WRITE setProgress)
 
 public:
+    static constexpr int kDefaultWidth = 266;
+
     explicit HomeMenu(QWidget* parent = nullptr);
 
     qreal progress() const { return m_progress; }
     void setProgress(qreal p);
     void applyTheme(bool dark);
-    void popup(const QPoint& posInParent, const QVector<HomeMenuItem>& items);
+    void popup(const QPoint& posInParent, const QVector<HomeMenuItem>& items, int width = kDefaultWidth);
+    // La hoja tocada se queda en su sitio, lo demás se apaga y el menú sale a su lado.
+    void popupBeside(const QPixmap& shot, const QRect& shotInParent, const QVector<HomeMenuItem>& items);
     void closeMenu();
+
+signals:
+    void visibilityChanged(bool visible);
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -86,18 +102,23 @@ protected:
     void mousePressEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
+    bool event(QEvent* event) override;
 
 private:
+    int m_width = kDefaultWidth;
     struct Panel {
         QVector<HomeMenuItem> items;
         QRect rect;
-        QImage backdrop;
         int hovered = -1;
         int hoveredSwatch = -1;
+        int hoveredRow = -1; // fila de ese botón o color
     };
-    static int itemHeight(const HomeMenuItem& it);
+    int itemHeight(const HomeMenuItem& it) const;
     QRect itemRect(const Panel& p, int index) const;
-    QRect swatchRect(const QRect& row, int i) const;
+    static int swatchCount(const HomeMenuItem& it);
+    QRect swatchRect(const HomeMenuItem& it, const QRect& row, int i) const;
+    int panelHeight(const Panel& p) const;
+    void start();
     void layoutPanel(Panel& p, const QPoint& at, bool preferLeftOf, int leftEdge);
     bool hitTest(const QPoint& pos, int* panel, int* item, int* swatch) const;
     void paintPanel(QPainter& painter, const Panel& p);
@@ -108,106 +129,10 @@ private:
     int m_submenuOf = -1;
     bool m_dark = false;
     bool m_closing = false;
-    bool m_grabbingBackdrop = false;
     qreal m_progress = 1.0;
     QPropertyAnimation* m_anim = nullptr;
-};
-
-// Aviso inferior oscuro con acción opcional «Deshacer» (6 s) o progreso de importación.
-class HomeToast : public QWidget {
-    Q_OBJECT
-    Q_PROPERTY(qreal progress READ progress WRITE setProgress)
-
-public:
-    explicit HomeToast(QWidget* parent = nullptr);
-
-    qreal progress() const { return m_progress; }
-    void setProgress(qreal p);
-
-    void showMessage(const QString& text, const QString& actionText = {},
-                     std::function<void()> action = {}, int msec = 6000,
-                     const QString& icon = {}, const QString& shortcut = {});
-    void showProgress(const QString& icon, const QString& text, int done, int total,
-                      std::function<void()> onCancel);
-    bool hasAction() const;
-    void triggerAction();
-    // Centra el aviso en el área de contenido (sin la barra lateral).
-    void setArea(const QRect& area);
-
-protected:
-    void paintEvent(QPaintEvent* event) override;
-    void mouseMoveEvent(QMouseEvent* event) override;
-    void mouseReleaseEvent(QMouseEvent* event) override;
-    void leaveEvent(QEvent* event) override;
-
-private:
-    void updateGeometryAndBackdrop(bool grabBackdrop);
-    void startOpenAnimation();
-    QRect pillRect() const;
-    QRect actionRect() const;
-    QRect closeRect() const;
-    int progressCounterWidth() const;
-    void dismiss();
-
-    QString m_icon;
-    QString m_text;
-    QString m_actionText;
-    QString m_shortcut;
-    std::function<void()> m_action;
-    bool m_isProgress = false;
-    int m_done = 0;
-    int m_total = 0;
-    int m_pillW = 240;
-    QRect m_area;
-    QImage m_backdrop;
-    QTimer* m_timer = nullptr;
-    QPropertyAnimation* m_anim = nullptr;
-    qreal m_progress = 1.0;
-    bool m_closing = false;
-    bool m_grabbingBackdrop = false;
-    int m_hover = 0; // 1 = acción, 2 = cerrar
-};
-
-// Ventana de confirmación propia, solo para acciones irreversibles.
-class ConfirmDialog : public QWidget {
-    Q_OBJECT
-    Q_PROPERTY(qreal progress READ progress WRITE setProgress)
-
-public:
-    explicit ConfirmDialog(QWidget* parent = nullptr);
-
-    qreal progress() const { return m_progress; }
-    void setProgress(qreal p);
-
-    void applyTheme(bool dark);
-    void ask(const QString& icon, const QString& title, const QString& body,
-             const QString& confirmText, std::function<void()> onConfirm);
-
-protected:
-    void paintEvent(QPaintEvent* event) override;
-    void mouseMoveEvent(QMouseEvent* event) override;
-    void mouseReleaseEvent(QMouseEvent* event) override;
-    void keyPressEvent(QKeyEvent* event) override;
-
-private:
-    QRect cardRect() const;
-    QRect cancelRect() const;
-    QRect confirmRect() const;
-    int bodyHeight() const;
-    void captureBackdrops();
-    void finish(bool accepted);
-
-    QString m_icon, m_title, m_body, m_confirm;
-    std::function<void()> m_onConfirm;
-    QImage m_scrimBackdrop;
-    QImage m_cardBackdrop;
-    QPropertyAnimation* m_anim = nullptr;
-    qreal m_progress = 1.0;
-    bool m_closing = false;
-    bool m_pendingAccept = false;
-    bool m_grabbingBackdrop = false;
-    bool m_dark = false;
-    int m_hover = 0; // 1 = cancelar, 2 = confirmar
+    QPixmap m_shot;
+    QRectF m_shotFrom, m_shotTo;
 };
 
 } // namespace finily

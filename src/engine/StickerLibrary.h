@@ -44,6 +44,11 @@ QStringList stickerCategories();
 QVector<StickerTemplate> allStickerTemplates();
 std::optional<StickerTemplate> findStickerTemplate(const QString& id);
 
+// Curso al que pertenece una plantilla en el panel Fórmulas (vacío = no aparece: Biología, Mis ★).
+QString stickerCourse(const StickerTemplate& tpl);
+// Cursos que tienen al menos una ficha, en orden fijo.
+QStringList formulaCourses();
+
 InstantiatedSticker instantiateSticker(const StickerTemplate& tpl,
                                        const QPointF& centerWorld,
                                        const ThemeConfig& theme,

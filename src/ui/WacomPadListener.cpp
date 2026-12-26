@@ -1,0 +1,129 @@
+#include "ui/WacomPadListener.h"
+
+#include <QDir>
+#include <QFile>
+#include <QSocketNotifier>
+#include <QTimer>
+
+#ifdef Q_OS_LINUX
+#include <cerrno>
+#include <fcntl.h>
+#include <linux/joystick.h>
+#include <unistd.h>
+#endif
+
+namespace finily {
+
+WacomPadListener::WacomPadListener(QObject* parent)
+    : QObject(parent) {}
+
+WacomPadListener::~WacomPadListener() {
+    if (m_reconnectTimer)
+        m_reconnectTimer->stop();
+    disconnectDevice();
+}
+
+void WacomPadListener::start() {
+#ifdef Q_OS_LINUX
+    if (!m_reconnectTimer) {
+        m_reconnectTimer = new QTimer(this);
+        m_reconnectTimer->setInterval(3000);
+        connect(m_reconnectTimer, &QTimer::timeout, this, &WacomPadListener::tryConnect);
+    }
+    tryConnect();
+#endif
+}
+
+void WacomPadListener::disconnectDevice() {
+    if (m_notifier) {
+        m_notifier->setEnabled(false);
+        m_notifier->deleteLater();
+        m_notifier = nullptr;
+    }
+#ifdef Q_OS_LINUX
+    if (m_fd >= 0) {
+        ::close(m_fd);
+        m_fd = -1;
+    }
+#endif
+}
+
+void WacomPadListener::tryConnect() {
+#ifdef Q_OS_LINUX
+    if (m_fd >= 0) {
+        m_reconnectTimer->stop();
+        return;
+    }
+
+    // Auto-detecta el dispositivo /dev/input/js* de "Wacom ... Pad" (plug-and-play sin root).
+    QDir sysInput("/sys/class/input");
+    const QStringList entries = sysInput.entryList({"js*"}, QDir::Dirs | QDir::NoDotAndDotDot);
+    QString padDevicePath;
+    for (const QString& entry : entries) {
+        QFile nameFile(QString("/sys/class/input/%1/device/name").arg(entry));
+        if (nameFile.open(QIODevice::ReadOnly)) {
+            const QString name = QString::fromUtf8(nameFile.readAll()).trimmed();
+            if (name.contains("Wacom", Qt::CaseInsensitive) && name.contains("Pad", Qt::CaseInsensitive)) {
+                padDevicePath = QString("/dev/input/%1").arg(entry);
+                break;
+            }
+        }
+    }
+    if (padDevicePath.isEmpty()) {
+        if (!m_reconnectTimer->isActive())
+            m_reconnectTimer->start();
+        return;
+    }
+
+    m_fd = ::open(padDevicePath.toLocal8Bit().constData(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (m_fd < 0) {
+        if (!m_reconnectTimer->isActive())
+            m_reconnectTimer->start();
+        return;
+    }
+
+    if (m_notifier) {
+        m_notifier->setEnabled(false);
+        m_notifier->deleteLater();
+        m_notifier = nullptr;
+    }
+    m_notifier = new QSocketNotifier(m_fd, QSocketNotifier::Read, this);
+    connect(m_notifier, &QSocketNotifier::activated, this, &WacomPadListener::onReadable);
+    m_reconnectTimer->stop();
+#endif
+}
+
+void WacomPadListener::onReadable() {
+#ifdef Q_OS_LINUX
+    if (m_fd < 0)
+        return;
+
+    struct js_event ev {};
+    while (true) {
+        const ssize_t n = ::read(m_fd, &ev, sizeof(ev));
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            if (errno == EAGAIN || errno == EWOULDBLOCK)
+                break;
+        }
+        if (n <= 0) {
+            // Pad desconectado: cerrar y reintentar periódicamente.
+            disconnectDevice();
+            if (m_reconnectTimer && !m_reconnectTimer->isActive())
+                m_reconnectTimer->start();
+            return;
+        }
+        if (n != static_cast<ssize_t>(sizeof(ev)))
+            break;
+        // Ignorar eventos sintéticos iniciales (JS_EVENT_INIT) y soltar botón (value == 0)
+        if ((ev.type & JS_EVENT_INIT) != 0)
+            continue;
+        if (ev.type != JS_EVENT_BUTTON || ev.value != 1)
+            continue;
+        emit buttonPressed(int(ev.number));
+    }
+#endif
+}
+
+} // namespace finily

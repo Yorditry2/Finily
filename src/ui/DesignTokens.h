@@ -6,130 +6,64 @@
 
 #include "core/Utils.h"
 
-#include <QColor>
 #include <QEasingCurve>
+#include <QPainter>
 #include <QPointF>
+#include <QColor>
+#include <QVariantAnimation>
 
 #include <algorithm>
 
 namespace finily::tokens {
 
+// Una sola familia de grises para toda la app: debajo la mesa (bg), encima todo lo que
+// flota —barras, menús, paneles y ventanas— del mismo color (surface), y dentro de ello
+// los grupos y campos un punto aparte (raised).
 struct Palette {
-    QColor bg;          // área principal
-    QColor sidebar;     // panel lateral
-    QColor surface;     // tarjetas, menús, campos sobre fondo
-    QColor field;       // relleno de campos y muestras
-    QColor neutral;     // fondo neutro de héroes/plantillas
-    QColor border;      // divisores sutiles
-    QColor borderPop;   // borde de cápsulas flotantes
+    QColor bg;          // la mesa: biblioteca y lo que rodea la hoja
+    QColor surface;     // todo lo que flota
+    QColor raised;      // grupos, campos y botones dentro de lo que flota
+    QColor hover;       // al pasar por encima
+    QColor soft;        // lo elegido
+    QColor knob;        // pastilla que se desliza
+    QColor border;      // separadores
+    QColor borderPop;   // borde de lo que flota
     QColor text;        // texto principal
     QColor muted;       // fechas, subtítulos
     QColor faint;       // marcadores de posición
-    QColor icon;        // íconos de navegación
+    QColor icon;        // iconos de navegación
     QColor accent;      // CTA «+ Nuevo», «Crear…»
-    QColor accentFg;    // texto/ícono sobre accent
-    QColor soft;        // ítem activo en sidebar
-    QColor hover;       // hover discreto
-    QColor guide;       // guía vertical del árbol
+    QColor accentFg;    // texto/icono sobre accent
+    QColor accentText;  // el acento como texto
     QColor danger;      // acciones irreversibles
+    QColor dangerFg;
     QColor dangerSoft;
-    QColor glass;       // relleno translúcido de menús/tarjetas (sobre blur)
-    QColor glassHi;     // brillo de 1 px en el borde superior
+    QColor scrim;       // velo detrás de una ventana
 };
 
-// Modo Claro «Tinta».
 inline Palette lightPalette() {
     return {
-        QColor("#FFFFFF"), QColor("#F6F6F4"), QColor("#FFFFFF"), QColor("#F4F4F5"),
-        QColor("#F6F6F4"), QColor(15, 23, 42, 15), QColor(15, 23, 42, 20), QColor("#18181B"),
-        QColor("#71717A"), QColor("#A1A1AA"), QColor("#3F3F46"), QColor("#18181B"),
-        QColor("#FFFFFF"), QColor(24, 24, 27, 20), QColor(24, 24, 27, 11), QColor(24, 24, 27, 33),
-        QColor("#B42318"), QColor(180, 35, 24, 20), QColor(255, 255, 255, 204),
-        QColor(255, 255, 255, 242),
+        QColor("#F2F2F6"), QColor("#FFFFFF"), QColor("#F2F2F6"),
+        QColor(0, 0, 0, 14), QColor(0, 0, 0, 23), QColor("#FFFFFF"),
+        QColor(0, 0, 0, 26), QColor(50, 45, 30, 41),
+        QColor("#1D1D1F"), QColor("#6B6B70"), QColor(107, 107, 112, 150), QColor("#3A3A3F"),
+        QColor("#3347D6"), QColor("#FFFFFF"), QColor("#3347D6"),
+        QColor("#D70015"), QColor("#FFFFFF"), QColor(215, 0, 21, 36), QColor(0, 0, 0, 82),
     };
 }
 
-// Modo Oscuro «Marfil sobre Grafito».
 inline Palette darkPalette() {
     return {
-        QColor("#1A1B22"), QColor("#15161C"), QColor("#23242D"), QColor("#262731"),
-        QColor("#22232B"), QColor(255, 255, 255, 15), QColor(255, 255, 255, 23), QColor("#F4F4F5"),
-        QColor("#9A9AA6"), QColor("#6B6B78"), QColor("#C9C9D1"), QColor("#F4F4F5"),
-        QColor("#18181B"), QColor(255, 255, 255, 23), QColor(255, 255, 255, 13),
-        QColor(255, 255, 255, 36), QColor("#F04438"), QColor(240, 68, 56, 28),
-        QColor(35, 36, 45, 194), QColor(255, 255, 255, 18),
+        QColor("#0B0B0D"), QColor("#1C1C1E"), QColor("#2A2A2E"),
+        QColor(255, 255, 255, 20), QColor(255, 255, 255, 41), QColor("#4A4A4F"),
+        QColor(255, 255, 255, 33), QColor(255, 255, 255, 38),
+        QColor("#F5F5F7"), QColor("#A1A1A6"), QColor(161, 161, 166, 150), QColor("#DCDCE2"),
+        QColor("#5263EA"), QColor("#FFFFFF"), QColor("#8E9BFF"),
+        QColor("#FF6961"), QColor("#2A0705"), QColor(255, 105, 97, 36), QColor(0, 0, 0, 115),
     };
 }
 
-inline constexpr int kAccentPresetCount = 5;
-
-// Preferencias cacheadas en memoria para evitar lecturas de QSettings durante paintEvent.
-inline bool& cachedReducedMotion() {
-    static bool value = readAppSetting(QStringLiteral("ui/reducedMotion"), false).toBool();
-    return value;
-}
-
-// Simplificación (2026-11-30): animaciones, blur y transparencias desactivados en
-// todas las plataformas para centrarnos en lo básico. La preferencia guardada se
-// conserva por si se reactiva más adelante.
-inline bool reducedMotion() {
-    return true;
-}
-
-inline void setReducedMotion(bool on) {
-    cachedReducedMotion() = on;
-    writeAppSetting(QStringLiteral("ui/reducedMotion"), on);
-}
-
-inline int& cachedAccentPreset() {
-    static int value = std::clamp(
-        readAppSetting(QStringLiteral("ui/accentPreset"), 0).toInt(),
-        0, kAccentPresetCount - 1);
-    return value;
-}
-
-inline int accentPreset() { return cachedAccentPreset(); }
-
-inline void setAccentPreset(int index) {
-    const int clamped = std::clamp(index, 0, kAccentPresetCount - 1);
-    cachedAccentPreset() = clamped;
-    writeAppSetting(QStringLiteral("ui/accentPreset"), clamped);
-}
-
-// Muestra visual del preset de acento (mockup 10: Tinta, Grafito, Acero, Salvia, Ciruela).
-inline QColor accentSwatchColor(int index) {
-    static const QColor kLightAccents[kAccentPresetCount] = {
-        QColor(0x18, 0x18, 0x1B), // 0: Tinta
-        QColor(0x52, 0x52, 0x5B), // 1: Grafito
-        QColor(0x3F, 0x5F, 0x8A), // 2: Acero
-        QColor(0x4F, 0x7A, 0x64), // 3: Salvia
-        QColor(0x8A, 0x4F, 0x6A), // 4: Ciruela
-    };
-    return kLightAccents[std::clamp(index, 0, kAccentPresetCount - 1)];
-}
-
-inline QColor accentColorFor(int index, bool dark) {
-    static const QColor kDarkAccents[kAccentPresetCount] = {
-        QColor(0xF4, 0xF4, 0xF5), // 0: Tinta (Marfil)
-        QColor(0xA1, 0xA1, 0xAA), // 1: Grafito
-        QColor(0x7C, 0xA2, 0xD4), // 2: Acero
-        QColor(0x79, 0xB3, 0x95), // 3: Salvia
-        QColor(0xC4, 0x83, 0xA1), // 4: Ciruela
-    };
-    const int clamped = std::clamp(index, 0, kAccentPresetCount - 1);
-    return dark ? kDarkAccents[clamped] : accentSwatchColor(clamped);
-}
-
-inline Palette paletteFor(bool dark) {
-    Palette p = dark ? darkPalette() : lightPalette();
-    const int preset = accentPreset();
-    if (preset > 0) {
-        p.accent = accentColorFor(preset, dark);
-        const double lum = 0.299 * p.accent.red() + 0.587 * p.accent.green() + 0.114 * p.accent.blue();
-        p.accentFg = (lum < 150.0) ? QColor(0xFF, 0xFF, 0xFF) : QColor(0x18, 0x18, 0x1B);
-    }
-    return p;
-}
+inline Palette paletteFor(bool dark) { return dark ? darkPalette() : lightPalette(); }
 
 // Carpetas de 2 tonos (paquete por defecto; el índice se guarda en la carpeta).
 struct FolderColor {
@@ -155,12 +89,17 @@ inline const FolderColor& folderColor(int index) {
 }
 
 namespace radius {
-inline constexpr qreal Card = 18.0;      // tarjetas flotantes, diálogos
-inline constexpr qreal Popover = 16.0;   // popover de color
-inline constexpr qreal Menu = 14.0;      // menú + Nuevo, contextual
-inline constexpr qreal Control = 11.0;   // CTA, campos, muestras
-inline constexpr qreal Nav = 9.0;        // ítems de navegación
+inline constexpr qreal Window = 28.0; // ventanas y confirmaciones
+inline constexpr qreal Panel = 22.0;  // menús y paneles
+inline constexpr qreal Row = 14.0;    // filas y botones dentro de un panel
 } // namespace radius
+
+// Alto de lo que flota: las barras y, un punto menos, cápsulas, avisos, campos y botones.
+namespace size {
+inline constexpr int Bar = 48;
+inline constexpr int Capsule = 44;
+inline constexpr int MenuRow = 38;
+} // namespace size
 
 namespace space {
 inline constexpr int SidebarWidth = 248;
@@ -168,27 +107,49 @@ inline constexpr int HeaderHeight = 66;
 inline constexpr int FloatCardWidth = 344;
 } // namespace space
 
-// Movimiento: 3 duraciones y 3 curvas (DESIGN.md «Movimiento»).
+// Movimiento: todo lo que se abre entra igual, y lo que sale tarda menos.
 namespace motion {
-inline constexpr int Fast = 120;   // hover, pulsar, cerrar
-inline constexpr int Base = 200;   // menús, búsqueda, avisos, diálogos
-inline constexpr int Slow = 320;   // tarjetas laterales, carpeta, sidebar, papelera
-inline constexpr int Theme = 420;  // revelado circular de tema
-inline constexpr int Reduced = 80; // «Reducir animaciones»: solo fundidos
+inline constexpr int Fade = 80;   // cambio de contenido en su sitio
+inline constexpr int Open = 180;  // entrar
+inline constexpr int Close = 120; // salir
+inline constexpr int Slide = 200; // lo que se mueve o cambia de tamaño en su sitio
+inline constexpr int Travel = 320; // recorridos largos: abrir la tapa, reordenar páginas, ir a la papelera
 
-inline QEasingCurve bezier(qreal x1, qreal y1, qreal x2, qreal y2) {
-    QEasingCurve curve(QEasingCurve::BezierSpline);
-    curve.addCubicBezierSegment(QPointF(x1, y1), QPointF(x2, y2), QPointF(1.0, 1.0));
-    return curve;
+// Sale con impulso y frena suave.
+inline QEasingCurve easeOut() {
+    QEasingCurve c(QEasingCurve::BezierSpline);
+    c.addCubicBezierSegment(QPointF(0.16, 1.0), QPointF(0.3, 1.0), QPointF(1.0, 1.0));
+    return c;
 }
-inline QEasingCurve out() { return bezier(0.22, 1.0, 0.36, 1.0); }    // lo que entra
-inline QEasingCurve in() { return bezier(0.4, 0.0, 1.0, 1.0); }       // lo que sale
-inline QEasingCurve spring() { return bezier(0.34, 1.45, 0.64, 1.0); } // detalles pequeños
 
-inline int duration(int ms) { return reducedMotion() ? Reduced : ms; }
-inline QEasingCurve curve(const QEasingCurve& normal) {
-    return reducedMotion() ? QEasingCurve(QEasingCurve::Linear) : normal;
+// Para los recorridos largos: arranca y frena suave.
+inline QEasingCurve glide() {
+    QEasingCurve c(QEasingCurve::BezierSpline);
+    c.addCubicBezierSegment(QPointF(0.32, 0.72), QPointF(0.0, 1.0), QPointF(1.0, 1.0));
+    return c;
 }
+
+// Fundido con un pelo de tamaño, sin rebote. «origin» es el punto que no se mueve.
+inline void applyEntry(QPainter& p, qreal progress, const QPointF& origin) {
+    const qreal t = std::clamp(progress, 0.0, 1.0);
+    p.setOpacity(p.opacity() * t);
+    if (t >= 1.0)
+        return;
+    const qreal k = 0.96 + 0.04 * t;
+    p.translate(origin);
+    p.scale(k, k);
+    p.translate(-origin);
+}
+
+inline void run(QVariantAnimation* anim, qreal from, bool open) {
+    anim->stop();
+    anim->setDuration(open ? Open : Close);
+    anim->setEasingCurve(open ? easeOut() : QEasingCurve(QEasingCurve::Linear));
+    anim->setStartValue(from);
+    anim->setEndValue(open ? 1.0 : 0.0);
+    anim->start();
+}
+
 } // namespace motion
 
 } // namespace finily::tokens

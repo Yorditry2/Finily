@@ -13,13 +13,14 @@
 class QLabel;
 class QHBoxLayout;
 class QPropertyAnimation;
+class QVariantAnimation;
 
 namespace finily {
 
 // Filtro y orden de la biblioteca (mockup 09, escena 02). El orden se recuerda
 // entre sesiones; tipo, fecha y etiquetas se reinician al cerrar (DESIGN.md).
 struct LibraryFilter {
-    enum Kind { AllKinds = 0, Boards, Notebooks, Pdfs, Folders, Presentations };
+    enum Kind { AllKinds = 0, Boards, Notebooks, Pdfs, Folders };
     enum Date { AnyDate = 0, Today, LastWeek, ThisMonth };
     enum Sort { Recent = 0, Name = 1, Created = 2 };
 
@@ -99,7 +100,7 @@ private:
 // Rótulo de grupo de resultados: «CARPETAS 1».
 class ResultGroupLabel : public QWidget {
 public:
-    ResultGroupLabel(const QString& title, int count, QWidget* parent = nullptr);
+    ResultGroupLabel(const QString& title, QWidget* parent = nullptr);
     void applyTheme(const HomePalette& pal) { m_pal = pal; update(); }
 
 protected:
@@ -107,7 +108,6 @@ protected:
 
 private:
     QString m_title;
-    int m_count = 0;
     HomePalette m_pal = homePaletteFor(false);
 };
 
@@ -119,7 +119,8 @@ public:
     explicit FilterChipsBar(QWidget* parent = nullptr);
     void applyTheme(const HomePalette& pal, bool dark);
     void setTags(const QVector<TagInfo>& tags);
-    void setFilter(const LibraryFilter& filter);
+    // En Documentos no repite el tipo ni el orden: ya se ven arriba.
+    void setFilter(const LibraryFilter& filter, bool documentsView);
     bool hasChips() const { return !m_chips.isEmpty(); }
 
 signals:
@@ -144,12 +145,49 @@ private:
     LibraryFilter m_filter;
     QVector<TagInfo> m_tags;
     QVector<Chip> m_chips;
+    bool m_docsView = false;
     int m_hover = -1;
     HomePalette m_pal = homePaletteFor(false);
     bool m_dark = false;
 };
 
-// Cápsula de filtro y orden (mockup 09 .fpanel), hija directa de HomeScreen.
+// Barra de abajo al elegir varias: cuántas hay y qué hacer con ellas.
+class SelectionBar : public QWidget {
+    Q_OBJECT
+
+public:
+    enum Action { Move, Tag, Favorite, Trash, Restore, Erase };
+
+    explicit SelectionBar(QWidget* parent = nullptr);
+    void setDark(bool dark);
+    void showFor(int count, bool trash, const QRect& area); // `area`: zona de la biblioteca en el padre
+    QPoint anchorFor(Action action) const;                  // esquina del botón, en el padre
+
+signals:
+    void picked(finily::SelectionBar::Action action);
+
+protected:
+    void paintEvent(QPaintEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
+    void leaveEvent(QEvent* event) override;
+
+private:
+    struct Item {
+        Action action;
+        QString icon, label;
+        QRect rect;
+    };
+    QRect pill() const { return rect().adjusted(18, 40, -18, -20); }
+
+    QVector<Item> m_items;
+    int m_count = 0;
+    int m_hover = -1;
+    bool m_dark = false;
+};
+
+// Panel de filtros, hijo directo de HomeScreen. En Documentos el tipo y el orden ya están
+// a la vista, así que ahí solo ofrece fecha y etiquetas.
 class FilterPanel : public QWidget {
     Q_OBJECT
     Q_PROPERTY(qreal progress READ progress WRITE setProgress)
@@ -159,7 +197,7 @@ public:
     void applyTheme(const HomePalette& pal, bool dark);
     void setTags(const QVector<TagInfo>& tags);
     // `anchor`: rectángulo del botón de filtro en coordenadas del padre.
-    void popup(const QRect& anchor, const LibraryFilter& filter, bool trashView);
+    void popup(const QRect& anchor, const LibraryFilter& filter, bool trashView, bool documentsView);
     void closePanel();
     qreal progress() const { return m_progress; }
     void setProgress(qreal p);
@@ -185,10 +223,10 @@ private:
     LibraryFilter m_filter;
     QVector<TagInfo> m_tags;
     bool m_trashView = false;
+    bool m_docsView = false;
     bool m_closing = false;
     QRect m_anchor;
     QRectF m_panel;
-    QImage m_backdrop;
     QVector<Hit> m_hits;
     int m_hover = -1;
     qreal m_progress = 1.0;

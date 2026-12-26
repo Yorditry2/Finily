@@ -10,15 +10,13 @@
      - `NotebookDocument.{h,cpp}` — Modelo de documento del cuaderno, historial Undo/Redo, gestión de páginas y serialización/autoguardado por sesión con epochs de seguridad.
      - `InkEngine.{h,cpp}` y `LiveStroke.{h,cpp}` — Tinta líquida, puntas de lápiz/resaltador, estabilizador Gaussiano por velocidad, renderizado incremental `LiveInkRenderer` y borrador por trazo o parcial.
      - `GeometryEngine.{h,cpp}`, `GeometryInternal.h`, `GeometryEditing.cpp` y `RegionGeometry.{h,cpp}` — Primitivas 2D y sólidos 3D, guías inteligentes e imantado, auto-forma, marcas geométricas, detección topológica de regiones y borrador parcial de geometría.
-     - `HandwritingEngine.{h,cpp}` y `MathCnnWeights.h` — Reconocimiento matemático offline y Modo Ecuación.
      - `LassoEngine.{h,cpp}` — Selección por lazo libre o rectangular, transformación afín y nivelación/ordenado de escritura.
      - `PdfEngine.{h,cpp}` — Importación de PDF y exportación vectorial con `Qt6::Pdf`.
      - `DocumentSerializer.{h,cpp}` — Persistencia `.finily` v1–v5, lectura rápida de metadatos y caché de portadas con bloqueo seguro entre hilos.
      - `StickerLibrary.{h,cpp}`, `StickerCatalogInternal.h`, `StickerCatalogGeometry.cpp`, `StickerCatalogScience.cpp` — Catálogo modular de stickers geométricos/científicos y biblioteca de usuario.
-     - `ImageVectorizer.{h,cpp}` — Vectorización local offline de diagramas y fotos.
      - `UpdateManager.{h,cpp}` — Verificación HTTPS restringida a orígenes confiables, comparación SemVer y descarga verificada por SHA-256.
    - `src/ui/` (Qt Widgets):
      - `MainWindow.{h,cpp}` y `HomeScreen.{h,cpp}` — Ventana principal con `QStackedWidget` (biblioteca y editor con pestañas), sincronización de renombrado/borrado y guardado seguro al salir.
      - `CanvasWidget.{h,cpp}`, `CanvasWidgetInternal.h`, `CanvasDocument.cpp`, `CanvasInput.cpp`, `CanvasRender.cpp`, `CanvasSelection.cpp` — Lienzo interactivo descompuesto por responsabilidad sobre `NotebookDocument`, caché estático + capa activa en vivo y menú radial.
      - `FloatingToolbar.{h,cpp}`, `FloatingToolbarInternal.h`, `ToolbarIcons.{h,cpp}`, `ToolbarPopovers.cpp`, `IconLibrary.{h,cpp}` y `src/ui/popovers/{FilePopover,PaperPopover,ShapesPopover,StickersPopover,StrokePopover,ThumbnailPanel}.{h,cpp}` — Overlay flotante con cápsulas `GlassCapsule` pintadas con `QPainter` (inmunes a temas del sistema Qt6) y popovers como hijos directos registrados en `setMask()` (requisito Wayland/Wacom).
-3. **Compilación y pruebas modulares:** CMake + Ninja (`cmake -B build -G Ninja -DFINILY_BUILD_TESTS=ON && cmake --build build && ctest --test-dir build --output-on-failure`) con 6 suites QtTest aisladas bajo `tests/`.
+3. **Compilación y pruebas modulares:** CMake + Ninja (`cmake -B build -G Ninja -DFINILY_BUILD_TESTS=ON && cmake --build build && ctest --test-dir build --output-on-failure`) con 11 suites QtTest aisladas bajo `tests/`.

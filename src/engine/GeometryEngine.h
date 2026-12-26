@@ -21,9 +21,14 @@ int hitTestResizeHandle(const ShapeItem& shape, QPointF point, double zoom);
 bool hitTestShape(const ShapeItem& shape,const QPointF& worldPos,double tolerance);
 int hitTestHandle(const ShapeItem& shape,const QPointF& worldPos,double handleRadiusWorld);
 void drawShape(QPainter& painter,const ShapeItem& shape);
-void drawSelectionOverlay(QPainter& painter,const ShapeItem& shape,const ThemeConfig& theme,double zoom,
-                          bool showResizeHandles = false);
-void drawSmartGuides(QPainter& painter,const QVector<SmartGuide>& guides,const ThemeConfig& theme,double zoom);
+// Imagen suelta o sticker con su giro, volteo, opacidad y esquinas.
+void drawImageItem(QPainter& painter, const ImageItem& image, const QImage& pixels);
+void drawSelectionFrame(QPainter& painter, const QPolygonF& outline, double zoom);
+// Tirador blanco con borde azul; el de girar va relleno.
+enum class SelectionHandle { Resize, Vertex, Turn };
+void drawSelectionHandle(QPainter& painter, const QPointF& center, double zoom, SelectionHandle kind = SelectionHandle::Resize);
+void drawSelectionOverlay(QPainter& painter, const ShapeItem& shape, double zoom, bool showResizeHandles = false);
+void drawSmartGuides(QPainter& painter,const QVector<SmartGuide>& guides,double zoom);
 struct SnapResult { QPointF point; QVector<SmartGuide> guides; bool contact = false; };
 SnapResult snapShapeVertex(const ShapeItem& shape, int index, const SnapResult& external,
                           QPointF raw, double zoom,

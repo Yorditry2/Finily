@@ -1,50 +1,17 @@
 #include "CanvasWidget.h"
 #include "CanvasWidgetInternal.h"
 #include "core/Utils.h"
-#include "engine/SlideTemplates.h"
 
 #include <QMetaObject>
-#include <QPointer>
 
 #include <algorithm>
-#include <chrono>
-#include <future>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 #include <optional>
 #include <utility>
 
 namespace finily {
-namespace {
-
-bool isPresentationSpec(const NewDocumentSpec& spec) {
-    return spec.kind == DocumentKind::Presentation || !spec.initialSlideLayouts.isEmpty();
-}
-
-QVector<PageData> presentationPages(const NewDocumentSpec& spec, const ThemeConfig& theme) {
-    QVector<int> layouts = spec.initialSlideLayouts;
-    if (layouts.isEmpty())
-        layouts = {int(SlideLayoutKind::TitleCover), int(SlideLayoutKind::ProblemHalfBoard)};
-    const std::optional<PageBackdrop> backdrop = spec.initialBackdrop.isValid()
-        ? std::optional<PageBackdrop>(spec.initialBackdrop) : std::nullopt;
-    QVector<PageData> pages;
-    pages.reserve(layouts.size());
-    for (qsizetype i = 0; i < layouts.size(); ++i) {
-        const auto kind = static_cast<SlideLayoutKind>(std::clamp(layouts.at(i), 0, 5));
-        pages.append(buildSlidePage(kind, theme, int(i) + 1, QStringLiteral("CLASE"),
-                                    spec.title, backdrop));
-    }
-    return pages;
-}
-
-// Sustituye la página en blanco creada por createNotebook/configureBlank por
-// las diapositivas generadas, conservando el historial estructural.
-void replaceBlankWithSlides(NotebookDocument& doc, const QVector<PageData>& slides) {
-    doc.insertPages(0, slides);
-    doc.deletePages({int(slides.size())});
-    doc.goToPage(0);
-}
-
-} // namespace
-
 void CanvasWidget::finishTextEditor(bool accept) {
     if (m_textEditor)
         m_textEditor->finish(accept);
@@ -57,14 +24,6 @@ bool CanvasWidget::isInlineTextEditing() const {
 void CanvasWidget::focusInlineTextEditor() {
     if (m_textEditor && m_textEditor->isVisible())
         m_textEditor->setFocus(Qt::OtherFocusReason);
-}
-
-void CanvasWidget::commitActiveInput() {
-    if (m_mode != InteractionMode::None)
-        endInput(lastHoverScreenPos(), Qt::NoModifier);
-    finishTextEditor(true);
-    if (m_polylineActive)
-        finishActivePolyline(false);
 }
 
 NotebookDocument::DocumentToolSettings CanvasWidget::toolSettingsForDocument() const {
@@ -97,8 +56,27 @@ void CanvasWidget::applyDocumentToolSettings(const NotebookDocument::DocumentToo
 }
 
 void CanvasWidget::waitForAutosave() {
-    if (m_autosaveFuture.valid())
-        m_autosaveFuture.wait();
+    reportSave(m_backgroundSave.finish(m_doc));
+    if (m_saveRequested) {
+        m_autosaveTimer->stop();
+        writeAutosaveNow(false);
+    }
+}
+
+// Las señales van en cola: esto también corre al cerrar o a mitad de un cambio de documento.
+void CanvasWidget::reportSave(const std::optional<BackgroundSave::Result>& result) {
+    if (!result)
+        return;
+    if (!m_idleMemoryTimer->isActive())
+        m_idleMemoryTimer->start();
+    QMetaObject::invokeMethod(this, [this, r = *result] {
+        if (r.requested)
+            emit toastRequested(r.ok ? tr("Cuaderno guardado") : tr("No se pudo guardar el cuaderno"));
+        if (r.current && (r.wroteNotebook || r.requested))
+            emit stateChanged();
+        if (r.ok && r.current)
+            emit autosaveCompleted();
+    }, Qt::QueuedConnection);
 }
 
 bool CanvasWidget::preparePageChange() {
@@ -122,14 +100,16 @@ void CanvasWidget::afterPageLoaded(bool structureChanged) {
     clearPenCursor();
     m_holdTimer->stop();
     m_laserTimer->stop();
-    m_laserTrail.clear();
-    m_laserDotFading = false;
-    m_laserDotReleaseMs = 0;
+    m_laserLines.clear();
+    m_lastFillId.clear();
+    m_cropImageId.clear();
     m_lastLaserRect = {};
     m_mode = InteractionMode::None;
     m_tabletActive = false;
     m_hasActiveStroke = false;
     m_activeStroke = {};
+    m_activePdfHighlightRects.clear();
+    m_pdfHighlightLatched = false;
     m_lastLiveDirtyRect = {};
     m_liveInkPending = false;
     m_liveInk.reset();
@@ -147,7 +127,10 @@ void CanvasWidget::afterPageLoaded(bool structureChanged) {
     m_eraserCursorRect = {};
     m_linkedPreview = false;
     m_activeGuides.clear();
-    m_rightClickOnSelection = false;
+    m_lassoPolygon.clear();
+    m_pdfRegionSelection = {};
+    m_lastPdfLassoRegion = {};
+    m_rightClickPending = false;
 
     Viewport& vp = m_doc.viewport();
     bool autoFitted = false;
@@ -203,10 +186,6 @@ void CanvasWidget::prevPage() {
     goToPage(m_doc.currentPageIndex() - 1);
 }
 
-void CanvasWidget::deleteCurrentPage() {
-    deletePages({m_doc.currentPageIndex()});
-}
-
 void CanvasWidget::insertPage(int index, std::optional<BackgroundTemplate> background) {
     PageData page;
     page.viewport = fittedSheetViewport(m_doc.pageFormat(), size());
@@ -230,6 +209,13 @@ void CanvasWidget::insertBlankPages(int index, int count) {
 
 void CanvasWidget::setPageTitle(int index, const QString& title) {
     if (!m_doc.setPageTitle(index, title))
+        return;
+    saveAutosave();
+    emit stateChanged();
+}
+
+void CanvasWidget::setPageMarked(int index, bool marked) {
+    if (!m_doc.setPageMarked(index, marked))
         return;
     saveAutosave();
     emit stateChanged();
@@ -361,10 +347,6 @@ bool CanvasWidget::copyPages(QVector<int> indices) {
     return true;
 }
 
-void CanvasWidget::pastePages(int index) {
-    insertPages(index, m_copiedPages);
-}
-
 void CanvasWidget::deletePages(QVector<int> indices) {
     indices = validPageIndices(std::move(indices), m_doc.pageCount());
     if (indices.isEmpty() || !preparePageChange())
@@ -489,66 +471,15 @@ void CanvasWidget::startEphemeralDocument(ThemeId theme, BackgroundTemplate back
     m_autosaveTimer->stop();
 }
 
-bool CanvasWidget::createDocumentFromSpec(const QString& path, const NewDocumentSpec& spec) {
-    if (!isPresentationSpec(spec) || m_mode != InteractionMode::None || path.isEmpty())
-        return false;
-    const PageFormat format = PageFormat::Slide16x9;
-    const bool hadPendingAutosave = m_autosaveTimer->isActive();
-    m_autosaveTimer->stop();
-    waitForAutosave();
-    if (!m_doc.createNotebook(path, spec.theme, spec.tpl, format,
-                              fittedSheetViewport(format, size()), toolSettingsForDocument(),
-                              spec.templateScale, spec.cover, spec.customBackground, spec.kind)) {
-        if (hadPendingAutosave)
-            saveAutosave();
-        return false;
-    }
-    m_doc.setDocumentKind(spec.kind);
-    m_doc.setPageFormat(format);
-    const ThemeConfig theme = effectiveThemeConfig(spec.theme, spec.customBackground);
-    QVector<PageData> slides = presentationPages(spec, theme);
-    for (auto& page : slides)
-        page.viewport = fittedSheetViewport(format, size());
-    replaceBlankWithSlides(m_doc, slides);
-    finishTextEditor(false);
-    if (m_polylineActive)
-        cancelActivePolyline();
-    refreshActiveColorFromTheme();
-    afterPageLoaded(true);
-    resetViewport();
-    return true;
-}
-
-void CanvasWidget::startEphemeralDocumentFromSpec(const NewDocumentSpec& spec) {
-    if (!isPresentationSpec(spec))
-        return;
-    const PageFormat format = PageFormat::Slide16x9;
-    m_autosaveTimer->stop();
-    waitForAutosave();
-    finishTextEditor(false);
-    if (m_polylineActive)
-        cancelActivePolyline();
-    m_doc.configureBlank(spec.theme, spec.tpl, format, spec.templateScale, spec.cover,
-                         fittedSheetViewport(format, size()), spec.customBackground);
-    m_doc.setDocumentKind(spec.kind);
-    m_doc.setPageFormat(format);
-    const ThemeConfig theme = effectiveThemeConfig(spec.theme, spec.customBackground);
-    QVector<PageData> slides = presentationPages(spec, theme);
-    for (auto& page : slides)
-        page.viewport = fittedSheetViewport(format, size());
-    replaceBlankWithSlides(m_doc, slides);
-    refreshActiveColorFromTheme();
-    afterPageLoaded(true);
-    resetViewport();
-    m_autosaveTimer->stop();
-}
-
 bool CanvasWidget::saveToFile(const QString& path, bool newFile, bool silent) {
     if (path.isEmpty() || !preparePageChange())
         return false;
     m_autosaveTimer->stop();
+    if (path == m_doc.filePath())
+        m_saveRequested = false; // este guardado ya lo cumple
     waitForAutosave();
     if (!m_doc.saveToFile(path, toolSettingsForDocument(), newFile)) {
+        saveAutosave(); // que al menos quede la copia de recuperación
         emit toastRequested(tr("No se pudo guardar el cuaderno"));
         return false;
     }
@@ -556,6 +487,19 @@ bool CanvasWidget::saveToFile(const QString& path, bool newFile, bool silent) {
     emit stateChanged();
     if (!silent)
         emit toastRequested(tr("Guardado ✓"));
+    return true;
+}
+
+bool CanvasWidget::saveInBackground() {
+    if (m_doc.filePath().isEmpty())
+        return false;
+    m_saveRequested = true;
+    if (!preparePageChange()) {
+        m_autosaveTimer->start(200); // a mitad de un trazo: en cuanto termine
+        return true;
+    }
+    m_autosaveTimer->stop();
+    writeAutosaveNow();
     return true;
 }
 
@@ -575,17 +519,13 @@ void CanvasWidget::flushAutosave() {
     }
 }
 
-void CanvasWidget::flushAutosaveAsync() {
-    m_autosaveTimer->stop();
-    writeAutosaveNow(true);
-}
-
 void CanvasWidget::writeAutosaveNow(bool async) {
-    if (async && m_autosaveFuture.valid()
-        && m_autosaveFuture.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
-        m_autosaveTimer->start(400);
+    if (async && m_backgroundSave.isRunning()) {
+        m_autosaveTimer->start(m_saveRequested ? 40 : 400);
         return;
     }
+    const bool requested = std::exchange(m_saveRequested, false);
+    waitForAutosave();
 
     std::optional<DocumentSnapshot> overrideSnap;
     switch (m_mode) {
@@ -615,46 +555,17 @@ void CanvasWidget::writeAutosaveNow(bool async) {
 
     const bool wantCover = m_doc.isCoverThumbDirty();
     NotebookDocument::AutosaveJob job =
-        m_doc.prepareAutosave(toolSettingsForDocument(), overrideSnap, wantCover, async);
-    const uint64_t rev = job.revision;
-    const uint64_t epoch = job.sessionEpoch;
-    const bool wroteNotebook = job.writeNotebook;
-    const bool savedCover = job.saveCoverThumb;
-
-    waitForAutosave();
+        m_doc.prepareAutosave(toolSettingsForDocument(), overrideSnap, wantCover, /*deferCoverRender=*/true,
+                              /*forceNotebook=*/requested);
     if (async) {
-        m_autosaveFuture = std::async(
-            std::launch::async,
-            [guard = QPointer<CanvasWidget>(this),
-             job = std::move(job),
-             rev,
-             epoch,
-             wroteNotebook,
-             savedCover]() mutable {
-                const bool ok = NotebookDocument::executeAutosaveJob(std::move(job));
-                if (ok && guard) {
-                    QMetaObject::invokeMethod(
-                        guard,
-                        [guard, rev, epoch, wroteNotebook, savedCover] {
-                            if (guard && guard->m_doc.sessionEpoch() == epoch) {
-                                if (wroteNotebook) {
-                                    guard->m_doc.markSaved(rev);
-                                    if (savedCover)
-                                        guard->m_doc.markCoverThumbSaved(rev);
-                                    emit guard->stateChanged();
-                                }
-                                emit guard->autosaveCompleted();
-                            }
-                        },
-                        Qt::QueuedConnection);
-                }
-            });
+        // El destructor espera al otro hilo, así que `this` sigue vivo cuando avisa.
+        m_backgroundSave.start(std::move(job), requested, [this](quint64 id) {
+            QMetaObject::invokeMethod(this, [this, id] { reportSave(m_backgroundSave.finish(m_doc, id)); },
+                                      Qt::QueuedConnection);
+        });
     } else {
-        if (NotebookDocument::executeAutosaveJob(std::move(job)) && wroteNotebook) {
-            m_doc.markSaved(rev);
-            if (savedCover)
-                m_doc.markCoverThumbSaved(rev);
-        }
+        const bool ok = NotebookDocument::executeAutosaveJob(job);
+        reportSave(BackgroundSave::apply(m_doc, job, requested, ok));
     }
 }
 
@@ -684,11 +595,17 @@ bool CanvasWidget::loadFromFile(const QString& path) {
     m_autosaveTimer->stop();
     waitForAutosave();
     NotebookDocument::DocumentToolSettings ts = toolSettingsForDocument();
-    if (!m_doc.loadFromFile(path, &ts, false)) {
+    QString loadErr;
+    if (!m_doc.loadFromFile(path, &ts, false, &loadErr)) {
         if (hadPendingAutosave)
             saveAutosave();
+        if (!loadErr.isEmpty())
+            emit toastRequested(loadErr);
         return false;
     }
+#ifdef __GLIBC__
+    malloc_trim(0); // devuelve lo que ocupaban el documento anterior y la lectura; si no, se queda reservado
+#endif
     finishTextEditor(false);
     if (m_polylineActive)
         cancelActivePolyline();

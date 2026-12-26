@@ -4,34 +4,33 @@
 #include "engine/LibraryStore.h"
 #include "ui/home/GlassSheet.h"
 
-class QLabel;
 class QLineEdit;
-class QPushButton;
-class QScrollArea;
 
 namespace finily {
 
 class BoardColorPopover;
-class CoverColorDots;
-class FormatPickerButton;
+class ColorDots;
+class FormGroup;
 class FormatPopover;
-class InfoChip;
+class GalleryHeader;
+class GalleryTile;
 class LocationPopover;
-class NotebookPreview;
-class OrientationToggle;
-class PaperColorRow;
+class NotebookStage;
+class SegControl;
+class SymbolDots;
 class TagPickPopover;
-class TileGrid;
+class TemplateTiles;
 
-// Galería modal centrada «Nuevo cuaderno» (880×600):
-// izquierda: vista previa + título + desplegable de formato + Vertical|Horizontal + Crear;
-// derecha: portada (color + estilo/subir/tienda), hoja (6 colores + libre y plantillas) y trama.
+// «Nuevo cuaderno»: el cuaderno en grande y en vivo a la izquierda; a la derecha,
+// Portada | Hoja en grupos. Al pasar a Hoja la tapa se abre. También edita la portada.
 class NewNotebookSheet : public GlassSheet {
     Q_OBJECT
 
 public:
     explicit NewNotebookSheet(QWidget* parent = nullptr);
 
+    Q_INVOKABLE void showCoverGallery(bool open);
+    Q_INVOKABLE void showTemplateGallery(bool open);
     void setFolders(const QVector<FolderMeta>& folders);
     void setTags(const QVector<TagInfo>& tags);
     void openCreate(const QString& folderRelativePath, const HomePalette& pal, bool dark);
@@ -49,41 +48,45 @@ protected:
 
 private:
     void closePopovers(bool immediate = false);
+    void present(const HomePalette& pal, bool dark);
     void refreshState();
     void applyDark(bool dark);
     void applyPaperColor(const QColor& color);
     void selectBaseFormat(int baseIndex);
+    Q_INVOKABLE void openRow(int row);
+    Q_INVOKABLE void showTab(int tab, bool animated);
     Q_INVOKABLE void setLandscapeOrientation(bool landscape);
-    QString tagChipLabel() const;
 
     bool m_editCoverOnly = false;
     bool m_landscape = false;
+    bool m_isDark = false;
     QString m_editFilePath;
     NewDocumentSpec m_spec;
     QVector<FolderMeta> m_folders;
     QVector<TagInfo> m_tags;
 
-    NotebookPreview* m_preview = nullptr;
+    NotebookStage* m_stage = nullptr;
     QLineEdit* m_nameEdit = nullptr;
-    QWidget* m_formatBlock = nullptr;
+    SegControl* m_tabs = nullptr;
+    QWidget* m_gallery = nullptr;
+    GalleryHeader* m_galleryHead = nullptr;
+    FormGroup* m_galleryRow = nullptr;
+    QVector<GalleryTile*> m_coverTiles;
+    QWidget* m_tplGallery = nullptr;
+    GalleryHeader* m_tplGalleryHead = nullptr;
+    FormGroup* m_tplRow = nullptr;
+    QVector<GalleryTile*> m_tplTiles;
+    QWidget* m_coverBlock = nullptr;
+    ColorDots* m_coverDots = nullptr;
+    SymbolDots* m_symbols = nullptr;
     QWidget* m_pageBlock = nullptr;
-    QWidget* m_spacingBlock = nullptr;
-    FormatPickerButton* m_formatBtn = nullptr;
-    OrientationToggle* m_orientToggle = nullptr;
-    CoverColorDots* m_coverDots = nullptr;
-    TileGrid* m_covers = nullptr;
-    TileGrid* m_pages = nullptr;
-    TileGrid* m_spacings = nullptr;
-    QLabel* m_spacingLabel = nullptr;
-    PaperColorRow* m_paperColors = nullptr;
-    InfoChip* m_folderChip = nullptr;
-    InfoChip* m_tagChip = nullptr;
-    QPushButton* m_cta = nullptr;
-    QPushButton* m_closeBtn = nullptr;
-    QScrollArea* m_scroll = nullptr;
-    QWidget* m_left = nullptr;
-    QWidget* m_right = nullptr;
-    QWidget* m_divider = nullptr;
+    ColorDots* m_paperDots = nullptr;
+    TemplateTiles* m_templates = nullptr;
+    SegControl* m_spacing = nullptr;
+    FormGroup* m_rows = nullptr; // Tamaño y Orientación; m_place: Carpeta y Etiqueta
+    FormGroup* m_place = nullptr;
+    QWidget* m_rowsBlock = nullptr;
+    SegControl* m_orient = nullptr;
 
     FormatPopover* m_formatPop = nullptr;
     BoardColorPopover* m_colorPop = nullptr;

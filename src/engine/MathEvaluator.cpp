@@ -868,17 +868,19 @@ private:
         }
 
         const double rad = x * kPi / 180.0;
+        // cos 90°, sen 180°, tan 180°… son 0: el resto (6e-17) es error de redondeo.
+        const auto exactZero = [](double v) { return std::fabs(v) < 1e-14 ? 0.0 : v; };
         switch (function) {
         case FnSin:
-            out = std::sin(rad);
+            out = exactZero(std::sin(rad));
             break;
         case FnCos:
-            out = std::cos(rad);
+            out = exactZero(std::cos(rad));
             break;
         case FnTan:
             if (std::fabs(std::cos(rad)) < 1e-12)
                 return fail(QStringLiteral("tangente indefinida"));
-            out = std::tan(rad);
+            out = exactZero(std::tan(rad));
             break;
         case FnSec: {
             const double c = std::cos(rad);
@@ -898,7 +900,7 @@ private:
             const double s = std::sin(rad);
             if (std::fabs(s) < 1e-12)
                 return fail(QStringLiteral("cotangente indefinida"));
-            out = std::cos(rad) / s;
+            out = exactZero(std::cos(rad) / s);
             break;
         }
         case FnLn:

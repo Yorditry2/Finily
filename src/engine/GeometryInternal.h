@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
 
 namespace finily::geometry_detail {
 
@@ -40,6 +41,15 @@ inline QRectF vertexBounds(const QVector<QPointF>& vertices) {
     return {QPointF(l, t), QPointF(r, b)};
 }
 
+struct Solid3DGeometry {
+    QPainterPath vis;
+    QPainterPath hid;
+    QVector<QPointF> vertices;
+};
+
+Solid3DGeometry buildSolid3D(const ShapeItem& shape);
+QRectF ovalBounds(const ShapeItem& shape);
+std::optional<QPointF> closestOutlinePoint(const ShapeItem& shape, QPointF raw);
 QPainterPath shapePath(const ShapeItem& shape);
 QVector<QPolygonF> shapeOutlines(const ShapeItem& shape);
 

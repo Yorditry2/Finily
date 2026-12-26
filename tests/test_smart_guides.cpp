@@ -457,7 +457,7 @@ private slots:
             QImage img(360, 340, QImage::Format_ARGB32_Premultiplied);
             img.fill(Qt::transparent);
             QPainter painter(&img);
-            drawSmartGuides(painter, guides, theme, 1.0);
+            drawSmartGuides(painter, guides, 1.0);
             painter.end();
 
             int nonZeroPixels = 0;

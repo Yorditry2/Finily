@@ -1,4 +1,6 @@
 #include "engine/MathRenderEngine.h"
+#include "engine/FormulaCatalog.h"
+#include "engine/StickerLibrary.h"
 
 #include <QColor>
 #include <QDir>
@@ -311,6 +313,66 @@ private slots:
                                       QColor(), true, &err));
             QCOMPARE(img, blank);
         }
+    }
+
+    void everyCatalogFormulaRendersCleanly() {
+        const auto& courses = allFormulaCourses();
+        QCOMPARE(courses.size(), 12);
+        const auto& entries = allFormulaEntries();
+        QVERIFY(entries.size() >= 80);
+
+        int countedAcrossCourses = 0;
+        for (const auto& c : courses) {
+            const int n = formulaCountForCourse(c.id);
+            QVERIFY2(n > 0, qPrintable(c.id));
+            countedAcrossCourses += n;
+        }
+        QCOMPARE(countedAcrossCourses, entries.size());
+
+        int latexCount = 0;
+        int templateCount = 0;
+        for (const auto& e : entries) {
+            QVERIFY2(!e.id.isEmpty() && !e.name.isEmpty() && !e.courseId.isEmpty() && !e.topic.isEmpty(),
+                     qPrintable(e.id));
+            if (!e.templateId.isEmpty()) {
+                ++templateCount;
+                const auto tpl = findStickerTemplate(e.templateId);
+                QVERIFY2(tpl.has_value(), qPrintable(QStringLiteral("Missing template: ") + e.templateId));
+                const QPixmap pm = renderStickerThumbnail(*tpl, QSize(180, 120),
+                                                          getThemeConfig(ThemeId::PaperLight),
+                                                          StickerStyle::CleanWithTitle);
+                QVERIFY2(!pm.isNull() && !pm.size().isEmpty(), qPrintable(e.templateId));
+            } else {
+                ++latexCount;
+                QString err;
+                QVERIFY2(validateLatexFormula(e.latex, &err),
+                         qPrintable(QStringLiteral("Invalid LaTeX [%1]: %2 -> %3").arg(e.id, e.latex, err)));
+                const QSizeF sz = measureLatexFormula(e.latex, 24.0, true);
+                QVERIFY2(sz.isValid() && sz.width() > 2.0 && sz.height() > 2.0,
+                         qPrintable(QStringLiteral("Zero size [%1]: %2").arg(e.id, e.latex)));
+                QImage img(std::max(16, int(std::ceil(sz.width())) + 8),
+                           std::max(16, int(std::ceil(sz.height())) + 8),
+                           QImage::Format_ARGB32_Premultiplied);
+                img.fill(Qt::transparent);
+                QPainter painter(&img);
+                QString drawErr;
+                QVERIFY2(drawLatexFormula(painter, QPointF(4.0, 4.0), e.latex, 24.0, Qt::black, true, &drawErr),
+                         qPrintable(QStringLiteral("Draw failed [%1]: %2 -> %3").arg(e.id, e.latex, drawErr)));
+                painter.end();
+                QVERIFY2(countAnyOpaquePixels(img) > 10,
+                         qPrintable(QStringLiteral("Empty pixels [%1]: %2").arg(e.id, e.latex)));
+            }
+        }
+        QVERIFY(latexCount >= 55);
+        QVERIFY(templateCount >= 25);
+
+        // Búsqueda sin tildes ni mayúsculas agrupada por curso.
+        const auto pit = searchFormulaEntries(QStringLiteral("pitagorica"));
+        QVERIFY(!pit.isEmpty());
+        const auto pen = searchFormulaEntries(QStringLiteral("PENDULO"));
+        QVERIFY(!pen.isEmpty());
+        const auto none = searchFormulaEntries(QStringLiteral("zzzz_no_existe_123"));
+        QVERIFY(none.isEmpty());
     }
 };
 

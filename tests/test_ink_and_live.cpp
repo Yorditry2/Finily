@@ -1126,15 +1126,15 @@ private slots:
         return img;
     }
 
-    void fountainInkPoolsOnlyOnSlowEntry() {
-        // Entrada lenta (0.1 px/ms) -> ensanche inicial; entrada rápida (0.5) -> sin ensanche.
+    void fountainSlowEntryHasNoArtificialBlob() {
+        // Ni la entrada lenta ni la rápida deben generar bultos o gotas artificiales al inicio.
         const QImage slow = renderFountain(straightFountain(0.1, 0.5));
         const QImage fast = renderFountain(straightFountain(0.5, 0.5));
         const double slowStart = columnWidth(slow, 14), slowMid = columnWidth(slow, 70);
         const double fastStart = columnWidth(fast, 14), fastMid = columnWidth(fast, 70);
-        qInfo() << "pooling slow" << slowStart << slowMid << "fast" << fastStart << fastMid;
-        QVERIFY(slowStart > slowMid * 1.03);
-        QVERIFY(fastStart < fastMid * 1.0);
+        qInfo() << "entry slow" << slowStart << slowMid << "fast" << fastStart << fastMid;
+        QVERIFY(slowStart <= slowMid * 1.02);
+        QVERIFY(fastStart <= fastMid * 1.02);
     }
 
     void fountainFastWritingThinsModerately() {
@@ -1313,6 +1313,382 @@ private slots:
         }
         QVERIFY2(maxDev < 0.12,
                  qPrintable(QString("1px mouse staircase not smoothed enough: maxDev=%1").arg(maxDev)));
+    }
+
+    void normalSpeedReleaseDoesNotMutateStroke() {
+        // Escritura a velocidad normal (~0.45 px/ms): taperPenFlick no debe añadir ni alterar puntos.
+        Stroke s;
+        s.tool = ToolType::Pen;
+        s.tipStyle = int(PenTip::Fountain);
+        s.size = 2.4;
+        s.hasHardwarePressure = true;
+        for (int i = 0; i < 12; ++i)
+            s.points.push_back({double(i) * 4.5, 20.0, 0.6, qint64(i) * 10, 0.0, 0.0});
+        const qsizetype origSize = s.points.size();
+        QVERIFY(!taperPenFlick(s, 1.0));
+        QCOMPARE(s.points.size(), origSize);
+        QCOMPARE(s.points.back().pressure, 0.6);
+    }
+
+    void startTurnIsNeverTrimmedByHookFilter() {
+        // Arranque en ángulo agudo (80°) con baja presión inicial: no se debe recortar el primer segmento.
+        Stroke s;
+        s.tool = ToolType::Pen;
+        s.hasHardwarePressure = true;
+        s.points.push_back({0.0, 0.0, 0.2, 0, 0.0, 0.0});
+        s.points.push_back({0.5, 3.0, 0.25, 5, 0.0, 0.0});
+        const double rad = -10.0 * 3.14159265358979323846 / 180.0;
+        for (int i = 1; i <= 15; ++i) {
+            s.points.push_back({0.5 + double(i) * 3.0 * std::cos(rad),
+                                3.0 + double(i) * 3.0 * std::sin(rad),
+                                0.7, 5 + i * 5, 0.0, 0.0});
+        }
+        const qsizetype origSize = s.points.size();
+        QVERIFY(!trimPenHooks(s, 1.0));
+        QCOMPARE(s.points.size(), origSize);
+        QCOMPARE(s.points.front().x, 0.0);
+        QCOMPARE(s.points.front().y, 0.0);
+    }
+
+    void liveInkRendererFreehandHighlighterMatchesDrawStroke() {
+        for (const int tip : {0, 1}) {
+            for (const bool lightBg : {false, true}) {
+                Stroke s;
+                s.id = QStringLiteral("hl-%1-%2").arg(tip).arg(int(lightBg));
+                s.tool = ToolType::Highlighter;
+                s.tipStyle = tip;
+                s.linePattern = LinePattern::Solid;
+                s.color = QColor("#FACC15");
+                s.size = 16.0;
+                s.opacity = 0.28;
+                for (int i = 0; i < 40; ++i) {
+                    const double t = double(i) / 39.0;
+                    s.points.push_back({16.0 + t * 220.0,
+                                        60.0 + std::sin(t * 4.5) * 18.0,
+                                        0.5, qint64(i) * 8, 0.0, 0.0});
+                }
+                QVERIFY(LiveInkRenderer::eligible(s));
+
+                const QSize canvasSize(280, 140);
+                const Viewport vp{0.0, 0.0, 1.0};
+                QImage layer(canvasSize, QImage::Format_ARGB32_Premultiplied);
+                layer.fill(Qt::transparent);
+                LiveInkRenderer live;
+                live.reset(layer);
+
+                Stroke progressive = s;
+                progressive.points.clear();
+                for (qsizetype i = 0; i < s.points.size(); ++i) {
+                    progressive.points.append(s.points[i]);
+                    if (progressive.points.size() >= 2)
+                        live.advance(progressive, layer, vp, canvasSize, 1.0);
+                }
+                QVERIFY(live.frozenPointIndex() > 0);
+                QVERIFY(live.usable(vp, canvasSize, 1.0));
+
+                const QColor bg = lightBg ? Qt::white : QColor("#18181B");
+                QImage liveImg(canvasSize, QImage::Format_ARGB32_Premultiplied);
+                liveImg.fill(bg);
+                {
+                    QPainter p(&liveImg);
+                    live.drawLive(p, progressive, {}, layer, QRect(QPoint(0, 0), canvasSize), lightBg);
+                }
+
+                QImage refImg(canvasSize, QImage::Format_ARGB32_Premultiplied);
+                refImg.fill(bg);
+                {
+                    QPainter p(&refImg);
+                    drawStroke(p, s, lightBg);
+                }
+
+                qint64 totalDiff = 0;
+                int maxChannelDiff = 0;
+                int diffPx = 0;
+                int minX = 9999, maxX = -1;
+                for (int y = 0; y < canvasSize.height(); ++y) {
+                    for (int x = 0; x < canvasSize.width(); ++x) {
+                        const QRgb a = liveImg.pixel(x, y);
+                        const QRgb b = refImg.pixel(x, y);
+                        const int d = std::max({std::abs(qRed(a) - qRed(b)),
+                                                std::abs(qGreen(a) - qGreen(b)),
+                                                std::abs(qBlue(a) - qBlue(b))});
+                        if (d > 2) {
+                            ++diffPx;
+                            minX = std::min(minX, x);
+                            maxX = std::max(maxX, x);
+                        }
+                        totalDiff += d;
+                        maxChannelDiff = std::max(maxChannelDiff, d);
+                    }
+                }
+                const double meanDiff = double(totalDiff) / double(canvasSize.width() * canvasSize.height());
+                QVERIFY2(meanDiff < 0.25 && maxChannelDiff <= 20 && diffPx < 80,
+                         qPrintable(QString("tip=%1 light=%2 mean=%3 max=%4 diffPx=%5")
+                                        .arg(tip).arg(lightBg).arg(meanDiff).arg(maxChannelDiff).arg(diffPx)));
+            }
+        }
+    }
+
+    void midpointBezierBuilderSmoothsCurvesAndPreservesCusps() {
+        Stroke s;
+        s.tool = ToolType::Pen;
+        s.tipStyle = int(PenTip::Fountain);
+        s.size = 3.0;
+        s.hasHardwarePressure = false;
+
+        MidpointBezierStrokeBuilder builder;
+        builder.begin(s, {0.0, 0.0, 0.5, 0, 0.0, 0.0}, 7.0, 2.0);
+        QVERIFY(builder.active());
+        QCOMPARE(s.points.size(), 1);
+
+        // 1. Append-only: puntos ya emitidos jamás cambian al llegar muestras nuevas.
+        QVector<StrokePoint> seg;
+        QVERIFY(!builder.move(s, {2.0, 0.0, 0.5, 4, 0.0, 0.0}, &seg));
+        QVERIFY(seg.isEmpty());
+        QVERIFY(builder.hasLiveTip());
+
+        QVERIFY(builder.move(s, {10.0, 0.0, 0.5, 10, 0.0, 0.0}, &seg));
+        QVERIFY(seg.size() >= 2);
+        const QVector<StrokePoint> frozenPrefix = s.points;
+
+        // 2. Giro suave de 90° (10,0) -> (10,10): curva Bézier cuadrática entre (5,0) y (10,5).
+        QVERIFY(builder.move(s, {10.0, 10.0, 0.5, 20, 0.0, 0.0}, &seg));
+        QVERIFY(seg.size() >= 4);
+        for (qsizetype i = 0; i < frozenPrefix.size(); ++i) {
+            QCOMPARE(s.points[i].x, frozenPrefix[i].x);
+            QCOMPARE(s.points[i].y, frozenPrefix[i].y);
+        }
+        // El punto medio de la Bézier (t=0.5) debe curvar hacia adentro respecto al vértice (10,0).
+        const StrokePoint midPt = seg[seg.size() / 2];
+        QVERIFY(midPt.x > 6.0 && midPt.x < 9.9);
+        QVERIFY(midPt.y > 0.1 && midPt.y < 4.9);
+
+        // 3. Cúspide aguda (> 90°): a solo 4.0 px (< minDist 7.0, pero >= 0.45*7 = 3.15) gira atrás -> se acepta.
+        QVERIFY(builder.move(s, {10.0, 6.0, 0.5, 28, 0.0, 0.0}, &seg));
+        QVERIFY(!seg.isEmpty());
+
+        // 4. finish() cierra suavemente hasta el punto final exacto.
+        builder.finish(s, {14.0, 2.0, 0.5, 36, 0.0, 0.0}, &seg);
+        QVERIFY(!builder.active());
+        QVERIFY(std::hypot(s.points.back().x - 14.0, s.points.back().y - 2.0) < 1e-6);
+
+        // 5. VelocityGaussian (Xournal++): a velocidad alta (3 px/ms) tiene cero retraso;
+        //    a velocidad lenta (0.05 px/ms) filtra temblor lateral y repara presión inicial.
+        Stroke s2;
+        s2.tool = ToolType::Pen;
+        s2.hasHardwarePressure = true;
+        builder.begin(s2, {0.0, 0.0, 0.02, 0, 0.0, 0.0}, 2.0, 1.3, 1.0, 0.35);
+        // Subida de presión dentro del radio inicial (THICKEN_FIRST_POINT_REQUEST):
+        QVERIFY(!builder.move(s2, {0.4, 0.0, 0.65, 4, 0.0, 0.0}, &seg));
+        QCOMPARE(s2.points[0].pressure, 0.65);
+        // Movimiento rápido (30 px en 8 ms = 3.75 px/ms >> 0.35): liveTip cae exacto en la muestra.
+        builder.move(s2, {30.0, 0.0, 0.65, 12, 0.0, 0.0}, &seg);
+        QVERIFY(std::abs(builder.liveTip().x - 30.0) < 0.05);
+    }
+
+    void refineStrokePreservesCornersAndSmoothsJitter() {
+        Stroke s;
+        s.tool = ToolType::Pen;
+        // Tramo recto con micro-temblor en y + esquina de 90 grados en (20, 0) + tramo vertical.
+        s.points = {
+            {0.0, 0.0, 0.5, 0, 0.0, 0.0},
+            {5.0, 1.2, 0.5, 5, 0.0, 0.0},
+            {10.0, -1.2, 0.5, 10, 0.0, 0.0},
+            {15.0, 1.0, 0.5, 15, 0.0, 0.0},
+            {20.0, 0.0, 0.5, 20, 0.0, 0.0}, // esquina aguda ~90 deg
+            {20.0, 8.0, 0.5, 25, 0.0, 0.0},
+            {20.0, 16.0, 0.5, 30, 0.0, 0.0}
+        };
+        QVERIFY(refineStrokePreservingCorners(s));
+        // Extremos y esquina aguda quedan intactos.
+        QCOMPARE(s.points.front().x, 0.0);
+        QCOMPARE(s.points.front().y, 0.0);
+        QCOMPARE(s.points[4].x, 20.0);
+        QCOMPARE(s.points[4].y, 0.0);
+        QCOMPARE(s.points.back().x, 20.0);
+        QCOMPARE(s.points.back().y, 16.0);
+        // El micro-temblor interior se redujo.
+        QVERIFY(std::abs(s.points[1].y) < 1.2);
+        QVERIFY(std::abs(s.points[2].y) < 1.2);
+    }
+
+    void downstrokeContrastThickensDownwardStrokes() {
+        auto strokeArea = [](bool down, bool contrast) {
+            Stroke s;
+            s.tool = ToolType::Pen;
+            s.tipStyle = int(PenTip::Fountain);
+            s.size = 5.0;
+            s.color = Qt::white;
+            s.hasHardwarePressure = true;
+            s.downstrokeContrast = contrast;
+            for (int i = 0; i < 16; ++i) {
+                const double y = down ? (10.0 + i * 4.0) : (70.0 - i * 4.0);
+                s.points.push_back({40.0, y, 0.5, i * 10, 0.0, 0.0});
+            }
+            QImage img(80, 90, QImage::Format_ARGB32_Premultiplied);
+            img.fill(Qt::transparent);
+            QPainter p(&img);
+            drawStroke(p, s, false);
+            int px = 0;
+            for (int y = 0; y < img.height(); ++y)
+                for (int x = 0; x < img.width(); ++x)
+                    if (qAlpha(img.pixel(x, y)) > 0)
+                        ++px;
+            return px;
+        };
+        const int upArea = strokeArea(false, true);
+        const int downArea = strokeArea(true, true);
+        QVERIFY(downArea > upArea);
+    }
+
+    void oneEuroStabilizerSmoothsSlowJitterAndTracksFastMotion() {
+        VelocityGaussianStabilizer slowStab;
+        slowStab.setStrength(0.6);
+        double slowJitterSum = 0.0;
+        for (int i = 0; i < 30; ++i) {
+            const double rawY = (i % 2 == 0) ? 1.5 : -1.5;
+            const StrokePoint out = slowStab.filter({double(i) * 0.4, rawY, 0.37, i * 10, 0.0, 0.0});
+            QCOMPARE(out.pressure, 0.37);
+            if (i >= 5)
+                slowJitterSum += std::abs(out.y);
+        }
+        const double meanSlowAbsY = slowJitterSum / 25.0;
+        QVERIFY2(meanSlowAbsY < 1.1,
+                 qPrintable(QString("Slow jitter not smoothed enough: %1").arg(meanSlowAbsY)));
+
+        VelocityGaussianStabilizer fastStab;
+        fastStab.setStrength(0.6);
+        double fastLag = 0.0;
+        for (int i = 0; i < 20; ++i) {
+            const double rawX = double(i) * 12.0; // ~1.2 px/ms = 1200 px/s
+            const StrokePoint out = fastStab.filter({rawX, 0.0, 0.82, i * 10, 0.0, 0.0});
+            QCOMPARE(out.pressure, 0.82);
+            fastLag = rawX - out.x;
+        }
+        QVERIFY2(fastLag < 10.0,
+                 qPrintable(QString("Fast motion lag too high: %1").arg(fastLag)));
+    }
+
+    void liveStrokeTrimsSharpLowPressureEntryHook() {
+        Stroke s;
+        s.tool = ToolType::Pen;
+        s.hasHardwarePressure = true;
+        // Micro-gancho de entrada (> 115°, <= 2 px, <= 15 ms, presión < 0.20 * typical)
+        s.points.push_back({1.2, -1.4, 0.05, 0, 0.0, 0.0});
+        s.points.push_back({0.6, -0.7, 0.08, 4, 0.0, 0.0});
+        s.points.push_back({0.0, 0.0, 0.65, 8, 0.0, 0.0});
+        for (int i = 1; i <= 15; ++i)
+            s.points.push_back({double(i) * 3.0, 0.0, 0.70, 8 + i * 5, 0.0, 0.0});
+
+        const qsizetype origSize = s.points.size();
+        QVERIFY(trimPenHooks(s, 1.0));
+        QCOMPARE(s.points.size(), origSize - 2);
+        QCOMPARE(s.points.front().x, 0.0);
+        QCOMPARE(s.points.front().y, 0.0);
+    }
+
+    void refineStrokePreservesDenseCornersAndLoopArea() {
+        // 1. Esquina de 90° muestreada densamente (~1 px) con pequeño ruido
+        Stroke corner;
+        corner.tool = ToolType::Pen;
+        for (int i = 0; i < 15; ++i)
+            corner.points.push_back({double(i), (i % 2 == 0) ? 0.35 : -0.35, 0.5, i * 5, 0.0, 0.0});
+        corner.points.push_back({15.0, 0.0, 0.5, 75, 0.0, 0.0}); // vértice exacto
+        for (int i = 1; i <= 15; ++i)
+            corner.points.push_back({15.0 + ((i % 2 == 0) ? 0.35 : -0.35), double(i), 0.5, 75 + i * 5, 0.0, 0.0});
+
+        QVERIFY(refineStrokePreservingCorners(corner, 1.0));
+        const double vertexDrift = std::hypot(corner.points[15].x - 15.0, corner.points[15].y - 0.0);
+        QVERIFY2(vertexDrift < 0.8,
+                 qPrintable(QString("Dense corner drifted: %1").arg(vertexDrift)));
+
+        // 2. Bucle circular pequeño (r=12) con ruido radial: suaviza sin colapsar su radio
+        Stroke loop;
+        loop.tool = ToolType::Pen;
+        constexpr int kN = 40;
+        for (int i = 0; i < kN; ++i) {
+            const double ang = (2.0 * 3.14159265358979323846 * i) / kN;
+            const double r = 12.0 + ((i % 2 == 0) ? 0.4 : -0.4);
+            loop.points.push_back({r * std::cos(ang), r * std::sin(ang), 0.5, i * 5, 0.0, 0.0});
+        }
+        QVERIFY(refineStrokePreservingCorners(loop, 1.0));
+        double meanRadius = 0.0;
+        for (qsizetype i = 1; i + 1 < loop.points.size(); ++i)
+            meanRadius += std::hypot(loop.points[i].x, loop.points[i].y);
+        meanRadius /= double(loop.points.size() - 2);
+        QVERIFY2(meanRadius > 11.4,
+                 qPrintable(QString("Loop collapsed too much: meanR=%1").arg(meanRadius)));
+    }
+
+    void fountainNormalExitTapersVisuallyWithoutMutatingPoints() {
+        Stroke s;
+        s.tool = ToolType::Pen;
+        s.tipStyle = int(PenTip::Fountain);
+        s.size = 4.5;
+        s.color = Qt::white;
+        s.hasHardwarePressure = true;
+        s.pressureSensitivity = 0.7;
+        for (int i = 0; i < 20; ++i)
+            s.points.push_back({10.0 + i * 4.5, 30.0, 0.6, qint64(i) * 12, 0.0, 0.0});
+
+        const qsizetype origLen = s.points.size();
+        QVERIFY(!taperPenFlick(s, 1.0));
+        QCOMPARE(s.points.size(), origLen);
+
+        QImage img(120, 60, QImage::Format_ARGB32_Premultiplied);
+        img.fill(Qt::transparent);
+        {
+            QPainter p(&img);
+            drawStroke(p, s, false);
+        }
+        const double midW = columnWidth(img, 50);
+        const double tipW = columnWidth(img, qRound(s.points.back().x));
+        QVERIFY(midW > 2.5);
+        QVERIFY2(tipW < midW * 0.75,
+                 qPrintable(QString("Expected tapered normal exit: mid=%1 tip=%2").arg(midW).arg(tipW)));
+    }
+
+    // Repartir los contornos entre núcleos (o tirarlos y rehacerlos) no puede cambiar un solo píxel.
+    void preparedPathsDrawExactlyTheSame() {
+        QVector<Stroke> strokes;
+        for (int k = 0; k < 60; ++k) {
+            Stroke s;
+            s.tool = k % 7 == 0 ? ToolType::Ballpoint : ToolType::Pen;
+            s.tipStyle = k % 5;
+            s.color = QColor("#2563EB");
+            s.size = 1.2 + (k % 4) * 0.9;
+            s.hasHardwarePressure = k % 3 != 0;
+            s.downstrokeContrast = k % 2;
+            for (int i = 0; i < 60; ++i)
+                s.points.push_back({10.0 + i * 6.0, 12.0 + k * 6.0 + 8.0 * std::sin(i * 0.4 + k),
+                                    0.3 + 0.3 * std::sin(i * 0.2), qint64(i) * 6, 5.0, -8.0});
+            strokes.append(s);
+        }
+        const auto render = [&](double zoom) {
+            QImage img(500, 500, QImage::Format_ARGB32_Premultiplied);
+            img.fill(Qt::white);
+            QPainter p(&img);
+            p.scale(zoom, zoom);
+            for (const Stroke& s : std::as_const(strokes))
+                drawStroke(p, s, true);
+            return img;
+        };
+        QVector<const Stroke*> all;
+        for (const Stroke& s : std::as_const(strokes))
+            all.append(&s);
+        for (const double zoom : {0.4, 1.0, 1.7, 3.3}) {
+            for (const Stroke* s : all)
+                dropStrokePathCache(*s);
+            const QImage oneByOne = render(zoom);
+            for (const Stroke* s : all) {
+                dropStrokePathCache(*s);
+                QVERIFY(s->cachedPath.isEmpty());
+            }
+            prepareStrokePaths(all, zoom);
+            for (const Stroke* s : all)
+                QVERIFY(!s->cachedPath.isEmpty());
+            QCOMPARE(render(zoom), oneByOne);
+        }
     }
 };
 

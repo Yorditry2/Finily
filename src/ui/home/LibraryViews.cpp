@@ -14,6 +14,7 @@
 #include <QPainter>
 #include <QPropertyAnimation>
 #include <QSvgRenderer>
+#include <QVariantAnimation>
 
 #include <algorithm>
 
@@ -43,7 +44,7 @@ public:
         , m_run(std::move(run)) {
         setCursor(Qt::PointingHandCursor);
         setAttribute(Qt::WA_Hover, true);
-        const QFont f = uiPxFont(12, QFont::DemiBold);
+        const QFont f = uiPxFont(13, QFont::DemiBold);
         setFixedSize(QFontMetrics(f).horizontalAdvance(text) + 26 + (m_icon.isEmpty() ? 0 : 19), 30);
     }
     HomePalette pal = homePaletteFor(false);
@@ -72,7 +73,7 @@ protected:
             paintUiIcon(&p, QRectF(x, 8.5, 13.0, 13.0), m_icon, fgCol);
             x += 19.0;
         }
-        p.setFont(uiPxFont(12, QFont::DemiBold));
+        p.setFont(uiPxFont(13, QFont::DemiBold));
         p.setPen(fgCol);
         p.drawText(QRectF(x, 0, width() - x - 13.0, height()), Qt::AlignCenter, m_text);
     }
@@ -121,11 +122,8 @@ bool LibraryFilter::acceptsDocument(const NotebookMeta& meta) const {
         if (meta.pageFormat != PageFormat::Infinite || meta.hasPdf) return false;
         break;
     case Notebooks:
-        if (meta.pageFormat == PageFormat::Infinite || meta.pageFormat == PageFormat::Slide16x9 || meta.hasPdf)
+        if (meta.pageFormat == PageFormat::Infinite || meta.hasPdf)
             return false;
-        break;
-    case Presentations:
-        if (meta.pageFormat != PageFormat::Slide16x9 || meta.hasPdf) return false;
         break;
     case Pdfs:
         if (!meta.hasPdf) return false;
@@ -153,7 +151,6 @@ QString LibraryFilter::kindLabel(int k) {
     switch (k) {
     case Boards: return QStringLiteral("Pizarras");
     case Notebooks: return QStringLiteral("Cuadernos");
-    case Presentations: return QStringLiteral("Presentaciones");
     case Pdfs: return QStringLiteral("PDF");
     case Folders: return QStringLiteral("Carpetas");
     default: return QStringLiteral("Todo");
@@ -164,7 +161,6 @@ QString LibraryFilter::kindIcon(int k) {
     switch (k) {
     case Boards: return QStringLiteral("board");
     case Notebooks: return QStringLiteral("book");
-    case Presentations: return QStringLiteral("slides");
     case Pdfs: return QStringLiteral("pdf");
     case Folders: return QStringLiteral("folder");
     default: return {};
@@ -217,12 +213,12 @@ EmptyStateView::EmptyStateView(QWidget* parent)
     setAttribute(Qt::WA_StyledBackground, false);
     m_title = new QLabel(this);
     m_title->setAlignment(Qt::AlignCenter);
-    m_title->setFont(uiPxFont(15, QFont::DemiBold));
+    m_title->setFont(uiPxFont(21, QFont::DemiBold));
     m_bodyLabel = new QLabel(this);
     m_bodyLabel->setAlignment(Qt::AlignCenter);
     m_bodyLabel->setWordWrap(true);
     m_bodyLabel->setTextFormat(Qt::RichText);
-    m_bodyLabel->setFont(uiPxFont(12.5, QFont::Normal));
+    m_bodyLabel->setFont(uiPxFont(15, QFont::Normal));
     m_actionsBox = new QWidget(this);
     m_actionsRow = new QHBoxLayout(m_actionsBox);
     m_actionsRow->setContentsMargins(0, 0, 0, 0);
@@ -252,7 +248,7 @@ QString EmptyStateView::bodyHtml() const {
     html.replace(QStringLiteral("</b>"), QStringLiteral("</span>"));
     html.replace(QStringLiteral("<kbd>"),
                  QStringLiteral("<span style=\"background:%1; color:%2; font-weight:600; font-size:11px;\">&nbsp;")
-                     .arg(tk.field.name(), tk.icon.name()));
+                     .arg(tk.raised.name(), tk.icon.name()));
     html.replace(QStringLiteral("</kbd>"), QStringLiteral("&nbsp;</span>"));
     return QStringLiteral("<div style=\"line-height:150%;\">%1</div>").arg(html);
 }
@@ -281,16 +277,16 @@ void EmptyStateView::setContent(const QString& art, const QString& title, const 
 }
 
 int EmptyStateView::preferredHeight() const {
-    return m_artSize.height() + 8 + 10 + 22 + 10 + m_bodyLabel->heightForWidth(300) +
+    return m_artSize.height() + 8 + 10 + 28 + 6 + m_bodyLabel->heightForWidth(380) +
            (m_actionsBox->isVisible() ? 16 + 30 : 0) + 8;
 }
 
 void EmptyStateView::relayout() {
     const int w = width();
     int y = m_artSize.height() + 8 + 10;
-    m_title->setGeometry(0, y, w, 22);
-    y += 22 + 10;
-    const int bw = std::min(300, w);
+    m_title->setGeometry(0, y, w, 28);
+    y += 28 + 6;
+    const int bw = std::min(380, w);
     const int bh = m_bodyLabel->heightForWidth(bw);
     m_bodyLabel->setGeometry((w - bw) / 2, y, bw, bh);
     y += bh + 16;
@@ -325,22 +321,19 @@ void FirstRunHint::paintEvent(QPaintEvent*) {
 }
 
 // ============================================================== ResultGroupLabel
-ResultGroupLabel::ResultGroupLabel(const QString& title, int count, QWidget* parent)
-    : QWidget(parent), m_title(title.toUpper()), m_count(count) {
+ResultGroupLabel::ResultGroupLabel(const QString& title, QWidget* parent)
+    : QWidget(parent), m_title(title) {
     setAttribute(Qt::WA_TransparentForMouseEvents, true);
-    setFixedHeight(24);
+    setFixedHeight(26);
 }
 
 void ResultGroupLabel::paintEvent(QPaintEvent*) {
     QPainter p(this);
-    QFont f = uiPxFont(10.5, QFont::Bold);
-    f.setLetterSpacing(QFont::PercentageSpacing, 106);
+    QFont f = uiPxFont(21.0, QFont::DemiBold);
+    f.setLetterSpacing(QFont::AbsoluteSpacing, -0.4);
     p.setFont(f);
-    p.setPen(m_pal.faint);
-    const int tw = QFontMetrics(f).horizontalAdvance(m_title);
-    p.drawText(QRect(0, 0, tw + 2, height()), Qt::AlignLeft | Qt::AlignVCenter, m_title);
-    p.setFont(uiPxFont(10.5, QFont::DemiBold));
-    p.drawText(QRect(tw + 8, 0, 60, height()), Qt::AlignLeft | Qt::AlignVCenter, QString::number(m_count));
+    p.setPen(m_pal.text);
+    p.drawText(rect(), Qt::AlignLeft | Qt::AlignVCenter, m_title);
 }
 
 // ============================================================== FilterChipsBar
@@ -361,14 +354,15 @@ void FilterChipsBar::setTags(const QVector<TagInfo>& tags) {
     rebuild();
 }
 
-void FilterChipsBar::setFilter(const LibraryFilter& filter) {
+void FilterChipsBar::setFilter(const LibraryFilter& filter, bool documentsView) {
     m_filter = filter;
+    m_docsView = documentsView;
     rebuild();
 }
 
 void FilterChipsBar::rebuild() {
     m_chips.clear();
-    if (m_filter.kind != LibraryFilter::AllKinds)
+    if (m_filter.kind != LibraryFilter::AllKinds && (!m_docsView || m_filter.kind == LibraryFilter::Folders))
         m_chips.append({LibraryFilter::kindIcon(m_filter.kind), LibraryFilter::kindLabel(m_filter.kind), 0, {}, {}});
     if (m_filter.date != LibraryFilter::AnyDate)
         m_chips.append({QStringLiteral("clock"), LibraryFilter::dateLabel(m_filter.date), 1, {}, {}});
@@ -377,13 +371,13 @@ void FilterChipsBar::rebuild() {
         const QString name = tag ? tag->name : tid;
         m_chips.append({QStringLiteral("hash"), name, 3, tid, {}});
     }
-    if (m_filter.sort != LibraryFilter::Recent) {
+    if (m_filter.sort != LibraryFilter::Recent && !m_docsView) {
         const QString sortText = (m_filter.sort == LibraryFilter::Name)
             ? QStringLiteral("Por nombre")
             : QStringLiteral("Por creación");
         m_chips.append({QStringLiteral("sort"), sortText, 2, {}, {}});
     }
-    const QFontMetrics fm(uiPxFont(11.5, QFont::DemiBold));
+    const QFontMetrics fm(uiPxFont(13.0, QFont::DemiBold));
     qreal x = 0;
     for (Chip& c : m_chips) {
         const qreal w = 10 + (c.icon.isEmpty() ? 0 : 17) + fm.horizontalAdvance(c.label) + 5 + 12 + 8;
@@ -398,7 +392,7 @@ void FilterChipsBar::paintEvent(QPaintEvent*) {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
     const tokens::Palette tk = tokens::paletteFor(m_dark);
-    p.setFont(uiPxFont(11.5, QFont::DemiBold));
+    p.setFont(uiPxFont(13.0, QFont::DemiBold));
     for (int i = 0; i < m_chips.size(); ++i) {
         const Chip& c = m_chips.at(i);
         p.setPen(Qt::NoPen);
@@ -447,11 +441,122 @@ void FilterChipsBar::mouseReleaseEvent(QMouseEvent* e) {
     }
 }
 
+// ============================================================== SelectionBar
+SelectionBar::SelectionBar(QWidget* parent)
+    : QWidget(parent) {
+    setMouseTracking(true);
+    hide();
+}
+
+void SelectionBar::setDark(bool dark) {
+    m_dark = dark;
+    update();
+}
+
+void SelectionBar::showFor(int count, bool trash, const QRect& area) {
+    m_count = count;
+    m_items.clear();
+    if (trash) {
+        m_items.append({Restore, QStringLiteral("restore"), QStringLiteral("Restaurar"), {}});
+        m_items.append({Erase, QStringLiteral("trash"), QStringLiteral("Borrar"), {}});
+    } else {
+        m_items.append({Move, QStringLiteral("folder"), QStringLiteral("Mover a carpeta"), {}});
+        m_items.append({Tag, QStringLiteral("tag"), QStringLiteral("Etiquetar"), {}});
+        m_items.append({Trash, QStringLiteral("trash"), QStringLiteral("Eliminar"), {}});
+    }
+    const QFontMetrics fm(uiPxFont(15, QFont::Medium));
+    const int countW = 28 + QFontMetrics(uiPxFont(16.0, QFont::DemiBold)).horizontalAdvance(QStringLiteral("000 elegidos"));
+    bool words = true;
+    int width = 0;
+    for (int pass = 0; pass < 2; ++pass) { // si no cabe con palabras, solo iconos
+        int x = 18 + 7 + countW;
+        for (Item& it : m_items) {
+            const int w = 28 + 19 + (words && !it.label.isEmpty() ? 8 + fm.horizontalAdvance(it.label) : 0);
+            it.rect = QRect(x, 40 + 7, w, 44);
+            x += w + 4;
+        }
+        width = x - 4 + 7 + 18;
+        if (width - 36 <= area.width() - 24)
+            break;
+        words = false;
+    }
+    if (!words)
+        for (Item& it : m_items)
+            it.label.clear();
+    setGeometry(area.center().x() - width / 2, area.bottom() - 20 - 58 - 40, width, 40 + 58 + 20);
+    show();
+    raise();
+    update();
+}
+
+QPoint SelectionBar::anchorFor(Action action) const {
+    for (const Item& it : m_items)
+        if (it.action == action)
+            return mapToParent(it.rect.topLeft());
+    return pos();
+}
+
+void SelectionBar::paintEvent(QPaintEvent*) {
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    const SheetColors c = sheetColors(m_dark);
+    paintSheetPanel(p, QRectF(pill()), 26.0, c.menu, m_dark);
+    p.setFont(uiPxFont(16.0, QFont::DemiBold));
+    p.setPen(c.text);
+    p.drawText(QRect(pill().left() + 21, pill().top(), 200, pill().height()), Qt::AlignLeft | Qt::AlignVCenter,
+               QStringLiteral("%1 %2").arg(m_count).arg(m_count == 1 ? QStringLiteral("elegido") : QStringLiteral("elegidos")));
+    const qreal base = p.opacity();
+    for (int i = 0; i < m_items.size(); ++i) {
+        const Item& it = m_items.at(i);
+        const bool enabled = m_count > 0;
+        p.setOpacity(base * (enabled ? 1.0 : 0.35));
+        p.setFont(uiPxFont(15, QFont::Medium));
+        const QColor ink = it.action == Trash || it.action == Erase ? c.danger : c.text;
+        if (i == m_hover && enabled) {
+            p.setPen(Qt::NoPen);
+            p.setBrush(c.fill);
+            p.drawRoundedRect(QRectF(it.rect), 19, 19);
+        }
+        paintUiIcon(&p, QRectF(it.rect.left() + 14, it.rect.top() + 12.5, 19, 19), it.icon, ink);
+        p.setPen(ink);
+        p.drawText(it.rect.adjusted(41, 0, 0, 0), Qt::AlignLeft | Qt::AlignVCenter, it.label);
+    }
+}
+
+void SelectionBar::mouseMoveEvent(QMouseEvent* event) {
+    int h = -1;
+    for (int i = 0; i < m_items.size(); ++i)
+        if (m_items.at(i).rect.contains(event->pos()))
+            h = i;
+    const bool enabled = h >= 0 && m_count > 0;
+    setCursor(enabled ? Qt::PointingHandCursor : Qt::ArrowCursor);
+    if (h != m_hover) {
+        m_hover = h;
+        update();
+    }
+}
+
+void SelectionBar::mouseReleaseEvent(QMouseEvent* event) {
+    if (event->button() != Qt::LeftButton)
+        return;
+    for (const Item& it : std::as_const(m_items)) {
+        if (it.rect.contains(event->pos()) && m_count > 0) {
+            emit picked(it.action);
+            return;
+        }
+    }
+}
+
+void SelectionBar::leaveEvent(QEvent*) {
+    m_hover = -1;
+    update();
+}
+
 // ============================================================== FilterPanel
 namespace {
-constexpr int kPanelW = 300;
-constexpr int kChipH = 26;
-constexpr int kTagRowH = 26;
+constexpr int kPanelW = 340;
+constexpr int kChipH = 34;
+constexpr int kTagRowH = 36;
 } // namespace
 
 FilterPanel::FilterPanel(QWidget* parent)
@@ -459,12 +564,9 @@ FilterPanel::FilterPanel(QWidget* parent)
     setMouseTracking(true);
     setFocusPolicy(Qt::StrongFocus);
     m_anim = new QPropertyAnimation(this, "progress", this);
-    m_anim->setDuration(tokens::motion::duration(tokens::motion::Base));
-    m_anim->setEasingCurve(tokens::motion::curve(tokens::motion::out()));
     connect(m_anim, &QPropertyAnimation::finished, this, [this] {
         if (m_closing) {
             m_closing = false;
-            m_backdrop = QImage();
             hide();
         }
     });
@@ -486,11 +588,11 @@ void FilterPanel::setTags(const QVector<TagInfo>& tags) {
 }
 
 void FilterPanel::setProgress(qreal p) {
-    m_progress = std::clamp(p, 0.0, 1.0);
+    m_progress = p;
     update();
 }
 
-void FilterPanel::popup(const QRect& anchor, const LibraryFilter& filter, bool trashView) {
+void FilterPanel::popup(const QRect& anchor, const LibraryFilter& filter, bool trashView, bool documentsView) {
     if (!parentWidget())
         return;
     m_anim->stop();
@@ -501,46 +603,31 @@ void FilterPanel::popup(const QRect& anchor, const LibraryFilter& filter, bool t
     m_anchor = anchor;
     m_filter = filter;
     m_trashView = trashView;
+    m_docsView = documentsView;
     setGeometry(parentWidget()->rect());
     layoutPanel();
-
-    m_backdrop = QImage();
-    if (parentWidget()->isVisible() && !m_panel.isEmpty() && !tokens::reducedMotion()) {
-        const QRect grabRect = m_panel.toAlignedRect().intersected(parentWidget()->rect());
-        if (!grabRect.isEmpty())
-            m_backdrop = blurBackdropImage(parentWidget()->grab(grabRect).toImage(), 11);
-    }
 
     m_progress = 0.0;
     show();
     raise();
     setFocus(Qt::PopupFocusReason);
-    m_anim->setDuration(tokens::motion::duration(tokens::motion::Base));
-    m_anim->setEasingCurve(tokens::motion::curve(tokens::motion::out()));
-    m_anim->setStartValue(0.0);
-    m_anim->setEndValue(1.0);
-    m_anim->start();
+    tokens::motion::run(m_anim, 0.0, true);
 }
 
 void FilterPanel::closePanel() {
     if (!isVisible() || m_closing)
         return;
     m_closing = true;
-    m_anim->stop();
-    m_anim->setDuration(tokens::motion::duration(tokens::motion::Fast));
-    m_anim->setEasingCurve(tokens::motion::curve(tokens::motion::in()));
-    m_anim->setStartValue(m_progress);
-    m_anim->setEndValue(0.0);
-    m_anim->start();
+    tokens::motion::run(m_anim, m_progress, false);
 }
 
 void FilterPanel::layoutPanel() {
     m_hits.clear();
-    const QFontMetrics fm(uiPxFont(11.5, QFont::DemiBold));
+    const QFontMetrics fm(uiPxFont(14, QFont::DemiBold));
     const qreal left = std::max(12, std::min(m_anchor.right() - kPanelW + 34, width() - kPanelW - 12));
     const qreal top = m_anchor.bottom() + 8;
-    const qreal innerL = left + 14;
-    const qreal innerR = left + kPanelW - 14;
+    const qreal innerL = left + 18;
+    const qreal innerR = left + kPanelW - 18;
     qreal y = top + 12;
 
     auto chipRow = [&](int field, const QVector<int>& values, auto labelFn, auto iconFn) {
@@ -548,7 +635,7 @@ void FilterPanel::layoutPanel() {
         qreal x = innerL;
         for (int v : values) {
             const QString icon = iconFn(v);
-            const qreal w = 20 + (icon.isEmpty() ? 0 : 17) + fm.horizontalAdvance(labelFn(v));
+            const qreal w = 28 + (icon.isEmpty() ? 0 : 17) + fm.horizontalAdvance(labelFn(v));
             if (x + w > innerR) {
                 x = innerL;
                 y += kChipH + 5;
@@ -558,7 +645,8 @@ void FilterPanel::layoutPanel() {
         }
         y += kChipH + 12;
     };
-    chipRow(0, {0, 1, 2, 3, 4},
+    // Los cuatro tipos ya están a la vista en Documentos; «Carpetas» no.
+    chipRow(0, m_docsView ? QVector<int>{LibraryFilter::Folders} : QVector<int>{0, 1, 2, 3, 4},
             LibraryFilter::kindLabel, LibraryFilter::kindIcon);
     chipRow(1, {0, 1, 2, 3}, LibraryFilter::dateLabel, [](int) { return QString(); });
 
@@ -572,15 +660,17 @@ void FilterPanel::layoutPanel() {
     }
 
     // Ordenar por: control segmentado.
-    y += 16 + 6;
+    if (!m_docsView)
+        y += 16 + 6;
     qreal x = innerL + 2;
-    const QVector<int> sortVals = m_trashView ? QVector<int>{0, 1} : QVector<int>{0, 1, 2};
+    const QVector<int> sortVals = m_docsView ? QVector<int>{} : (m_trashView ? QVector<int>{0, 1} : QVector<int>{0, 1, 2});
     for (int v : sortVals) {
         const qreal w = 22 + fm.horizontalAdvance(sortSegmentLabel(v, m_trashView));
         m_hits.append({QRectF(x, y + 2, w, kChipH), 2, v, {}});
         x += w + 2;
     }
-    y += kChipH + 4 + 12;
+    if (!m_docsView)
+        y += kChipH + 4 + 12;
 
     // Pie: línea, «Restablecer» y cuenta.
     y += 10;
@@ -605,31 +695,23 @@ void FilterPanel::paintEvent(QPaintEvent*) {
     p.setRenderHint(QPainter::Antialiasing, true);
     const tokens::Palette tk = tokens::paletteFor(m_dark);
 
-    p.setOpacity(m_progress);
-    if (!tokens::reducedMotion()) {
-        const QPointF origin(m_panel.right() - 30, m_panel.top());
-        const qreal sc = 0.97 + 0.03 * m_progress;
-        p.translate(origin);
-        p.scale(sc, sc);
-        p.translate(-origin);
-    }
+    tokens::motion::applyEntry(p, m_progress, QPointF(m_panel.center().x(), m_panel.top()));
 
-    paintLiquidGlassPanel(p, m_panel, 14.0, m_backdrop, m_pal, m_dark);
+    paintSheetPanel(p, m_panel, tokens::radius::Panel, sheetColors(m_dark).menu, m_dark);
 
-    const qreal innerL = m_panel.left() + 14;
-    QFont head = uiPxFont(10.5, QFont::Bold);
-    head.setLetterSpacing(QFont::PercentageSpacing, 106);
+    const qreal innerL = m_panel.left() + 18;
+    const QFont head = uiPxFont(14.0, QFont::Medium);
     auto drawHead = [&](const QString& t, qreal yTop) {
         p.setFont(head);
-        p.setPen(tk.faint);
-        p.drawText(QRectF(innerL, yTop, 200, 16), Qt::AlignLeft | Qt::AlignVCenter, t.toUpper());
+        p.setPen(tk.muted);
+        p.drawText(QRectF(innerL, yTop, 200, 16), Qt::AlignLeft | Qt::AlignVCenter, t);
     };
 
-    const QFont chipFont = uiPxFont(11.5, QFont::DemiBold);
+    const QFont chipFont = uiPxFont(14, QFont::DemiBold);
     // Rótulos: justo encima del primer elemento de cada sección.
     struct HeadSpec { int field; QString title; qreal offset; };
     const HeadSpec heads[] = {
-        {0, QStringLiteral("Tipo"), 22.0},
+        {0, QStringLiteral("Tipo"), 20.0},
         {1, QStringLiteral("Modificado"), 22.0},
         {4, QStringLiteral("Etiquetas"), 22.0},
         {2, QStringLiteral("Ordenar por"), 24.0},
@@ -649,22 +731,22 @@ void FilterPanel::paintEvent(QPaintEvent*) {
         if (h.field == 2) segBg = segBg.isNull() ? h.rect : segBg.united(h.rect);
     if (!segBg.isNull()) {
         p.setPen(Qt::NoPen);
-        p.setBrush(tk.field);
-        p.drawRoundedRect(segBg.adjusted(-2, -2, 2, 2), 9, 9);
+        p.setBrush(tk.raised);
+        p.drawRoundedRect(segBg.adjusted(-2, -2, 2, 2), segBg.height() / 2 + 2, segBg.height() / 2 + 2);
     }
 
-    const QFont tagFont = uiPxFont(12.5, QFont::Medium);
+    const QFont tagFont = uiPxFont(15, QFont::Medium);
     p.setFont(chipFont);
     for (int i = 0; i < m_hits.size(); ++i) {
         const Hit& h = m_hits.at(i);
         if (h.field == 3) {
             p.setPen(QPen(tk.border, 1));
             p.drawLine(QPointF(innerL, h.rect.top() - 6), QPointF(m_panel.right() - 14, h.rect.top() - 6));
-            p.setFont(uiPxFont(12, QFont::DemiBold));
+            p.setFont(uiPxFont(14, QFont::DemiBold));
             p.setPen(i == m_hover ? tk.text : tk.muted);
             p.drawText(h.rect, Qt::AlignCenter, QStringLiteral("Restablecer"));
             const int n = m_filter.activeCount();
-            p.setFont(uiPxFont(11, QFont::Normal));
+            p.setFont(uiPxFont(13, QFont::Normal));
             p.setPen(tk.faint);
             p.drawText(QRectF(m_panel.right() - 114, h.rect.top(), 100, h.rect.height()),
                        Qt::AlignRight | Qt::AlignVCenter,
@@ -722,21 +804,21 @@ void FilterPanel::paintEvent(QPaintEvent*) {
             if (on) {
                 p.setPen(Qt::NoPen);
                 p.setBrush(QColor(15, 23, 42, m_dark ? 60 : 22));
-                p.drawRoundedRect(h.rect.translated(0, 1), 7, 7);
-                p.setBrush(tk.surface);
-                p.drawRoundedRect(h.rect, 7, 7);
+                p.drawRoundedRect(h.rect.translated(0, 1), h.rect.height() / 2, h.rect.height() / 2);
+                p.setBrush(sheetColors(m_dark).knob);
+                p.drawRoundedRect(h.rect, h.rect.height() / 2, h.rect.height() / 2);
             }
             fg = on ? tk.text : (i == m_hover ? tk.icon : tk.muted);
         } else {
             p.setPen(Qt::NoPen);
-            p.setBrush(on ? tk.accent : (i == m_hover ? tk.hover : tk.field));
+            p.setBrush(on ? tk.accent : (i == m_hover ? tk.hover : tk.raised));
             p.drawRoundedRect(h.rect, h.rect.height() / 2, h.rect.height() / 2);
             fg = on ? tk.accentFg : tk.icon;
         }
-        qreal x = h.rect.left() + (h.field == 2 ? 11 : 10);
+        qreal x = h.rect.left() + (h.field == 2 ? 11 : 14);
         const QString icon = h.field == 0 ? LibraryFilter::kindIcon(h.value) : QString();
         if (!icon.isEmpty()) {
-            paintUiIcon(&p, QRectF(x, h.rect.top() + 7, 12, 12), icon, fg);
+            paintUiIcon(&p, QRectF(x, h.rect.center().y() - 6, 12, 12), icon, fg);
             x += 17;
         }
         p.setPen(fg);
@@ -769,7 +851,8 @@ void FilterPanel::mousePressEvent(QMouseEvent* e) {
         if (!h.rect.contains(e->position()))
             continue;
         if (h.field == 0) {
-            m_filter.kind = h.value;
+            const bool off = m_docsView && m_filter.kind == h.value; // otro toque lo quita
+            m_filter.kind = off ? int(LibraryFilter::AllKinds) : h.value;
         } else if (h.field == 1) {
             m_filter.date = h.value;
         } else if (h.field == 2) {

@@ -28,7 +28,7 @@ bool shiftContentVertically(QVector<Stroke>& strokes, QVector<ShapeItem>& shapes
                             QVector<ImageItem>& images, QVector<TextItem>& texts,
                             double yThreshold, double deltaY);
 bool straightenSelectedStrokes(QVector<Stroke>& strokes,const QSet<QString>& strokeIds);
-void drawLassoPath(QPainter& painter,const QPolygonF& poly,const ThemeConfig& theme,double zoom);
-void drawLassoSelectionBox(QPainter& painter,const QRectF& bounds,const ThemeConfig& theme,double zoom,bool showHandles = true);
+void drawLassoPath(QPainter& painter,const QPolygonF& poly,double zoom);
+void drawLassoSelectionBox(QPainter& painter,const QRectF& bounds,double zoom,bool showHandles = true);
 int hitTestLassoHandle(const QRectF& bounds,const QPointF& worldPos,double zoom);
 } // namespace finily

@@ -4,22 +4,19 @@
 #include "engine/LibraryStore.h"
 #include "ui/home/GlassSheet.h"
 
-class QLabel;
 class QLineEdit;
-class QPushButton;
 
 namespace finily {
 
 class BoardColorPopover;
 class BoardPreview;
-class InfoChip;
+class ColorDots;
+class FormGroup;
 class LocationPopover;
-class SwatchRow;
 class TagPickPopover;
-class TemplateRow;
+class TemplateTiles;
 
-// Modal centrado «Nueva pizarra infinita» / «Fondo y plantilla» (720×440),
-// adaptado al mismo diseño de dos columnas de Nuevo cuaderno.
+// «Nueva pizarra» y «Fondo y plantilla»: la pizarra arriba, en vivo, y las opciones debajo.
 class NewBoardSheet : public GlassSheet {
     Q_OBJECT
 
@@ -46,9 +43,9 @@ protected:
 private:
     void applyBackgroundColor(const QColor& color);
     void closePopovers(bool immediate = false);
-    void applyDark(bool dark);
+    void openRow(int row);
+    void present(const HomePalette& pal, bool dark);
     void refreshState();
-    QString tagChipLabel() const;
 
     bool m_editStyleOnly = false;
     QString m_editFilePath;
@@ -58,16 +55,9 @@ private:
 
     BoardPreview* m_preview = nullptr;
     QLineEdit* m_nameEdit = nullptr;
-    SwatchRow* m_swatches = nullptr;
-    QLabel* m_hex = nullptr;
-    TemplateRow* m_templates = nullptr;
-    InfoChip* m_folderChip = nullptr;
-    InfoChip* m_tagChip = nullptr;
-    QPushButton* m_cta = nullptr;
-    QPushButton* m_closeBtn = nullptr;
-    QWidget* m_left = nullptr;
-    QWidget* m_right = nullptr;
-    QWidget* m_divider = nullptr;
+    ColorDots* m_dots = nullptr;
+    TemplateTiles* m_templates = nullptr;
+    FormGroup* m_rows = nullptr; // Carpeta, Etiqueta
 
     BoardColorPopover* m_colorPop = nullptr;
     LocationPopover* m_locPop = nullptr;

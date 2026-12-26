@@ -124,6 +124,7 @@ NotebookMeta readNotebookMetaCached(const QFileInfo& info, const QString& folder
         meta.customBackground = fileMeta.customBackground;
         embeddedCover = fileMeta.coverColorIndex;
         meta.coverIconIndex = std::clamp(fileMeta.coverIconIndex, 0, LibraryStore::kIconCount - 1);
+        meta.coverDesign = fileMeta.coverDesign;
     }
 
     meta.coverColorIndex = LibraryStore::resolveCoverColor(meta.path, meta.title, embeddedCover);
@@ -327,11 +328,8 @@ QString LibraryStore::uniqueNotebookPath(const QString& directory, const QString
 }
 
 QString LibraryStore::defaultQuickNoteTitle(const QDateTime& now) {
-    const QLocale spanish(QLocale::Spanish);
-    QString stamp = spanish.toString(now, QStringLiteral("d MMM HH.mm"));
-    stamp.remove(QLatin1Char(':'));
-    const QString clean = sanitizeBaseName(QStringLiteral("Nota rápida · %1").arg(stamp.simplified()));
-    return clean.isEmpty() ? QStringLiteral("Nota rápida") : clean;
+    Q_UNUSED(now);
+    return QStringLiteral("Nota rápida");
 }
 
 QVector<NotebookMeta> LibraryStore::listNotebooks(const QString& relativeFolder) {
@@ -416,18 +414,24 @@ int LibraryStore::resolveCoverColor(const QString& path, const QString& title, i
 bool LibraryStore::setCoverColor(const QString& path, int colorIndex) {
     const NotebookFileMeta meta = readNotebookMetadata(path);
     return setCoverStyle(path, CoverStyle{std::clamp(colorIndex, 0, kCoverColorCount - 1),
-                                          std::clamp(meta.coverIconIndex, 0, kIconCount - 1)});
+                                          std::clamp(meta.coverIconIndex, 0, kIconCount - 1),
+                                          meta.coverDesign});
 }
 
 bool LibraryStore::setCoverStyle(const QString& path, CoverStyle style) {
     const int colorClamped = std::clamp(style.colorIndex, 0, kCoverColorCount - 1);
     const int iconClamped = std::clamp(style.iconIndex, 0, kIconCount - 1);
+    const QString design = style.designId.trimmed();
     const bool ok = updateNotebookRootJson(path, [&](QJsonObject& root) {
         root.insert(QStringLiteral("coverColor"), colorClamped);
         if (iconClamped > 0)
             root.insert(QStringLiteral("coverIcon"), iconClamped);
         else
             root.remove(QStringLiteral("coverIcon"));
+        if (!design.isEmpty())
+            root.insert(QStringLiteral("coverDesign"), design);
+        else
+            root.remove(QStringLiteral("coverDesign"));
     });
     if (ok)
         appSettings()->setValue(coverKey(path), colorClamped);
@@ -438,7 +442,7 @@ bool LibraryStore::setBoardStyle(const QString& path, ThemeId theme,
                                  const QColor& customBackground, BackgroundTemplate tpl,
                                  double templateScale) {
     const int themeClamped = std::clamp(int(theme), 0, int(ThemeId::PaperCream));
-    const int tplClamped = std::clamp(int(tpl), 0, int(BackgroundTemplate::School));
+    const int tplClamped = std::clamp(int(tpl), 0, int(kLastBackgroundTemplate));
     const double scaleClamped = clampTemplateScale(templateScale);
     const bool ok = updateNotebookRootJson(path, [&](QJsonObject& root) {
         root.insert(QStringLiteral("theme"), themeClamped);
@@ -487,8 +491,20 @@ bool LibraryStore::renameNotebook(const QString& oldPath, const QString& rawNewN
             *outNewPath = oldPath;
         return true;
     }
-    const QString newPath = uniqueNotebookPath(dir, clean);
-    if (!QFile::rename(oldPath, newPath)) {
+    const bool caseOnly = target.compare(oldPath, Qt::CaseInsensitive) == 0;
+    const QString newPath = caseOnly ? target : uniqueNotebookPath(dir, clean);
+    bool renamed = QFile::rename(oldPath, newPath);
+#ifdef Q_OS_WIN
+    if (!renamed && caseOnly) {
+        const QString tmp = QDir(dir).filePath(QStringLiteral(".rename_%1.tmp").arg(freshId()));
+        if (QFile::rename(oldPath, tmp)) {
+            renamed = QFile::rename(tmp, newPath);
+            if (!renamed)
+                QFile::rename(tmp, oldPath);
+        }
+    }
+#endif
+    if (!renamed) {
         if (outError)
             *outError = QStringLiteral("No se pudo renombrar el cuaderno.");
         return false;

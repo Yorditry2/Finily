@@ -1,3 +1,4 @@
+#include "engine/PageTemplates.h"
 #include "InkEngine.h"
 
 #include "core/Utils.h"
@@ -12,11 +13,21 @@
 #include <QPolygonF>
 #include <QTransform>
 
+#include <QSemaphore>
+#include <QThread>
+#include <QThreadPool>
+
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <numbers>
 
 namespace finily {
+
+int strokeDetailBucket(double zoom) {
+    return std::clamp(int(std::floor(std::log2(std::clamp(zoom, 0.125, 32.0)) * 2.0)) + 6, 0, 16);
+}
+
 namespace {
 
 QPointF pos(const StrokePoint& p) {
@@ -88,12 +99,14 @@ void centripetalControls(const QPointF& a, const QPointF& b, const QPointF& c, c
     }
 }
 
-QPainterPath curve(const QVector<StrokePoint>& points) {
+QPainterPath curveRange(const QVector<StrokePoint>& points, qsizetype fromIdx, qsizetype toIdx) {
     QPainterPath path;
     if (points.isEmpty())
         return path;
-    path.moveTo(pos(points.front()));
-    for (qsizetype i = 0; i + 1 < points.size(); ++i) {
+    fromIdx = std::clamp<qsizetype>(fromIdx, 0, points.size() - 1);
+    toIdx = std::clamp<qsizetype>(toIdx, fromIdx, points.size() - 1);
+    path.moveTo(pos(points[fromIdx]));
+    for (qsizetype i = fromIdx; i < toIdx; ++i) {
         const QPointF a = pos(points[std::max<qsizetype>(0, i - 1)]);
         const QPointF b = pos(points[i]);
         const QPointF c = pos(points[i + 1]);
@@ -103,6 +116,10 @@ QPainterPath curve(const QVector<StrokePoint>& points) {
         path.cubicTo(c1, c2, c);
     }
     return path;
+}
+
+QPainterPath curve(const QVector<StrokePoint>& points) {
+    return curveRange(points, 0, points.size() - 1);
 }
 
 struct InkSample {
@@ -203,29 +220,10 @@ double profiledPressure(double raw, PressureProfile profile, const PressureCurve
     return p;
 }
 
-// Respuesta de presión más viva: mezcla 35% de una curva en S (más contraste medio) para
-// que la pluma/lápiz respondan con mayor expresividad sin cambiar los extremos 0 y 1.
+// Respuesta de presión calibrada: curva en S (30%) para un contraste expresivo y natural.
 double vividPressure(double pc) {
     pc = std::clamp(pc, 0.0, 1.0);
-    return std::lerp(pc, pc * pc * (3.0 - 2.0 * pc), 0.35);
-}
-
-// Velocidad de entrada (px mundo/ms) en los primeros ~40 ms / 8 puntos del trazo. Solo depende
-// de los primeros puntos (ya existentes en vivo y en el final): determinista. -1 = sin datos.
-double inkEntrySpeed(const Stroke& stroke) {
-    const auto& p = stroke.points;
-    if (p.size() < 3)
-        return -1.0;
-    const qint64 t0 = p[0].timestampMs;
-    double dist = 0.0;
-    qint64 elapsed = 0;
-    for (qsizetype k = 1; k < std::min<qsizetype>(p.size(), 8); ++k) {
-        dist += length(pos(p[k]) - pos(p[k - 1]));
-        elapsed = p[k].timestampMs - t0;
-        if (elapsed >= 40)
-            break;
-    }
-    return elapsed > 0 ? dist / double(elapsed) : -1.0;
+    return std::lerp(pc, pc * pc * (3.0 - 2.0 * pc), 0.30);
 }
 
 struct LiquidShape {
@@ -270,14 +268,7 @@ LiquidShape liquidShapeRange(const Stroke& stroke, qsizetype startPoint,
                                && stroke.tipStyle == int(PenTip::Fountain)
                                && stroke.points.size() >= 6
                                && stroke.points.back().pressure <= 0.02);
-    const double tailZone = std::min(stroke.size * 6.5, total * 0.35);
-    double poolK = 0.0;
-    if (stroke.hasHardwarePressure && stroke.tool == ToolType::Pen
-        && stroke.tipStyle == int(PenTip::Fountain)) {
-        const double s0 = inkEntrySpeed(stroke);
-        if (s0 >= 0.0)
-            poolK = std::clamp((0.55 - s0) / 0.45, 0.0, 1.0);
-    }
+    const double tailZone = std::min(stroke.size * 3.5, total * 0.24);
     for (qsizetype i = 0; i < samples.size(); ++i) {
         const auto& sample = samples[i];
         const double fast = sample.speed / (sample.speed + 0.7);
@@ -329,33 +320,50 @@ LiquidShape liquidShapeRange(const Stroke& stroke, qsizetype startPoint,
                 factor *= 0.55 + 0.45 * t * t * (3.0 - 2.0 * t);
             }
         } else {
-            // Pluma estilográfica: con lápiz de presión usa rango expresivo real, velocidad y
-            // acumulación inicial; con ratón/touchpad mantiene grosor limpio y uniforme sin
-            // bultos por jitter de timestamps.
+            // Pluma estilográfica: respuesta directa y firme estilo StarNote/Xournal++
+            // con rango acotado y remates limpios en trazos cortos.
             if (stroke.hasHardwarePressure) {
-                const double pc = vividPressure(profiledPressure(sample.point.pressure, stroke.pressureProfile, stroke.pressureCurve));
-                const double speedFactor = (1.0 - 0.22 * fast) * (1.0 + 0.04 * (1.0 - fast));
-                factor = pressureMix(0.92, 0.22 + 1.16 * pc, stroke.pressureSensitivity) * speedFactor;
+                const double rawP = std::clamp(
+                    profiledPressure(sample.point.pressure, stroke.pressureProfile, stroke.pressureCurve),
+                    0.0, 1.0);
+                const double speedFactor = 1.0 - 0.12 * fast;
+                factor = pressureMix(0.94, 0.52 + 0.68 * rawP,
+                                     std::clamp(stroke.pressureSensitivity, 0.0, 1.0))
+                       * speedFactor;
             } else {
-                factor = 0.92;
+                factor = 0.94;
             }
-            // Entrada: nace afinada, pero si apoyó despacio (lápiz con presión) la tinta se acumula
-            // (ink pooling) en los primeros ~7 px mundo. Solo depende de distancias absolutas y de
-            // los primeros puntos, así que vivo == final.
-            const double nibTaper = std::min(5.0, total * 0.20);
-            const double poolL = std::min(7.0, total * 0.25);
-            if (nibTaper > 1e-6) {
-                const double floorStart = std::lerp(0.50, 0.82, poolK);
-                const double ts = std::clamp(distances[i] / nibTaper, 0.0, 1.0);
-                const double te = std::clamp((total - distances[i]) / nibTaper, 0.0, 1.0);
-                const double startProfile = floorStart + (1.0 - floorStart) * ts * ts * (3.0 - 2.0 * ts);
-                const double endProfile = 0.50 + 0.50 * te * te * (3.0 - 2.0 * te);
-                factor *= std::min(startProfile, endProfile);
+            const double entryTaper = std::min(2.8, total * 0.12);
+            const double exitTaper = std::min(std::max(5.0, stroke.size * 1.6), total * 0.20);
+            double profileMul = 1.0;
+            if (entryTaper > 1e-6) {
+                const double ts = std::clamp(distances[i] / entryTaper, 0.0, 1.0);
+                profileMul = std::min(profileMul, 0.55 + 0.45 * ts * ts * (3.0 - 2.0 * ts));
             }
-            if (poolK > 0.0 && poolL > 1e-6 && distances[i] < poolL)
-                factor *= 1.0 + 0.16 * poolK * std::sin(3.14159265358979 * distances[i] / poolL);
-            if (hasFlickTail && (total - distances[i]) <= tailZone && sample.point.pressure < 0.25) {
-                factor *= std::clamp(sample.point.pressure / 0.25, 0.04, 1.0);
+            if (exitTaper > 1e-6) {
+                const double te = std::clamp((total - distances[i]) / exitTaper, 0.0, 1.0);
+                profileMul = std::min(profileMul, 0.30 + 0.70 * te * te * (3.0 - 2.0 * te));
+            }
+            factor *= profileMul;
+            if (hasFlickTail && (total - distances[i]) <= tailZone && sample.point.pressure < 0.22) {
+                factor *= std::clamp(sample.point.pressure / 0.22, 0.08, 1.0);
+            }
+        }
+        if (stroke.downstrokeContrast
+            && (stroke.tool == ToolType::Pen || stroke.tool == ToolType::Ballpoint)
+            && stroke.tipStyle != int(PenTip::Calligraphy)
+            && stroke.tipStyle != int(PenTip::Chalk)
+            && samples.size() >= 2) {
+            const auto& pA = samples[std::max<qsizetype>(0, i - 1)].point;
+            const auto& pB = samples[std::min<qsizetype>(samples.size() - 1, i + 1)].point;
+            const double dx = pB.x - pA.x;
+            const double dy = pB.y - pA.y;
+            const double len = std::hypot(dx, dy);
+            if (len > 1e-6) {
+                constexpr double kAxisX = -0.374606593415912;
+                constexpr double kAxisY = 0.9271838545667874;
+                const double proj = (dx * kAxisX + dy * kAxisY) / len; // +1 bajando natural, -1 subiendo natural
+                factor *= (proj >= 0.0) ? (1.0 + 0.22 * proj) : (1.0 + 0.16 * proj);
             }
         }
         radii[i] = std::max(0.0005, stroke.size * factor / 2.0);
@@ -364,7 +372,7 @@ LiquidShape liquidShapeRange(const Stroke& stroke, qsizetype startPoint,
     // de presión/velocidad sin depender de la densidad de subdivisión por pixelScale.
     if (radii.size() > 2) {
         const bool isChalk = (stroke.tool == ToolType::Pen && stroke.tipStyle == int(PenTip::Chalk));
-        const double sigma = isChalk ? 0.75 : std::clamp(stroke.size * 0.55, 1.4, 2.4);
+        const double sigma = isChalk ? 0.75 : std::clamp(stroke.size * 0.65, 1.8, 3.0);
         const double cutoff = sigma * 2.2;
         const double invTwoSigmaSq = 0.5 / (sigma * sigma);
         constexpr qsizetype kMaxHalfSteps = 48;
@@ -411,8 +419,8 @@ LiquidShape liquidShapeRange(const Stroke& stroke, qsizetype startPoint,
     // excepto en la punta final de la colita rápida de Pluma para que remate fino.
     for (qsizetype i = 0; i < radii.size(); ++i) {
         double localMin = minRadius;
-        if (hasFlickTail && (total - distances[i]) <= tailZone && samples[i].point.pressure < 0.25)
-            localMin = minRadius * 0.18;
+        if (hasFlickTail && (total - distances[i]) <= tailZone && samples[i].point.pressure < 0.22)
+            localMin = minRadius * 0.22;
         radii[i] = std::max(radii[i], localMin);
     }
     return {samples, distances, radii, {}, {}};
@@ -420,45 +428,6 @@ LiquidShape liquidShapeRange(const Stroke& stroke, qsizetype startPoint,
 
 LiquidShape liquidShape(const Stroke& stroke, double minRadius, double pixelScale = 1.0) {
     return liquidShapeRange(stroke, 0, 0.0, minRadius, nullptr, pixelScale);
-}
-
-// Envelope of samples first..last. With diskAtFirst the disk at `first` is included;
-// otherwise only the pieces that connect first->first+1 ... last (no repeated disk).
-QPainterPath liquidEnvelope(const LiquidShape& shape, qsizetype first, qsizetype last, bool diskAtFirst) {
-    const auto& samples = shape.samples;
-    const auto& radii = shape.radii;
-    QPainterPath envelope;
-    envelope.setFillRule(Qt::WindingFill);
-    first = std::max<qsizetype>(0, first);
-    last = std::min(last, samples.size() - 1);
-    for (qsizetype i = first; i <= last; ++i) {
-        const QPointF center = pos(samples[i].point);
-        if (i > first || diskAtFirst)
-            envelope.addEllipse(center, radii[i], radii[i]);
-        if (i == 0 || i == first)
-            continue;
-        const QPointF previous = pos(samples[i - 1].point);
-        const QPointF delta = center - previous;
-        const double d = length(delta);
-        const double r0 = radii[i - 1];
-        const double r1 = radii[i];
-        // A contained/coincident disk already has its complete outer envelope.
-        if (d <= std::abs(r1 - r0) + 1e-9)
-            continue;
-        const QPointF axis = delta / d;
-        const QPointF normal(-axis.y(), axis.x());
-        const double cosine = std::clamp((r0 - r1) / d, -1.0, 1.0);
-        const double sine = std::sqrt(std::max(0.0, 1.0 - cosine * cosine));
-        const QPointF n0 = axis * cosine - normal * sine;
-        const QPointF n1 = axis * cosine + normal * sine;
-        // Same clockwise winding as addEllipse: overlapping loops stay filled.
-        envelope.moveTo(previous + n0 * r0);
-        envelope.lineTo(center + n0 * r1);
-        envelope.lineTo(center + n1 * r1);
-        envelope.lineTo(previous + n1 * r0);
-        envelope.closeSubpath();
-    }
-    return envelope;
 }
 
 // Misma silueta que liquidEnvelope, pero como "cinta": un solo contorno por tramo suave
@@ -789,6 +758,7 @@ quint64 computeRelativeStrokeHash(const Stroke& s) {
     }
     mixInt(safeRound(s.pressureSensitivity * 100.0));
     mixInt(quint64(s.hasHardwarePressure));
+    mixInt(quint64(s.downstrokeContrast));
     mixInt(safeRound(s.size * 1000.0));
     mixInt(quint64(s.points.size()));
     if (!s.points.isEmpty()) {
@@ -863,18 +833,11 @@ QPainterPath chalkDustPath(const Stroke& stroke, const LiquidShape& shape, qsize
 
 QPainterPath cachedLiquidPath(const Stroke& stroke, double zoom) {
     const bool isCalligraphy = (stroke.tool == ToolType::Pen && stroke.tipStyle == int(PenTip::Calligraphy));
-    const double minRad = screenMinRadius(zoom);
-    // Miniaturas o zoom extremo (< 0.4): nunca contaminar la caché de pantalla del trazo
-    if (zoom < 0.4) {
-        if (isCalligraphy)
-            return calligraphyRibbon(stroke, zoom);
-        const auto shape = liquidShape(stroke, minRad, zoom);
-        return liquidRibbon(shape, zoom);
-    }
-    const int detailBucket = std::clamp(int(std::floor(std::log2(std::max(1.0, zoom)) * 2.0)), 0, 12);
+    const int detailBucket = strokeDetailBucket(zoom);
+    const double bucketZoom = std::pow(2.0, double(detailBucket - 6) * 0.5);
+    const double minRad = screenMinRadius(bucketZoom);
     quint64 h = computeRelativeStrokeHash(stroke);
-    h ^= quint64(std::llround(minRad * 50.0)) + 0x9e3779b97f4a7c15ULL;
-    h ^= quint64(detailBucket) * 0x517cc1b727220a95ULL;
+    h ^= (quint64(detailBucket) + 1ULL) * 0x517cc1b727220a95ULL + 0x9e3779b97f4a7c15ULL;
     h *= 1099511628211ULL;
     if (h == 0)
         h = 1;
@@ -888,10 +851,10 @@ QPainterPath cachedLiquidPath(const Stroke& stroke, double zoom) {
         return stroke.cachedPath;
     }
     if (isCalligraphy) {
-        stroke.cachedPath = calligraphyRibbon(stroke, zoom);
+        stroke.cachedPath = calligraphyRibbon(stroke, bucketZoom);
     } else {
-        const auto shape = liquidShape(stroke, minRad, zoom);
-        stroke.cachedPath = liquidRibbon(shape, zoom);
+        const auto shape = liquidShape(stroke, minRad, bucketZoom);
+        stroke.cachedPath = liquidRibbon(shape, bucketZoom);
     }
     stroke.cachedOrigin = origin;
     stroke.cachedShapeHash = h;
@@ -1044,13 +1007,55 @@ double strokeBaseOpacity(const Stroke& stroke, const double* medOverride = nullp
     return 1.0;
 }
 
+bool isUniformMouseInk(const Stroke& s) {
+    return !s.hasHardwarePressure
+        && s.linePattern == LinePattern::Solid
+        && (s.tool == ToolType::Ballpoint
+            || (s.tool == ToolType::Pen
+                && (s.tipStyle == int(PenTip::Ballpoint)
+                    || s.tipStyle == int(PenTip::Fountain))));
+}
+
+QPen uniformMousePen(const Stroke& stroke, double zoom) {
+    const double widthFactor =
+        (stroke.tool == ToolType::Ballpoint || stroke.tipStyle == int(PenTip::Ballpoint)) ? 0.88 : 0.94;
+    const double w = std::max(0.85 / std::max(zoom, 1e-4), stroke.size * widthFactor);
+    return QPen(stroke.color, w, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+}
+
+// Trazo tan fino en pantalla que se dibuja como línea en vez de rellenar su contorno.
+bool isHairlineInk(const Stroke& stroke, double zoom) {
+    return stroke.tipStyle != int(PenTip::Calligraphy)
+        && stroke.tipStyle != int(PenTip::Chalk)
+        && stroke.size * zoom < 1.6
+        && stroke.points.size() >= 2;
+}
+
 void drawLiquidInk(QPainter& painter, const Stroke& stroke) {
+    const double zoom = painterScale(painter);
+    if (isUniformMouseInk(stroke) && !stroke.points.isEmpty()) {
+        painter.setPen(uniformMousePen(stroke, zoom));
+        painter.setBrush(Qt::NoBrush);
+        if (stroke.points.size() == 1)
+            painter.drawPoint(pos(stroke.points.front()));
+        else
+            painter.drawPath(cachedCurvePath(stroke));
+        return;
+    }
+    if (isHairlineInk(stroke, zoom)) {
+        QPen fastPen(texturedStrokeBrush(stroke),
+                     std::max(0.85 / std::max(zoom, 1e-4), stroke.size * 0.78),
+                     Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+        painter.setPen(fastPen);
+        painter.setBrush(Qt::NoBrush);
+        painter.drawPath(cachedCurvePath(stroke));
+        return;
+    }
     // One fill composites opacity exactly once, including tight cursive crossings.
-    const QPainterPath path = cachedLiquidPath(stroke, painterScale(painter));
-    if (stroke.tool == ToolType::Pen && stroke.tipStyle == 3) {
+    const QPainterPath path = cachedLiquidPath(stroke, zoom);
+    if (stroke.tool == ToolType::Pen && stroke.tipStyle == 3 && stroke.size * zoom >= 1.2) {
         // Polvo: motas por segmento (mismo generador que la tinta en vivo), con la textura de
         // la tiza y una fracción de la opacidad.
-        const double zoom = painterScale(painter);
         const auto shape = liquidShape(stroke, screenMinRadius(zoom), zoom);
         const QPainterPath dust = chalkDustPath(stroke, shape, 0, shape.samples.size() - 1);
         painter.save();
@@ -1156,6 +1161,24 @@ bool isChalkStroke(const Stroke& s) {
     return s.tool == ToolType::Pen && s.tipStyle == int(PenTip::Chalk);
 }
 
+bool isFreehandHighlighter(const Stroke& s) {
+    return s.tool == ToolType::Highlighter
+        && s.linePattern == LinePattern::Solid
+        && s.tipStyle != 2
+        && s.points.size() >= 2;
+}
+
+double highlighterLiveOpacity(const Stroke& stroke) {
+    const double baseOp = (stroke.opacity >= 0.99 ? 0.24 : 1.0);
+    return std::clamp(stroke.opacity, 0.0, 1.0) * baseOp;
+}
+
+QPen highlighterMaskPen(const Stroke& stroke) {
+    const Qt::PenCapStyle cap = (stroke.tipStyle == 0) ? Qt::FlatCap : Qt::RoundCap;
+    return QPen(QColor(stroke.color.red(), stroke.color.green(), stroke.color.blue()),
+                std::max(0.01, stroke.size), Qt::SolidLine, cap, Qt::RoundJoin);
+}
+
 // Geometría de la ventana [startPoint, fin] (+ puntos provisionales) del trazo en vivo.
 LiquidShape liveShape(const Stroke& stroke, qsizetype startPoint, double prefixDist, double zoom,
                       const QVector<StrokePoint>* extra) {
@@ -1184,6 +1207,8 @@ QPainterPath liveSegmentPath(const Stroke& stroke, const LiquidShape& shape, qsi
 bool LiveInkRenderer::eligible(const Stroke& s) {
     if (s.linePattern != LinePattern::Solid || s.points.size() < 2)
         return false;
+    if (isFreehandHighlighter(s))
+        return true;
     // Lápiz y tiza: congelables con cualquier opacidad (textura/opacidad se aplican al
     // presentar). El polvo de la tiza son motas ancladas a la distancia absoluta (chalkDustPath).
     if (isGrainy(s))
@@ -1246,7 +1271,10 @@ void LiveInkRenderer::advance(const Stroke& stroke, QImage& layer, const Viewpor
     // Escalamos la cola y el bloque al zoom manteniendo el margen mínimo que puede cambiar
     // al final del trazo (taper <= 8 u. mundo; caligrafía <= 22 u. mundo).
     const double z = std::max(1.0, vp.zoom);
-    const double minTailWorld = isCalligraphy(stroke) ? 24.0 : 10.0;
+    const double minTailWorld = isCalligraphy(stroke)
+        ? 24.0
+        : (isFreehandHighlighter(stroke) ? std::max(12.0, stroke.size * 0.75)
+                                         : std::max(10.0, stroke.size * 2.4));
     const double kTail = std::max(minTailWorld, 30.0 / z);
     const double kChunk = std::max(6.0, 40.0 / z);
     if (!eligible(stroke) || pixels.isEmpty())
@@ -1255,6 +1283,100 @@ void LiveInkRenderer::advance(const Stroke& stroke, QImage& layer, const Viewpor
     const bool stale = m_frozenPoint >= 0
         && (m_frozenPoint >= stroke.points.size() || layer.size() != pixels || vp.x != m_vp.x
             || vp.y != m_vp.y || vp.zoom != m_vp.zoom || layer.devicePixelRatio() != dpr);
+
+    if (isFreehandHighlighter(stroke) || (isUniformMouseInk(stroke) && stroke.opacity >= 0.999 && stroke.color.alpha() == 255)) {
+        const auto& pts = stroke.points;
+        const qsizetype maxTargetPoint = pts.size() - 9;
+        if (maxTargetPoint <= 0)
+            return;
+        const qsizetype fromPoint = (m_frozenPoint < 0 || stale) ? 0 : m_frozenPoint;
+        if (maxTargetPoint <= fromPoint)
+            return;
+
+        QVector<double> dist(pts.size(), 0.0);
+        const qsizetype distStart = std::max<qsizetype>(1, fromPoint + 1);
+        if (!stale && m_frozenPoint >= 0 && fromPoint < m_pointDist.size()) {
+            for (qsizetype p = 0; p <= fromPoint; ++p)
+                dist[p] = m_pointDist[p];
+        } else {
+            for (qsizetype p = 1; p <= fromPoint; ++p)
+                dist[p] = dist[p - 1] + length(pos(pts[p]) - pos(pts[p - 1]));
+        }
+        for (qsizetype p = distStart; p < pts.size(); ++p)
+            dist[p] = dist[p - 1] + length(pos(pts[p]) - pos(pts[p - 1]));
+
+        const double total = dist.back();
+        if (total < kTail + kChunk)
+            return;
+
+        qsizetype targetPoint = -1;
+        for (qsizetype p = maxTargetPoint; p > fromPoint; --p) {
+            if (dist[p] <= total - kTail) {
+                targetPoint = p;
+                break;
+            }
+        }
+        if (targetPoint <= fromPoint)
+            return;
+        if (m_frozenPoint >= 0 && !stale && dist[targetPoint] - dist[fromPoint] < kChunk)
+            return;
+
+        if (m_frozenPoint < 0 || stale) {
+            if (layer.size() != pixels || layer.devicePixelRatio() != dpr) {
+                layer = QImage(pixels, QImage::Format_ARGB32_Premultiplied);
+                layer.setDevicePixelRatio(dpr);
+                layer.fill(Qt::transparent);
+            } else if (stale || m_layerDirty) {
+                if (!stale && !m_dirtyRect.isEmpty()) {
+                    QPainter clr(&layer);
+                    clr.setCompositionMode(QPainter::CompositionMode_Clear);
+                    clr.fillRect(m_dirtyRect, Qt::transparent);
+                } else {
+                    layer.fill(Qt::transparent);
+                }
+            }
+            m_dirtyRect = {};
+            m_layerDirty = false;
+            m_pointDist.clear();
+            m_pressHist.clear();
+            m_tiltHist.clear();
+            m_pressCount = 0;
+            m_vp = vp;
+            m_pixels = pixels;
+            m_dpr = dpr;
+        }
+
+        const qsizetype drawStart = (fromPoint > 0) ? (fromPoint - 1) : 0;
+        const QPainterPath chunkPath = curveRange(pts, drawStart, targetPoint);
+        QPainter lp(&layer);
+        lp.setRenderHint(QPainter::Antialiasing, true);
+        lp.translate(vp.x, vp.y);
+        lp.scale(vp.zoom, vp.zoom);
+        lp.setBrush(Qt::NoBrush);
+        lp.setPen(isFreehandHighlighter(stroke) ? highlighterMaskPen(stroke)
+                                                : uniformMousePen(stroke, vp.zoom));
+        lp.drawPath(chunkPath);
+
+        const QRectF chunkBounds = chunkPath.boundingRect();
+        if (!chunkBounds.isEmpty()) {
+            const double padWorld = stroke.size * 0.6 + 2.0 / z;
+            const QRectF expanded = chunkBounds.adjusted(-padWorld, -padWorld, padWorld, padWorld);
+            const QRect logicalBounds(0, 0, int(std::ceil(pixels.width() / dpr)) + 1,
+                                      int(std::ceil(pixels.height() / dpr)) + 1);
+            const QRect screenRect = QRectF(expanded.topLeft() * vp.zoom + QPointF(vp.x, vp.y),
+                                            expanded.bottomRight() * vp.zoom + QPointF(vp.x, vp.y))
+                                         .adjusted(-4.0, -4.0, 4.0, 4.0)
+                                         .toAlignedRect()
+                                         .intersected(logicalBounds);
+            m_dirtyRect = m_dirtyRect.isEmpty() ? screenRect : m_dirtyRect.united(screenRect);
+        }
+
+        m_pointDist.resize(targetPoint + 1);
+        for (qsizetype p = 0; p <= targetPoint; ++p)
+            m_pointDist[p] = dist[p];
+        m_frozenPoint = targetPoint;
+        return;
+    }
 
     // Conservar contexto previo a m_frozenPoint para mantener idénticas las tangentes
     // Catmull-Rom y las 3 pasadas [1 2 1]/4 sin recalcular desde el punto 0.
@@ -1393,6 +1515,29 @@ QPainterPath LiveInkRenderer::tailPath(const Stroke& stroke, const QVector<Strok
 
 void LiveInkRenderer::drawTail(QPainter& painter, const Stroke& stroke,
                                const QVector<StrokePoint>& extra) const {
+    if (isUniformMouseInk(stroke)) {
+        if (stroke.points.isEmpty())
+            return;
+        const double zoom = painterScale(painter);
+        const qsizetype tailStart = (m_frozenPoint > 0) ? (m_frozenPoint - 1) : 0;
+        painter.save();
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        painter.setBrush(Qt::NoBrush);
+        painter.setPen(uniformMousePen(stroke, zoom));
+        if (extra.isEmpty()) {
+            if (stroke.points.size() == 1)
+                painter.drawPoint(pos(stroke.points.front()));
+            else
+                painter.drawPath(curveRange(stroke.points, tailStart, stroke.points.size() - 1));
+        } else {
+            QVector<StrokePoint> tailPts = stroke.points.mid(std::max<qsizetype>(0, tailStart - 1));
+            tailPts += extra;
+            const qsizetype relStart = (tailStart > 0) ? 1 : 0;
+            painter.drawPath(curveRange(tailPts, relStart, tailPts.size() - 1));
+        }
+        painter.restore();
+        return;
+    }
     QPainterPath dust;
     const QPainterPath path = tailPath(stroke, extra, painterScale(painter), &dust);
     if (path.isEmpty())
@@ -1407,10 +1552,51 @@ void LiveInkRenderer::drawTail(QPainter& painter, const Stroke& stroke,
 
 void LiveInkRenderer::drawLive(QPainter& painter, const Stroke& stroke,
                                const QVector<StrokePoint>& extra, const QImage& layer,
-                               const QRect& dirty) const {
+                               const QRect& dirty, bool lightBackground) const {
     if (layer.isNull() || dirty.isEmpty())
         return;
     const double dpr = m_dpr;
+    if (isFreehandHighlighter(stroke)) {
+        const QRect logical(0, 0, int(std::ceil(m_pixels.width() / dpr)) + 1,
+                            int(std::ceil(m_pixels.height() / dpr)) + 1);
+        const QRect r = dirty.intersected(logical);
+        if (r.isEmpty())
+            return;
+        QImage tmp(QSize(int(std::ceil(r.width() * dpr)), int(std::ceil(r.height() * dpr))),
+                   QImage::Format_ARGB32_Premultiplied);
+        tmp.setDevicePixelRatio(dpr);
+        tmp.fill(Qt::transparent);
+        {
+            QPainter tp(&tmp);
+            tp.setRenderHint(QPainter::Antialiasing, true);
+            tp.setCompositionMode(QPainter::CompositionMode_Source);
+            tp.drawImage(QRectF(0, 0, r.width(), r.height()), layer,
+                         QRectF(r.left() * dpr, r.top() * dpr, r.width() * dpr, r.height() * dpr));
+            tp.setCompositionMode(QPainter::CompositionMode_SourceOver);
+            tp.translate(-r.topLeft());
+            tp.translate(m_vp.x, m_vp.y);
+            tp.scale(m_vp.zoom, m_vp.zoom);
+            tp.setBrush(Qt::NoBrush);
+            tp.setPen(highlighterMaskPen(stroke));
+            const qsizetype tailStart = (m_frozenPoint > 0) ? (m_frozenPoint - 1) : 0;
+            if (extra.isEmpty()) {
+                tp.drawPath(curveRange(stroke.points, tailStart, stroke.points.size() - 1));
+            } else {
+                QVector<StrokePoint> tailPts = stroke.points.mid(std::max<qsizetype>(0, tailStart - 1));
+                tailPts += extra;
+                const qsizetype relStart = (tailStart > 0) ? 1 : 0;
+                tp.drawPath(curveRange(tailPts, relStart, tailPts.size() - 1));
+            }
+        }
+        painter.save();
+        painter.resetTransform();
+        painter.setCompositionMode(lightBackground ? QPainter::CompositionMode_Multiply
+                                                   : QPainter::CompositionMode_SourceOver);
+        painter.setOpacity(highlighterLiveOpacity(stroke));
+        painter.drawImage(r.topLeft(), tmp);
+        painter.restore();
+        return;
+    }
     if (!isGrainy(stroke)) {
         painter.save();
         painter.resetTransform();
@@ -1512,8 +1698,22 @@ void LiveInkRenderer::drawLive(QPainter& painter, const Stroke& stroke,
     painter.restore();
 }
 
+namespace {
+
+double oneEuroAlpha(double cutoffHz, double dtSec) {
+    const double tau = 1.0 / (2.0 * std::numbers::pi * std::max(cutoffHz, 1e-4));
+    return 1.0 / (1.0 + tau / std::max(dtSec, 1e-4));
+}
+
+} // namespace
+
 void VelocityGaussianStabilizer::reset() {
-    m_recent.clear();
+    m_hasState = false;
+    m_lastX = 0.0;
+    m_lastY = 0.0;
+    m_dxFilt = 0.0;
+    m_dyFilt = 0.0;
+    m_lastTs = 0;
 }
 
 void VelocityGaussianStabilizer::setStrength(double s) {
@@ -1530,9 +1730,9 @@ StrokePoint VelocityGaussianStabilizer::filter(const StrokePoint& point) {
     if (!isFinite(out.tiltY))
         out.tiltY = 0.0;
     if (!isFinite(point.x) || !isFinite(point.y)) {
-        if (!m_recent.isEmpty()) {
-            out.x = m_recent.back().x;
-            out.y = m_recent.back().y;
+        if (m_hasState) {
+            out.x = m_lastX;
+            out.y = m_lastY;
         } else {
             out.x = isFinite(point.x) ? point.x : 0.0;
             out.y = isFinite(point.y) ? point.y : 0.0;
@@ -1541,35 +1741,40 @@ StrokePoint VelocityGaussianStabilizer::filter(const StrokePoint& point) {
     }
     if (m_strength == 0.0)
         return out;
-    m_recent.append(out);
-    while (m_recent.size() > 5)
-        m_recent.removeFirst();
-    if (m_recent.size() < 2)
+    if (!m_hasState) {
+        m_lastX = out.x;
+        m_lastY = out.y;
+        m_dxFilt = 0.0;
+        m_dyFilt = 0.0;
+        m_lastTs = out.timestampMs;
+        m_hasState = true;
         return out;
-    const auto& prev = m_recent[m_recent.size() - 2];
-    const double dt = std::max(1.0, double(point.timestampMs - prev.timestampMs));
-    const double rawVelocity = length(pos(out) - pos(prev)) / dt;
-    const double velocity = isFinite(rawVelocity) ? rawVelocity : 0.0;
-    // At handwriting speed the window collapses to the current sample. A bounded
-    // time window avoids the accumulating phase lag that closes small cursive loops.
-    const double sigma = std::max(0.05, 3.0 * m_strength * std::exp(-velocity * velocity / 0.09));
-    double sum = 0.0;
-    double x = 0.0;
-    double y = 0.0;
-    for (qsizetype i = 0; i < m_recent.size(); ++i) {
-        const auto& p = m_recent[i];
-        const double sampleAge = double(m_recent.size() - 1 - i);
-        const double elapsedMs = double(point.timestampMs - p.timestampMs);
-        const double age = std::max(sampleAge, elapsedMs);
-        const double w = std::exp(-0.5 * age * age / (sigma * sigma));
-        x += p.x * w;
-        y += p.y * w;
-        sum += w;
     }
-    if (sum > 0.0 && isFinite(x) && isFinite(y) && isFinite(sum)) {
-        out.x = x / sum;
-        out.y = y / sum;
+    const double dtMs = double(out.timestampMs - m_lastTs);
+    double dtSec = 0.016;
+    if (dtMs > 250.0) {
+        m_dxFilt = 0.0;
+        m_dyFilt = 0.0;
+    } else {
+        dtSec = std::clamp(dtMs / 1000.0, 0.002, 0.25);
     }
+    constexpr double dCutoff = 6.0;
+    const double alphaD = oneEuroAlpha(dCutoff, dtSec);
+    const double rawDx = (out.x - m_lastX) / dtSec;
+    const double rawDy = (out.y - m_lastY) / dtSec;
+    m_dxFilt += alphaD * (rawDx - m_dxFilt);
+    m_dyFilt += alphaD * (rawDy - m_dyFilt);
+    const double speed = std::hypot(m_dxFilt, m_dyFilt);
+    const double tau0Sec = 0.08 * m_strength * m_strength;
+    const double minCutoff = 1.0 / (2.0 * std::numbers::pi * std::max(tau0Sec, 1e-4));
+    const double beta = std::lerp(0.06, 0.012, m_strength);
+    const double cutoff = minCutoff + beta * speed;
+    const double alpha = oneEuroAlpha(cutoff, dtSec);
+    out.x = m_lastX + alpha * (out.x - m_lastX);
+    out.y = m_lastY + alpha * (out.y - m_lastY);
+    m_lastX = out.x;
+    m_lastY = out.y;
+    m_lastTs = out.timestampMs;
     return out;
 }
 
@@ -1754,12 +1959,142 @@ void drawStroke(QPainter& painter, const Stroke& stroke, bool lightBackground) {
     painter.restore();
 }
 
+void dropStrokePathCache(const Stroke& stroke) {
+    if (stroke.cachedShapeHash == 0)
+        return;
+    stroke.cachedPath = QPainterPath();
+    stroke.cachedOrigin = {};
+    stroke.cachedShapeHash = 0;
+}
+
+void prepareStrokePaths(const QVector<const Stroke*>& strokes, double zoom) {
+    constexpr qsizetype kWorthThreads = 1500; // puntos; por debajo cuesta más repartir que calcular
+    constexpr int kMaxHelpers = 3;
+    qsizetype points = 0;
+    for (const Stroke* s : strokes)
+        points += s->points.size();
+    if (points < kWorthThreads)
+        return;
+    std::atomic<qsizetype> next{0};
+    const auto work = [&] {
+        for (qsizetype i = next++; i < strokes.size(); i = next++) {
+            const Stroke& s = *strokes[i];
+            if (s.points.size() < 2 || s.linePattern != LinePattern::Solid
+                || (s.tool != ToolType::Pen && s.tool != ToolType::Ballpoint))
+                continue;
+            if (isUniformMouseInk(s) || isHairlineInk(s, zoom))
+                cachedCurvePath(s);
+            else
+                cachedLiquidPath(s, zoom);
+        }
+    };
+    // Si no hay hilos libres lo hace todo este: nunca espera a trabajos ajenos.
+    QSemaphore done;
+    int helpers = 0;
+    const int wanted = std::min(kMaxHelpers, QThread::idealThreadCount() - 1);
+    while (helpers < wanted && QThreadPool::globalInstance()->tryStart([&] { work(); done.release(); }))
+        ++helpers;
+    work();
+    done.acquire(helpers);
+}
+
+void drawIncrementalStrokeSegment(QPainter& painter, const Stroke& stroke,
+                                  const QVector<StrokePoint>& segment, double zoom) {
+    if (segment.isEmpty())
+        return;
+    const double safeZoom = std::max(zoom, 1e-4);
+    const double minWidth = 0.85 / safeZoom;
+
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setBrush(Qt::NoBrush);
+
+    const bool uniform = !stroke.hasHardwarePressure
+        || stroke.tool == ToolType::Ballpoint
+        || stroke.tipStyle == int(PenTip::Ballpoint);
+
+    if (uniform) {
+        const double widthFactor =
+            (stroke.tool == ToolType::Ballpoint || stroke.tipStyle == int(PenTip::Ballpoint)) ? 0.88 : 0.94;
+        const double w = std::max(minWidth, stroke.size * widthFactor);
+        painter.setPen(QPen(stroke.color, w, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        if (segment.size() == 1) {
+            painter.drawPoint(pos(segment.front()));
+        } else {
+            QPainterPath path;
+            path.moveTo(pos(segment.front()));
+            for (qsizetype i = 1; i < segment.size(); ++i)
+                path.lineTo(pos(segment[i]));
+            painter.drawPath(path);
+        }
+        painter.restore();
+        return;
+    }
+
+    auto widthAt = [&](const StrokePoint& pt, double speedWorldMs) -> double {
+        const double rawP = profiledPressure(pt.pressure, stroke.pressureProfile, stroke.pressureCurve);
+        const double pc = vividPressure(std::pow(std::clamp(rawP, 0.0, 1.0), 1.45));
+        const double fast = speedWorldMs / (speedWorldMs + 0.7);
+        const double speedFactor = 1.0 - 0.14 * fast;
+        const double factor = pressureMix(0.94, 0.22 + 1.05 * pc,
+                                          std::clamp(stroke.pressureSensitivity, 0.0, 1.0))
+                            * speedFactor;
+        return std::max(minWidth, stroke.size * factor);
+    };
+
+    if (segment.size() == 1) {
+        painter.setPen(QPen(stroke.color, widthAt(segment.front(), 0.0),
+                            Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter.drawPoint(pos(segment.front()));
+        painter.restore();
+        return;
+    }
+
+    // Velocidad media del tramo para coincidir con liquidShapeRange (evita cambio de grosor al soltar).
+    double totalDist = 0.0;
+    for (qsizetype i = 1; i < segment.size(); ++i)
+        totalDist += length(pos(segment[i]) - pos(segment[i - 1]));
+    const double elapsed = double(segment.back().timestampMs - segment.front().timestampMs);
+    const double segSpeed = (elapsed > 0.0) ? (totalDist / elapsed) : 0.0;
+
+    // Estilo Xournal++ StrokeHandler: subdivisión por variación de ancho con tapas redondas.
+    const double maxWidthDelta = 0.35 / safeZoom;
+    QPen pen(stroke.color, minWidth, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+    for (qsizetype i = 1; i < segment.size(); ++i) {
+        const StrokePoint& a = segment[i - 1];
+        const StrokePoint& b = segment[i];
+        const double wa = widthAt(a, segSpeed);
+        const double wb = widthAt(b, segSpeed);
+        const double dw = std::abs(wb - wa);
+        const int steps = std::clamp(int(std::ceil(dw / std::max(maxWidthDelta, 1e-4))), 1, 8);
+        QPointF prev = pos(a);
+        for (int s = 1; s <= steps; ++s) {
+            const double t = double(s) / double(steps);
+            const QPointF cur(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);
+            const double w = wa + (wb - wa) * ((double(s) - 0.5) / double(steps));
+            pen.setWidthF(w);
+            painter.setPen(pen);
+            painter.drawLine(prev, cur);
+            prev = cur;
+        }
+    }
+    painter.restore();
+}
+
 void drawBackgroundTemplate(QPainter& painter, BackgroundTemplate tpl, const ThemeConfig& theme,
                             const Viewport& vp, const QRectF& rect, double templateScale,
                             const QRectF& sheetRect) {
     if (tpl == BackgroundTemplate::Blank || !isFinite(vp.zoom) || !(vp.zoom > 0.0) || rect.isEmpty()
         || !isFinite(rect.left()) || !isFinite(rect.top())
         || !isFinite(rect.width()) || !isFinite(rect.height())) {
+        return;
+    }
+    if (isPageTemplate(tpl)) {
+        painter.save();
+        painter.setClipRect(rect, Qt::IntersectClip);
+        paintPageTemplate(painter, tpl, sheetRect.isEmpty() ? sheetRectForPageFormat(PageFormat::A4) : sheetRect,
+                          theme.isDark);
+        painter.restore();
         return;
     }
     painter.save();
@@ -1797,7 +2132,7 @@ void drawBackgroundTemplate(QPainter& painter, BackgroundTemplate tpl, const The
         case BackgroundTemplate::Cornell:
         case BackgroundTemplate::School:
             return rows;
-        case BackgroundTemplate::Blank:
+        default: // lisa, o de hoja entera (ya dibujada)
             return 0.0;
         }
         return cols + rows;
@@ -1925,7 +2260,7 @@ void drawBackgroundTemplate(QPainter& painter, BackgroundTemplate tpl, const The
             painter.drawLine(QPointF(x, rect.top()), QPointF(x, rect.bottom()));
         const double midX = !sheetRect.isEmpty() ? sheetRect.center().x() : 640.0;
         if (midX >= rect.left() && midX <= rect.right()) {
-            QColor divCol = theme.accent;
+            QColor divCol = kMarkBlue;
             divCol.setAlpha(theme.isDark ? 120 : 110);
             QPen divPen(divCol);
             divPen.setCosmetic(true);

@@ -4,18 +4,16 @@
 #include "ui/home/GlassSheet.h"
 
 class QLineEdit;
-class QPushButton;
 
 namespace finily {
 
-class DotRow;
+class ColorDots;
 class FolderPreview;
-class IconGrid;
-class LocationButton;
+class FormGroup;
 class LocationPopover;
+class SymbolDots;
 
-// Modal centrado «Nueva carpeta» / «Editar carpeta» (680×410),
-// adaptado al mismo diseño de dos columnas de Nuevo cuaderno.
+// «Nueva carpeta» y «Editar carpeta»: la carpeta cambia frente a ti al elegir color e icono.
 class NewFolderSheet : public GlassSheet {
     Q_OBJECT
 
@@ -38,7 +36,7 @@ protected:
     void hideEvent(QHideEvent* event) override;
 
 private:
-    void applyDark(bool dark);
+    void present(const HomePalette& pal, bool dark);
     void refreshState();
 
     bool m_editMode = false;
@@ -50,16 +48,10 @@ private:
 
     FolderPreview* m_preview = nullptr;
     QLineEdit* m_nameEdit = nullptr;
-    DotRow* m_dots = nullptr;
-    IconGrid* m_icons = nullptr;
-    QWidget* m_locSection = nullptr;
-    LocationButton* m_locBtn = nullptr;
+    ColorDots* m_dots = nullptr;
+    SymbolDots* m_icons = nullptr;
+    FormGroup* m_rows = nullptr; // Dentro de
     LocationPopover* m_locPop = nullptr;
-    QPushButton* m_cta = nullptr;
-    QPushButton* m_closeBtn = nullptr;
-    QWidget* m_left = nullptr;
-    QWidget* m_right = nullptr;
-    QWidget* m_divider = nullptr;
 };
 
 } // namespace finily

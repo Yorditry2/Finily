@@ -1,8 +1,8 @@
 #include "ui/HomeScreen.h"
+#include "ui/Notices.h"
 
 #include "core/Utils.h"
 #include "ui/DesignTokens.h"
-#include "ui/home/CreateMenu.h"
 #include "ui/home/FolderCards.h"
 #include "ui/home/HomeHeader.h"
 #include "ui/home/HomeMenu.h"
@@ -14,12 +14,13 @@
 #include "ui/home/NewBoardSheet.h"
 #include "ui/home/NewFolderSheet.h"
 #include "ui/home/NewNotebookSheet.h"
-#include "ui/home/NewPresentationSheet.h"
 #include "ui/home/NotebookCards.h"
-#include "ui/home/SettingsView.h"
+#include "ui/home/SheetWidgets.h"
+#include "ui/home/StoreCards.h"
 #include "ui/home/TrashCards.h"
 #include "ui/home/UpdateBanner.h"
 
+#include <QEnterEvent>
 #include <QApplication>
 #include <QDateTime>
 #include <QDir>
@@ -29,15 +30,14 @@
 #include <QDropEvent>
 #include <QFile>
 #include <QFileInfo>
-#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
+#include <QLocale>
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QPainter>
-#include <QPalette>
 #include <QParallelAnimationGroup>
 #include <QPauseAnimation>
 #include <QPointer>
@@ -47,7 +47,6 @@
 #include <QScrollBar>
 #include <QSequentialAnimationGroup>
 #include <QShortcut>
-#include <QStyleHints>
 #include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -116,15 +115,6 @@ QStringList droppedLocalFiles(const QMimeData* mime) {
     return out;
 }
 
-bool systemPrefersDark() {
-#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
-    return QGuiApplication::styleHints()->colorScheme() == Qt::ColorScheme::Dark;
-#else
-    const QPalette pal = QGuiApplication::palette();
-    return pal.color(QPalette::Window).lightness() < pal.color(QPalette::WindowText).lightness();
-#endif
-}
-
 } // namespace
 
 HomeScreen::HomeScreen(QWidget* parent)
@@ -137,18 +127,7 @@ HomeScreen::HomeScreen(QWidget* parent)
 
     m_filter.sort = LibraryFilter::loadSavedSort();
 
-    {
-        const int mode = SettingsView::themeMode();
-        m_dark = mode == SettingsView::System
-                     ? systemPrefersDark()
-                     : mode == SettingsView::Dark;
-    }
-#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
-    connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, this, [this] {
-        if (SettingsView::themeMode() == SettingsView::System)
-            applyThemeMode(SettingsView::System);
-    });
-#endif
+    m_dark = savedThemeMode() == ThemeDark;
     // La papelera conserva N días configurados en Ajustes; lo vencido se borra al abrir.
     LibraryStore::purgeExpiredTrash();
 
@@ -164,12 +143,38 @@ HomeScreen::HomeScreen(QWidget* parent)
     if (!snapFolder.isEmpty())
         QTimer::singleShot(200, this, [this, snapFolder] { openFolder(snapFolder, false); });
 
+    // Solo desarrollo: FINILY_SNAPSHOT_CLICKS="ms,x,y;ms,x,y" toca la ventana de verdad en esos puntos.
+    for (const QString& step : qEnvironmentVariable("FINILY_SNAPSHOT_CLICKS").split(QLatin1Char(';'), Qt::SkipEmptyParts)) {
+        const QStringList v = step.split(QLatin1Char(','));
+        QTimer::singleShot(v.value(0).toInt(), this, [this, v] {
+            const QPoint at(v.value(1).toInt(), v.value(2).toInt());
+            QWidget* w = childAt(at) ? childAt(at) : this;
+            const QPointF local = w->mapFrom(this, at), global = mapToGlobal(at);
+            const QPointer<QWidget> guard(w);
+            for (const QEvent::Type type : {QEvent::MouseMove, QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
+                const bool move = type == QEvent::MouseMove, up = type == QEvent::MouseButtonRelease;
+                QMouseEvent e(type, local, global, move ? Qt::NoButton : Qt::LeftButton,
+                              move || up ? Qt::NoButton : Qt::LeftButton, Qt::NoModifier);
+                if (guard)
+                    QCoreApplication::sendEvent(guard, &e);
+            }
+        });
+    }
+
     // Solo desarrollo: FINILY_SNAPSHOT_SHEET abre la vista/superficie solicitada.
     const QString snapSheet = qEnvironmentVariable("FINILY_SNAPSHOT_SHEET");
     if (!snapSheet.isEmpty()) {
         QTimer::singleShot(380, this, [this, snapSheet] {
             const HomePalette pal = homePaletteFor(m_dark);
-            if (snapSheet == QLatin1String("menu")) openCreateMenu();
+    window()->setProperty("finilyDark", m_dark);
+            if (snapSheet == QLatin1String("hover") && m_cards.size() > 1) {
+                QWidget* card = m_cards.at(1);
+                const QPointF c(60, 60);
+                QEnterEvent in(c, c, c);
+                QCoreApplication::sendEvent(card, &in);
+                QTimer::singleShot(600, card, [card] { QEvent out(QEvent::Leave); QCoreApplication::sendEvent(card, &out); });
+            }
+            else if (snapSheet == QLatin1String("menu")) openCreateMenu();
             else if (snapSheet == QLatin1String("board")) m_boardSheet->openCreate({}, pal, m_dark);
             else if (snapSheet == QLatin1String("board-color")) {
                 m_boardSheet->openCreate({}, pal, m_dark);
@@ -178,18 +183,58 @@ HomeScreen::HomeScreen(QWidget* parent)
                         m_boardSheet->openColorPopover();
                 });
             }
-            else if (snapSheet == QLatin1String("presentation")) m_presentationSheet->openCreate({}, pal, m_dark);
-            else if (snapSheet == QLatin1String("notebook")) m_notebookSheet->openCreate({}, pal, m_dark);
+            else if (snapSheet == QLatin1String("notebook") || snapSheet == QLatin1String("covers")) {
+                m_notebookSheet->openCreate({}, pal, m_dark);
+                if (snapSheet == QLatin1String("covers"))
+                    QTimer::singleShot(500, m_notebookSheet, [this] { m_notebookSheet->showCoverGallery(true); });
+            }
+            else if (snapSheet.startsWith(QLatin1String("notebook-page"))) {
+                // notebook-page: ya abierto en Hoja; notebook-page-anim: la tapa se abre a los 700 ms.
+                m_notebookSheet->setFolders(m_allFolders);
+                m_notebookSheet->setTags(m_allTags);
+                m_notebookSheet->openCreate({}, pal, m_dark);
+                const bool anim = snapSheet.endsWith(QLatin1String("anim"));
+                const auto tab = [this, anim](int t) {
+                    QMetaObject::invokeMethod(m_notebookSheet, "showTab", Q_ARG(int, t), Q_ARG(bool, anim));
+                };
+                QTimer::singleShot(anim ? 700 : 0, this, [tab] { tab(1); });
+                if (anim) // y luego se cierra
+                    QTimer::singleShot(1900, this, [tab] { tab(0); });
+            }
+            else if (snapSheet.startsWith(QLatin1String("notebook-row"))) {
+                m_notebookSheet->setFolders(m_allFolders);
+                m_notebookSheet->setTags(m_allTags);
+                m_notebookSheet->openCreate({}, pal, m_dark);
+                QMetaObject::invokeMethod(m_notebookSheet, "openRow", Qt::QueuedConnection,
+                                          Q_ARG(int, snapSheet.right(1).toInt()));
+            }
+            else if (snapSheet == QLatin1String("cover") && !m_cards.isEmpty()) {
+                NotebookMeta meta = m_cards.first()->meta();
+                meta.pageFormat = PageFormat::A4;
+                meta.coverIconIndex = 3;
+                meta.coverColorIndex = 4;
+                m_notebookSheet->openEditCover(meta, pal, m_dark);
+            }
             else if (snapSheet == QLatin1String("notebook-land")) {
                 m_notebookSheet->openCreate({}, pal, m_dark);
                 QMetaObject::invokeMethod(m_notebookSheet, "setLandscapeOrientation", Q_ARG(bool, true));
             }
+            else if (snapSheet == QLatin1String("pdf")) openPdfSheet({});
             else if (snapSheet == QLatin1String("folder")) m_folderSheet->openCreate({}, pal, m_dark);
             else if (snapSheet == QLatin1String("move") && !m_cards.isEmpty()) {
-                openMoveSheetFor({m_cards.first()->filePath()}, {}, m_cards.first()->title(),
-                                 m_cards.first()->meta().folderRelativePath);
+                openMoveSheetFor({m_cards.first()->filePath()}, {});
             } else if (snapSheet == QLatin1String("ctxdoc") && !m_cards.isEmpty())
                 showNotebookMenu(m_cards.first(), m_cards.first()->mapToGlobal(QPoint(120, 60)));
+            else if (snapSheet == QLatin1String("newtag")) promptNewTag();
+            else if (snapSheet == QLatin1String("edittag") && !m_allTags.isEmpty()) editTag(m_allTags.first());
+            else if (snapSheet == QLatin1String("ctxlast") && m_cards.size() > 3)
+                showNotebookMenu(m_cards.at(3), {});
+            else if (snapSheet == QLatin1String("store")) selectFilter(HomeSidebar::NavStore);
+            else if (snapSheet == QLatin1String("ctxtrash")) {
+                selectFilter(HomeSidebar::NavTrash);
+                showTrashMenu(m_trashCards.value(1), {});
+            }
+            else if (snapSheet == QLatin1String("sort")) showSortMenu(mapToGlobal(QPoint(1300, 230)));
             else if (snapSheet == QLatin1String("ctxfolder")) {
                 if (m_folderCards.isEmpty())
                     selectFilter(HomeSidebar::NavFolders);
@@ -198,33 +243,51 @@ HomeScreen::HomeScreen(QWidget* parent)
                                    m_folderCards.first()->mapToGlobal(QPoint(120, 60)), m_folderCards.first());
                 }
             }
-            else if (snapSheet == QLatin1String("ctxempty"))
-                showEmptySpaceMenu(mapToGlobal(QPoint(320, 520)));
             else if (snapSheet == QLatin1String("multi") && m_cards.size() >= 2) {
                 m_selectedKeys.insert(keyForDoc(m_cards[0]->filePath()));
                 m_selectedKeys.insert(keyForDoc(m_cards[1]->filePath()));
-                syncCardSelectionVisuals();
+                setSelecting(true);
                 showMultiSelectMenu(m_cards[1]->mapToGlobal(QPoint(120, 80)));
+            } else if (snapSheet.startsWith(QLatin1String("select")) && m_cards.size() >= 3) {
+                if (snapSheet.endsWith(QLatin1String("trash")))
+                    selectFilter(HomeSidebar::NavTrash);
+                const auto all = orderedCards();
+                for (int i : {0, 2})
+                    handleCardSelectionClick(all.value(i), Qt::ControlModifier);
+            } else if (snapSheet.startsWith(QLatin1String("drag:")) && !m_cards.isEmpty()) { // drag:x,y del destino
+                const QStringList at = snapSheet.mid(5).split(QLatin1Char(','));
+                startInternalDrag(m_cards.at(1), mapToGlobal(QPoint(at.value(0).toInt(), at.value(1).toInt())));
+            } else if (snapSheet == QLatin1String("scrolled")) {
+                m_scroll->verticalScrollBar()->setValue(260);
+            } else if (snapSheet.startsWith(QLatin1String("undo:")) && !m_cards.isEmpty()) { // suelta y deshace
+                const QStringList at = snapSheet.mid(5).split(QLatin1Char(','));
+                const QPoint to = mapToGlobal(QPoint(at.value(0).toInt(), at.value(1).toInt()));
+                startInternalDrag(m_cards.at(1), to);
+                finishInternalDrag(to, false);
+                QTimer::singleShot(100, this, [this] { m_toast->triggerAction(); });
+            } else if (snapSheet.startsWith(QLatin1String("drop:")) && !m_cards.isEmpty()) {
+                const QStringList at = snapSheet.mid(5).split(QLatin1Char(','));
+                const QPoint to = mapToGlobal(QPoint(at.value(0).toInt(), at.value(1).toInt()));
+                startInternalDrag(m_cards.at(1), to);
+                finishInternalDrag(to, false);
             } else if (snapSheet == QLatin1String("rename") && !m_cards.isEmpty()) m_cards.first()->beginRename();
             else if (snapSheet == QLatin1String("toast"))
                 m_toast->showMessage(QStringLiteral("«Física» se movió a la papelera"),
-                                     QStringLiteral("Deshacer"), [] {}, 6000,
-                                     QStringLiteral("trash"), QStringLiteral("Ctrl Z"));
+                                     QStringLiteral("Deshacer"), [] {},
+                                     QStringLiteral("trash"));
             else if (snapSheet == QLatin1String("trash")) selectFilter(HomeSidebar::NavTrash);
+            else if (snapSheet.startsWith(QLatin1String("trash:"))) { // trash:N, con N días de limpieza (0 = nunca)
+                LibraryStore::setTrashRetentionDays(snapSheet.mid(6).toInt());
+                selectFilter(HomeSidebar::NavTrash);
+            }
             else if (snapSheet == QLatin1String("favs")) selectFilter(HomeSidebar::NavFavs);
             else if (snapSheet == QLatin1String("folders")) selectFilter(HomeSidebar::NavFolders);
             else if (snapSheet == QLatin1String("tag") && !m_allTags.isEmpty()) openTag(m_allTags.first().id);
-            else if (snapSheet == QLatin1String("collapsed")) setSidebarCollapsed(true, false);
             else if (snapSheet == QLatin1String("update-card"))
                 showUpdateBanner(QStringLiteral("0.3.0"), false, QStringLiteral("Mejoras en el borrador y la tinta."));
-            else if (snapSheet == QLatin1String("settings")) openSettings();
-            else if (snapSheet == QLatin1String("settings-inicio")) { openSettings(); QTimer::singleShot(40, this, [this] { m_settings->showSection(1); }); }
-            else if (snapSheet == QLatin1String("settings-lapiz")) { openSettings(); QTimer::singleShot(40, this, [this] { m_settings->showSection(2); }); }
-            else if (snapSheet == QLatin1String("settings-storage")) { openSettings(); QTimer::singleShot(40, this, [this] { m_settings->showSection(3); }); }
             else if (snapSheet.startsWith(QLatin1String("search:"))) {
                 m_header->openSearch();
-                if (auto* le = m_header->findChild<QLineEdit*>())
-                    le->setText(snapSheet.mid(7));
+                m_header->top()->edit()->setText(snapSheet.mid(7));
             } else if (snapSheet == QLatin1String("filter")) openFilterPanel();
             else if (snapSheet == QLatin1String("filtered")) {
                 LibraryFilter f; f.kind = LibraryFilter::Notebooks; f.date = LibraryFilter::LastWeek;
@@ -235,7 +298,7 @@ HomeScreen::HomeScreen(QWidget* parent)
             } else if (snapSheet == QLatin1String("dropzone") && m_dropZone) {
                 m_dropZone->setTargetName(QStringLiteral("Documentos"));
                 m_dropZone->setDark(m_dark);
-                m_dropZone->setGeometry(QRect(m_scroll->mapTo(this, QPoint(0, 0)), m_scroll->size()));
+                placeDropZone();
                 m_dropZone->show();
                 m_dropZone->raise();
             }
@@ -245,8 +308,11 @@ HomeScreen::HomeScreen(QWidget* parent)
 }
 
 HomeScreen::~HomeScreen() {
+    m_alive->store(false);
     if (m_pdfCancelFlag)
         m_pdfCancelFlag->store(true);
+    if (m_pdfImportFuture.valid())
+        m_pdfImportFuture.wait();
 }
 
 void HomeScreen::buildLayout() {
@@ -263,18 +329,19 @@ void HomeScreen::buildLayout() {
             [this](const FolderMeta& meta, const QPoint& pos) { showFolderMenu(meta, pos, nullptr); });
     connect(m_sidebar, &HomeSidebar::tagSelected, this, &HomeScreen::openTag);
     connect(m_sidebar, &HomeSidebar::tagMenuRequested, this, &HomeScreen::showTagMenu);
-    connect(m_sidebar, &HomeSidebar::collapseRequested, this,
-            [this] { setSidebarCollapsed(true, true); });
+    connect(m_sidebar, &HomeSidebar::newFolderRequested, this, [this] {
+        m_folderSheet->setFolders(m_allFolders);
+        m_folderSheet->openCreate({}, homePaletteFor(m_dark), m_dark);
+    });
+    connect(m_sidebar, &HomeSidebar::newTagRequested, this, [this] { promptNewTag(); });
     connect(m_sidebar, &HomeSidebar::continueDraftRequested, this,
             &HomeScreen::continueDraftRequested);
-    connect(m_sidebar, &HomeSidebar::darkModeToggled, this, [this](bool dark) {
-        // La luna fija el tema a mano (deja de seguir al sistema).
-        SettingsView::setThemeMode(dark ? SettingsView::Dark : SettingsView::Light);
-        setDarkMode(dark, true);
-        if (m_settings && m_settingsOpen)
-            m_settings->reload();
+    // Un clic cambia entre claro y oscuro.
+    connect(m_sidebar, &HomeSidebar::themeToggleRequested, this, [this] {
+        const bool dark = !m_dark;
+        saveThemeMode(dark ? ThemeDark : ThemeLight);
+        setDarkMode(dark);
     });
-    connect(m_sidebar, &HomeSidebar::settingsRequested, this, &HomeScreen::openSettings);
     connect(m_sidebar, &HomeSidebar::updateActionRequested, this, [this] {
         m_updateDismissed = false;
         if (m_updateBanner && !m_updateVersion.isEmpty() && !m_updateBanner->isVisible())
@@ -314,28 +381,47 @@ void HomeScreen::buildLayout() {
             openFolder(rel, true);
     });
     connect(m_header, &HomeHeader::newRequested, this, &HomeScreen::openCreateMenu);
-    connect(m_header, &HomeHeader::reopenSidebarRequested, this,
-            [this] { setSidebarCollapsed(false, true); });
     connect(m_header, &HomeHeader::emptyTrashRequested, this, &HomeScreen::askEmptyTrash);
-    connect(m_header, &HomeHeader::settingsCloseRequested, this, [this] {
-        if (m_sidebar)
-            m_sidebar->setSelectedFilter(HomeSidebar::NavDocs);
-        selectFilter(HomeSidebar::NavDocs);
+    connect(m_header, &HomeHeader::editTagRequested, this, [this] {
+        if (m_viewMode == ViewMode::Folder) {
+            for (const FolderMeta& f : std::as_const(m_allFolders))
+                if (f.relativePath == m_currentFolder) {
+                    m_folderSheet->openEdit(f, homePaletteFor(m_dark), m_dark);
+                    return;
+                }
+            return;
+        }
+        for (const TagInfo& t : std::as_const(m_allTags))
+            if (t.id == m_currentTagId) {
+                editTag(t);
+                return;
+            }
     });
+    connect(m_header, &HomeHeader::selectRequested, this, [this] { setSelecting(true); });
+    connect(m_header, &HomeHeader::selectDoneRequested, this, [this] { setSelecting(false); });
+    connect(m_header, &HomeHeader::selectAllRequested, this, [this] {
+        if (m_selectedKeys.size() == orderedCards().size()) {
+            m_selectedKeys.clear();
+            syncCardSelectionVisuals();
+        } else {
+            selectAllVisible();
+        }
+    });
+    connect(m_header->top(), &LibraryTop::kindPicked, this, [this](int kind) {
+        LibraryFilter f = m_filter;
+        f.kind = kind;
+        setLibraryFilter(f);
+    });
+    connect(m_header->top(), &LibraryTop::sortRequested, this, &HomeScreen::showSortMenu);
     mainCol->addWidget(m_header);
 
     auto* body = new QVBoxLayout();
-    body->setContentsMargins(32, 0, 18, 0);
+    body->setContentsMargins(20, 0, 8, 0);
     body->setSpacing(0);
     mainCol->addLayout(body, 1);
 
-    m_chipsBar = new FilterChipsBar(mainPane);
-    connect(m_chipsBar, &FilterChipsBar::filterChanged, this, &HomeScreen::setLibraryFilter);
-    body->addSpacing(8);
-    body->addWidget(m_chipsBar);
-    m_chipsBar->hide();
-
     m_scroll = new QScrollArea(mainPane);
+    m_scroll->verticalScrollBar()->setSingleStep(kScrollStep);
     m_scroll->setObjectName(QStringLiteral("finilyHomeScroll"));
     m_scroll->setWidgetResizable(true);
     m_scroll->setFrameShape(QFrame::NoFrame);
@@ -349,34 +435,18 @@ void HomeScreen::buildLayout() {
     m_gridContent->setAttribute(Qt::WA_StyledBackground, false);
     m_gridContent->installEventFilter(this);
     m_scroll->setWidget(m_gridContent);
+    m_gridContent->setAutoFillBackground(false);
     body->addWidget(m_scroll, 1);
+    connect(m_scroll->verticalScrollBar(), &QScrollBar::valueChanged, m_header, &HomeHeader::setScroll);
 
-    m_settings = new SettingsView(mainPane);
-    m_settings->hide();
-    connect(m_settings, &SettingsView::themeModeChanged, this, &HomeScreen::applyThemeMode);
-    connect(m_settings, &SettingsView::appearanceChanged, this, &HomeScreen::applyAppearancePreferences);
-    connect(m_settings, &SettingsView::homePrefsChanged, this, [this] { refreshLibrary(); });
-    connect(m_settings, &SettingsView::pressureSensitivityChanged, this,
-            &HomeScreen::pressureSensitivityChanged);
-    connect(m_settings, &SettingsView::pressureCurveCalibrated, this,
-            &HomeScreen::pressureCurveCalibrated);
-    connect(m_settings, &SettingsView::stabilizerChanged, this,
-            &HomeScreen::stabilizerChanged);
-    connect(m_settings, &SettingsView::palmRejectionChanged, this, &HomeScreen::palmRejectionChanged);
-    connect(m_settings, &SettingsView::contactFilterChanged, this, &HomeScreen::contactFilterChanged);
-    connect(m_settings, &SettingsView::stylusOnlyChanged, this, &HomeScreen::stylusOnlyChanged);
-    connect(m_settings, &SettingsView::libraryDirChanged, this, [this] { refreshLibrary(); });
-    connect(m_settings, &SettingsView::checkUpdatesRequested, this, [this] {
-        if (m_toast)
-            m_toast->showMessage(QStringLiteral("Buscando actualizaciones…"));
-        emit checkUpdatesRequested();
-    });
-    connect(m_settings, &SettingsView::closeRequested, this, [this] {
-        if (m_sidebar)
-            m_sidebar->setSelectedFilter(HomeSidebar::NavDocs);
-        selectFilter(HomeSidebar::NavDocs);
-    });
-    mainCol->addWidget(m_settings, 1);
+    // Título, buscador y filtros viajan con la rejilla.
+    m_chipsBar = new FilterChipsBar(m_gridContent);
+    connect(m_chipsBar, &FilterChipsBar::filterChanged, this, &HomeScreen::setLibraryFilter);
+    m_chipsBar->hide();
+
+    m_newNote = new NewNoteCard(m_gridContent);
+    m_newNote->hide();
+    connect(m_newNote, &NewNoteCard::clicked, this, &HomeScreen::launchQuickNote);
 
     m_emptyState = new EmptyStateView(m_gridContent);
     m_emptyState->hide();
@@ -385,53 +455,27 @@ void HomeScreen::buildLayout() {
     m_filterPanel = new FilterPanel(this);
     connect(m_filterPanel, &FilterPanel::filterChanged, this, &HomeScreen::setLibraryFilter);
 
-    m_trashBar = new TrashInfoBar(m_gridContent);
-    connect(m_trashBar, &TrashInfoBar::emptyRequested, this, &HomeScreen::askEmptyTrash);
-    m_trashBar->hide();
 
     m_marquee = new MarqueeSelectionOverlay(m_gridContent);
 
     root->addWidget(mainPane, 1);
-    setSidebarCollapsed(readAppSetting(QStringLiteral("home/sidebarCollapsed"), false).toBool(), false);
 }
 
 void HomeScreen::buildOverlays() {
-    m_createMenu = new CreateMenu(this);
-    connect(m_createMenu, &CreateMenu::quickNoteChosen, this, &HomeScreen::launchQuickNote);
-    connect(m_createMenu, &CreateMenu::boardChosen, this, [this] {
-        const QString folder = (m_viewMode == ViewMode::Folder) ? m_currentFolder : QString();
-        m_boardSheet->setFolders(m_allFolders);
-        m_boardSheet->setTags(m_allTags);
-        m_boardSheet->openCreate(folder, homePaletteFor(m_dark), m_dark);
-    });
-    connect(m_createMenu, &CreateMenu::presentationChosen, this, [this] {
-        const QString folder = (m_viewMode == ViewMode::Folder) ? m_currentFolder : QString();
-        m_presentationSheet->setFolders(m_allFolders);
-        m_presentationSheet->setTags(m_allTags);
-        m_presentationSheet->openCreate(folder, homePaletteFor(m_dark), m_dark);
-    });
-    connect(m_createMenu, &CreateMenu::notebookChosen, this, [this] {
-        const QString folder = (m_viewMode == ViewMode::Folder) ? m_currentFolder : QString();
-        m_notebookSheet->setFolders(m_allFolders);
-        m_notebookSheet->setTags(m_allTags);
-        m_notebookSheet->openCreate(folder, homePaletteFor(m_dark), m_dark);
-    });
-    connect(m_createMenu, &CreateMenu::folderChosen, this, [this] {
-        const QString parent = (m_viewMode == ViewMode::Folder) ? m_currentFolder : QString();
-        m_folderSheet->setFolders(m_allFolders);
-        m_folderSheet->openCreate(parent, homePaletteFor(m_dark), m_dark);
-    });
-    connect(m_createMenu, &CreateMenu::importPdfChosen, this, [this] {
-        const QString folder = (m_viewMode == ViewMode::Folder) ? m_currentFolder : QString();
-        emit importPdfFromHomeRequested(folder);
-    });
-
     m_folderSheet = new NewFolderSheet(this);
     connect(m_folderSheet, &NewFolderSheet::createSubmitted, this,
             [this](const QString& parentRel, const QString& name, int colorIdx, int iconIdx) {
                 QString newRel, err;
                 if (!LibraryStore::createFolder(parentRel, name, colorIdx, iconIdx, &newRel, &err)) {
                     showError(err.isEmpty() ? QStringLiteral("No se pudo crear la carpeta.") : err);
+                    return;
+                }
+                if (m_moveIntoNewFolder) {
+                    m_moveIntoNewFolder = false;
+                    setSelecting(false);
+                    refreshLibrary();
+                    executeMoveTarget(m_pendingMove, newRel, true);
+                    m_pendingMove = PendingMoveTarget{};
                     return;
                 }
                 m_justCreatedFolderRel = newRel;
@@ -481,16 +525,6 @@ void HomeScreen::buildOverlays() {
         }
     });
 
-    m_presentationSheet = new NewPresentationSheet(this);
-    connect(m_presentationSheet, &NewPresentationSheet::createRequested, this, &HomeScreen::createDocumentRequested);
-    connect(m_presentationSheet, &NewPresentationSheet::tagCreateRequested, this, [this](const QString& name) {
-        const TagInfo created = LibraryStore::createTag(name);
-        if (!created.id.isEmpty()) {
-            refreshLibrary();
-            m_presentationSheet->setTags(m_allTags);
-        }
-    });
-
     m_notebookSheet = new NewNotebookSheet(this);
     connect(m_notebookSheet, &NewNotebookSheet::notebookSubmitted, this, &HomeScreen::createDocumentRequested);
     connect(m_notebookSheet, &NewNotebookSheet::coverEditSubmitted, this,
@@ -507,16 +541,29 @@ void HomeScreen::buildOverlays() {
     });
 
     m_moveSheet = new MoveToSheet(this);
-    connect(m_moveSheet, &MoveToSheet::folderCreated, this, [this](const QString&) {
-        refreshLibrary();
+    connect(m_moveSheet, &MoveToSheet::newFolderRequested, this, [this] {
+        m_moveIntoNewFolder = true; // al crearla, lo pendiente se mueve ahí
+        m_folderSheet->setFolders(m_allFolders);
+        m_folderSheet->openCreate({}, homePaletteFor(m_dark), m_dark);
     });
+    connect(m_folderSheet, &NewFolderSheet::cancelled, this, [this] { m_moveIntoNewFolder = false; });
     connect(m_moveSheet, &MoveToSheet::moveSubmitted, this, [this](const QString& targetRel) {
+        setSelecting(false);
         executeMoveTarget(m_pendingMove, targetRel, true);
         m_pendingMove = PendingMoveTarget{};
     });
 
+    m_selectionBar = new SelectionBar(this);
+    connect(m_selectionBar, &SelectionBar::picked, this, &HomeScreen::runSelectionAction);
+
     m_menu = new HomeMenu(this);
-    m_toast = new HomeToast(this);
+    connect(m_menu, &HomeMenu::visibilityChanged, this, [this](bool visible) {
+        if (visible)
+            m_selectionBar->hide();
+        else if (isVisible())
+            syncCardSelectionVisuals();
+    });
+    m_toast = new Toast(this);
     m_confirm = new ConfirmDialog(this);
     m_dropZone = new DropZoneOverlay(this);
     m_dragGhost = new DragGhostOverlay(this);
@@ -530,15 +577,14 @@ void HomeScreen::installShortcuts() {
     };
 
     addShortcut(QKeySequence::Find, [this] {
-        if (!m_settingsOpen && m_header)
+        if (m_header)
             m_header->openSearch();
     });
     addShortcut(QKeySequence(QStringLiteral("Ctrl+N")), [this] {
-        if (!m_settingsOpen)
-            launchQuickNote();
+        launchQuickNote();
     });
     addShortcut(QKeySequence(QStringLiteral("Ctrl+A")), [this] {
-        if (m_settingsOpen || (m_header && !m_header->searchText().isEmpty()))
+        if (m_header && !m_header->searchText().isEmpty())
             return;
         if (QWidget* fw = QApplication::focusWidget()) {
             if (qobject_cast<QLineEdit*>(fw))
@@ -547,7 +593,7 @@ void HomeScreen::installShortcuts() {
         selectAllVisible();
     });
     addShortcut(QKeySequence(QStringLiteral("Ctrl+B")), [this] {
-        if (m_settingsOpen || m_viewMode == ViewMode::Trash)
+        if (m_viewMode == ViewMode::Trash)
             return;
         if (!m_selectedKeys.isEmpty())
             toggleFavoriteForSelection();
@@ -555,7 +601,7 @@ void HomeScreen::installShortcuts() {
             toggleFavoriteForCard(card);
     });
     addShortcut(QKeySequence(QStringLiteral("Ctrl+D")), [this] {
-        if (m_settingsOpen || m_viewMode == ViewMode::Trash)
+        if (m_viewMode == ViewMode::Trash)
             return;
         QStringList paths;
         for (NotebookCard* nc : m_cards) {
@@ -574,7 +620,7 @@ void HomeScreen::installShortcuts() {
             m_toast->triggerAction();
     });
     addShortcut(QKeySequence(Qt::Key_F2), [this] {
-        if (m_settingsOpen || m_viewMode == ViewMode::Trash)
+        if (m_viewMode == ViewMode::Trash)
             return;
         if (m_selectedKeys.size() == 1) {
             for (ObjectCard* c : orderedCards()) {
@@ -588,8 +634,6 @@ void HomeScreen::installShortcuts() {
             card->beginRename();
     });
     addShortcut(QKeySequence(QKeySequence::Delete), [this] {
-        if (m_settingsOpen)
-            return;
         if (ObjectCard* h = hoveredCard()) {
             if (h->isRenaming())
                 return;
@@ -597,48 +641,24 @@ void HomeScreen::installShortcuts() {
         if (m_viewMode == ViewMode::Trash)
             return;
         if (!m_selectedKeys.isEmpty()) {
-            moveSelectionToTrash();
+            runSelectionAction(SelectionBar::Trash);
             return;
         }
         ObjectCard* card = hoveredCard();
         if (!card || card->isRenaming())
             return;
         if (auto* fc = qobject_cast<FolderCard*>(card))
-            moveToTrash(LibraryStore::resolveDirectory(fc->meta().relativePath), fc->meta().name, true, fc);
+            moveToTrash(LibraryStore::resolveDirectory(fc->meta().relativePath), fc->meta().name, true);
         else if (auto* nc = qobject_cast<NotebookCard*>(card))
-            moveToTrash(nc->filePath(), nc->title(), false, nc);
+            moveToTrash(nc->filePath(), nc->title(), false);
     });
     addShortcut(QKeySequence(Qt::Key_Escape), [this] {
-        if (m_settingsOpen) {
-            if (m_sidebar)
-                m_sidebar->setSelectedFilter(HomeSidebar::NavDocs);
-            selectFilter(HomeSidebar::NavDocs);
-            return;
-        }
         if (m_internalDragging) {
             finishInternalDrag(QCursor::pos(), true);
             return;
         }
-        if (!m_selectedKeys.isEmpty()) {
-            clearSelection();
-        }
+        setSelecting(false);
     });
-}
-
-void HomeScreen::setSidebarCollapsed(bool collapsed, bool /*animated*/) {
-    m_sidebarCollapsed = collapsed;
-    writeAppSetting(QStringLiteral("home/sidebarCollapsed"), collapsed);
-    if (!m_sidebar)
-        return;
-    m_sidebar->setPanelWidth(collapsed ? 0 : tokens::space::SidebarWidth);
-    m_sidebar->setVisible(!collapsed);
-    if (m_header)
-        m_header->setSidebarCollapsed(collapsed, false);
-    syncToastArea();
-    if (isVisible())
-        relayoutGrid();
-    else
-        QTimer::singleShot(0, this, &HomeScreen::relayoutGrid);
 }
 
 void HomeScreen::applyTheme() {
@@ -650,14 +670,14 @@ void HomeScreen::applyTheme() {
         m_sidebar->applyTheme(pal, m_dark);
     if (m_header)
         m_header->applyTheme(pal, m_dark);
-    if (m_createMenu)
-        m_createMenu->applyTheme(pal, m_dark);
     if (m_menu)
         m_menu->applyTheme(m_dark);
     if (m_confirm)
         m_confirm->applyTheme(m_dark);
-    if (m_trashBar)
-        m_trashBar->setPalette(pal, m_dark);
+    if (m_toast)
+        m_toast->applyTheme(m_dark);
+    if (m_selectionBar)
+        m_selectionBar->setDark(m_dark);
     if (m_emptyState)
         m_emptyState->applyTheme(pal, m_dark);
     if (m_firstRunHint)
@@ -668,12 +688,16 @@ void HomeScreen::applyTheme() {
         m_filterPanel->applyTheme(pal, m_dark);
     if (m_dropZone)
         m_dropZone->setDark(m_dark);
-    if (m_settings)
-        m_settings->applyTheme(pal, m_dark);
-    for (ResultGroupLabel* gl : m_groupLabels) {
-        if (gl)
-            gl->applyTheme(pal);
+    if (m_storeCategories) {
+        m_storeCategories->setUnder(pal.bg);
+        m_storeCategories->setDark(m_dark);
     }
+    for (StoreCard* card : m_storeCards)
+        card->setPalette(pal, m_dark);
+    m_newNote->setDark(m_dark);
+    for (const auto& labels : {m_groupLabels, m_dateLabels})
+        for (ResultGroupLabel* gl : labels)
+            gl->applyTheme(pal);
     for (TrashCard* tc : m_trashCards) {
         if (tc)
             tc->setPalette(pal, m_dark);
@@ -693,64 +717,12 @@ void HomeScreen::applyTheme() {
     update();
 }
 
-void HomeScreen::setDarkMode(bool dark, bool animated) {
+void HomeScreen::setDarkMode(bool dark) {
     if (m_dark == dark)
         return;
-    QPixmap beforeSnap;
-    QPoint origin;
-    // Sin animación de cambio claro/oscuro (simplificación 2026-11-30).
-    Q_UNUSED(animated);
-    const bool doReveal = false;
-    if (doReveal) {
-        beforeSnap = grab();
-        origin = m_sidebar->isVisible() ? m_sidebar->themeButtonCenterIn(this) : rect().center();
-    }
     m_dark = dark;
     writeAppSetting(QStringLiteral("home/darkMode"), dark);
     applyTheme();
-    if (doReveal) {
-        if (m_sidebar->isVisible())
-            m_sidebar->pulseThemeButton();
-        ThemeRevealOverlay::play(this, beforeSnap, origin);
-    }
-}
-
-void HomeScreen::applyThemeMode(int mode) {
-    const bool dark = mode == SettingsView::System
-                          ? systemPrefersDark()
-                          : mode == SettingsView::Dark;
-    setDarkMode(dark, true);
-}
-
-void HomeScreen::applyAppearancePreferences() {
-    applyTheme();
-}
-
-void HomeScreen::openSettings() {
-    if (!m_settings)
-        return;
-    m_settingsOpen = true;
-    if (m_filterPanel)
-        m_filterPanel->closePanel();
-    if (m_sidebar)
-        m_sidebar->setSelectedSettings();
-    m_header->setSettingsMode(true);
-    m_header->setSectionTitle(QStringLiteral("Ajustes"));
-    for (QWidget* w : {static_cast<QWidget*>(m_scroll), static_cast<QWidget*>(m_chipsBar),
-                       static_cast<QWidget*>(m_firstRunHint)})
-        w->hide();
-    m_settings->show();
-    m_settings->setFocus();
-    QTimer::singleShot(0, m_settings, [this] { m_settings->reload(); });
-}
-
-void HomeScreen::leaveSettings() {
-    if (!m_settingsOpen)
-        return;
-    m_settingsOpen = false;
-    m_settings->hide();
-    m_scroll->show();
-    m_header->setSettingsMode(false);
 }
 
 void HomeScreen::paintEvent(QPaintEvent*) {
@@ -760,27 +732,32 @@ void HomeScreen::paintEvent(QPaintEvent*) {
 
 void HomeScreen::resizeEvent(QResizeEvent* event) {
     QWidget::resizeEvent(event);
-    if (m_createMenu && m_createMenu->isVisible())
-        m_createMenu->reposition(createMenuAnchor());
     for (auto* sheet : {static_cast<GlassSheet*>(m_folderSheet),
                         static_cast<GlassSheet*>(m_boardSheet),
                         static_cast<GlassSheet*>(m_notebookSheet),
-                        static_cast<GlassSheet*>(m_presentationSheet),
-                        static_cast<GlassSheet*>(m_moveSheet)}) {
+                        static_cast<GlassSheet*>(m_moveSheet), tagSheet(), m_pdfSheet}) {
         if (sheet && sheet->isVisible())
             sheet->repositionOnResize();
     }
     if (m_dropZone && m_dropZone->isVisible() && m_scroll)
-        m_dropZone->setGeometry(QRect(m_scroll->mapTo(this, QPoint(0, 0)), m_scroll->size()));
+        placeDropZone();
     syncToastArea();
     QTimer::singleShot(0, this, &HomeScreen::relayoutGrid);
+}
+
+// Su marco rodea las tarjetas sin tocarlas.
+void HomeScreen::placeDropZone() {
+    m_dropZone->setGeometry(QRect(m_scroll->mapTo(this, QPoint(0, 0)), m_scroll->size()).adjusted(-26, -22, 0, 0));
 }
 
 void HomeScreen::syncToastArea() {
     if (!m_toast || !m_scroll)
         return;
     const QPoint tl = m_scroll->mapTo(this, QPoint(0, 0));
-    m_toast->setArea(QRect(tl.x(), 0, std::max(260, m_scroll->width()), height()));
+    const QRect area(tl.x(), 0, std::max(260, m_scroll->width()), height());
+    m_toast->setArea(area);
+    if (m_selectionBar && m_selectionBar->isVisible())
+        syncCardSelectionVisuals();
 }
 
 void HomeScreen::refreshLibrary() {
@@ -799,7 +776,6 @@ void HomeScreen::refreshLibrary() {
 
     m_allFolders = LibraryStore::listAllFoldersTree();
     m_allTags = LibraryStore::listTags();
-    const QVector<NotebookMeta> allDocs = LibraryStore::listAllNotebooksRecursive();
 
     if (m_viewMode == ViewMode::Folder) {
         const bool exists = std::any_of(m_allFolders.cbegin(), m_allFolders.cend(),
@@ -830,13 +806,7 @@ void HomeScreen::refreshLibrary() {
             m_notebookSheet->setFolders(m_allFolders);
             m_notebookSheet->setTags(m_allTags);
         }
-        if (m_presentationSheet) {
-            m_presentationSheet->setFolders(m_allFolders);
-            m_presentationSheet->setTags(m_allTags);
-        }
-        if (m_settingsOpen) {
-            m_sidebar->setSelectedSettings();
-        } else if (m_viewMode == ViewMode::Folder) {
+        if (m_viewMode == ViewMode::Folder) {
             m_sidebar->setSelectedFolder(m_currentFolder);
         } else if (m_viewMode == ViewMode::Tag) {
             m_sidebar->setSelectedTag(m_currentTagId);
@@ -844,10 +814,31 @@ void HomeScreen::refreshLibrary() {
             const int navIdx = (m_viewMode == ViewMode::Favoritos) ? HomeSidebar::NavFavs
                              : (m_viewMode == ViewMode::FoldersRoot) ? HomeSidebar::NavFolders
                              : (m_viewMode == ViewMode::Trash) ? HomeSidebar::NavTrash
+                             : (m_viewMode == ViewMode::Store) ? HomeSidebar::NavStore
+                             : m_filter.kind == LibraryFilter::Boards ? HomeSidebar::NavBoards
+                             : m_filter.kind == LibraryFilter::Notebooks ? HomeSidebar::NavNotebooks
+                             : m_filter.kind == LibraryFilter::Pdfs ? HomeSidebar::NavPdfs
                              : HomeSidebar::NavDocs;
             m_sidebar->setSelectedFilter(navIdx);
         }
         m_sidebar->setDraftVisible(LibraryStore::hasRecoverableDraft());
+    }
+    const QVector<NotebookMeta> allDocs = LibraryStore::listAllNotebooksRecursive();
+    if (m_sidebar) {
+        QHash<QString, int> byTag, byFolder;
+        int boards = 0, notebooks = 0, pdfs = 0, favorites = 0;
+        for (const NotebookMeta& d : allDocs) {
+            ++byFolder[d.folderRelativePath];
+            favorites += LibraryStore::isDocumentFavorite(d.path);
+            if (d.hasPdf) ++pdfs;
+            else if (d.pageFormat == PageFormat::Infinite) ++boards;
+            else ++notebooks;
+            for (const QString& id : d.tagIds)
+                ++byTag[id];
+        }
+        favorites += int(std::count_if(m_allFolders.cbegin(), m_allFolders.cend(),
+                                       [](const FolderMeta& f) { return f.isFavorite; }));
+        m_sidebar->setCounts(int(allDocs.size()), favorites, boards, notebooks, pdfs, byTag, byFolder);
     }
     if (m_filterPanel)
         m_filterPanel->setTags(m_allTags);
@@ -859,13 +850,15 @@ void HomeScreen::refreshLibrary() {
     const QVector<TrashEntry> trash = LibraryStore::listTrash();
     if (m_sidebar)
         m_sidebar->setTrashCount(int(trash.size()));
-    if (m_trashBar) {
-        m_trashBar->setCount(int(trash.size()));
-        m_trashBar->setRetentionDays(LibraryStore::trashRetentionDays());
-        m_trashBar->setVisible(m_viewMode == ViewMode::Trash && !trash.isEmpty());
-    }
 
     clearGroupLabels();
+    filterStore();
+    if (m_viewMode == ViewMode::Store) {
+        m_selectedKeys.clear();
+        updateHeaderAndEmptyState();
+        relayoutGrid();
+        return;
+    }
 
     if (m_viewMode == ViewMode::Trash) {
         QVector<TrashEntry> sortedTrash = trash;
@@ -874,10 +867,61 @@ void HomeScreen::refreshLibrary() {
                 return QString::localeAwareCompare(a.name, b.name) < 0;
             });
         }
+        // Precargar metadatos de papelera en O(N) por directorio contenedor en vez de O(N²).
+        QStringList docHolders;
+        QStringList folderHolders;
+        QSet<QString> seenDocHolders;
+        QSet<QString> seenFolderHolders;
         for (const TrashEntry& entry : sortedTrash) {
-            auto* tc = new TrashCard(entry, m_gridContent);
+            const QString holder = QDir::cleanPath(QFileInfo(entry.itemPath).absolutePath());
+            if (holder.isEmpty())
+                continue;
+            if (entry.isFolder) {
+                if (!seenFolderHolders.contains(holder)) {
+                    seenFolderHolders.insert(holder);
+                    folderHolders.append(holder);
+                }
+            } else if (!seenDocHolders.contains(holder)) {
+                seenDocHolders.insert(holder);
+                docHolders.append(holder);
+            }
+        }
+        QHash<QString, NotebookMeta> docByPath;
+        if (!docHolders.isEmpty()) {
+            const QVector<NotebookMeta> metas = LibraryStore::listNotebooksInDirectories(docHolders, QString());
+            docByPath.reserve(metas.size());
+            for (const NotebookMeta& m : metas)
+                docByPath.insert(QDir::cleanPath(QFileInfo(m.path).absoluteFilePath()), m);
+        }
+        QHash<QString, FolderMeta> folderByPath;
+        if (!folderHolders.isEmpty()) {
+            const QVector<FolderMeta> folders = LibraryStore::listFoldersInDirectories(folderHolders, QString());
+            folderByPath.reserve(folders.size());
+            for (const FolderMeta& f : folders)
+                folderByPath.insert(QDir::cleanPath(QFileInfo(f.absolutePath).absoluteFilePath()), f);
+        }
+
+        QSet<QString> validTrash;
+        m_trashCards.reserve(sortedTrash.size());
+        for (const TrashEntry& entry : sortedTrash) {
+            const QString cleanItem = QDir::cleanPath(QFileInfo(entry.itemPath).absoluteFilePath());
+            std::optional<NotebookMeta> preDoc;
+            std::optional<FolderMeta> preFolder;
+            if (entry.isFolder) {
+                if (auto it = folderByPath.constFind(cleanItem); it != folderByPath.constEnd())
+                    preFolder = *it;
+            } else {
+                if (auto it = docByPath.constFind(cleanItem); it != docByPath.constEnd())
+                    preDoc = *it;
+            }
+            auto* tc = new TrashCard(entry, preDoc, preFolder, m_gridContent);
             tc->setPalette(pal, m_dark);
             tc->setShowDetail(showDates);
+            tc->setPicking(m_selecting);
+            const QString tkey = keyForCard(tc);
+            validTrash.insert(tkey);
+            tc->setSelected(m_selectedKeys.contains(tkey));
+            connect(tc, &ObjectCard::selectionClicked, this, &HomeScreen::handleCardSelectionClick);
             const QPointer<TrashCard> guard(tc);
             connect(tc, &ObjectCard::menuRequested, this, [this, guard](const QPoint& pos) {
                 if (guard) showTrashMenu(guard.data(), pos);
@@ -887,8 +931,9 @@ void HomeScreen::refreshLibrary() {
             connect(tc, &TrashCard::deleteForeverRequested, this, &HomeScreen::deleteForever);
             m_trashCards.append(tc);
         }
-        m_selectedKeys.clear();
+        m_selectedKeys.intersect(validTrash);
         applySearchFilter(m_header ? m_header->searchText() : QString());
+        syncCardSelectionVisuals();
         return;
     }
 
@@ -979,12 +1024,21 @@ void HomeScreen::refreshLibrary() {
     if (m_viewMode != ViewMode::Favoritos || m_filter.sort != LibraryFilter::Recent)
         sortDocuments(visibleDocs, m_filter.sort);
 
+    // Las tres primeras hojas de cada carpeta visible.
+    QHash<QString, QVector<QImage>> sheets;
+    if (!folders.isEmpty())
+        sheets = folderSheets(allDocs, folders);
+
     QSet<QString> validKeys;
     for (const FolderMeta& fm : folders) {
         auto* fc = new FolderCard(fm, m_gridContent);
         fc->setPalette(pal, m_dark);
         fc->setShowDetail(showDates);
         fc->setFavoriteBadge(m_viewMode == ViewMode::Favoritos || fm.isFavorite);
+        fc->setFavoriteButton(true);
+        fc->setSheets(sheets.value(fm.relativePath));
+        fc->setPicking(m_selecting);
+        connect(fc, &ObjectCard::favoriteToggled, this, &HomeScreen::toggleFavoriteForCard);
         fc->setHidden(false);
         const QString fkey = keyForFolder(fm.relativePath);
         validKeys.insert(fkey);
@@ -1005,7 +1059,7 @@ void HomeScreen::refreshLibrary() {
         });
         const QPointer<FolderCard> guard(fc);
         connect(fc, &ObjectCard::menuRequested, this, [this, guard](const QPoint& pos) {
-            if (guard) showFolderMenu(guard->meta(), pos, guard.data());
+            if (guard) cardMenu(guard.data(), pos);
         });
         connect(fc, &ObjectCard::selectionClicked, this, &HomeScreen::handleCardSelectionClick);
         connect(fc, &ObjectCard::dragStarted, this, &HomeScreen::startInternalDrag);
@@ -1027,6 +1081,14 @@ void HomeScreen::refreshLibrary() {
         card->setPalette(pal, m_dark);
         card->setShowDetail(showDates);
         card->setFavoriteBadge(m_viewMode == ViewMode::Favoritos || meta.isFavorite);
+        card->setFavoriteButton(true);
+        card->setPicking(m_selecting);
+        QVector<QColor> dots;
+        for (const TagInfo& t : std::as_const(m_allTags))
+            if (meta.tagIds.contains(t.id))
+                dots.append(tokens::folderColor(t.colorIndex).body2);
+        card->setDots(dots);
+        connect(card, &ObjectCard::favoriteToggled, this, &HomeScreen::toggleFavoriteForCard);
         const QString dkey = keyForDoc(meta.path);
         validKeys.insert(dkey);
         if (m_selectedKeys.contains(dkey))
@@ -1040,7 +1102,7 @@ void HomeScreen::refreshLibrary() {
         });
         const QPointer<NotebookCard> guard(card);
         connect(card, &ObjectCard::menuRequested, this, [this, guard](const QPoint& pos) {
-            if (guard) showNotebookMenu(guard.data(), pos);
+            if (guard) cardMenu(guard.data(), pos);
         });
         connect(card, &ObjectCard::selectionClicked, this, &HomeScreen::handleCardSelectionClick);
         connect(card, &ObjectCard::dragStarted, this, &HomeScreen::startInternalDrag);
@@ -1048,21 +1110,17 @@ void HomeScreen::refreshLibrary() {
             QTimer::singleShot(0, this, [this, guard, path, name] { renameNotebookTo(path, name, guard.data()); });
         });
         m_cards.append(card);
-        if (!m_pendingFlyRestorePath.isEmpty() && meta.path == m_pendingFlyRestorePath) {
-            m_pendingFlyRestorePath.clear();
-            card->setProperty("finilyHideUntilLanded", true);
-        }
     }
     m_selectedKeys.intersect(validKeys);
 
     if (searching) {
         if (!m_folderCards.isEmpty())
-            m_groupLabels.append(new ResultGroupLabel(QStringLiteral("Carpetas"), int(m_folderCards.size()), m_gridContent));
+            m_groupLabels.append(new ResultGroupLabel(QStringLiteral("Carpetas"), m_gridContent));
         if (!m_cards.isEmpty())
-            m_groupLabels.append(new ResultGroupLabel(QStringLiteral("Documentos"), int(m_cards.size()), m_gridContent));
+            m_groupLabels.append(new ResultGroupLabel(QStringLiteral("Documentos"), m_gridContent));
     } else if (m_viewMode == ViewMode::Folder && !m_folderCards.isEmpty() && !m_cards.isEmpty()) {
-        m_groupLabels.append(new ResultGroupLabel(QStringLiteral("Carpetas"), int(m_folderCards.size()), m_gridContent));
-        m_groupLabels.append(new ResultGroupLabel(QStringLiteral("Documentos"), int(m_cards.size()), m_gridContent));
+        m_groupLabels.append(new ResultGroupLabel(QStringLiteral("Carpetas"), m_gridContent));
+        m_groupLabels.append(new ResultGroupLabel(QStringLiteral("Documentos"), m_gridContent));
     }
     for (ResultGroupLabel* gl : m_groupLabels) {
         gl->applyTheme(pal);
@@ -1070,11 +1128,11 @@ void HomeScreen::refreshLibrary() {
     }
 
     applySearchFilter(m_header ? m_header->searchText() : QString());
+    syncCardSelectionVisuals();
 }
 
 void HomeScreen::selectFilter(int index) {
-    leaveSettings();
-    m_selectedKeys.clear();
+    setSelecting(false);
     m_currentFolder.clear();
     m_currentTagId.clear();
     m_searchWhole = false;
@@ -1084,61 +1142,38 @@ void HomeScreen::selectFilter(int index) {
         m_viewMode = ViewMode::Favoritos;
     else if (index == HomeSidebar::NavFolders)
         m_viewMode = ViewMode::FoldersRoot;
+    else if (index == HomeSidebar::NavStore)
+        m_viewMode = ViewMode::Store;
     else
         m_viewMode = ViewMode::Todos;
+    m_filter.kind = index == HomeSidebar::NavBoards ? LibraryFilter::Boards
+                  : index == HomeSidebar::NavNotebooks ? LibraryFilter::Notebooks
+                  : index == HomeSidebar::NavPdfs ? LibraryFilter::Pdfs : LibraryFilter::AllKinds;
     refreshLibrary();
 }
 
-void HomeScreen::revealNotebookPath(const QString& filePath) {
-    leaveSettings();
-    const QFileInfo fi(filePath);
-    if (!filePath.isEmpty()) {
-        const QString absDir = QDir::cleanPath(fi.absolutePath());
-        for (const QString& root : LibraryStore::libraryDirectories()) {
-            const QDir rootDir(QDir::cleanPath(root));
-            const QString rel = rootDir.relativeFilePath(absDir);
-            if (rel == QLatin1String(".")) {
-                selectFilter(HomeSidebar::NavDocs);
-                return;
-            }
-            if (!rel.isEmpty() && !rel.startsWith(QLatin1String(".."))) {
-                openFolder(rel, false);
-                return;
-            }
-        }
-    }
-    selectFilter(HomeSidebar::NavDocs);
-}
-
-void HomeScreen::runAnimatedFolderTransition(const QPointF& pivotInViewport, bool entering,
-                                             const std::function<void()>& applyState) {
-    if (!m_scroll || !m_scroll->viewport()->isVisible() || m_settingsOpen) {
+void HomeScreen::runAnimatedFolderTransition(const std::function<void()>& applyState) {
+    if (!m_scroll || !m_scroll->viewport()->isVisible()) {
         applyState();
         return;
     }
     QWidget* vp = m_scroll->viewport();
     const QPixmap oldGrid = vp->grab();
-    m_skipNextFlip = true;
     applyState();
     m_gridContent->resize(vp->width(), std::max(vp->height(), m_gridContent->minimumHeight()));
     relayoutGrid();
     const QPixmap newGrid = vp->grab();
-    m_skipNextFlip = false;
 
     const QRect gridRect(vp->mapTo(this, QPoint(0, 0)), vp->size());
-    FolderZoomOverlay::play(this, oldGrid, newGrid, gridRect, pivotInViewport,
-                            homePaletteFor(m_dark).bg, entering);
+    FolderZoomOverlay::play(this, oldGrid, newGrid, gridRect, homePaletteFor(m_dark).bg);
 }
 
 void HomeScreen::openFolder(const QString& relativePath, bool animated) {
-    leaveSettings();
-    m_selectedKeys.clear();
+    setSelecting(false);
     const QString norm = LibraryStore::normalizeRelativeFolder(relativePath);
     if (norm.isEmpty()) {
         if (animated && m_viewMode == ViewMode::Folder) {
-            const QPointF pivot(m_scroll->viewport()->width() / 2.0,
-                                m_scroll->viewport()->height() / 3.0);
-            runAnimatedFolderTransition(pivot, false, [this] {
+            runAnimatedFolderTransition([this] {
                 m_viewMode = ViewMode::FoldersRoot;
                 m_currentFolder.clear();
                 m_currentTagId.clear();
@@ -1151,31 +1186,24 @@ void HomeScreen::openFolder(const QString& relativePath, bool animated) {
         return;
     }
 
-    const bool entering = m_viewMode != ViewMode::Folder || norm.size() >= m_currentFolder.size();
-    QPointF pivot(m_scroll ? m_scroll->viewport()->width() / 2.0 : 200.0,
-                  m_scroll ? m_scroll->viewport()->height() / 3.0 : 180.0);
-    if (FolderCard* fc = folderCardFor(norm)) {
-        if (m_scroll && m_scroll->viewport())
-            pivot = fc->mapTo(m_scroll->viewport(), QPointF(fc->width() / 2.0, fc->height() / 2.0));
-    }
-
     auto apply = [this, norm] {
         m_viewMode = ViewMode::Folder;
+        m_filter.kind = LibraryFilter::AllKinds;
         m_currentFolder = norm;
         m_currentTagId.clear();
         m_searchWhole = false;
         refreshLibrary();
     };
     if (animated && isVisible())
-        runAnimatedFolderTransition(pivot, entering, apply);
+        runAnimatedFolderTransition(apply);
     else
         apply();
 }
 
 void HomeScreen::openTag(const QString& tagId) {
-    leaveSettings();
-    m_selectedKeys.clear();
+    setSelecting(false);
     m_viewMode = ViewMode::Tag;
+    m_filter.kind = LibraryFilter::AllKinds;
     m_currentTagId = tagId;
     m_currentFolder.clear();
     m_searchWhole = false;
@@ -1183,7 +1211,7 @@ void HomeScreen::openTag(const QString& tagId) {
 }
 
 bool HomeScreen::isSearching() const {
-    return m_header && m_viewMode != ViewMode::Trash && !m_header->searchText().trimmed().isEmpty();
+    return m_header && m_viewMode != ViewMode::Trash && m_viewMode != ViewMode::Store && !m_header->searchText().trimmed().isEmpty();
 }
 
 bool HomeScreen::searchIsScoped() const {
@@ -1197,20 +1225,43 @@ void HomeScreen::onSearchTextChanged(const QString& text) {
     }
     if (text.trimmed().isEmpty())
         m_searchWhole = false;
-    const auto before = captureCardPositions();
     refreshLibrary();
-    if (!m_skipNextFlip)
-        animateGridFlip(before, currentCardWidgets(), 0);
 }
 
 void HomeScreen::setLibraryFilter(const LibraryFilter& filter) {
     if (filter.sort != m_filter.sort)
         LibraryFilter::saveSort(filter.sort);
-    const auto before = captureCardPositions();
     m_filter = filter;
     refreshLibrary();
-    if (!m_skipNextFlip)
-        animateGridFlip(before, currentCardWidgets(), 15);
+}
+
+// Muestra la Tienda (o la esconde en las demás vistas) según la categoría y lo que se busca.
+void HomeScreen::filterStore() {
+    const bool open = m_viewMode == ViewMode::Store;
+    if (open && !m_storeCategories) {
+        const HomePalette pal = homePaletteFor(m_dark);
+        m_storeCategories = new SegControl(QStringList{QStringLiteral("Todas")} + storeCategories(), m_gridContent);
+        m_storeCategories->setUnder(pal.bg);
+        m_storeCategories->setDark(m_dark);
+        connect(m_storeCategories, &SegControl::picked, this, &HomeScreen::refreshLibrary);
+        for (const StoreTemplate& item : storeTemplates()) {
+            auto* card = new StoreCard(item, m_gridContent);
+            card->setPalette(pal, m_dark);
+            connect(card, &StoreCard::picked, this, [this](bool included) {
+                m_toast->showMessage(included ? QStringLiteral("Ya la tienes: elígela en la hoja al crear un cuaderno")
+                                              : QStringLiteral("Esta plantilla llegará pronto"));
+            });
+            m_storeCards.append(card);
+        }
+    }
+    if (!m_storeCategories)
+        return;
+    m_storeCategories->setVisible(open);
+    const int category = m_storeCategories->current() - 1;
+    const QString needle = m_header ? m_header->searchText().trimmed() : QString();
+    for (StoreCard* card : std::as_const(m_storeCards))
+        card->setVisible(open && (category < 0 || card->category() == category)
+                         && card->displayName().contains(needle, Qt::CaseInsensitive));
 }
 
 void HomeScreen::openFilterPanel() {
@@ -1223,7 +1274,7 @@ void HomeScreen::openFilterPanel() {
     m_filterPanel->setTags(m_allTags);
     const QRect r = m_header->filterButtonGeometry();
     m_filterPanel->popup(QRect(m_header->mapTo(this, r.topLeft()), r.size()),
-                         m_filter, m_viewMode == ViewMode::Trash);
+                         m_filter, m_viewMode == ViewMode::Trash, m_viewMode == ViewMode::Todos);
 }
 
 void HomeScreen::openFirstResult() {
@@ -1267,46 +1318,45 @@ void HomeScreen::updateHeaderAndEmptyState() {
         if (tc && !tc->isHidden()) ++visibleDocs;
     }
     visibleDocs += int(m_importingCards.size());
+    for (const StoreCard* card : m_storeCards)
+        visibleDocs += !card->isHidden();
     const int totalVisible = visibleFolders + visibleDocs;
     if (m_header) {
-        const bool animTitle = !m_settingsOpen && isVisible();
-        if (m_viewMode == ViewMode::Folder)
-            m_header->setFolderBreadcrumb(m_currentFolder, animTitle);
-        else if (m_viewMode == ViewMode::Tag) {
-            QString tname = QStringLiteral("Etiqueta");
-            for (const TagInfo& t : m_allTags) {
-                if (t.id == m_currentTagId) {
-                    tname = t.name;
-                    break;
-                }
-            }
-            m_header->setTagBreadcrumb(tname, animTitle);
-        } else if (m_viewMode == ViewMode::Favoritos)
-            m_header->setSectionTitle(QStringLiteral("Favoritos"), animTitle);
-        else if (m_viewMode == ViewMode::FoldersRoot)
-            m_header->setSectionTitle(QStringLiteral("Carpetas"), animTitle);
-        else if (m_viewMode == ViewMode::Trash)
-            m_header->setSectionTitle(QStringLiteral("Papelera"), animTitle);
-        else
-            m_header->setSectionTitle(QStringLiteral("Documentos"), animTitle);
+        if (m_viewMode == ViewMode::Folder) {
+            m_header->setFolderBreadcrumb(m_currentFolder);
+        } else if (m_viewMode == ViewMode::Tag) {
+            for (const TagInfo& t : std::as_const(m_allTags))
+                if (t.id == m_currentTagId)
+                    m_header->setTagTitle(t.name, tokens::folderColor(t.colorIndex).body2);
+        } else {
+            m_header->setSectionTitle(m_viewMode == ViewMode::Favoritos     ? QStringLiteral("Favoritos")
+                                      : m_viewMode == ViewMode::FoldersRoot ? QStringLiteral("Carpetas")
+                                      : m_viewMode == ViewMode::Trash       ? QStringLiteral("Papelera")
+                                      : m_viewMode == ViewMode::Store       ? QStringLiteral("Tienda")
+                                      : m_filter.kind == LibraryFilter::Boards ? QStringLiteral("Pizarras")
+                                      : m_filter.kind == LibraryFilter::Notebooks ? QStringLiteral("Cuadernos")
+                                      : m_filter.kind == LibraryFilter::Pdfs ? QStringLiteral("PDF")
+                                                                            : QStringLiteral("Documentos"));
+        }
 
-        const bool trash = m_viewMode == ViewMode::Trash;
-        m_header->setTrashEmptyButtonVisible(trash && !m_trashCards.isEmpty());
-        m_header->setFilterVisible(true);
-        m_header->setFilterActive(m_filter.activeCount() > 0);
+        const bool docsView = m_viewMode == ViewMode::Todos;
+        m_header->setActions(m_viewMode == ViewMode::Trash,
+                             m_viewMode == ViewMode::Tag || m_viewMode == ViewMode::Folder,
+                             totalVisible > 0, m_selecting);
+        m_header->top()->setFiltersVisible(docsView);
+        m_header->top()->setSortVisible(m_viewMode != ViewMode::Store);
+        m_header->top()->setFilter(m_filter.kind == LibraryFilter::Folders ? -1 : m_filter.kind,
+                                   LibraryFilter::sortLabel(m_filter.sort));
+        // En Documentos el tipo y el orden ya se ven: el punto avisa solo de lo que no está a la vista.
+        const int inSight = int(m_filter.kind != LibraryFilter::AllKinds) + int(m_filter.sort != LibraryFilter::Recent);
+        m_header->setFilterActive(m_filter.activeCount() - (docsView ? inSight : 0) > 0);
         m_header->setSearchScope(isSearching() && searchIsScoped() ? QFileInfo(m_currentFolder).fileName() : QString());
     }
     if (m_chipsBar) {
-        m_chipsBar->setFilter(m_filter);
-        m_chipsBar->setVisible(!m_settingsOpen && m_viewMode != ViewMode::Trash && m_chipsBar->hasChips());
+        m_chipsBar->setFilter(m_filter, m_viewMode == ViewMode::Todos);
+        m_chipsBar->setVisible(m_viewMode != ViewMode::Trash && m_viewMode != ViewMode::Store && m_chipsBar->hasChips());
     }
     configureEmptyState(totalVisible);
-    if (m_settingsOpen && m_header) {
-        m_header->setSectionTitle(QStringLiteral("Ajustes"));
-        m_header->setSettingsMode(true);
-        if (m_firstRunHint)
-            m_firstRunHint->hide();
-    }
 }
 
 void HomeScreen::configureEmptyState(int totalVisible) {
@@ -1314,10 +1364,17 @@ void HomeScreen::configureEmptyState(int totalVisible) {
         return;
     const bool firstRun = totalVisible == 0 && m_libraryEmpty && m_viewMode == ViewMode::Todos && !isSearching();
     if (m_firstRunHint)
-        m_firstRunHint->setVisible(firstRun && !m_settingsOpen);
+        m_firstRunHint->setVisible(firstRun);
     m_emptyState->setHidden(totalVisible != 0);
     if (totalVisible != 0)
         return;
+
+    if (m_viewMode == ViewMode::Store) {
+        m_emptyState->setContent(QStringLiteral("search"),
+                                 QStringLiteral("Sin resultados para «%1»").arg(m_header->searchText().trimmed()),
+                                 QStringLiteral("Prueba con otra palabra o mira en «Todas»."));
+        return;
+    }
 
     const bool filtered = m_filter.activeCount() > 0;
     auto clearFilter = [this] {
@@ -1351,14 +1408,13 @@ void HomeScreen::configureEmptyState(int totalVisible) {
     } else if (m_viewMode == ViewMode::Trash) {
         const int days = LibraryStore::trashRetentionDays();
         const QString msg = days > 0
-            ? QStringLiteral("Lo que borres se guarda aquí <b>%1 días</b> por si cambias de opinión.").arg(days)
-            : QStringLiteral("La limpieza automática está desactivada.");
+            ? QStringLiteral("Lo que elimines se queda aquí %1 días.").arg(days)
+            : QStringLiteral("Lo que elimines se queda aquí hasta que la vacíes.");
         m_emptyState->setContent(QStringLiteral("trash"), QStringLiteral("La papelera está vacía"), msg);
     } else if (m_viewMode == ViewMode::Favoritos) {
         m_emptyState->setContent(
             QStringLiteral("star"), QStringLiteral("Aún no tienes favoritos"),
-            QStringLiteral("Clic derecho › <b>Añadir a favoritos</b> o <kbd>Ctrl B</kbd> sobre cualquier "
-                           "documento o carpeta para tenerlo a mano aquí."));
+            QStringLiteral("Toca la estrella de una hoja, o pulsa <kbd>Ctrl B</kbd> sobre ella, para tenerla siempre aquí."));
     } else if (m_viewMode == ViewMode::Tag) {
         TagInfo current;
         for (const TagInfo& t : m_allTags) {
@@ -1370,7 +1426,7 @@ void HomeScreen::configureEmptyState(int totalVisible) {
         m_emptyState->setContent(
             QStringLiteral("tag"),
             QStringLiteral("Nada con «%1» todavía").arg(current.name.toHtmlEscaped()),
-            QStringLiteral("Añade esta etiqueta desde el clic derecho de un documento, o bórrala si ya no la usas."),
+            QStringLiteral("Arrastra una hoja hasta la etiqueta para añadirla, o bórrala si ya no la usas."),
             {{QStringLiteral("Borrar etiqueta"), [this, current] { deleteTagWithUndo(current); },
               QStringLiteral("trash"), true}});
     } else if (filtered) {
@@ -1384,7 +1440,7 @@ void HomeScreen::configureEmptyState(int totalVisible) {
     } else if (m_viewMode == ViewMode::FoldersRoot) {
         m_emptyState->setContent(
             QStringLiteral("folder"), QStringLiteral("Aún no tienes carpetas"),
-            QStringLiteral("Usa <b>+&nbsp;Nuevo</b> › <b>Carpeta</b> para organizar tus pizarras y cuadernos."));
+            QStringLiteral("Crea una con <b>+</b>, junto a Carpetas, para ordenar tus pizarras y cuadernos."));
     } else if (firstRun) {
         m_emptyState->setContent(QStringLiteral("library"), QStringLiteral("Tu biblioteca está lista"),
                                  QStringLiteral("Crea tu primera pizarra o cuaderno con <b>+&nbsp;Nuevo</b>, abre una nota "
@@ -1398,16 +1454,21 @@ void HomeScreen::configureEmptyState(int totalVisible) {
 void HomeScreen::relayoutGrid() {
     if (!m_gridContent || !m_scroll)
         return;
-    constexpr int cardW = ObjectCard::kCardWidth;
-    constexpr int cardH = ObjectCard::kCardHeight;
-    constexpr int minGap = 18;
-    constexpr int rowGap = 24;
-    const bool trashView = m_viewMode == ViewMode::Trash && m_trashBar && !m_trashCards.isEmpty();
-    const int top = trashView ? 14 + m_trashBar->height() + 14 : 22;
-
-    const int contentWidth = m_scroll->viewport()->width() - 14;
-    const int columns = std::max(1, (contentWidth + minGap) / (cardW + minGap));
-    const qreal colWidth = qreal(std::max(contentWidth, cardW)) / columns;
+    constexpr int gap = 20;
+    constexpr int rowGap = 26;
+    const int contentWidth = m_scroll->width() - 24; // hueco fijo para la barra de desplazamiento
+    const int count = std::max(1, (contentWidth + gap) / 234);
+    const int tileW = (contentWidth - (count - 1) * gap) / count;
+    const int tileH = qRound(tileW * 11.0 / 16) + 51;
+    int top = 10;
+    if (m_viewMode == ViewMode::Store) {
+        m_storeCategories->setGeometry(0, top, std::min(contentWidth, 720), m_storeCategories->height());
+        top += m_storeCategories->height() + 20;
+    }
+    if (!m_chipsBar->isHidden()) {
+        m_chipsBar->setGeometry(0, top, std::max(0, contentWidth), m_chipsBar->height());
+        top += m_chipsBar->height() + 10;
+    }
 
     struct Section {
         ResultGroupLabel* label = nullptr;
@@ -1452,40 +1513,109 @@ void HomeScreen::relayoutGrid() {
         }
         sections << unified;
     }
-    if (trashView)
-        m_trashBar->setGeometry(0, 12, std::max(0, contentWidth), m_trashBar->height());
-
     int y = top;
+    qDeleteAll(m_dateLabels);
+    m_dateLabels.clear();
+    const auto heading = [&](const QString& title) {
+        if (y > top)
+            y += 9;
+        auto* label = new ResultGroupLabel(title, m_gridContent);
+        label->applyTheme(homePaletteFor(m_dark));
+        label->setGeometry(0, y, contentWidth, label->height());
+        label->show();
+        m_dateLabels.append(label);
+        y += 40;
+    };
+    if (m_viewMode == ViewMode::Store) {
+        for (int category = 0; category < storeCategories().size(); ++category) {
+            int i = 0;
+            for (StoreCard* card : std::as_const(m_storeCards)) {
+                if (card->isHidden() || card->category() != category)
+                    continue;
+                if (i == 0)
+                    heading(storeCategories().at(category));
+                card->setGeometry((i % count) * (tileW + gap), y + (i / count) * (tileH + rowGap), tileW, tileH);
+                ++i;
+            }
+            y += (i + count - 1) / count * (tileH + rowGap);
+        }
+        sections.clear();
+    }
+    const bool groupDates = folders.items.isEmpty() && m_importingCards.isEmpty()
+        && m_viewMode != ViewMode::Trash && !isSearching() && m_filter.sort != LibraryFilter::Name;
+    bool newNote = false;
+    if (groupDates && !m_cards.isEmpty()) {
+        QList<QWidget*>& cards = sections.first().items;
+        if (m_viewMode == ViewMode::Todos && !m_selecting && m_filter.kind == LibraryFilter::AllKinds
+            && m_filter.sort == LibraryFilter::Recent) {
+            heading(QStringLiteral("Recientes"));
+            const int recent = std::min(int(cards.size()), 2 * count - 1);
+            const auto place = [&](QWidget* item, int i) {
+                item->setGeometry((i % count) * (tileW + gap), y + (i / count) * (tileH + rowGap), tileW, tileH);
+            };
+            place(m_newNote, 0);
+            for (int i = 1; i <= recent; ++i)
+                place(cards.takeFirst(), i);
+            y += (recent + count) / count * (tileH + rowGap);
+            newNote = true;
+        }
+        const QLocale spanish(QLocale::Spanish);
+        QDate previous;
+        int column = 0;
+        for (QWidget* item : std::as_const(cards)) {
+            const auto* notebook = static_cast<NotebookCard*>(item);
+            const QDate date = notebook->meta().modified.date();
+            const QDate month(date.year(), date.month(), 1);
+            if (!previous.isValid() || previous != month) {
+                if (column)
+                    y += tileH + rowGap;
+                column = 0;
+                QString title = spanish.standaloneMonthName(date.month(), QLocale::LongFormat);
+                if (!title.isEmpty())
+                    title[0] = title[0].toUpper();
+                else
+                    title = QStringLiteral("Sin fecha");
+                if (date.isValid() && date.year() != QDate::currentDate().year())
+                    title += QStringLiteral(" %1").arg(date.year());
+                heading(title);
+                previous = month;
+            }
+            item->setGeometry(column * (tileW + gap), y, tileW, tileH);
+            if (++column == count) {
+                column = 0;
+                y += tileH + rowGap;
+            }
+        }
+        if (column)
+            y += tileH + rowGap;
+        sections.clear();
+    }
     for (const Section& sec : sections) {
         if (sec.items.isEmpty())
             continue;
         if (sec.label) {
-            sec.label->setGeometry(int((colWidth - cardW) / 2.0) + 8, y, 300, sec.label->height());
-            y += sec.label->height() + 6;
+            sec.label->setGeometry(0, y, contentWidth, sec.label->height());
+            y += 40;
         }
-        int index = 0;
-        for (QWidget* w : sec.items) {
-            const int row = index / columns;
-            const int col = index % columns;
-            w->setGeometry(int(col * colWidth + (colWidth - cardW) / 2.0), y + row * (cardH + rowGap), cardW, cardH);
-            if (!w->property("finilyHideUntilLanded").toBool())
-                w->show();
-            ++index;
+        for (int i = 0; i < sec.items.size(); ++i) {
+            sec.items.at(i)->setGeometry((i % count) * (tileW + gap), y + (i / count) * (tileH + rowGap), tileW, tileH);
+            sec.items.at(i)->show();
         }
-        const int rows = (index + columns - 1) / columns;
-        y += rows * (cardH + rowGap) + 6;
+        y += int((sec.items.size() + count - 1) / count) * (tileH + rowGap) + 9;
     }
 
+    m_newNote->setVisible(newNote);
     m_gridContent->setMinimumHeight(y + 24);
     if (m_firstRunHint && m_firstRunHint->isVisible()) {
-        const QRect a = createMenuAnchor();
+        const QRect a = newButtonRect();
         m_firstRunHint->move(a.center().x() - m_firstRunHint->width() + 4, a.bottom() + 6);
         m_firstRunHint->raise();
     }
     if (m_emptyState && !m_emptyState->isHidden()) {
         const int h = m_emptyState->preferredHeight();
         const int avail = m_scroll->viewport()->height();
-        m_emptyState->setGeometry(0, std::max(40, (avail - h) / 2 - 30), std::max(0, contentWidth), h);
+        m_emptyState->setGeometry(0, std::max(top + 40, (avail - h) / 2), std::max(0, contentWidth), h);
+        m_gridContent->setMinimumHeight(m_emptyState->geometry().bottom() + 24);
     }
 }
 
@@ -1504,6 +1634,8 @@ QString HomeScreen::keyForCard(const ObjectCard* card) const {
         return keyForFolder(fc->meta().relativePath);
     if (const auto* nc = qobject_cast<const NotebookCard*>(card))
         return keyForDoc(nc->filePath());
+    if (const auto* tc = qobject_cast<const TrashCard*>(card))
+        return QStringLiteral("trash:") + tc->entry().id;
     return {};
 }
 
@@ -1516,6 +1648,10 @@ QVector<ObjectCard*> HomeScreen::orderedCards() const {
     for (NotebookCard* nc : m_cards) {
         if (nc && !nc->isHidden())
             all.append(nc);
+    }
+    for (TrashCard* tc : m_trashCards) {
+        if (tc && !tc->isHidden())
+            all.append(tc);
     }
     std::sort(all.begin(), all.end(), [](const ObjectCard* a, const ObjectCard* b) {
         if (a->y() != b->y())
@@ -1558,39 +1694,73 @@ void HomeScreen::handleCardSelectionClick(ObjectCard* card, Qt::KeyboardModifier
         m_selectedKeys.insert(key);
         m_lastClickedKey = key;
     }
+    m_selecting = true;
+    updateHeaderAndEmptyState();
+    relayoutGrid();
+    syncCardSelectionVisuals();
+}
+
+void HomeScreen::setSelecting(bool on) {
+    if (!on)
+        m_selectedKeys.clear();
+    if (m_selecting == on)
+        return;
+    m_selecting = on;
+    updateHeaderAndEmptyState();
+    relayoutGrid();
     syncCardSelectionVisuals();
 }
 
 void HomeScreen::selectAllVisible() {
+    if (orderedCards().isEmpty())
+        return;
     m_selectedKeys.clear();
     for (ObjectCard* card : orderedCards()) {
         const QString k = keyForCard(card);
         if (!k.isEmpty())
             m_selectedKeys.insert(k);
     }
-    syncCardSelectionVisuals();
-}
-
-void HomeScreen::clearSelection() {
-    if (m_selectedKeys.isEmpty())
-        return;
-    m_selectedKeys.clear();
+    m_selecting = true;
+    updateHeaderAndEmptyState();
+    relayoutGrid();
     syncCardSelectionVisuals();
 }
 
 void HomeScreen::syncCardSelectionVisuals() {
-    for (FolderCard* fc : m_folderCards) {
-        if (fc)
-            fc->setSelected(m_selectedKeys.contains(keyForFolder(fc->meta().relativePath)));
+    const auto sync = [this](ObjectCard* card) {
+        if (!card)
+            return;
+        card->setPicking(m_selecting);
+        card->setSelected(m_selectedKeys.contains(keyForCard(card)));
+    };
+    for (FolderCard* fc : m_folderCards)
+        sync(fc);
+    for (NotebookCard* nc : m_cards)
+        sync(nc);
+    for (TrashCard* tc : m_trashCards)
+        sync(tc);
+    if (!m_selectionBar || !m_scroll)
+        return;
+    bool overlayOpen = (m_menu && m_menu->isVisible()) || (m_confirm && m_confirm->isVisible());
+    if (!overlayOpen) {
+        for (auto* sheet : findChildren<GlassSheet*>(QString(), Qt::FindDirectChildrenOnly)) {
+            if (sheet->isVisible()) {
+                overlayOpen = true;
+                break;
+            }
+        }
     }
-    for (NotebookCard* nc : m_cards) {
-        if (nc)
-            nc->setSelected(m_selectedKeys.contains(keyForDoc(nc->filePath())));
+    if (m_selecting && !overlayOpen) {
+        const QPoint tl = m_scroll->mapTo(this, QPoint(0, 0));
+        m_selectionBar->showFor(int(m_selectedKeys.size()), m_viewMode == ViewMode::Trash,
+                                QRect(tl.x(), 0, m_scroll->width(), height()));
+    } else {
+        m_selectionBar->hide();
     }
 }
 
 void HomeScreen::startInternalDrag(ObjectCard* sourceCard, const QPoint& globalPos) {
-    if (!sourceCard || m_settingsOpen || m_viewMode == ViewMode::Trash)
+    if (!sourceCard || m_viewMode == ViewMode::Trash)
         return;
     const QString sourceKey = keyForCard(sourceCard);
     if (sourceKey.isEmpty())
@@ -1608,9 +1778,6 @@ void HomeScreen::startInternalDrag(ObjectCard* sourceCard, const QPoint& globalP
                 m_dragDocPaths.append(nc->filePath());
         }
     } else {
-        m_selectedKeys.clear();
-        m_selectedKeys.insert(sourceKey);
-        syncCardSelectionVisuals();
         if (auto* fc = qobject_cast<FolderCard*>(sourceCard))
             m_dragFolderRels.append(fc->meta().relativePath);
         else if (auto* nc = qobject_cast<NotebookCard*>(sourceCard))
@@ -1637,61 +1804,59 @@ void HomeScreen::startInternalDrag(ObjectCard* sourceCard, const QPoint& globalP
     updateInternalDrag(globalPos);
 }
 
-void HomeScreen::updateDropTargetHighlight(const QPoint& globalPos, QString* outFolderRel,
-                                           QString* outLabel) {
-    QString targetRel;
-    QString targetLabel;
-
-    if (m_sidebar && m_sidebar->isVisible()) {
-        const QString sbRel = m_sidebar->folderAtGlobalPos(globalPos);
-        if (!sbRel.isEmpty()) {
-            targetRel = sbRel;
-            targetLabel = QFileInfo(sbRel).fileName();
-        }
-    }
-    if (targetRel.isEmpty()) {
+SidebarDrop HomeScreen::updateDropTarget(const QPoint& globalPos) {
+    SidebarDrop drop;
+    if (m_sidebar && m_sidebar->isVisible())
+        drop = m_sidebar->dropAt(globalPos);
+    if (drop.kind == SidebarDrop::None && m_scroll->viewport()->rect().contains(m_scroll->viewport()->mapFromGlobal(globalPos))) {
         for (FolderCard* fc : m_folderCards) {
-            if (!fc || !fc->isVisible())
-                continue;
-            const QPoint lp = fc->mapFromGlobal(globalPos);
-            if (fc->rect().contains(lp) && !m_dragFolderRels.contains(fc->meta().relativePath)) {
-                targetRel = fc->meta().relativePath;
-                targetLabel = fc->meta().name;
+            if (fc && fc->isVisible() && !m_dragFolderRels.contains(fc->meta().relativePath)
+                && fc->rect().contains(fc->mapFromGlobal(globalPos))) {
+                drop = {SidebarDrop::Folder, fc->meta().relativePath, fc->meta().name};
                 break;
             }
         }
     }
 
-    // Evitar mover una carpeta dentro de sí misma o un descendiente.
-    if (!targetRel.isEmpty()) {
-        for (const QString& draggedFolder : m_dragFolderRels) {
-            if (targetRel == draggedFolder || targetRel.startsWith(draggedFolder + QLatin1Char('/'))) {
-                targetRel.clear();
-                targetLabel.clear();
-                break;
-            }
-        }
+    if (drop.kind == SidebarDrop::Folder) {
+        // Ni una carpeta dentro de sí misma, ni algo a la carpeta donde ya está.
+        for (const QString& dragged : std::as_const(m_dragFolderRels))
+            if (drop.id == dragged || drop.id.startsWith(dragged + QLatin1Char('/')))
+                return clearDropTarget();
+        const QString destDir = QDir::cleanPath(LibraryStore::resolveDirectory(drop.id));
+        const bool allThere = m_dragFolderRels.isEmpty()
+            && std::all_of(m_dragDocPaths.cbegin(), m_dragDocPaths.cend(), [&](const QString& path) {
+                   return QDir::cleanPath(QFileInfo(path).absolutePath()) == destDir;
+               });
+        if (allThere)
+            return clearDropTarget();
     }
+    if (drop.kind == SidebarDrop::Tag && m_dragDocPaths.isEmpty()) // las carpetas no llevan etiquetas
+        return clearDropTarget();
 
-    for (FolderCard* fc : m_folderCards) {
+    for (FolderCard* fc : m_folderCards)
         if (fc)
-            fc->setDropTarget(!targetRel.isEmpty() && fc->meta().relativePath == targetRel);
-    }
+            fc->setDropTarget(drop.kind == SidebarDrop::Folder && fc->meta().relativePath == drop.id);
     if (m_sidebar)
-        m_sidebar->setDropHighlightFolder(targetRel);
-    if (outFolderRel)
-        *outFolderRel = targetRel;
-    if (outLabel)
-        *outLabel = targetLabel;
+        m_sidebar->setDropHighlight(drop);
+    return drop;
+}
+
+SidebarDrop HomeScreen::clearDropTarget() {
+    for (FolderCard* fc : m_folderCards)
+        if (fc)
+            fc->setDropTarget(false);
+    if (m_sidebar)
+        m_sidebar->setDropHighlight({});
+    return {};
 }
 
 void HomeScreen::updateInternalDrag(const QPoint& globalPos) {
     if (!m_internalDragging || !m_dragGhost)
         return;
-    QString targetRel, targetLabel;
-    updateDropTargetHighlight(globalPos, &targetRel, &targetLabel);
+    updateDropTarget(globalPos);
     const int count = int(m_dragDocPaths.size() + m_dragFolderRels.size());
-    m_dragGhost->updateDrag(m_dragSnap, mapFromGlobal(globalPos), targetLabel, count, m_dark);
+    m_dragGhost->updateDrag(m_dragSnap, mapFromGlobal(globalPos), count, m_dark);
 }
 
 void HomeScreen::finishInternalDrag(const QPoint& globalPos, bool cancelled) {
@@ -1703,22 +1868,16 @@ void HomeScreen::finishInternalDrag(const QPoint& globalPos, bool cancelled) {
         m_dragSourceCard = nullptr;
     }
 
-    QString targetRel, targetLabel;
-    if (!cancelled)
-        updateDropTargetHighlight(globalPos, &targetRel, &targetLabel);
-
+    const SidebarDrop drop = cancelled ? SidebarDrop{} : updateDropTarget(globalPos);
+    clearDropTarget();
     for (FolderCard* fc : m_folderCards) {
-        if (fc) {
+        if (fc)
             fc->setDimmed(false);
-            fc->setDropTarget(false);
-        }
     }
     for (NotebookCard* nc : m_cards) {
         if (nc)
             nc->setDimmed(false);
     }
-    if (m_sidebar)
-        m_sidebar->setDropHighlightFolder(QString());
     if (m_dragGhost)
         m_dragGhost->clear();
 
@@ -1728,19 +1887,25 @@ void HomeScreen::finishInternalDrag(const QPoint& globalPos, bool cancelled) {
     m_dragFolderRels.clear();
     m_dragSnap = QPixmap();
 
-    if (!cancelled && !targetRel.isEmpty() && (!docs.isEmpty() || !folders.isEmpty())) {
+    if (drop.kind == SidebarDrop::None)
+        return;
+    setSelecting(false);
+    if (drop.kind == SidebarDrop::Folder) {
         PendingMoveTarget t;
         t.docPaths = docs;
         t.folderRels = folders;
-        t.label = (docs.size() + folders.size() == 1)
-            ? (docs.size() == 1 ? QFileInfo(docs.first()).completeBaseName() : QFileInfo(folders.first()).fileName())
-            : QStringLiteral("%1 elementos").arg(docs.size() + folders.size());
-        executeMoveTarget(t, targetRel, true);
+        executeMoveTarget(t, drop.id, true);
+    } else if (drop.kind == SidebarDrop::Tag) {
+        addTagWithUndo(docs, drop.id, drop.name);
+    } else if (drop.kind == SidebarDrop::Favorites) {
+        setFavoritesWithUndo(docs, folders, true);
+    } else {
+        trashWithUndo(docs, folders);
     }
 }
 
 void HomeScreen::dragEnterEvent(QDragEnterEvent* event) {
-    if (m_settingsOpen || m_viewMode == ViewMode::Trash)
+    if (m_viewMode == ViewMode::Trash)
         return;
     const QStringList files = droppedLocalFiles(event->mimeData());
     if (files.isEmpty())
@@ -1752,7 +1917,7 @@ void HomeScreen::dragEnterEvent(QDragEnterEvent* event) {
             : QStringLiteral("Documentos");
         m_dropZone->setTargetName(target);
         m_dropZone->setDark(m_dark);
-        m_dropZone->setGeometry(QRect(m_scroll->mapTo(this, QPoint(0, 0)), m_scroll->size()));
+        placeDropZone();
         m_dropZone->show();
         m_dropZone->raise();
     }
@@ -1780,7 +1945,7 @@ void HomeScreen::dropEvent(QDropEvent* event) {
     for (const QString& file : files) {
         const QString ext = QFileInfo(file).suffix().toLower();
         if (ext == QLatin1String("pdf")) {
-            startPdfImport(file, folder);
+            openPdfSheet(folder, file);
         } else if (ext == QLatin1String("finily")) {
             if (!targetDir.isEmpty()) {
                 QDir().mkpath(targetDir);
@@ -1817,15 +1982,14 @@ bool HomeScreen::eventFilter(QObject* watched, QEvent* event) {
         }
     }
 
-    if (watched == m_gridContent && !m_settingsOpen && !m_internalDragging) {
+    if (watched == m_gridContent && !m_internalDragging) {
         if (event->type() == QEvent::MouseButtonPress) {
             auto* me = static_cast<QMouseEvent*>(event);
             const QPoint pos = me->pos();
             QWidget* hit = m_gridContent->childAt(pos);
             if (!hit || hit == m_gridContent || hit == m_emptyState) {
                 if (me->button() == Qt::LeftButton) {
-                    if (!(me->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier)))
-                        clearSelection();
+                    m_marqueeBase = m_selecting ? m_selectedKeys : QSet<QString>{};
                     if (m_viewMode != ViewMode::Trash) {
                         m_marqueeActive = true;
                         m_marqueeOrigin = pos;
@@ -1836,9 +2000,6 @@ bool HomeScreen::eventFilter(QObject* watched, QEvent* event) {
                             m_marquee->raise();
                         }
                     }
-                } else if (me->button() == Qt::RightButton && m_viewMode != ViewMode::Trash) {
-                    showEmptySpaceMenu(me->globalPosition().toPoint());
-                    return true;
                 }
             }
         } else if (event->type() == QEvent::MouseMove && m_marqueeActive) {
@@ -1846,7 +2007,7 @@ bool HomeScreen::eventFilter(QObject* watched, QEvent* event) {
             const QRect r = QRect(m_marqueeOrigin, me->pos()).normalized();
             if (m_marquee)
                 m_marquee->setSelectionRect(r, m_dark);
-            m_selectedKeys.clear();
+            m_selectedKeys = m_marqueeBase; // lo ya elegido se conserva
             for (ObjectCard* card : orderedCards()) {
                 if (card->geometry().intersects(r)) {
                     const QString k = keyForCard(card);
@@ -1854,68 +2015,50 @@ bool HomeScreen::eventFilter(QObject* watched, QEvent* event) {
                         m_selectedKeys.insert(k);
                 }
             }
-            syncCardSelectionVisuals();
+            if (!m_selecting && !m_selectedKeys.isEmpty())
+                setSelecting(true);
+            else
+                syncCardSelectionVisuals();
             return true;
         } else if (event->type() == QEvent::MouseButtonRelease && m_marqueeActive) {
             m_marqueeActive = false;
             if (m_marquee)
                 m_marquee->hide();
+            if (!m_selectedKeys.isEmpty())
+                setSelecting(true);
             return true;
         }
     }
     return QWidget::eventFilter(watched, event);
 }
 
-QHash<QString, QPoint> HomeScreen::captureCardPositions() const {
-    QHash<QString, QPoint> map;
-    for (FolderCard* fc : m_folderCards) {
-        if (fc && !fc->isHidden())
-            map.insert(keyForFolder(fc->meta().relativePath), fc->pos());
-    }
-    for (NotebookCard* nc : m_cards) {
-        if (nc && !nc->isHidden())
-            map.insert(keyForDoc(nc->filePath()), nc->pos());
-    }
-    return map;
-}
-
-QVector<QPair<QString, QWidget*>> HomeScreen::currentCardWidgets() const {
-    QVector<QPair<QString, QWidget*>> out;
-    for (FolderCard* fc : m_folderCards) {
-        if (fc && !fc->isHidden())
-            out.append({keyForFolder(fc->meta().relativePath), fc});
-    }
-    for (NotebookCard* nc : m_cards) {
-        if (nc && !nc->isHidden())
-            out.append({keyForDoc(nc->filePath()), nc});
-    }
-    return out;
-}
-
-void HomeScreen::refreshLibraryWithFlip(const QHash<QString, QPoint>& beforePos, int staggerMs) {
-    refreshLibrary();
-    if (!m_skipNextFlip)
-        animateGridFlip(beforePos, currentCardWidgets(), staggerMs);
+QRect HomeScreen::newButtonRect() const {
+    const QRect r = m_header->newButtonGeometry();
+    return QRect(m_header->mapTo(this, r.topLeft()), r.size());
 }
 
 void HomeScreen::openCreateMenu() {
-    if (!m_createMenu)
-        return;
-    if (m_createMenu->isVisible()) {
-        m_createMenu->closeMenu();
-        return;
-    }
-    const QString folderName = (m_viewMode == ViewMode::Folder)
-        ? QFileInfo(m_currentFolder).fileName()
-        : QString();
-    m_createMenu->openAnchoredTo(createMenuAnchor(), folderName);
-}
-
-QRect HomeScreen::createMenuAnchor() const {
-    if (!m_header)
-        return {};
-    const QRect r = m_header->newButtonGeometry();
-    return QRect(m_header->mapTo(this, r.topLeft()), r.size());
+    constexpr int kWidth = 210;
+    const QRect button = newButtonRect();
+    const QPoint at(button.right() + 1 - kWidth, button.bottom() + 12);
+    const QString folder = (m_viewMode == ViewMode::Folder) ? m_currentFolder : QString();
+    m_menu->popup(at, {
+        HomeMenuItem::act(QStringLiteral("board"), QStringLiteral("Pizarra"), [this, folder] {
+            m_boardSheet->setFolders(m_allFolders);
+            m_boardSheet->setTags(m_allTags);
+            m_boardSheet->openCreate(folder, homePaletteFor(m_dark), m_dark);
+        }),
+        HomeMenuItem::act(QStringLiteral("book"), QStringLiteral("Cuaderno"), [this, folder] {
+            m_notebookSheet->setFolders(m_allFolders);
+            m_notebookSheet->setTags(m_allTags);
+            m_notebookSheet->openCreate(folder, homePaletteFor(m_dark), m_dark);
+        }),
+        HomeMenuItem::act(QStringLiteral("pdf"), QStringLiteral("Importar PDF"), [this, folder] { openPdfSheet(folder); }),
+        HomeMenuItem::act(QStringLiteral("folder"), QStringLiteral("Carpeta"), [this, folder] {
+            m_folderSheet->setFolders(m_allFolders);
+            m_folderSheet->openCreate(folder, homePaletteFor(m_dark), m_dark);
+        }),
+    }, kWidth);
 }
 
 void HomeScreen::launchQuickNote() {
@@ -1967,10 +2110,6 @@ void HomeScreen::hideUpdateBanner() {
     m_updateDismissed = true;
     if (m_updateBanner)
         m_updateBanner->hideBanner();
-    if (m_sidebar)
-        m_sidebar->setUpdateDotVisible(true);
-    if (m_header)
-        m_header->setUpdateDotVisible(true);
     QTimer::singleShot(0, this, &HomeScreen::relayoutGrid);
 }
 
@@ -1980,7 +2119,7 @@ void HomeScreen::showErrorToast(const QString& text) {
 
 void HomeScreen::showInfoToast(const QString& text, const QString& icon) {
     if (m_toast)
-        m_toast->showMessage(text, {}, {}, 3500, icon);
+        m_toast->showMessage(text, {}, {}, icon);
 }
 
 } // namespace finily

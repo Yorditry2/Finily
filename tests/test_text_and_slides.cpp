@@ -5,8 +5,7 @@
 #include "core/Utils.h"
 #include "engine/DocumentSerializer.h"
 #include "engine/PdfEngine.h"
-#include "engine/SlideBlocks.h"
-#include "engine/SlideTemplates.h"
+#include "engine/PageBackdrop.h"
 #include "engine/TextEngine.h"
 
 #include <QByteArray>
@@ -136,76 +135,21 @@ private slots:
         }
     }
 
-    void slideTemplatesGenerateProtectedBaseLayer() {
-        const ThemeConfig theme = getThemeConfig(ThemeId::DarkBoard);
+    void pageBackdropPaintsGradient() {
         const QRectF sheet = sheetRectForPageFormat(PageFormat::Slide16x9);
         QVERIFY(!sheet.isEmpty());
-        QCOMPARE(slideLayoutCatalog().size(), 6);
+        PageBackdrop backdrop;
+        backdrop.solidColor = QColor(QStringLiteral("#132a23"));
+        backdrop.gradientEndColor = QColor(QStringLiteral("#0f172a"));
 
-        for (int kind = 0; kind < 6; ++kind) {
-            PageBackdrop backdrop;
-            backdrop.solidColor = QColor(QStringLiteral("#132a23"));
-            backdrop.gradientEndColor = QColor(QStringLiteral("#0f172a"));
-            const PageData page = buildSlidePage(static_cast<SlideLayoutKind>(kind), theme,
-                                                 kind + 1, QStringLiteral("GEOMETRÍA"),
-                                                 QStringLiteral("Semejanza de triángulos"), backdrop);
-            QVERIFY(!page.shapes.isEmpty());
-            QVERIFY(!page.texts.isEmpty());
-            for (const auto& shape : page.shapes) {
-                QVERIFY(shape.baseLayer);
-                QVERIFY(sheet.contains(shape.bounds));
-            }
-            for (const auto& text : page.texts) {
-                QVERIFY(text.baseLayer);
-                QVERIFY(sheet.contains(text.pos));
-                QVERIFY(text.bounds.intersects(sheet));
-            }
-            QVERIFY(page.backdrop.has_value());
-            QCOMPARE(page.backdrop->solidColor, backdrop.solidColor);
-
-            QImage canvas(640, 360, QImage::Format_ARGB32_Premultiplied);
-            canvas.fill(Qt::black);
-            QPainter painter(&canvas);
-            painter.setWindow(sheet.toRect());
-            drawPageBackdrop(painter, sheet, *page.backdrop);
-            painter.end();
-            QVERIFY(canvas.pixelColor(320, 180).isValid());
-        }
-    }
-
-    void slideBlocksAndProblemOrdinal() {
-        const ThemeConfig theme = getThemeConfig(ThemeId::PaperLight);
-        QCOMPARE(slideBlockCatalog().size(), 3);
-        for (int kind = 0; kind < 3; ++kind) {
-            const auto block = buildSlideBlock(static_cast<SlideBlockKind>(kind), QPointF(0.0, 0.0),
-                                               theme, 2);
-            QVERIFY(!block.shapes.isEmpty());
-            QVERIFY(!block.texts.isEmpty());
-            QString group;
-            for (const auto& shape : block.shapes) {
-                QVERIFY(shape.baseLayer);
-                if (group.isEmpty())
-                    group = shape.groupId;
-                QCOMPARE(shape.groupId, group);
-            }
-            for (const auto& text : block.texts) {
-                QVERIFY(text.baseLayer);
-                if (group.isEmpty())
-                    group = text.groupId;
-                QCOMPARE(text.groupId, group);
-            }
-        }
-
-        QVector<PageData> pages(1);
-        TextItem one;
-        one.text = QStringLiteral("PROBLEMA 01 · Enunciado");
-        TextItem two;
-        two.text = QStringLiteral("PROBLEMA 02 · Enunciado");
-        TextItem three;
-        three.text = QStringLiteral("PROBLEMA 7 · Enunciado");
-        pages[0].texts = {one, two, three};
-        QCOMPARE(nextProblemOrdinal(pages), 8);
-        QCOMPARE(nextProblemOrdinal({}), 1);
+        QImage canvas(640, 360, QImage::Format_ARGB32_Premultiplied);
+        canvas.fill(Qt::black);
+        QPainter painter(&canvas);
+        painter.setWindow(sheet.toRect());
+        drawPageBackdrop(painter, sheet, backdrop);
+        painter.end();
+        QVERIFY(canvas.pixelColor(320, 180) != QColor(Qt::black));
+        QVERIFY(canvas.pixelColor(10, 10) != canvas.pixelColor(630, 350));
     }
 
     void presentationRoundTripAndVectorPdfExport() {
@@ -218,9 +162,13 @@ private slots:
         backdrop.solidColor = QColor(QStringLiteral("#132a23"));
         backdrop.gradientEndColor = QColor(QStringLiteral("#0f172a"));
         backdrop.gradientAngleDeg = 135.0;
-        const QVector<PageData> pages = {
-            buildSlidePage(SlideLayoutKind::TitleCover, theme, 1, QStringLiteral("CLASE"),
-                           QStringLiteral("Semejanza"), backdrop)};
+        // Presentación creada con una versión anterior: fondo + texto de capa base.
+        PageData slide;
+        slide.backdrop = backdrop;
+        TextItem title = test::makeText(QPointF(-560.0, -260.0), QStringLiteral("Semejanza"), 48.0);
+        title.baseLayer = true;
+        slide.texts.append(title);
+        const QVector<PageData> pages = {slide};
 
         TextItem rich = pages.first().texts.first();
         rich.id = QStringLiteral("rich-effects");
@@ -295,17 +243,14 @@ private slots:
         QVERIFY(bb.width() > ba.width() * 1.08);
         QVERIFY(bb.height() > ba.height() * 1.08);
 
-        // Serialización y carga de isCalcResult + calcSourceStrokeIds incluso con fontSize < 1 (zoom 20x).
+        // Serialización y carga de un texto con fontSize < 1 (zoom 20x).
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
-        const QString path = dir.filePath(QStringLiteral("calc.finily"));
+        const QString path = dir.filePath(QStringLiteral("tiny.finily"));
         PageData page;
         TextItem tiny = a;
-        tiny.id = QStringLiteral("calc-tiny");
+        tiny.id = QStringLiteral("text-tiny");
         tiny.fontSize = 0.65;
-        tiny.isCalcResult = true;
-        tiny.calcSourceStrokeIds = {QStringLiteral("eq-top"), QStringLiteral("eq-bot"),
-                                    QStringLiteral("expr-1")};
         tiny.bounds = computeTextWorldBounds(tiny);
         page.texts.append(tiny);
 
@@ -318,8 +263,6 @@ private slots:
         const PageData restored = deserializePage(
             loaded.value(QStringLiteral("pages")).toArray().at(0).toObject(), pdfSources);
         QCOMPARE(restored.texts.size(), 1);
-        QVERIFY(restored.texts.first().isCalcResult);
-        QCOMPARE(restored.texts.first().calcSourceStrokeIds, tiny.calcSourceStrokeIds);
         QVERIFY(std::abs(restored.texts.first().fontSize - 0.65) < 1e-6);
     }
 };

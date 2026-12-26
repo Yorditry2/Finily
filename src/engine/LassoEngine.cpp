@@ -848,7 +848,7 @@ void selectByLasso(const QPolygonF& poly,
     if (poly.size() < 3) {
         return;
     }
-    if (filter.ink) {
+    if (filter.ink || filter.highlighter) {
         const QRectF polyRect = poly.boundingRect();
         const bool isRectPoly = (poly.size() == 4);
         auto segmentIntersectsRect = [](const QPointF& a, const QPointF& b, const QRectF& r) -> bool {
@@ -867,6 +867,9 @@ void selectByLasso(const QPolygonF& poly,
         };
         for (const auto& s : strokes) {
             if (s.points.isEmpty()) {
+                continue;
+            }
+            if (s.tool == ToolType::Highlighter ? !filter.highlighter : !filter.ink) {
                 continue;
             }
             qsizetype inside = 0;
@@ -1209,7 +1212,7 @@ bool straightenSelectedStrokes(QVector<Stroke>& strokes, const QSet<QString>& id
     return changed;
 }
 
-void drawLassoPath(QPainter& p, const QPolygonF& poly, const ThemeConfig& theme, double zoom) {
+void drawLassoPath(QPainter& p, const QPolygonF& poly, double zoom) {
     if (poly.isEmpty()) {
         return;
     }
@@ -1221,40 +1224,27 @@ void drawLassoPath(QPainter& p, const QPolygonF& poly, const ThemeConfig& theme,
         t.start();
         return t;
     }();
-    QPen pen(theme.accent, 1.4 / zoom, Qt::DashLine);
+    QPen pen(kMarkBlue, 1.4 / zoom, Qt::DashLine);
     pen.setDashOffset(double(timer.elapsed() % 1200) / 120.0);
     p.setPen(pen);
-    QColor fill = theme.accent;
+    QColor fill = kMarkBlue;
     fill.setAlpha(25);
     p.setBrush(fill);
     p.drawPolygon(poly);
     p.restore();
 }
 
-void drawLassoSelectionBox(QPainter& p,
-                           const QRectF& bounds,
-                           const ThemeConfig& theme,
-                           double zoom,
-                           bool showHandles) {
-    if (bounds.isEmpty()) {
+void drawLassoSelectionBox(QPainter& p, const QRectF& bounds, double zoom, bool showHandles) {
+    if (bounds.isEmpty())
         return;
-    }
     zoom = std::max(0.01, zoom);
     p.save();
     p.setRenderHint(QPainter::Antialiasing);
-    p.setPen(QPen(theme.accent, 1.2 / zoom, Qt::DashLine));
-    p.setBrush(Qt::NoBrush);
-    p.drawRect(bounds);
-    if (!showHandles) {
-        p.restore();
-        return;
-    }
-    const auto points = handles(bounds, zoom);
-    p.setPen(QPen(theme.accent, 1.5 / zoom));
-    p.drawLine(QPointF(bounds.center().x(), bounds.top()), points[4]);
-    p.setBrush(theme.isDark ? theme.background : QColor(Qt::white));
-    for (const QPointF point : points) {
-        p.drawEllipse(point, 5.5 / zoom, 5.5 / zoom);
+    drawSelectionFrame(p, bounds, zoom);
+    if (showHandles) {
+        const auto points = handles(bounds, zoom);
+        for (int i = 0; i < points.size(); ++i)
+            drawSelectionHandle(p, points[i], zoom, i == 4 ? SelectionHandle::Turn : SelectionHandle::Resize);
     }
     p.restore();
 }

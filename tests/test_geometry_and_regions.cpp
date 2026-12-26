@@ -851,11 +851,11 @@ private slots:
             }
         }
 
-        // 5. Solid3D family (0..9)
+        // 5. Solid3D family
         {
             ShapeItem solid = test::makeShape(
                 ShapeKind::Solid3D, {QPointF(0, 0), QPointF(80, 80)});
-            for (int k = 0; k <= 9; ++k) {
+            for (int k = 0; k <= kLastSolidKind; ++k) {
                 QVERIFY(morphShapeToVariant(solid, ShapeFamily::Solid3D, k));
                 QCOMPARE(solid.kind, ShapeKind::Solid3D);
                 QCOMPARE(solid.solidKind, k);
@@ -878,11 +878,11 @@ private slots:
             ShapeItem rect = test::makeShape(ShapeKind::Rectangle, {QPointF(0, 0), QPointF(60, 40)});
             QVERIFY(!morphShapeToVariant(rect, ShapeFamily::None, 0));
             QVERIFY(!morphShapeToVariant(rect, ShapeFamily::Triangle, 4));
-            QVERIFY(!morphShapeToVariant(rect, ShapeFamily::Quad, 7));
+            QVERIFY(!morphShapeToVariant(rect, ShapeFamily::Quad, 8));
             QVERIFY(!morphShapeToVariant(rect, ShapeFamily::Circle, -1));
             QVERIFY(!morphShapeToVariant(rect, ShapeFamily::Polygon, 4));
             QVERIFY(!morphShapeToVariant(rect, ShapeFamily::Polygon, 13));
-            QVERIFY(!morphShapeToVariant(rect, ShapeFamily::Solid3D, 10));
+            QVERIFY(!morphShapeToVariant(rect, ShapeFamily::Solid3D, kLastSolidKind + 1));
         }
     }
 

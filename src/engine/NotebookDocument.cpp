@@ -11,7 +11,12 @@
 #include <QJsonValue>
 
 #include <algorithm>
+#include <chrono>
+#include <memory>
 #include <utility>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 
 namespace finily {
 
@@ -19,7 +24,23 @@ namespace {
 
 constexpr qsizetype kMaxUndoEntries = 50;
 constexpr int kMaxFullPageHistoryEntries = 12;
-constexpr QSize kCoverThumbSize(132, 170);
+constexpr qsizetype kMinUndoEntriesForBudget = 5;
+constexpr qint64 kMaxUndoBytes = 128LL * 1024 * 1024;
+
+qint64 estimateSnapshotBytes(const DocumentSnapshot& snap) {
+    qint64 total = 0;
+    for (const auto& s : snap.strokes)
+        total += qint64(s.points.size()) * qint64(sizeof(StrokePoint)) + 128;
+    for (const auto& sh : snap.shapes)
+        total += qint64(sh.vertices.size()) * qint64(sizeof(QPointF)) + 128;
+    for (const auto& img : snap.images) {
+        if (!img.image.isNull())
+            total += img.image.sizeInBytes();
+        total += img.animatedBytes.size() + 128;
+    }
+    total += qint64(snap.texts.size()) * 256 + qint64(snap.noteAnchors.size()) * 128;
+    return total;
+}
 
 bool pageHasVisibleContent(const PageData& page) {
     return !page.strokes.isEmpty() || !page.shapes.isEmpty()
@@ -191,6 +212,18 @@ bool NotebookDocument::setPageTitle(int index, const QString& title) {
     return true;
 }
 
+bool NotebookDocument::pageMarked(int index) const {
+    return index >= 0 && index < m_pages.size() && m_pages.at(index).marked;
+}
+
+bool NotebookDocument::setPageMarked(int index, bool marked) {
+    if (index < 0 || index >= m_pages.size() || m_pages.at(index).marked == marked)
+        return false;
+    m_pages[index].marked = marked;
+    ++m_revision;
+    return true;
+}
+
 bool NotebookDocument::movePages(QVector<int> indices, int destination) {
     indices = validPageIndices(std::move(indices), pageCount());
     if (indices.isEmpty() || destination < 0 || destination > pageCount())
@@ -299,6 +332,7 @@ void NotebookDocument::resetNew(const Viewport& initialViewport) {
     m_filePath.clear();
     m_undoStack.clear();
     m_redoStack.clear();
+    m_undoTotalBytes = 0;
     m_revision = 0;
     m_savedRevision = 0;
     m_coverThumbDirty = true;
@@ -318,10 +352,60 @@ void NotebookDocument::configureBlank(ThemeId theme, BackgroundTemplate tpl, Pag
     resetNew(initialViewport);
 }
 
-void NotebookDocument::pushUndoSnapshot(const DocumentSnapshot& before) {
-    m_undoStack.append({m_currentPageIndex, before, {}});
-    if (m_undoStack.size() > kMaxUndoEntries)
+qint64 NotebookDocument::estimateEntryBytes(const HistoryEntry& entry) {
+    if (entry.isStrokeAppend) {
+        if (entry.deltaStroke.has_value())
+            return qint64(entry.deltaStroke->points.size()) * qint64(sizeof(StrokePoint)) + 128;
+        return std::max<qint64>(128, entry.estimatedBytes);
+    }
+    if (!entry.pages.isEmpty()) {
+        qint64 total = 0;
+        for (const auto& p : entry.pages)
+            total += estimateSnapshotBytes({p.strokes, p.shapes, p.images, p.texts, p.noteAnchors});
+        return total;
+    }
+    return estimateSnapshotBytes(entry.content);
+}
+
+void NotebookDocument::enforceUndoBudget() {
+    while (m_undoStack.size() > kMaxUndoEntries) {
+        m_undoTotalBytes -= m_undoStack.front().estimatedBytes;
         m_undoStack.removeFirst();
+    }
+    while (m_undoTotalBytes > kMaxUndoBytes && m_undoStack.size() > kMinUndoEntriesForBudget) {
+        m_undoTotalBytes -= m_undoStack.front().estimatedBytes;
+        m_undoStack.removeFirst();
+    }
+    if (m_undoTotalBytes < 0 || m_undoStack.isEmpty())
+        m_undoTotalBytes = 0;
+}
+
+void NotebookDocument::pushUndoSnapshot(const DocumentSnapshot& before) {
+    HistoryEntry entry;
+    entry.pageIndex = m_currentPageIndex;
+    entry.content = before;
+    entry.estimatedBytes = estimateEntryBytes(entry);
+    m_undoTotalBytes += entry.estimatedBytes;
+    m_undoStack.append(std::move(entry));
+    enforceUndoBudget();
+    m_redoStack.clear();
+    m_redoStack.squeeze();
+    ++m_revision;
+    if (m_currentPageIndex == 0)
+        m_coverThumbDirty = true;
+}
+
+void NotebookDocument::appendStrokeWithUndo(Stroke stroke) {
+    ensureValidState();
+    HistoryEntry entry;
+    entry.pageIndex = m_currentPageIndex;
+    entry.isStrokeAppend = true;
+    entry.appendedStrokeId = stroke.id;
+    entry.estimatedBytes = qint64(stroke.points.size()) * qint64(sizeof(StrokePoint)) + 128;
+    currentPage().strokes.append(std::move(stroke));
+    m_undoTotalBytes += entry.estimatedBytes;
+    m_undoStack.append(std::move(entry));
+    enforceUndoBudget();
     m_redoStack.clear();
     m_redoStack.squeeze();
     ++m_revision;
@@ -343,12 +427,19 @@ void NotebookDocument::pushPageHistory() {
             }
         }
     }
-    if (truncateAt >= 0)
+    if (truncateAt >= 0) {
+        for (qsizetype i = 0; i <= truncateAt; ++i)
+            m_undoTotalBytes -= m_undoStack.at(i).estimatedBytes;
         m_undoStack.remove(0, truncateAt + 1);
+    }
 
-    m_undoStack.append({m_currentPageIndex, {}, m_pages});
-    if (m_undoStack.size() > kMaxUndoEntries)
-        m_undoStack.removeFirst();
+    HistoryEntry entry;
+    entry.pageIndex = m_currentPageIndex;
+    entry.pages = m_pages;
+    entry.estimatedBytes = estimateEntryBytes(entry);
+    m_undoTotalBytes += entry.estimatedBytes;
+    m_undoStack.append(std::move(entry));
+    enforceUndoBudget();
     m_redoStack.clear();
     m_redoStack.squeeze();
     ++m_revision;
@@ -360,18 +451,56 @@ NotebookDocument::HistoryRestoreResult NotebookDocument::restoreHistoryEntry(
     QVector<HistoryEntry>& destination) {
     if (source.isEmpty())
         return {};
+    const bool fromUndo = (&source == &m_undoStack);
     HistoryEntry entry = source.takeLast();
+    if (fromUndo)
+        m_undoTotalBytes = std::max<qint64>(0, m_undoTotalBytes - entry.estimatedBytes);
+
     const bool structureChanged = !entry.pages.isEmpty();
+    HistoryEntry reverse;
     if (structureChanged) {
-        destination.append({m_currentPageIndex, {}, m_pages});
+        reverse.pageIndex = m_currentPageIndex;
+        reverse.pages = std::move(m_pages);
+        reverse.estimatedBytes = estimateEntryBytes(reverse);
         m_pages = std::move(entry.pages);
         if (m_pages.isEmpty())
             m_pages.append(PageData{});
         m_coverThumbDirty = true;
+    } else if (entry.isStrokeAppend) {
+        const int targetIndex = std::clamp(entry.pageIndex, 0, int(m_pages.size()) - 1);
+        auto& page = m_pages[targetIndex];
+        reverse.pageIndex = targetIndex;
+        reverse.isStrokeAppend = true;
+        reverse.appendedStrokeId = entry.appendedStrokeId;
+        reverse.estimatedBytes = entry.estimatedBytes;
+        if (entry.deltaStroke.has_value()) {
+            page.strokes.append(std::move(*entry.deltaStroke));
+        } else {
+            std::optional<Stroke> removed;
+            if (!page.strokes.isEmpty() && page.strokes.back().id == entry.appendedStrokeId) {
+                removed = std::move(page.strokes.back());
+                page.strokes.removeLast();
+            } else {
+                for (qsizetype i = page.strokes.size() - 1; i >= 0; --i) {
+                    if (page.strokes.at(i).id == entry.appendedStrokeId) {
+                        removed = std::move(page.strokes[i]);
+                        page.strokes.removeAt(i);
+                        break;
+                    }
+                }
+            }
+            reverse.deltaStroke = std::move(removed);
+        }
+        if (targetIndex == 0)
+            m_coverThumbDirty = true;
     } else {
         const int targetIndex = std::clamp(entry.pageIndex, 0, int(m_pages.size()) - 1);
         auto& page = m_pages[targetIndex];
-        destination.append({targetIndex, {page.strokes, page.shapes, page.images, page.texts, page.noteAnchors}, {}});
+        reverse.pageIndex = targetIndex;
+        reverse.content = {std::move(page.strokes), std::move(page.shapes),
+                           std::move(page.images), std::move(page.texts),
+                           std::move(page.noteAnchors)};
+        reverse.estimatedBytes = estimateEntryBytes(reverse);
         page.strokes = std::move(entry.content.strokes);
         page.shapes = std::move(entry.content.shapes);
         page.images = std::move(entry.content.images);
@@ -379,6 +508,12 @@ NotebookDocument::HistoryRestoreResult NotebookDocument::restoreHistoryEntry(
         page.noteAnchors = std::move(entry.content.noteAnchors);
         if (targetIndex == 0)
             m_coverThumbDirty = true;
+    }
+
+    destination.append(std::move(reverse));
+    if (!fromUndo) {
+        m_undoTotalBytes += destination.back().estimatedBytes;
+        enforceUndoBudget();
     }
     m_currentPageIndex = std::clamp(entry.pageIndex, 0, int(m_pages.size()) - 1);
     ++m_revision;
@@ -407,7 +542,7 @@ bool NotebookDocument::createNotebook(const QString& path, ThemeId theme, Backgr
         toolSettings.shapeKind, toolSettings.holdToShapeEnabled, toolSettings.smartGuidesEnabled,
         toolSettings.swapPenButtons, toolSettings.pressureProfile, theme, tpl, page.viewport,
         format, clampTemplateScale(templateScale), cover.colorIndex, cover.iconIndex,
-        customBackground, kind, toolSettings.pressureCurve);
+        customBackground, kind, toolSettings.pressureCurve, cover.designId);
     m_documentKind = kind;
     if (!serializeDocumentToFile(path, {page}, 0, settings, true))
         return false;
@@ -423,20 +558,24 @@ bool NotebookDocument::saveToFile(const QString& path, const DocumentToolSetting
         toolSettings.shapeKind, toolSettings.holdToShapeEnabled, toolSettings.smartGuidesEnabled,
         toolSettings.swapPenButtons, toolSettings.pressureProfile, m_themeId, m_defaultTemplate,
         viewport(), m_pageFormat, m_templateScale, m_cover.colorIndex, m_cover.iconIndex,
-        m_customBackground, m_documentKind, toolSettings.pressureCurve);
+        m_customBackground, m_documentKind, toolSettings.pressureCurve, m_cover.designId);
     if (!serializeDocumentToFile(path, m_pages, m_currentPageIndex, settings, newFile))
         return false;
+    // La portada (en un PDF, lo más lento de guardar) va aparte y solo si cambió la primera página.
+    if (m_coverThumbDirty || path != m_filePath)
+        queueCoverThumbnail(path, m_pages.first(), m_themeId, m_defaultTemplate, m_pageFormat,
+                            m_templateScale, m_customBackground);
+    else
+        queueCoverThumbnailStillValid(path);
     m_filePath = path;
     m_savedRevision = m_revision;
     m_coverThumbDirty = false;
-    updateCoverThumbnailForPages(path, m_pages, m_themeId, m_defaultTemplate, m_pageFormat,
-                                 m_templateScale, m_customBackground);
     return true;
 }
 
 bool NotebookDocument::loadFromFile(const QString& path, DocumentToolSettings* outToolSettings,
-                                    bool isAutosaveRestore) {
-    const QJsonObject root = loadDocumentFromFile(path);
+                                    bool isAutosaveRestore, QString* outError) {
+    const QJsonObject root = loadDocumentFromFile(path, outError);
     if (root.isEmpty())
         return false;
 
@@ -445,10 +584,11 @@ bool NotebookDocument::loadFromFile(const QString& path, DocumentToolSettings* o
     if (root.value("version").toInt() == 5) {
         const QJsonArray arr = root.value("pages").toArray();
         loadedPages.reserve(arr.size());
-        for (const auto& value : arr)
-            loadedPages.append(deserializePage(value.toObject(), pdfSources));
+        const auto images = decodePageImages(arr);
+        for (qsizetype i = 0; i < arr.size(); ++i)
+            loadedPages.append(deserializePage(arr.at(i).toObject(), pdfSources, images.at(i)));
     } else {
-        loadedPages.append(deserializePage(root, pdfSources));
+        loadedPages.append(deserializePage(root, pdfSources, decodePageImages({root}).first()));
     }
     if (loadedPages.isEmpty())
         loadedPages.append(PageData{});
@@ -457,6 +597,7 @@ bool NotebookDocument::loadFromFile(const QString& path, DocumentToolSettings* o
     m_currentPageIndex = std::clamp(root.value("currentPageIndex").toInt(), 0, int(m_pages.size()) - 1);
     m_undoStack.clear();
     m_redoStack.clear();
+    m_undoTotalBytes = 0;
     ++m_sessionEpoch;
 
     if (outToolSettings) {
@@ -489,12 +630,13 @@ bool NotebookDocument::loadFromFile(const QString& path, DocumentToolSettings* o
     if (theme >= 0 && theme <= int(ThemeId::PaperCream))
         m_themeId = ThemeId(theme);
     const int tpl = root.value("template").toInt(int(BackgroundTemplate::Dots));
-    if (tpl >= 0 && tpl <= int(BackgroundTemplate::School))
+    if (tpl >= 0 && tpl <= int(kLastBackgroundTemplate))
         m_defaultTemplate = BackgroundTemplate(tpl);
     m_templateScale = clampTemplateScale(root.value("templateScale").toDouble(1.0));
     const int storedCover = root.value("coverColor").toInt(-1);
     m_cover.colorIndex = (storedCover >= 0 && storedCover < 8) ? storedCover : -1;
     m_cover.iconIndex = std::clamp(root.value("coverIcon").toInt(0), 0, 7);
+    m_cover.designId = root.value("coverDesign").toString();
     const QString customBgStr = root.value("customBackground").toString();
     const QColor customBg = customBgStr.isEmpty() ? QColor() : QColor(customBgStr);
     m_customBackground = customBg.isValid() ? customBg : QColor();
@@ -527,7 +669,8 @@ NotebookDocument::AutosaveJob NotebookDocument::prepareAutosave(
     const DocumentToolSettings& toolSettings,
     const std::optional<DocumentSnapshot>& currentPageOverride,
     bool renderCoverThumb,
-    bool deferCoverRender) const {
+    bool deferCoverRender,
+    bool forceNotebook) const {
     AutosaveJob job;
     job.autosaveFile = autosavePath();
     job.notebookFile = m_filePath;
@@ -544,7 +687,8 @@ NotebookDocument::AutosaveJob NotebookDocument::prepareAutosave(
         active.images = currentPageOverride->images;
         active.texts = currentPageOverride->texts;
     }
-    job.writeNotebook = !job.notebookFile.isEmpty() && isDirty();
+    job.writeNotebook = !job.notebookFile.isEmpty() && (isDirty() || forceNotebook);
+    job.coverStillValid = !m_coverThumbDirty;
     job.sessionDirty = isDirty() && !job.writeNotebook;
     job.settings = documentSettings(toolSettings.shapeKind, toolSettings.holdToShapeEnabled,
                                     toolSettings.smartGuidesEnabled, toolSettings.swapPenButtons,
@@ -552,7 +696,7 @@ NotebookDocument::AutosaveJob NotebookDocument::prepareAutosave(
                                     job.pages.at(job.currentPage).viewport, m_pageFormat,
                                     m_templateScale, m_cover.colorIndex, m_cover.iconIndex,
                                     m_customBackground, m_documentKind,
-                                    toolSettings.pressureCurve);
+                                    toolSettings.pressureCurve, m_cover.designId);
     job.themeId = m_themeId;
     job.defaultTemplate = m_defaultTemplate;
     job.pageFormat = m_pageFormat;
@@ -569,7 +713,7 @@ NotebookDocument::AutosaveJob NotebookDocument::prepareAutosave(
             const auto& first = job.pages.first();
             if (pageHasVisibleContent(first))
                 job.coverThumb = renderPageThumbnail(first, m_themeId, m_defaultTemplate,
-                                                     m_pageFormat, kCoverThumbSize, m_templateScale,
+                                                     m_pageFormat, coverThumbSize(m_pageFormat, first), m_templateScale,
                                                      m_customBackground);
         }
     }
@@ -589,14 +733,13 @@ bool NotebookDocument::executeAutosaveJob(AutosaveJob job) {
         notebookSaved = serializedOk
             && writeSerializedDocumentToFile(job.notebookFile, serializedPages, job.currentPage, job.settings);
         if (notebookSaved && job.saveCoverThumb) {
-            if (job.deferCoverThumb && job.coverThumb.isNull() && !job.pages.isEmpty()) {
-                const auto& first = job.pages.first();
-                if (pageHasVisibleContent(first))
-                    job.coverThumb = renderPageThumbnail(first, job.themeId, job.defaultTemplate,
-                                                         job.pageFormat, kCoverThumbSize,
-                                                         job.templateScale, job.customBackground);
-            }
-            saveCoverThumbnail(job.notebookFile, job.coverThumb);
+            if (job.deferCoverThumb && job.coverThumb.isNull() && !job.pages.isEmpty())
+                queueCoverThumbnail(job.notebookFile, job.pages.first(), job.themeId, job.defaultTemplate,
+                                    job.pageFormat, job.templateScale, job.customBackground);
+            else
+                saveCoverThumbnail(job.notebookFile, job.coverThumb);
+        } else if (notebookSaved && job.coverStillValid) {
+            queueCoverThumbnailStillValid(job.notebookFile);
         }
     }
 
@@ -606,6 +749,57 @@ bool NotebookDocument::executeAutosaveJob(AutosaveJob job) {
     if (!job.autosaveFile.isEmpty() && serializedOk)
         writeSerializedDocumentToFile(job.autosaveFile, serializedPages, job.currentPage, std::move(sessionSettings));
     return notebookSaved;
+}
+
+BackgroundSave::~BackgroundSave() {
+    if (m_future.valid())
+        m_future.wait();
+}
+
+bool BackgroundSave::isRunning() const {
+    return m_future.valid() && m_future.wait_for(std::chrono::seconds(0)) != std::future_status::ready;
+}
+
+void BackgroundSave::start(NotebookDocument::AutosaveJob job, bool requested,
+                           std::function<void(quint64)> onDone) {
+    if (m_future.valid())
+        m_future.wait();
+    m_job = job;
+    m_job.pages.clear();
+    m_job.coverThumb = QImage();
+    m_requested = requested;
+    const quint64 id = ++m_id;
+    m_future = std::async(std::launch::async, [job = std::move(job), onDone = std::move(onDone), id]() mutable {
+        const bool ok = NotebookDocument::executeAutosaveJob(std::move(job));
+#ifdef __GLIBC__
+        malloc_trim(0); // lo que ocupó el archivo al prepararlo vuelve al sistema, aquí y no en la interfaz
+#endif
+        if (onDone)
+            onDone(id);
+        return ok;
+    });
+}
+
+std::optional<BackgroundSave::Result> BackgroundSave::finish(NotebookDocument& doc, quint64 id) {
+    if (!m_future.valid() || (id != 0 && id != m_id))
+        return std::nullopt;
+    return apply(doc, m_job, m_requested, m_future.get());
+}
+
+BackgroundSave::Result BackgroundSave::apply(NotebookDocument& doc, const NotebookDocument::AutosaveJob& job,
+                                             bool requested, bool ok) {
+    Result result{ok, job.writeNotebook, requested, doc.sessionEpoch() == job.sessionEpoch};
+    if (!result.current)
+        return result;
+    if (ok && job.writeNotebook) {
+        // markSaved solo cuenta si nadie editó mientras tanto: si no, sigue pendiente de guardar.
+        doc.markSaved(job.revision);
+        if (job.saveCoverThumb)
+            doc.markCoverThumbSaved(job.revision);
+    } else if (!ok && requested && !doc.isDirty()) {
+        doc.markDirty();
+    }
+    return result;
 }
 
 NotebookSession NotebookDocument::exportSession() const {
@@ -618,10 +812,19 @@ NotebookSession NotebookDocument::exportSession() const {
     session.themeId = m_themeId;
     session.tpl = m_defaultTemplate;
     session.pageFormat = m_pageFormat;
+    session.docKind = m_documentKind;
     session.templateScale = m_templateScale;
     session.cover = m_cover;
     session.customBackground = m_customBackground;
     session.dirty = isDirty();
+    return session;
+}
+
+NotebookSession NotebookDocument::leaveSession() {
+    NotebookSession session = exportSession();
+    if (canUndo() || canRedo())
+        session.history = std::make_shared<History>(History{
+            std::exchange(m_undoStack, {}), std::exchange(m_redoStack, {}), std::exchange(m_undoTotalBytes, 0)});
     return session;
 }
 
@@ -632,12 +835,17 @@ void NotebookDocument::importSession(const NotebookSession& session) {
     m_themeId = session.themeId;
     m_defaultTemplate = session.tpl;
     m_pageFormat = session.pageFormat;
+    m_documentKind = session.docKind;
     m_templateScale = clampTemplateScale(session.templateScale);
     m_cover = session.cover;
     m_customBackground = session.customBackground.isValid() ? session.customBackground : QColor();
     m_filePath = session.filePath;
-    m_undoStack.clear();
-    m_redoStack.clear();
+    History history;
+    if (auto* own = static_cast<History*>(session.history.get()))
+        history = std::exchange(*own, {});
+    m_undoStack = std::move(history.undo);
+    m_redoStack = std::move(history.redo);
+    m_undoTotalBytes = history.undoBytes;
     m_revision = session.dirty ? 1 : 0;
     m_savedRevision = 0;
     m_coverThumbDirty = true;

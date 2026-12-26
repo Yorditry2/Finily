@@ -1,763 +1,415 @@
 #include "ui/editor/EditorSidePanels.h"
 
 #include "core/Utils.h"
-#include "engine/SlideBlocks.h"
-#include "engine/SlideTemplates.h"
 #include "ui/CanvasWidget.h"
 #include "ui/UiIcons.h"
+#include "ui/editor/EditorLibraryPage.h"
+#include "ui/home/HomeTheme.h"
+#include "engine/SealLibrary.h"
 
 #include <QApplication>
+#include <QCache>
 #include <QDir>
 #include <QDirIterator>
-#include <QDrag>
-#include <QDragEnterEvent>
-#include <QDropEvent>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
-#include <QGridLayout>
-#include <QHBoxLayout>
 #include <QImageReader>
-#include <QIntValidator>
-#include <QLabel>
 #include <QLineEdit>
-#include <QMimeData>
 #include <QMouseEvent>
 #include <QPainter>
-#include <QPainterPath>
 #include <QProcess>
-#include <QResizeEvent>
-#include <QScrollArea>
-#include <QScrollBar>
+#include <QSignalBlocker>
 #include <QStandardPaths>
-#include <QVBoxLayout>
+#include <QTimer>
+#include <QWheelEvent>
 
 #include <algorithm>
+#include <cmath>
 
 namespace finily {
 
+// ---------------- EditorElementsPanel ----------------
+
+struct ElementItem {
+    enum Kind { Header, Sticker, Seal, Button, Note, Pack };
+    Kind kind = Header;
+    QRectF rect;
+    QString id;    // ruta, texto del sello, paquete de la Tienda o acción
+    QString text;
+    QString sub;
+    QColor color;
+    bool own = false;      // sello creado por el usuario
+    bool favorite = false;
+    bool on = false;       // paquete agregado
+    QStringList thumbs = {}; // lo que enseña el paquete
+};
+
+// Miniaturas a pedido: se crean poco a poco cuando algo visible las necesita (máximo unos
+// milisegundos seguidos, para no frenar el desplazamiento) y se olvidan las menos usadas.
+class ElementsThumbs {
+public:
+    std::function<QPixmap(const QString& key)> make;
+    std::function<void()> ready;
+
+    ElementsThumbs() : m_cache(6 * 1024) { // KB
+        m_timer.setSingleShot(true);
+        QObject::connect(&m_timer, &QTimer::timeout, &m_timer, [this] { work(); });
+    }
+    const QPixmap* get(const QString& key) {
+        if (const QPixmap* pm = m_cache.object(key))
+            return pm;
+        if (key.startsWith(QLatin1Char('z'))) { // un sello es un texto: sale al momento, sin hueco
+            store(key);
+            return m_cache.object(key);
+        }
+        if (!m_wanted.contains(key))
+            m_wanted.append(key);
+        if (!m_timer.isActive())
+            m_timer.start(0);
+        return nullptr;
+    }
+    void forget(const QString& key) { m_cache.remove(key); }
+
+private:
+    void store(const QString& key) {
+        auto* pm = new QPixmap(make(key));
+        m_cache.insert(key, pm, std::max(1, int(qint64(pm->width()) * pm->height() * 4 / 1024)));
+    }
+    void work() {
+        QElapsedTimer t;
+        t.start();
+        while (!m_wanted.isEmpty() && t.elapsed() < 8)
+            store(m_wanted.takeFirst());
+        m_wanted.clear(); // al repintar se vuelve a pedir solo lo que siga a la vista
+        ready();
+    }
+
+    QCache<QString, QPixmap> m_cache;
+    QStringList m_wanted;
+    QTimer m_timer;
+};
+
 namespace {
+constexpr int kElW = 372;
+constexpr qreal kElLeft = 14.0;
+constexpr qreal kElInner = kElW - 2.0 * kElLeft;
+constexpr int kTabsTop = 8, kTabH = 54, kSearchTop = 70, kSearchH = 42, kBodyTop = 120, kFootH = 62;
+const QString kSecRecent = QStringLiteral("/recientes");
+const QString kSecFavorite = QStringLiteral("/favoritos");
+const QString kOnlyGif = QStringLiteral("/gif");
+const QString kMySealsKey = QStringLiteral("elements/mySeals"); // «#color|texto»
 
-class ElementTileWidget : public QWidget {
-    Q_OBJECT
-
-public:
-    ElementTileWidget(const QString& title, const QPixmap& thumb, bool custom, QWidget* parent)
-        : QWidget(parent),
-          m_title(title),
-          m_thumb(thumb),
-          m_custom(custom) {
-        setFixedSize(124, 78);
-        setCursor(Qt::PointingHandCursor);
-        setMouseTracking(true);
-        m_pal = editorPaletteFor(false);
-    }
-
-    void applyEditorTheme(bool dark) {
-        m_pal = editorPaletteFor(dark);
-        update();
-    }
-
-signals:
-    void clicked();
-    void contextMenuRequested(const QPoint& globalPos);
-
-protected:
-    void paintEvent(QPaintEvent*) override {
-        QPainter p(this);
-        p.setRenderHint(QPainter::Antialiasing, true);
-        const QRectF r(rect());
-        p.setPen(QPen(m_hovered ? m_pal.border : m_pal.borderSoft, 1.0));
-        p.setBrush(m_hovered ? m_pal.hover : m_pal.subtle);
-        p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), 10.0, 10.0);
-
-        if (!m_thumb.isNull()) {
-            const QRectF target(8.0, 6.0, width() - 16.0, 44.0);
-            const QSizeF scaled = QSizeF(m_thumb.size()).scaled(target.size(), Qt::KeepAspectRatio);
-            const QRectF dst(target.center().x() - scaled.width() * 0.5,
-                             target.center().y() - scaled.height() * 0.5,
-                             scaled.width(), scaled.height());
-            p.drawPixmap(dst.toRect(), m_thumb);
-        }
-
-        p.setFont(editorFont(10.5, QFont::Medium));
-        p.setPen(m_pal.text);
-        const QRectF textR(6.0, height() - 23.0, width() - 12.0, 18.0);
-        const QString elided = QFontMetricsF(p.font()).elidedText(m_title, Qt::ElideRight, textR.width());
-        p.drawText(textR, Qt::AlignCenter, elided);
-    }
-
-    void enterEvent(QEnterEvent*) override { m_hovered = true; update(); }
-    void leaveEvent(QEvent*) override { m_hovered = false; update(); }
-    void mouseReleaseEvent(QMouseEvent* e) override {
-        if (e->button() == Qt::LeftButton && rect().contains(e->pos()))
-            emit clicked();
-        else if (e->button() == Qt::RightButton && m_custom)
-            emit contextMenuRequested(e->globalPosition().toPoint());
-    }
-    void tabletEvent(QTabletEvent* e) override { e->ignore(); }
-
-private:
-    QString m_title;
-    QPixmap m_thumb;
-    bool m_custom = false;
-    bool m_hovered = false;
-    EditorPalette m_pal;
-};
-
-class PageThumbWidget : public QWidget {
-    Q_OBJECT
-
-public:
-    PageThumbWidget(int pageIdx, const QString& pageTitle, const CanvasWidget::PdfPageRef& pdfRef,
-                    bool active, bool presentation, QWidget* parent)
-        : QWidget(parent),
-          m_index(pageIdx),
-          m_title(pageTitle),
-          m_pdfRef(pdfRef),
-          m_active(active),
-          m_presentation(presentation) {
-        const double ar = std::clamp(
-            (pdfRef.aspectRatio > 0.1) ? pdfRef.aspectRatio : (presentation ? (16.0 / 9.0) : 0.78),
-            0.45, 2.4);
-        // Encajar respetando la proporción exacta con aire limpio a los lados.
-        const double maxW = 184.0;
-        const double maxH = (ar >= 1.05) ? 136.0 : 168.0;
-        if (maxW / maxH > ar) {
-            m_cardH = maxH;
-            m_cardW = maxH * ar;
-        } else {
-            m_cardW = maxW;
-            m_cardH = maxW / ar;
-        }
-        setFixedSize(206, int(std::ceil(m_cardH)) + 36);
-        setCursor(Qt::PointingHandCursor);
-        setMouseTracking(true);
-        setAcceptDrops(true);
-        m_pal = editorPaletteFor(false);
-    }
-
-    int pageIndex() const { return m_index; }
-    const CanvasWidget::PdfPageRef& pdfRef() const { return m_pdfRef; }
-    QSize requestedThumbPixels() const {
-        return QSize(std::max(32, int(std::lround(m_cardW * 1.5))),
-                     std::max(32, int(std::lround(m_cardH * 1.5))));
-    }
-
-    void setActive(bool active) {
-        if (m_active == active)
-            return;
-        m_active = active;
-        update();
-    }
-
-    void onPdfThumbnailReady(const QString& path, int pdfPage) {
-        if (!m_pdfRef.valid() || m_pdfRef.pdfPageIndex != pdfPage || m_pdfRef.path != path)
-            return;
-        const QImage ready = PdfPageCache::instance().requestThumbnail(path, pdfPage, requestedThumbPixels());
-        if (!ready.isNull()) {
-            m_thumb = ready;
-            m_thumbLoaded = true;
-            update();
-        }
-    }
-
-    void setLazyLoader(std::function<QImage(int)> loader) {
-        m_loader = std::move(loader);
-    }
-
-    void applyEditorTheme(bool dark) {
-        m_pal = editorPaletteFor(dark);
-        update();
-    }
-
-signals:
-    void clicked(int index);
-    void menuButtonClicked(int index, QWidget* anchor);
-    void contextMenuRequested(int index, const QPoint& globalPos);
-    void pageDropped(int fromIndex, int toIndex);
-
-protected:
-    QRectF cardRect() const {
-        return QRectF((width() - m_cardW) * 0.5, 6.0, m_cardW, m_cardH);
-    }
-
-    QRectF moreButtonRect() const {
-        const QRectF c = cardRect();
-        return QRectF(c.right() - 28.0, c.top() + 6.0, 22.0, 22.0);
-    }
-
-    void paintEvent(QPaintEvent*) override {
-        if (!m_thumbLoaded) {
-            if (m_pdfRef.valid()) {
-                const QImage cached = PdfPageCache::instance().requestThumbnail(
-                    m_pdfRef.path, m_pdfRef.pdfPageIndex, requestedThumbPixels());
-                if (!cached.isNull()) {
-                    m_thumb = cached;
-                    m_thumbLoaded = true;
-                }
-            } else if (m_loader) {
-                m_thumbLoaded = true;
-                m_thumb = m_loader(m_index);
-            }
-        }
-        QPainter p(this);
-        p.setRenderHint(QPainter::Antialiasing, true);
-        p.setRenderHint(QPainter::SmoothPixmapTransform, true);
-
-        if (m_dropHighlight) {
-            p.setPen(Qt::NoPen);
-            p.setBrush(m_pal.accent);
-            p.drawRoundedRect(QRectF(14.0, 1.0, width() - 28.0, 3.0), 1.5, 1.5);
-        }
-
-        const QRectF card = cardRect();
-        p.setPen(Qt::NoPen);
-        p.setBrush(QColor(0, 0, 0, 34));
-        p.drawRoundedRect(card.translated(0.0, 2.5), 8.0, 8.0);
-
-        QPainterPath clip;
-        clip.addRoundedRect(card, 8.0, 8.0);
-        p.save();
-        p.setClipPath(clip);
-        if (!m_thumb.isNull()) {
-            p.drawImage(card, m_thumb);
-        } else {
-            p.fillRect(card, m_pdfRef.valid() ? QColor("#FFFFFF") : m_pal.surfaceSolid);
-            // Placeholder sutil de líneas mientras termina el render asíncrono (~5 ms)
-            if (m_pdfRef.valid()) {
-                p.setPen(Qt::NoPen);
-                p.setBrush(QColor(15, 23, 42, 18));
-                p.drawRoundedRect(QRectF(card.left() + 14, card.top() + 18, card.width() * 0.55, 6), 3, 3);
-                p.drawRoundedRect(QRectF(card.left() + 14, card.top() + 32, card.width() * 0.78, 4), 2, 2);
-                p.drawRoundedRect(QRectF(card.left() + 14, card.top() + 42, card.width() * 0.68, 4), 2, 2);
-            }
-        }
-        p.restore();
-
-        p.setPen(QPen(m_active ? m_pal.accent : m_pal.border, m_active ? 2.2 : 1.0));
-        p.setBrush(Qt::NoBrush);
-        p.drawRoundedRect(card, 8.0, 8.0);
-
-        // Botón visible "⋯" en tarjeta activa o con hover (cómodo con lápiz Wacom)
-        if (m_hovered || m_active) {
-            const QRectF mr = moreButtonRect();
-            p.setPen(Qt::NoPen);
-            p.setBrush(m_moreHovered ? m_pal.accent : QColor(24, 25, 32, 215));
-            p.drawRoundedRect(mr, 6.0, 6.0);
-            const QColor dotCol = m_moreHovered ? m_pal.accentFg : QColor("#F4F4F5");
-            p.setBrush(dotCol);
-            for (int d = -1; d <= 1; ++d)
-                p.drawEllipse(QPointF(mr.center().x() + d * 4.5, mr.center().y()), 1.35, 1.35);
-        }
-
-        // Número de página + etiqueta/título opcional
-        const QFont f = editorFont(11.5, m_active ? QFont::DemiBold : QFont::Medium);
-        p.setFont(f);
-        p.setPen(m_active ? m_pal.text : m_pal.muted);
-        const QString rawLabel = m_title.isEmpty()
-            ? QString::number(m_index + 1)
-            : QStringLiteral("%1 · %2").arg(m_index + 1).arg(m_title);
-        const QFontMetricsF fm(f);
-        const QString elided = fm.elidedText(rawLabel, Qt::ElideRight, width() - 16.0);
-        p.drawText(QRectF(8.0, card.bottom() + 6.0, width() - 16.0, 20.0), Qt::AlignCenter, elided);
-    }
-
-    void enterEvent(QEnterEvent*) override { m_hovered = true; update(); }
-    void leaveEvent(QEvent*) override { m_hovered = false; m_moreHovered = false; update(); }
-    void mousePressEvent(QMouseEvent* e) override {
-        if (e->button() == Qt::LeftButton)
-            m_pressPos = e->position();
-    }
-    void mouseMoveEvent(QMouseEvent* e) override {
-        const bool mh = (m_hovered || m_active) && moreButtonRect().contains(e->position());
-        if (mh != m_moreHovered) {
-            m_moreHovered = mh;
-            update();
-        }
-        if ((e->buttons() & Qt::LeftButton) && !moreButtonRect().contains(m_pressPos)) {
-            const QPointF delta = e->position() - m_pressPos;
-            if (std::hypot(delta.x(), delta.y()) >= QApplication::startDragDistance()) {
-                auto* drag = new QDrag(this);
-                auto* mime = new QMimeData();
-                mime->setData(QStringLiteral("application/x-finily-page-index"), QByteArray::number(m_index));
-                drag->setMimeData(mime);
-                if (!m_thumb.isNull())
-                    drag->setPixmap(QPixmap::fromImage(m_thumb).scaled(72, 92, Qt::KeepAspectRatio, Qt::SmoothTransformation));
-                drag->exec(Qt::MoveAction);
-            }
-        }
-    }
-    void mouseReleaseEvent(QMouseEvent* e) override {
-        if (e->button() == Qt::LeftButton && rect().contains(e->pos())) {
-            if ((m_hovered || m_active) && moreButtonRect().contains(e->position()))
-                emit menuButtonClicked(m_index, this);
-            else
-                emit clicked(m_index);
-        } else if (e->button() == Qt::RightButton) {
-            emit contextMenuRequested(m_index, e->globalPosition().toPoint());
-        }
-    }
-    void dragEnterEvent(QDragEnterEvent* e) override {
-        if (e->mimeData()->hasFormat(QStringLiteral("application/x-finily-page-index"))) {
-            e->acceptProposedAction();
-            m_dropHighlight = true;
-            update();
-        }
-    }
-    void dragLeaveEvent(QDragLeaveEvent*) override {
-        m_dropHighlight = false;
-        update();
-    }
-    void dropEvent(QDropEvent* e) override {
-        m_dropHighlight = false;
-        update();
-        const QByteArray raw = e->mimeData()->data(QStringLiteral("application/x-finily-page-index"));
-        bool ok = false;
-        const int fromIdx = raw.toInt(&ok);
-        if (ok && fromIdx >= 0 && fromIdx != m_index) {
-            e->acceptProposedAction();
-            emit pageDropped(fromIdx, m_index);
-        }
-    }
-    void tabletEvent(QTabletEvent* e) override { e->ignore(); }
-
-private:
-    int m_index = 0;
-    QString m_title;
-    CanvasWidget::PdfPageRef m_pdfRef;
-    QImage m_thumb;
-    bool m_thumbLoaded = false;
-    std::function<QImage(int)> m_loader;
-    bool m_active = false;
-    bool m_hovered = false;
-    bool m_moreHovered = false;
-    bool m_dropHighlight = false;
-    bool m_presentation = false;
-    qreal m_cardW = 138.0;
-    qreal m_cardH = 174.0;
-    QPointF m_pressPos;
-    EditorPalette m_pal;
-};
-
-class IndexRowWidget : public QWidget {
-    Q_OBJECT
-
-public:
-    IndexRowWidget(const QString& title, int pageIdx, int indentLevel, bool active, bool isCustom, QWidget* parent)
-        : QWidget(parent),
-          m_title(title),
-          m_pageIndex(pageIdx),
-          m_level(indentLevel),
-          m_active(active),
-          m_isCustom(isCustom) {
-        setFixedHeight(34);
-        setCursor(Qt::PointingHandCursor);
-        setMouseTracking(true);
-        m_pal = editorPaletteFor(false);
-    }
-
-    int pageIndex() const { return m_pageIndex; }
-    void setActive(bool active) {
-        if (m_active == active)
-            return;
-        m_active = active;
-        update();
-    }
-
-    void applyEditorTheme(bool dark) {
-        m_pal = editorPaletteFor(dark);
-        update();
-    }
-
-signals:
-    void clicked(int pageIdx);
-    void editRequested(int pageIdx);
-
-protected:
-    void paintEvent(QPaintEvent*) override {
-        QPainter p(this);
-        p.setRenderHint(QPainter::Antialiasing, true);
-        if (m_active || m_hovered) {
-            QColor bg = m_pal.hover;
-            if (m_active) {
-                bg = m_pal.accent;
-                bg.setAlphaF(0.14);
-            }
-            p.setPen(Qt::NoPen);
-            p.setBrush(bg);
-            p.drawRoundedRect(rect().adjusted(2, 1, -2, -1), 8.0, 8.0);
-        }
-        const qreal left = 10.0 + m_level * 12.0;
-        const QFont f = editorFont(m_level == 0 ? 11.5 : 11.0, m_active ? QFont::DemiBold : QFont::Medium);
-        p.setFont(f);
-        p.setPen(m_active ? m_pal.text : (m_level == 0 ? m_pal.text : m_pal.muted));
-        const QFontMetricsF fm(f);
-        const qreal rightPad = 36.0;
-        const QString elided = fm.elidedText(m_title, Qt::ElideRight, std::max(40.0, width() - left - rightPad));
-        p.drawText(QRectF(left, 0, width() - left - rightPad, height()), Qt::AlignLeft | Qt::AlignVCenter, elided);
-
-        p.setFont(editorFont(10.5, QFont::Medium));
-        p.setPen(m_pal.muted);
-        p.drawText(QRectF(width() - 34.0, 0, 26.0, height()), Qt::AlignRight | Qt::AlignVCenter,
-                   QString::number(m_pageIndex + 1));
-    }
-
-    void enterEvent(QEnterEvent*) override { m_hovered = true; update(); }
-    void leaveEvent(QEvent*) override { m_hovered = false; update(); }
-    void mouseReleaseEvent(QMouseEvent* e) override {
-        if (e->button() == Qt::LeftButton && rect().contains(e->pos()))
-            emit clicked(m_pageIndex);
-        else if (e->button() == Qt::RightButton && m_isCustom)
-            emit editRequested(m_pageIndex);
-    }
-
-private:
-    QString m_title;
-    int m_pageIndex = 0;
-    int m_level = 0;
-    bool m_active = false;
-    bool m_isCustom = false;
-    bool m_hovered = false;
-    EditorPalette m_pal;
-};
-
-class SlideBlockButton : public QWidget {
-public:
-    SlideBlockButton(const QString& label, const QString& icon, const QString& tip, bool dark, QWidget* parent)
-        : QWidget(parent), m_label(label), m_icon(icon), m_pal(editorPaletteFor(dark)) {
-        setFixedSize(78, 58);
-        setCursor(Qt::PointingHandCursor);
-        setFocusPolicy(Qt::NoFocus);
-        setToolTip(tip);
-    }
-    std::function<void()> onClicked;
-
-protected:
-    void paintEvent(QPaintEvent*) override {
-        QPainter p(this);
-        p.setRenderHint(QPainter::Antialiasing, true);
-        p.setPen(Qt::NoPen);
-        p.setBrush(m_hovered ? m_pal.hover : m_pal.subtle);
-        p.drawRoundedRect(rect(), 10.0, 10.0);
-        const QColor fg = m_hovered ? m_pal.text : m_pal.icon;
-        paintUiIcon(&p, QRectF((width() - 18.0) * 0.5, 7.0, 18.0, 18.0), m_icon, fg, QStringLiteral("ui"));
-        p.setFont(editorFont(10.0, QFont::DemiBold));
-        p.setPen(fg);
-        p.drawText(QRectF(3.0, 28.0, width() - 6.0, 26.0), Qt::AlignCenter | Qt::AlignVCenter, m_label);
-    }
-    void enterEvent(QEnterEvent*) override { m_hovered = true; update(); }
-    void leaveEvent(QEvent*) override { m_hovered = false; update(); }
-    void mouseReleaseEvent(QMouseEvent* e) override {
-        if (e->button() == Qt::LeftButton && rect().contains(e->pos()) && onClicked)
-            onClicked();
-    }
-    void tabletEvent(QTabletEvent* e) override { e->ignore(); }
-
-private:
-    QString m_label;
-    QString m_icon;
-    bool m_hovered = false;
-    EditorPalette m_pal;
-};
-
-class SlideBlocksSection : public EditorGlassCard {
-public:
-    explicit SlideBlocksSection(bool dark, QWidget* parent)
-        : EditorGlassCard(parent) {
-        setRole(Role::PopoverSolid);
-        setCornerRadius(12.0);
-        applyEditorTheme(dark);
-    }
-
-protected:
-    void paintEvent(QPaintEvent* event) override {
-        EditorGlassCard::paintEvent(event);
-        QPainter p(this);
-        p.setFont(editorFont(11.5, QFont::DemiBold));
-        p.setPen(m_pal.text);
-        p.drawText(QRectF(10.0, 7.0, width() - 20.0, 20.0), Qt::AlignLeft | Qt::AlignVCenter,
-                   QStringLiteral("Bloques de diapo"));
-    }
-};
-
+void paintFitted(QPainter& p, const QRectF& box, const QPixmap& pm) {
+    if (pm.isNull())
+        return;
+    const QSizeF sc = QSizeF(pm.size()).scaled(box.size(), Qt::KeepAspectRatio);
+    p.drawPixmap(QRectF(box.center() - QPointF(sc.width() * 0.5, sc.height() * 0.5), sc), pm, QRectF(pm.rect()));
+}
 } // namespace
 
-// ---------------- EditorSlideLayoutPopover ----------------
+// Lista de Elementos.
+class ElementsView : public EditorScrollView {
+public:
+    ElementsView(ElementsThumbs* thumbs, QWidget* parent) : EditorScrollView(parent), m_thumbs(thumbs) {}
 
-EditorSlideLayoutPopover::EditorSlideLayoutPopover(QWidget* parent)
-    : EditorGlassCard(parent) {
-    setRole(Role::PopoverSolid);
-    setCornerRadius(14.0);
-    setFixedSize(286, 288);
-    setMouseTracking(true);
-    hide();
-}
+    std::function<void(const ElementItem&)> onTap;
+    std::function<void(const ElementItem&, const QRect&)> onMenu;
+    std::function<QString(const ElementItem&)> thumbKey;
+    std::function<bool(const QString& path)> isAnimated;
 
-void EditorSlideLayoutPopover::applyEditorTheme(bool dark) {
-    EditorGlassCard::applyEditorTheme(dark);
-}
+    void setItems(QVector<ElementItem> items, qreal height) {
+        m_items = std::move(items);
+        setContentHeight(height);
+    }
 
-QRectF EditorSlideLayoutPopover::rowRect(int index) const {
-    return QRectF(6.0, 6.0 + index * 46.0, width() - 12.0, 46.0);
-}
-
-void EditorSlideLayoutPopover::openAbove(const QRect& anchorInParent, const QSize& bounds) {
-    m_hoverIndex = -1;
-    const int margin = 10;
-    const int x = std::clamp(anchorInParent.right() - width(), margin,
-                             std::max(margin, bounds.width() - width() - margin));
-    int y = anchorInParent.top() - height() - 8;
-    if (y < margin)
-        y = anchorInParent.bottom() + 8;
-    y = std::clamp(y, margin, std::max(margin, bounds.height() - height() - margin));
-    move(x, y);
-    show();
-    raise();
-    emit visibilityChanged();
-    update();
-}
-
-void EditorSlideLayoutPopover::paintEvent(QPaintEvent* event) {
-    EditorGlassCard::paintEvent(event);
-    QPainter p(this);
-    p.setRenderHint(QPainter::Antialiasing, true);
-    const auto& layouts = slideLayoutCatalog();
-    for (int i = 0; i < layouts.size(); ++i) {
-        const QRectF row = rowRect(i);
-        if (i == m_hoverIndex) {
-            p.setPen(Qt::NoPen);
-            p.setBrush(m_pal.hover);
-            p.drawRoundedRect(row, 9.0, 9.0);
+protected:
+    void paintContent(QPainter& p, const QRectF& visible) override {
+        for (int i = 0; i < m_items.size(); ++i) {
+            const ElementItem& it = m_items.at(i);
+            if (!it.rect.intersects(visible))
+                continue;
+            const QRectF r = it.rect;
+            const bool hov = i == m_hover;
+            switch (it.kind) {
+            case ElementItem::Header: {
+                p.setFont(editorFont(13.0, QFont::DemiBold));
+                p.setPen(m_pal.text2);
+                const QString t = p.fontMetrics().elidedText(it.text, Qt::ElideRight, int(r.width() - 50.0));
+                p.drawText(r, Qt::AlignLeft | Qt::AlignVCenter, t);
+                if (!it.sub.isEmpty()) {
+                    const qreal x = QFontMetricsF(p.font()).horizontalAdvance(t) + 7.0;
+                    p.setFont(editorFont(13.0, QFont::Medium));
+                    p.drawText(r.adjusted(x, 0.0, 0.0, 0.0), Qt::AlignLeft | Qt::AlignVCenter, it.sub);
+                }
+                break;
+            }
+            case ElementItem::Sticker: {
+                if (hov)
+                    fillRound(p, r, 14.0, m_pal.hover);
+                const QRectF box = r.adjusted(8.0, 8.0, -8.0, -8.0);
+                const QPixmap* pm = m_thumbs->get(thumbKey(it));
+                if (!pm) {
+                    fillRound(p, box, 9.0, m_pal.fill1);
+                    break;
+                }
+                paintFitted(p, box, *pm);
+                if (it.favorite)
+                    paintUiIcon(&p, QRectF(r.left() + 5.0, r.top() + 5.0, 12.0, 12.0), QStringLiteral("star"),
+                                QColor("#FACC15"));
+                if (isAnimated(it.id)) {
+                    const QRectF badge(box.right() - 28.0, box.bottom() - 16.0, 26.0, 14.0);
+                    fillRound(p, badge, 7.0, QColor(20, 20, 24, 190));
+                    p.setFont(editorFont(9.0, QFont::Bold));
+                    p.setPen(Qt::white);
+                    p.drawText(badge, Qt::AlignCenter, QStringLiteral("GIF"));
+                }
+                break;
+            }
+            case ElementItem::Seal: {
+                if (hov)
+                    fillRound(p, r, 12.0, m_pal.hover);
+                if (const QPixmap* pm = m_thumbs->get(thumbKey(it)))
+                    paintFitted(p, r.adjusted(5.0, 5.0, -5.0, -5.0), *pm);
+                break;
+            }
+            case ElementItem::Pack: {
+                fillRound(p, r, 16.0, m_pal.card);
+                const qreal side = r.height() - 24.0;
+                qreal x = r.left() + 12.0;
+                if (!it.text.isEmpty()) {
+                    p.setFont(courseBadgeFont());
+                    p.setPen(m_dark ? it.color.lighter(150) : it.color);
+                    p.drawText(QRectF(x, r.top(), side, r.height()), Qt::AlignCenter, it.text);
+                }
+                for (const QString& key : it.thumbs) {
+                    const qreal w = key.startsWith(QLatin1Char('z')) ? side * 2.0 : side;
+                    if (const QPixmap* pm = m_thumbs->get(key))
+                        paintFitted(p, QRectF(x, r.top() + 12.0, w, side), *pm);
+                    x += w + 2.0;
+                }
+                x = std::max(x, r.left() + 12.0 + side) + 12.0;
+                const QRectF pill(r.right() - 98.0, r.center().y() - 17.0, 86.0, 34.0);
+                const qreal w = pill.left() - x - 8.0;
+                p.setFont(editorFont(15.0, QFont::DemiBold));
+                p.setPen(m_pal.text);
+                p.drawText(QRectF(x, r.center().y() - 20.0, w, 20.0), Qt::AlignLeft | Qt::AlignVCenter,
+                           p.fontMetrics().elidedText(it.sub.section(QLatin1Char('\n'), 0, 0), Qt::ElideRight, int(w)));
+                p.setFont(editorFont(13.0, QFont::Normal));
+                p.setPen(m_pal.text2);
+                p.drawText(QRectF(x, r.center().y() + 1.0, w, 18.0), Qt::AlignLeft | Qt::AlignVCenter, it.sub.section(QLatin1Char('\n'), 1));
+                fillRound(p, pill, 17.0, it.on ? (hov ? m_pal.fill2 : m_pal.fill1) : (hov ? m_pal.accent.lighter(112) : m_pal.accent));
+                p.setFont(editorFont(14.0, QFont::DemiBold));
+                p.setPen(it.on ? m_pal.text : m_pal.accentFg);
+                p.drawText(pill, Qt::AlignCenter, it.on ? QStringLiteral("Quitar") : QStringLiteral("Agregar"));
+                break;
+            }
+            case ElementItem::Button:
+                fillRound(p, r, 16.0, hov ? m_pal.fill2 : m_pal.fill1);
+                p.setFont(editorFont(15.0, QFont::DemiBold));
+                p.setPen(m_pal.accentText);
+                p.drawText(r.adjusted(12.0, 0.0, -12.0, 0.0), Qt::AlignCenter,
+                           p.fontMetrics().elidedText(it.text, Qt::ElideRight, int(r.width() - 24.0)));
+                break;
+            case ElementItem::Note:
+                p.setFont(editorFont(15.0, QFont::Normal));
+                p.setPen(m_pal.text2);
+                p.drawText(r, Qt::AlignCenter | Qt::TextWordWrap, it.text);
+                break;
+            }
         }
+    }
+    int itemAt(const QPointF& pos) const override {
+        for (int i = 0; i < m_items.size(); ++i) {
+            const ElementItem& it = m_items.at(i);
+            if (it.kind != ElementItem::Header && it.kind != ElementItem::Note && it.rect.contains(pos))
+                return i;
+        }
+        return -1;
+    }
+    void itemTapped(int i) override { onTap(ElementItem(m_items.at(i))); }
+    void itemMenu(int i) override {
+        const ElementItem it = m_items.at(i);
+        onMenu(it, it.rect.translated(x(), y() - offset()).toRect());
+    }
 
-        const QRectF slide(10.0, row.center().y() - 14.0, 50.0, 28.0);
-        p.setPen(QPen(m_pal.border, 1.0));
-        p.setBrush(m_pal.subtle);
-        p.drawRoundedRect(slide, 3.0, 3.0);
+private:
+    static void fillRound(QPainter& p, const QRectF& r, qreal radius, const QColor& c) {
         p.setPen(Qt::NoPen);
-        p.setBrush(m_pal.accent);
-        const int kind = int(layouts.at(i).kind);
-        if (kind == int(SlideLayoutKind::TitleCover)) {
-            p.drawRoundedRect(QRectF(slide.left() + 8, slide.top() + 7, 34, 3), 1.5, 1.5);
-            p.setBrush(m_pal.muted);
-            p.drawRoundedRect(QRectF(slide.left() + 13, slide.top() + 14, 24, 2), 1, 1);
-            p.drawRoundedRect(QRectF(slide.left() + 17, slide.top() + 20, 16, 2), 1, 1);
-        } else if (kind == int(SlideLayoutKind::ProblemHalfBoard)) {
-            p.drawRect(QRectF(slide.left() + 1.5, slide.top() + 1.5, 21, 25));
-            p.setBrush(m_pal.border);
-            p.drawLine(QPointF(slide.center().x(), slide.top() + 2), QPointF(slide.center().x(), slide.bottom() - 2));
-        } else if (kind == int(SlideLayoutKind::TopProblemFullBoard)) {
-            p.drawRect(QRectF(slide.left() + 1.5, slide.top() + 1.5, 47, 7));
-        } else if (kind == int(SlideLayoutKind::TheoryTwoColumns)) {
-            p.drawRect(QRectF(slide.left() + 1.5, slide.top() + 1.5, 23, 25));
-            p.setBrush(m_pal.border);
-            p.drawLine(QPointF(slide.center().x(), slide.top() + 2), QPointF(slide.center().x(), slide.bottom() - 2));
-        } else if (kind == int(SlideLayoutKind::ConceptFocus)) {
-            p.drawRoundedRect(QRectF(slide.left() + 10, slide.top() + 4, 30, 3), 1.5, 1.5);
-            for (int card = 0; card < 3; ++card)
-                p.drawRoundedRect(QRectF(slide.left() + 5 + card * 14, slide.top() + 14, 11, 8), 1.5, 1.5);
-        } else {
-            p.drawRect(QRectF(slide.left() + 1.5, slide.top() + 1.5, 47, 4));
-        }
-
-        p.setFont(editorFont(11.5, QFont::DemiBold));
-        p.setPen(m_pal.text);
-        const QString title = QString::fromUtf8(layouts.at(i).title);
-        p.drawText(QRectF(70.0, row.top() + 4.0, width() - 80.0, 17.0),
-                   Qt::AlignLeft | Qt::AlignVCenter,
-                   QFontMetricsF(p.font()).elidedText(title, Qt::ElideRight, width() - 80));
-        p.setFont(editorFont(9.5, QFont::Medium));
-        p.setPen(m_pal.muted);
-        const QString subtitle = QString::fromUtf8(layouts.at(i).subtitle);
-        p.drawText(QRectF(70.0, row.top() + 22.0, width() - 80.0, 18.0),
-                   Qt::AlignLeft | Qt::AlignVCenter,
-                   QFontMetricsF(p.font()).elidedText(subtitle, Qt::ElideRight, width() - 80));
+        p.setBrush(c);
+        p.drawRoundedRect(r, radius, radius);
     }
-}
 
-void EditorSlideLayoutPopover::mouseMoveEvent(QMouseEvent* event) {
-    int hover = -1;
-    for (int i = 0; i < slideLayoutCatalog().size(); ++i) {
-        if (rowRect(i).contains(event->position())) {
-            hover = i;
-            break;
-        }
+    ElementsThumbs* m_thumbs;
+    QVector<ElementItem> m_items;
+};
+
+// Los paquetes de stickers, en una fila que se desplaza de lado.
+class ElementsStrip : public QWidget {
+public:
+    struct Entry {
+        QString key;
+        QString label;
+        QString icon;  // icono propio
+        QString thumb; // o miniatura
+        bool pinned = false; // siempre a la derecha (solo GIF, importar)
+        bool on = false;     // interruptor encendido (solo GIF)
+    };
+
+    ElementsStrip(ElementsThumbs* thumbs, QWidget* parent)
+        : QWidget(parent), m_thumbs(thumbs) {
+        setMouseTracking(true);
+        setFocusPolicy(Qt::NoFocus);
+        setCursor(Qt::PointingHandCursor);
     }
-    if (hover != m_hoverIndex) {
-        m_hoverIndex = hover;
-        setCursor(hover >= 0 ? Qt::PointingHandCursor : Qt::ArrowCursor);
+
+    std::function<void(const QString& key)> onTap;
+
+    void setEntries(const QVector<Entry>& entries, const QString& active) {
+        m_entries = entries;
+        m_active = active;
+        place();
+    }
+    QString active() const { return m_active; }
+    void setActive(const QString& key) {
+        m_active = key;
+        for (int i = 0; i < m_entries.size(); ++i) {
+            if (m_entries.at(i).key != key || m_entries.at(i).pinned)
+                continue;
+            const QRectF r = m_rects.at(i);
+            m_offset = std::clamp(std::clamp(m_offset, r.right() + 40.0 - viewW(), r.left() - 40.0), 0.0, maxOffset());
+        }
         update();
     }
-}
-
-void EditorSlideLayoutPopover::leaveEvent(QEvent*) {
-    if (m_hoverIndex != -1) {
-        m_hoverIndex = -1;
-        setCursor(Qt::ArrowCursor);
+    void applyEditorTheme(bool dark) {
+        m_dark = dark;
+        m_pal = editorPaletteFor(dark);
         update();
     }
-}
 
-void EditorSlideLayoutPopover::mouseReleaseEvent(QMouseEvent* event) {
-    if (event->button() != Qt::LeftButton)
-        return;
-    for (int i = 0; i < slideLayoutCatalog().size(); ++i) {
-        if (rowRect(i).contains(event->position())) {
-            const int kind = int(slideLayoutCatalog().at(i).kind);
-            hide();
-            emit visibilityChanged();
-            emit layoutPicked(kind);
+protected:
+    void resizeEvent(QResizeEvent*) override { place(); }
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+        for (int i = 0; i < m_entries.size(); ++i) {
+            const Entry& e = m_entries.at(i);
+            const QRectF r = rectOf(i);
+            if (!r.intersects(QRectF(rect())))
+                continue;
+            p.save();
+            if (!e.pinned)
+                p.setClipRect(QRectF(0.0, 0.0, viewW(), height()));
+            const bool on = e.on || e.key == m_active;
+            p.setPen(Qt::NoPen);
+            if (on || i == m_hover) {
+                p.setBrush(on ? m_pal.fill2 : m_pal.hover);
+                p.drawEllipse(r);
+            }
+            if (!e.icon.isEmpty())
+                paintUiIcon(&p, r.adjusted(9.0, 9.0, -9.0, -9.0), e.icon, on ? m_pal.text : m_pal.text2);
+            else if (const QPixmap* pm = e.thumb.isEmpty() ? nullptr : m_thumbs->get(e.thumb))
+                paintFitted(p, r.adjusted(3.0, 3.0, -3.0, -3.0), *pm);
+            else if (e.thumb.isEmpty()) {
+                p.setFont(editorFont(13.0, QFont::Bold));
+                p.setPen(on ? m_pal.text : m_pal.text2);
+                p.drawText(r, Qt::AlignCenter, e.label);
+            }
+            p.restore();
+        }
+    }
+    void mousePressEvent(QMouseEvent* e) override {
+        m_pressX = e->position().x();
+        m_pressOffset = m_offset;
+        m_dragging = false;
+        e->accept();
+    }
+    void mouseMoveEvent(QMouseEvent* e) override {
+        const qreal x = e->position().x();
+        if (e->buttons() & Qt::LeftButton) {
+            if (!m_dragging && std::abs(x - m_pressX) > 8.0 && maxOffset() > 0.0)
+                m_dragging = true;
+            if (m_dragging)
+                scrollBy(m_pressOffset + m_pressX - x - m_offset);
             return;
         }
+        const int h = indexAt(e->position());
+        if (h != m_hover) {
+            m_hover = h;
+            update();
+        }
     }
-}
+    void mouseReleaseEvent(QMouseEvent* e) override {
+        const int i = indexAt(e->position());
+        if (e->button() == Qt::LeftButton && !m_dragging && i >= 0)
+            onTap(QString(m_entries.at(i).key));
+        m_dragging = false;
+    }
+    void wheelEvent(QWheelEvent* e) override {
+        const QPointF d = wheelScroll(*e);
+        scrollBy(-(std::abs(d.x()) > std::abs(d.y()) ? d.x() : d.y()));
+        e->accept();
+    }
+    void leaveEvent(QEvent*) override {
+        m_hover = -1;
+        update();
+    }
+    void tabletEvent(QTabletEvent* e) override { e->ignore(); }
 
-// ---------------- EditorElementsPanel (Panel Izquierdo de Stickers) ----------------
+private:
+    void place() {
+        m_rects.clear();
+        qreal x = kElLeft - 4.0;
+        int pinnedLeft = pinnedCount();
+        for (const Entry& e : std::as_const(m_entries)) {
+            if (e.pinned) {
+                m_rects.append(QRectF(width() - kElLeft + 3.0 - (kDot + 3.0) * pinnedLeft--, 0.0, kDot, kDot));
+                continue;
+            }
+            m_rects.append(QRectF(x, 0.0, kDot, kDot));
+            x += kDot + 3.0;
+        }
+        m_contentW = x + 6.0;
+        m_offset = std::clamp(m_offset, 0.0, maxOffset());
+        setActive(QString(m_active));
+    }
+    int pinnedCount() const {
+        return int(std::count_if(m_entries.cbegin(), m_entries.cend(), [](const Entry& e) { return e.pinned; }));
+    }
+    qreal viewW() const { return width() - (pinnedCount() ? 8.0 + (kDot + 3.0) * pinnedCount() : 0.0); }
+    qreal maxOffset() const { return std::max(0.0, m_contentW - viewW()); }
+    QRectF rectOf(int i) const {
+        return m_entries.at(i).pinned ? m_rects.at(i) : m_rects.at(i).translated(-m_offset, 0.0);
+    }
+    int indexAt(const QPointF& pos) const {
+        for (int i = int(m_entries.size()) - 1; i >= 0; --i)
+            if (rectOf(i).contains(pos) && (m_entries.at(i).pinned || pos.x() < viewW()))
+                return i;
+        return -1;
+    }
+    void scrollBy(qreal dx) {
+        m_offset = std::clamp(m_offset + dx, 0.0, maxOffset());
+        update();
+    }
+
+    static constexpr qreal kDot = 38.0;
+    ElementsThumbs* m_thumbs;
+    QVector<Entry> m_entries;
+    QVector<QRectF> m_rects;
+    QString m_active;
+    qreal m_contentW = 0.0;
+    qreal m_offset = 0.0;
+    qreal m_pressX = 0.0;
+    qreal m_pressOffset = 0.0;
+    bool m_dragging = false;
+    int m_hover = -1;
+    bool m_dark = false;
+    EditorPalette m_pal = editorPaletteFor(false);
+};
 
 namespace {
-
-class StickerImageTile : public QWidget {
-public:
-    StickerImageTile(const QPixmap& thumb, bool animated, bool favorite, bool dark, QWidget* parent)
-        : QWidget(parent),
-          m_thumb(thumb),
-          m_animated(animated),
-          m_favorite(favorite),
-          m_dark(dark),
-          m_pal(editorPaletteFor(dark)) {
-        setFixedSize(74, 74);
-        setCursor(Qt::PointingHandCursor);
-        setMouseTracking(true);
-        setFocusPolicy(Qt::NoFocus);
-    }
-
-    std::function<void()> onClicked;
-    std::function<void()> onRightClicked;
-
-protected:
-    void paintEvent(QPaintEvent*) override {
-        QPainter p(this);
-        p.setRenderHint(QPainter::Antialiasing, true);
-        p.setRenderHint(QPainter::SmoothPixmapTransform, true);
-        const QRectF r = QRectF(rect()).adjusted(1.0, 1.0, -1.0, -1.0);
-        // Estilo WhatsApp/Telegram: stickers sin caja ni borde en reposo; halo suave al pasar el puntero.
-        if (m_hovered) {
-            p.setPen(Qt::NoPen);
-            p.setBrush(m_pal.hover);
-            p.drawRoundedRect(r, 12.0, 12.0);
-        }
-
-        if (!m_thumb.isNull()) {
-            const qreal pad = m_hovered ? 4.0 : 6.0;
-            const QRectF box = r.adjusted(pad, pad, -pad, -pad);
-            const QSizeF scaled = QSizeF(m_thumb.size()).scaled(box.size(), Qt::KeepAspectRatio);
-            const QRectF dst(box.center().x() - scaled.width() * 0.5,
-                             box.center().y() - scaled.height() * 0.5,
-                             scaled.width(), scaled.height());
-            p.drawPixmap(dst.toRect(), m_thumb);
-        }
-
-        if (m_favorite) {
-            paintUiIcon(&p, QRectF(r.left() + 4.0, r.top() + 4.0, 12.0, 12.0),
-                        QStringLiteral("star"), QColor("#FACC15"), QStringLiteral("ui"));
-        }
-
-        if (m_animated) {
-            const QRectF badge(r.right() - 28.0, r.bottom() - 16.0, 26.0, 14.0);
-            p.setPen(Qt::NoPen);
-            p.setBrush(m_dark ? QColor(15, 23, 42, 200) : QColor(24, 24, 27, 185));
-            p.drawRoundedRect(badge, 4.0, 4.0);
-            p.setFont(editorFont(8.0, QFont::Bold));
-            p.setPen(Qt::white);
-            p.drawText(badge, Qt::AlignCenter, QStringLiteral("GIF"));
-        }
-    }
-
-    void enterEvent(QEnterEvent*) override { m_hovered = true; update(); }
-    void leaveEvent(QEvent*) override { m_hovered = false; update(); }
-    void mouseReleaseEvent(QMouseEvent* e) override {
-        if (!rect().contains(e->pos()))
-            return;
-        if (e->button() == Qt::LeftButton && onClicked)
-            onClicked();
-        else if (e->button() == Qt::RightButton && onRightClicked)
-            onRightClicked();
-    }
-    void tabletEvent(QTabletEvent* e) override { e->ignore(); }
-
-private:
-    QPixmap m_thumb;
-    bool m_animated = false;
-    bool m_favorite = false;
-    bool m_dark = false;
-    EditorPalette m_pal;
-    bool m_hovered = false;
-};
-
-class StickerPackIconBtn : public QWidget {
-public:
-    StickerPackIconBtn(const QString& packName, const QPixmap& icon, bool active, bool dark, QWidget* parent,
-                       const QString& svgIconName = {})
-        : QWidget(parent),
-          m_icon(icon),
-          m_svgIconName(svgIconName),
-          m_active(active),
-          m_dark(dark),
-          m_pal(editorPaletteFor(dark)) {
-        setFixedSize(34, 34);
-        setCursor(Qt::PointingHandCursor);
-        setMouseTracking(true);
-        setFocusPolicy(Qt::NoFocus);
-        setToolTip(packName);
-    }
-
-    std::function<void()> onClicked;
-
-protected:
-    void paintEvent(QPaintEvent*) override {
-        QPainter p(this);
-        p.setRenderHint(QPainter::Antialiasing, true);
-        p.setRenderHint(QPainter::SmoothPixmapTransform, true);
-        const QRectF r(rect());
-        if (m_active) {
-            QColor bg = m_pal.accent;
-            bg.setAlphaF(0.18);
-            p.setPen(QPen(m_pal.accent, 1.3));
-            p.setBrush(bg);
-            p.drawRoundedRect(r.adjusted(1.0, 1.0, -1.0, -1.0), 9.0, 9.0);
-        } else if (m_hovered) {
-            p.setPen(Qt::NoPen);
-            p.setBrush(m_pal.hover);
-            p.drawRoundedRect(r.adjusted(1.0, 1.0, -1.0, -1.0), 9.0, 9.0);
-        }
-        if (!m_svgIconName.isEmpty()) {
-            const QColor fg = m_active ? m_pal.accent : m_pal.muted;
-            paintUiIcon(&p, r.adjusted(8.0, 8.0, -8.0, -8.0), m_svgIconName, fg, QStringLiteral("ui"));
-        } else if (!m_icon.isNull()) {
-            const QRectF box = r.adjusted(5.0, 5.0, -5.0, -5.0);
-            const QSizeF sc = QSizeF(m_icon.size()).scaled(box.size(), Qt::KeepAspectRatio);
-            const QRectF dst(box.center().x() - sc.width() * 0.5,
-                             box.center().y() - sc.height() * 0.5, sc.width(), sc.height());
-            p.drawPixmap(dst.toRect(), m_icon);
-        }
-    }
-    void enterEvent(QEnterEvent*) override { m_hovered = true; update(); }
-    void leaveEvent(QEvent*) override { m_hovered = false; update(); }
-    void mouseReleaseEvent(QMouseEvent* e) override {
-        if (e->button() == Qt::LeftButton && rect().contains(e->pos()) && onClicked)
-            onClicked();
-    }
-    void tabletEvent(QTabletEvent* e) override { e->ignore(); }
-
-private:
-    QPixmap m_icon;
-    QString m_svgIconName;
-    bool m_active = false;
-    bool m_dark = false;
-    EditorPalette m_pal;
-    bool m_hovered = false;
-};
 
 QStringList stickerImageFilters() {
     return {QStringLiteral("*.webp"), QStringLiteral("*.gif"), QStringLiteral("*.png"),
@@ -766,17 +418,31 @@ QStringList stickerImageFilters() {
 
 bool extractStickerArchive(const QString& src, const QString& dstDir) {
     // Los packs de WhatsApp (.wastickers / .enc / .zip) son archivos ZIP.
-    // En Linux, GNU tar no soporta ZIP, así que probamos unzip primero y
-    // luego bsdtar / tar como respaldo para otros formatos comprimidos.
+    // En Windows 10/11 tar.exe soporta ZIP de forma nativa y evita consola usando CREATE_NO_WINDOW.
+    // En Linux GNU tar no soporta ZIP, así que probamos unzip primero y luego bsdtar / tar.
+#ifdef Q_OS_WIN
+    const QVector<QPair<QString, QStringList>> extractors = {
+        {QStringLiteral("tar"), {QStringLiteral("-xf"), src, QStringLiteral("-C"), dstDir}},
+    };
+#else
     const QVector<QPair<QString, QStringList>> extractors = {
         {QStringLiteral("unzip"), {QStringLiteral("-o"), QStringLiteral("-q"), src, QStringLiteral("-d"), dstDir}},
         {QStringLiteral("bsdtar"), {QStringLiteral("-xf"), src, QStringLiteral("-C"), dstDir}},
         {QStringLiteral("tar"), {QStringLiteral("-xf"), src, QStringLiteral("-C"), dstDir}},
     };
+#endif
 
     bool extracted = false;
     for (const auto& [prog, args] : extractors) {
-        if (QProcess::execute(prog, args) == 0) {
+        QProcess proc;
+#ifdef Q_OS_WIN
+        proc.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* cpArgs) {
+            cpArgs->flags |= 0x08000000; // CREATE_NO_WINDOW
+        });
+#endif
+        proc.start(prog, args);
+        if (proc.waitForStarted(5000) && proc.waitForFinished(30000)
+            && proc.exitStatus() == QProcess::NormalExit && proc.exitCode() == 0) {
             extracted = true;
             break;
         }
@@ -808,44 +474,291 @@ bool extractStickerArchive(const QString& src, const QString& dstDir) {
 
 EditorElementsPanel::EditorElementsPanel(CanvasWidget* canvas, QWidget* parent)
     : EditorGlassCard(parent),
-      m_canvas(canvas) {
-    setRole(Role::SidePanel);
-    setCornerRadius(16.0);
-    setFixedWidth(340);
+      m_canvas(canvas),
+      m_thumbs(std::make_unique<ElementsThumbs>()) {
+    setGrouped(true);
+    setCornerRadius(tokens::radius::Window);
+    setMouseTracking(true);
     hide();
 
-    m_closeBtn = new EditorIconButton(QStringLiteral("x"), QStringLiteral("ui"), this);
-    m_closeBtn->setFixedSize(26, 26);
-    m_closeBtn->setIconSizePx(14.0);
-    connect(m_closeBtn, &EditorIconButton::clicked, this, &EditorElementsPanel::closeRequested);
+    m_tab = Tab(std::clamp(readAppSetting(QStringLiteral("elements/lastTab"), 0).toInt(), 0, kTabCount - 1));
+    m_sealStyle = std::clamp(readAppSetting(QStringLiteral("elements/sealStyle"), 0).toInt(), 0, 3);
 
-    m_importBtn = new EditorChipButton(QStringLiteral("+ Importar"), this);
-    m_importBtn->setToolTip(QStringLiteral("Importar pack de WhatsApp (.enc / .wastickers / .zip) o imágenes"));
-    connect(m_importBtn, &EditorChipButton::clicked, this, &EditorElementsPanel::importPackDialog);
-
-    m_filterSeg = new EditorSegControl(this);
-    m_filterSeg->setOptions({QStringLiteral("Todos"), QStringLiteral("Stickers"), QStringLiteral("GIF")});
-    m_filterSeg->setCurrentIndex(0);
-    connect(m_filterSeg, &EditorSegControl::currentIndexChanged, this, [this](int idx) {
-        m_filterMode = std::clamp(idx, 0, 2);
-        rebuildGrid();
+    m_search = new EditorSearchField(QStringLiteral("Buscar en todo"), this);
+    m_search->setLook(14.0, 20.0, kSearchH / 2);
+    m_search->setFont(editorFont(15.0, QFont::Medium));
+    connect(m_search, &EditorSearchField::escapePressed, this, &EditorElementsPanel::closeRequested);
+    connect(m_search, &QLineEdit::textChanged, this, [this](const QString& text) {
+        m_library->setQuery(text);
+        relayout();
     });
 
-    m_scroll = new QScrollArea(this);
-    m_scroll->setWidgetResizable(true);
-    m_scroll->setFrameShape(QFrame::NoFrame);
-    m_scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    m_scroll->setStyleSheet(editorScrollAreaStyle(m_dark));
-    m_gridHost = new QWidget();
-    m_gridHost->setAttribute(Qt::WA_StyledBackground, false);
-    m_gridHost->setStyleSheet(QStringLiteral("background: transparent;"));
-    m_scroll->setWidget(m_gridHost);
+    m_library = new EditorLibraryPage(canvas, parent ? parent->parentWidget() : nullptr, this);
+    connect(m_library, &EditorLibraryPage::writeRequested, this, &EditorElementsPanel::writeRequested);
+    connect(m_library, &EditorLibraryPage::imageRequested, this, &EditorElementsPanel::imageRequested);
+    connect(m_library, &EditorLibraryPage::sealTapped, this, [this](const QString& text, const QColor& color) {
+        place([&] { return m_canvas->insertSeal(text, color, m_sealStyle); });
+    });
+    connect(m_library, &EditorLibraryPage::photoTapped, this, [this](const QString& path) {
+        place([&] { return m_canvas->importImageFile(path); });
+    });
 
-    m_packDock = new QWidget(this);
+    m_view = new ElementsView(m_thumbs.get(), this);
+    m_view->thumbKey = [this](const ElementItem& it) {
+        return it.kind == ElementItem::Sticker ? QString(QLatin1Char('s') + it.id) : sealThumbKey(it.text, it.color);
+    };
+    m_view->isAnimated = [this](const QString& path) { return isAnimated(path); };
+    m_view->onTap = [this](const ElementItem& it) { useItem(it); };
+    m_view->onMenu = [this](const ElementItem& it, const QRect& r) { openItemMenu(it, r); };
+    connect(m_view, &EditorScrollView::scrolled, this, &EditorElementsPanel::syncDockWithScroll);
 
-    layoutChildren();
-    rebuildGrid();
-    rebuildPackDock();
+    m_sealStyles = new EditorSegControl(this);
+    m_sealStyles->setFixedHeight(36);
+    m_sealStyles->setOptions(sealStyleNames());
+    m_sealStyles->setCurrentIndex(m_sealStyle);
+    connect(m_sealStyles, &EditorSegControl::currentIndexChanged, this, [this](int style) {
+        m_sealStyle = style;
+        writeAppSetting(QStringLiteral("elements/sealStyle"), style);
+        rebuild();
+    });
+    m_newSeal = new EditorSearchField(QStringLiteral("Escribe uno tuyo…"), this);
+    m_newSeal->setLook(16.0, 0.0, kSearchH / 2);
+    m_newSeal->setFont(editorFont(15.0, QFont::Medium));
+    m_newSeal->setMaxLength(24);
+    connect(m_newSeal, &EditorSearchField::escapePressed, this, &EditorElementsPanel::closeRequested);
+    connect(m_newSeal, &QLineEdit::returnPressed, this, &EditorElementsPanel::createSeal);
+    m_newSealBtn = new EditorIconButton(QStringLiteral("plus"), QStringLiteral("ui"), this);
+    m_newSealBtn->setFixedSize(kSearchH, kSearchH);
+    connect(m_newSealBtn, &EditorIconButton::clicked, this, &EditorElementsPanel::createSeal);
+
+    m_dock = new ElementsStrip(m_thumbs.get(), this);
+    m_dock->onTap = [this](const QString& key) {
+        if (key == QLatin1String("+"))
+            importPackDialog();
+        else if (key == kOnlyGif) {
+            m_onlyGif = !m_onlyGif;
+            m_view->scrollTo(0.0, false);
+            rebuild();
+            rebuildStrips();
+        } else
+            jumpTo(key);
+    };
+    m_thumbs->make = [this](const QString& key) { return makeThumb(key); };
+    m_thumbs->ready = [this] {
+        m_view->update();
+        m_dock->update();
+    };
+
+    m_menuAnchor = new QWidget(this);
+    m_menuAnchor->hide();
+}
+
+EditorElementsPanel::~EditorElementsPanel() = default;
+
+void EditorElementsPanel::setDropdownOpener(DropdownRequestFn fn) {
+    m_dropdownOpener = std::move(fn);
+}
+
+void EditorElementsPanel::setDropPoint(std::function<QPointF(int nth)> fn) {
+    m_dropPoint = fn;
+    m_library->setDropPoint(std::move(fn));
+}
+
+void EditorElementsPanel::applyEditorTheme(bool dark) {
+    EditorGlassCard::applyEditorTheme(dark);
+    m_search->applySearchTheme(dark);
+    m_newSeal->applySearchTheme(dark);
+    m_newSealBtn->applyEditorTheme(dark);
+    m_sealStyles->applyEditorTheme(dark);
+    m_dock->applyEditorTheme(dark);
+    m_view->applyEditorTheme(dark);
+    m_library->applyEditorTheme(dark);
+    m_library->refresh();
+}
+
+void EditorElementsPanel::openTab(int tab) {
+    if (tab >= 0 && tab < kTabCount) {
+        m_tab = Tab(tab);
+        writeAppSetting(QStringLiteral("elements/lastTab"), tab);
+    }
+    m_dropped = 0;
+    m_store = false;
+    {
+        const QSignalBlocker blocker(m_search);
+        m_search->clear();
+    }
+    m_library->prepareToOpen();
+    m_library->setMode(m_tab == Images ? EditorLibraryPage::Images : EditorLibraryPage::Formulas);
+    m_view->scrollTo(0.0, false);
+    syncFromCanvas();
+    relayout();
+}
+
+bool EditorElementsPanel::goBack() {
+    if (!m_search->text().isEmpty())
+        m_search->clear();
+    else if (m_store)
+        setStore(false);
+    else if (m_tab == Formulas && !m_library->activeCourseId().isEmpty())
+        m_library->showCoursesRoot();
+    else
+        return false;
+    return true;
+}
+
+void EditorElementsPanel::setStore(bool on) {
+    m_store = on;
+    {
+        const QSignalBlocker blocker(m_search);
+        m_search->clear();
+    }
+    m_library->setQuery({});
+    m_library->refresh();
+    m_view->scrollTo(0.0, false);
+    rebuild();
+    rebuildStrips();
+    relayout();
+}
+
+void EditorElementsPanel::syncFromCanvas() {
+    loadPacks();
+    m_library->refresh();
+    rebuild();
+    rebuildStrips();
+}
+
+void EditorElementsPanel::search(const QString& text) {
+    m_search->setText(text);
+}
+
+void EditorElementsPanel::focusSearch() {
+    m_search->setFocus();
+    m_search->selectAll();
+}
+
+void EditorElementsPanel::resizeEvent(QResizeEvent* event) {
+    EditorGlassCard::resizeEvent(event);
+    relayout();
+}
+
+void EditorElementsPanel::relayout() {
+    const int side = int(kElLeft), inner = width() - 2 * side, foot = height() - kFootH;
+    const bool searching = !m_search->text().trimmed().isEmpty();
+    const bool lists = !searching && (m_store || m_tab == Stickers || m_tab == Seals);
+    const bool stickers = lists && !m_store && m_tab == Stickers, seals = lists && !m_store && m_tab == Seals;
+    int top = kBodyTop;
+    m_search->setVisible(!m_store);
+    m_search->setGeometry(side, kSearchTop, inner, kSearchH);
+    if (m_store)
+        top = kSearchTop + 44;
+    m_dock->setVisible(stickers);
+    m_dock->setGeometry(0, top, width(), 40);
+    m_sealStyles->setVisible(seals);
+    m_sealStyles->setGeometry(side, top, inner, 36);
+    m_newSeal->setVisible(seals);
+    m_newSeal->setGeometry(side, top + 44, inner - kSearchH - 8, kSearchH);
+    m_newSealBtn->setVisible(seals);
+    m_newSealBtn->move(side + inner - kSearchH, top + 44);
+    top += stickers ? 46 : seals ? 94 : 0;
+    m_view->setVisible(lists);
+    m_view->setGeometry(1, top, width() - 2, std::max(1, foot - top));
+    m_library->setVisible(!lists);
+    m_library->setGeometry(1, kBodyTop, width() - 2, std::max(1, foot - kBodyTop));
+    update();
+}
+
+QRectF EditorElementsPanel::hitRect(int hit) const {
+    if (hit < kTabCount) {
+        const qreal w = (width() - 2.0 * kTabsTop - 46.0) / kTabCount;
+        return {kTabsTop + hit * w, kTabsTop, w, kTabH};
+    }
+    if (hit == kCloseHit)
+        return {width() - 50.0, kTabsTop + (kTabH - 38.0) * 0.5, 38.0, 38.0};
+    return {kElLeft, height() - kFootH + 10.0, width() - 2.0 * kElLeft, 40.0};
+}
+
+int EditorElementsPanel::hitAt(const QPointF& pos) const {
+    for (int hit = 0; hit <= kStoreHit; ++hit)
+        if (hitRect(hit).contains(pos))
+            return hit;
+    return -1;
+}
+
+void EditorElementsPanel::mouseMoveEvent(QMouseEvent* event) {
+    const int hit = hitAt(event->position());
+    if (hit == m_hover)
+        return;
+    m_hover = hit;
+    setCursor(hit >= 0 ? Qt::PointingHandCursor : Qt::ArrowCursor);
+    update();
+}
+
+void EditorElementsPanel::leaveEvent(QEvent*) {
+    m_hover = -1;
+    update();
+}
+
+void EditorElementsPanel::mouseReleaseEvent(QMouseEvent* event) {
+    const int hit = event->button() == Qt::LeftButton ? hitAt(event->position()) : -1;
+    if (hit == kCloseHit) {
+        emit closeRequested();
+    } else if (hit == kStoreHit) {
+        setStore(!m_store);
+    } else if (hit >= 0) {
+        const bool store = m_store; // en la Tienda, las pestañas cambian lo que se agrega
+        openTab(hit);
+        if (store)
+            setStore(true);
+    }
+}
+
+void EditorElementsPanel::paintEvent(QPaintEvent* event) {
+    EditorGlassCard::paintEvent(event);
+    static const QPair<const char*, const char*> kTabs[kTabCount] = {
+        {"sigma", "Fórmulas"}, {"stickers", "Stickers"}, {"sello", "Sellos"}, {"img", "Imágenes"}};
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.setPen(Qt::NoPen);
+    for (int i = 0; i < kTabCount; ++i) {
+        const QRectF r = hitRect(i);
+        const bool on = i == m_tab;
+        if (on || i == m_hover) {
+            p.setPen(Qt::NoPen);
+            p.setBrush(on ? m_pal.fill2 : m_pal.hover);
+            p.drawRoundedRect(r, 16.0, 16.0);
+        }
+        const QColor ink = on ? m_pal.text : m_pal.text2;
+        paintUiIcon(&p, QRectF(r.center().x() - 10.5, r.top() + 8.0, 21.0, 21.0), QLatin1String(kTabs[i].first), ink);
+        p.setFont(editorFont(12.0, QFont::DemiBold));
+        p.setPen(ink);
+        p.drawText(QRectF(r.left(), r.top() + 31.0, r.width(), 16.0), Qt::AlignCenter, QString::fromUtf8(kTabs[i].second));
+    }
+    const QRectF close = hitRect(kCloseHit);
+    if (m_hover == kCloseHit) {
+        p.setPen(Qt::NoPen);
+        p.setBrush(m_pal.hover);
+        p.drawEllipse(close);
+    }
+    paintUiIcon(&p, close.adjusted(9.0, 9.0, -9.0, -9.0), QStringLiteral("x"), m_pal.text2);
+
+    if (m_store) {
+        p.setFont(editorFont(20.0, QFont::DemiBold));
+        p.setPen(m_pal.text);
+        p.drawText(QRectF(kElLeft + 6.0, kSearchTop, width() - 2.0 * kElLeft, 34.0), Qt::AlignLeft | Qt::AlignVCenter, QStringLiteral("Tienda"));
+    }
+
+    const QRectF foot = hitRect(kStoreHit);
+    p.setPen(Qt::NoPen);
+    p.setBrush(m_hover == kStoreHit ? m_pal.fill2 : m_pal.fill1);
+    p.drawRoundedRect(foot, 20.0, 20.0);
+    p.setFont(editorFont(15.0, QFont::DemiBold));
+    const QString label = m_store ? QStringLiteral("Listo") : QStringLiteral("Tienda");
+    const qreal textW = p.fontMetrics().horizontalAdvance(label), iconW = m_store ? 0.0 : 26.0;
+    const qreal x = foot.center().x() - (textW + iconW) * 0.5;
+    if (!m_store)
+        paintUiIcon(&p, QRectF(x, foot.center().y() - 9.0, 18.0, 18.0), QStringLiteral("download"), m_pal.accentText);
+    p.setPen(m_pal.accentText);
+    p.drawText(QRectF(x + iconW, foot.top(), textW + 4.0, foot.height()), Qt::AlignLeft | Qt::AlignVCenter, label);
 }
 
 QString EditorElementsPanel::packsRootDir() const {
@@ -855,66 +768,32 @@ QString EditorElementsPanel::packsRootDir() const {
     return root;
 }
 
-QStringList EditorElementsPanel::recentStickers() const {
-    const QStringList raw = readAppSetting(QStringLiteral("stickers/recents")).toStringList();
-    QStringList out;
-    for (const QString& p : raw) {
-        if (QFileInfo::exists(p) && !out.contains(p))
-            out.append(p);
+void EditorElementsPanel::loadPacks() {
+    m_packs.clear();
+    const QString root = packsRootDir();
+    for (const QString& name : QDir(root).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name)) {
+        const QDir dir(root + QLatin1Char('/') + name);
+        Pack pack{name, {}};
+        for (const QString& f : dir.entryList(stickerImageFilters(), QDir::Files, QDir::Name))
+            pack.files.append(dir.filePath(f));
+        if (!pack.files.isEmpty())
+            m_packs.append(pack);
     }
-    return out;
-}
-
-QStringList EditorElementsPanel::favoriteStickers() const {
-    const QStringList raw = readAppSetting(QStringLiteral("stickers/favorites")).toStringList();
-    QStringList out;
-    for (const QString& p : raw) {
-        if (QFileInfo::exists(p) && !out.contains(p))
-            out.append(p);
-    }
-    return out;
-}
-
-void EditorElementsPanel::recordRecentSticker(const QString& path) {
-    QStringList list = recentStickers();
-    list.removeAll(path);
-    list.prepend(path);
-    while (list.size() > 12)
-        list.removeLast();
-    writeAppSetting(QStringLiteral("stickers/recents"), list);
+    const auto existing = [](const QString& key) {
+        QStringList out;
+        for (const QString& p : readAppSetting(key).toStringList())
+            if (!out.contains(p) && QFileInfo::exists(p))
+                out.append(p);
+        return out;
+    };
+    m_recents = existing(QStringLiteral("stickers/recents"));
+    m_favorites = existing(QStringLiteral("stickers/favorites"));
 }
 
 void EditorElementsPanel::toggleFavoriteSticker(const QString& path) {
-    QStringList list = favoriteStickers();
-    if (list.contains(path))
-        list.removeAll(path);
-    else
-        list.prepend(path);
-    writeAppSetting(QStringLiteral("stickers/favorites"), list);
-}
-
-void EditorElementsPanel::setDropdownOpener(DropdownRequestFn fn) {
-    m_dropdownOpener = std::move(fn);
-}
-
-void EditorElementsPanel::setStickerStyle(StickerStyle style) {
-    m_style = style;
-}
-
-void EditorElementsPanel::applyEditorTheme(bool dark) {
-    EditorGlassCard::applyEditorTheme(dark);
-    m_closeBtn->applyEditorTheme(dark);
-    m_importBtn->applyEditorTheme(dark);
-    m_filterSeg->applyEditorTheme(dark);
-    m_scroll->setStyleSheet(editorScrollAreaStyle(dark));
-    rebuildGrid();
-    rebuildPackDock();
-}
-
-void EditorElementsPanel::syncFromCanvas() {
-    rebuildGrid();
-    rebuildPackDock();
-    layoutChildren();
+    if (!m_favorites.removeOne(path))
+        m_favorites.prepend(path);
+    writeAppSetting(QStringLiteral("stickers/favorites"), m_favorites);
 }
 
 void EditorElementsPanel::importPackDialog() {
@@ -945,1087 +824,366 @@ void EditorElementsPanel::importPackDialog() {
             }
         } else if (ext == QLatin1String("webp") || ext == QLatin1String("gif")
                    || ext == QLatin1String("png") || ext == QLatin1String("jpg") || ext == QLatin1String("jpeg")) {
-            const QString packName = m_activePack.isEmpty() ? QStringLiteral("Mis stickers") : m_activePack;
+            // Las imágenes sueltas van al paquete que se está viendo; si no, a «Mis stickers».
+            const QString shown = m_dock->active();
+            const bool inPack = std::any_of(m_packs.cbegin(), m_packs.cend(),
+                                            [&](const Pack& pk) { return pk.name == shown; });
+            const QString packName = inPack ? shown : QStringLiteral("Mis stickers");
             const QString dstDir = root + QLatin1Char('/') + packName;
             QDir().mkpath(dstDir);
             const QString dstPath = dstDir + QLatin1Char('/') + fi.fileName();
             if (QFile::exists(dstPath))
                 QFile::remove(dstPath);
             QFile::copy(src, dstPath);
+            m_thumbs->forget(QLatin1Char('s') + dstPath);
+            m_animated.remove(dstPath);
             importedPack = packName;
         }
     }
+    syncFromCanvas();
     if (!importedPack.isEmpty())
-        m_activePack = importedPack;
-    rebuildGrid();
-    rebuildPackDock();
-    layoutChildren();
+        jumpTo(importedPack);
 }
 
-void EditorElementsPanel::rebuildPackDock() {
-    auto* oldLay = m_packDock->layout();
-    if (oldLay) {
-        QLayoutItem* it = nullptr;
-        while ((it = oldLay->takeAt(0)) != nullptr) {
-            if (it->widget())
-                it->widget()->deleteLater();
-            delete it;
+void EditorElementsPanel::rebuild() {
+    QVector<ElementItem> items;
+    m_sections.clear();
+    qreal y = 0.0;
+    if (m_store)
+        rebuildStore(items, y);
+    else if (m_tab == Stickers)
+        rebuildStickers(items, y);
+    else if (m_tab == Seals)
+        rebuildSeals(items, y);
+    m_view->setItems(std::move(items), y + 14.0);
+}
+
+namespace {
+ElementItem elementHeader(const QString& text, const QString& count, qreal& y) {
+    ElementItem h;
+    h.kind = ElementItem::Header;
+    y += y > 0.0 ? 14.0 : 2.0;
+    h.rect = QRectF(kElLeft + 8.0, y, kElInner - 16.0, 17.5);
+    h.text = text;
+    h.sub = count;
+    y += 23.5;
+    return h;
+}
+
+ElementItem elementNote(const QString& text, qreal& y) {
+    ElementItem n;
+    n.kind = ElementItem::Note;
+    n.rect = QRectF(kElLeft + 20.0, y + 30.0, kElInner - 40.0, 60.0);
+    n.text = text;
+    y += 104.0;
+    return n;
+}
+
+ElementItem elementButton(const QString& id, const QString& text, qreal& y) {
+    ElementItem b;
+    b.kind = ElementItem::Button;
+    b.rect = QRectF(kElLeft, y, kElInner, 44.0);
+    b.id = id;
+    b.text = text;
+    y += 44.0;
+    return b;
+}
+} // namespace
+
+void EditorElementsPanel::rebuildStickers(QVector<ElementItem>& items, qreal& y) {
+    constexpr qreal kCell = (kElInner - 12.0) / 4.0;
+    const QSet<QString> favs(m_favorites.cbegin(), m_favorites.cend());
+    const auto section = [&](const QString& key, const QString& title, bool counted, QStringList files) {
+        if (m_onlyGif)
+            files.removeIf([this](const QString& f) { return !isAnimated(f); });
+        if (files.isEmpty())
+            return;
+        const QString count = counted ? QString::number(files.size()) : QString();
+        m_sections.append({key, y});
+        items.append(elementHeader(title, count, y));
+        for (int i = 0; i < files.size(); ++i) {
+            ElementItem it;
+            it.kind = ElementItem::Sticker;
+            it.rect = QRectF(kElLeft + (i % 4) * (kCell + 4.0), y + (i / 4) * (kCell + 4.0), kCell, kCell);
+            it.id = files.at(i);
+            it.favorite = favs.contains(it.id);
+            items.append(it);
         }
-        delete oldLay;
-    }
-
-    const QString root = packsRootDir();
-    const QStringList allPacks = QDir(root).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
-    QStringList packs;
-    for (const QString& pack : allPacks) {
-        const QDir pdir(root + QLatin1Char('/') + pack);
-        if (!pdir.entryList(stickerImageFilters(), QDir::Files).isEmpty())
-            packs.append(pack);
-    }
-    const bool hasFav = m_packHeaders.contains(QStringLiteral("__fav__"));
-    const bool hasRec = m_packHeaders.contains(QStringLiteral("__rec__"));
-    if (packs.size() <= 1 && !hasFav && !hasRec) {
-        m_packDock->hide();
-        return;
-    }
-
-    auto* row = new QHBoxLayout(m_packDock);
-    row->setContentsMargins(10, 4, 10, 4);
-    row->setSpacing(6);
-
-    auto jumpTo = [this](const QString& key) {
-        m_activePack = key;
-        if (QWidget* hdr = m_packHeaders.value(key))
-            m_scroll->verticalScrollBar()->setValue(std::max(0, hdr->y() - 4));
-        rebuildPackDock();
+        y += (files.size() + 3) / 4 * (kCell + 4.0) - 4.0;
     };
-
-    if (hasRec) {
-        auto* recBtn = new StickerPackIconBtn(
-            QStringLiteral("Recientes"), {}, m_activePack == QLatin1String("__rec__"),
-            m_dark, m_packDock, QStringLiteral("clock"));
-        recBtn->onClicked = [jumpTo] { jumpTo(QStringLiteral("__rec__")); };
-        row->addWidget(recBtn);
+    section(kSecRecent, QStringLiteral("Recientes"), false, m_recents);
+    section(kSecFavorite, QStringLiteral("Favoritos"), false, m_favorites);
+    for (const Pack& pack : std::as_const(m_packs))
+        if (libraryPackOn(QStringLiteral("sti:") + pack.name))
+            section(pack.name, pack.name, true, pack.files);
+    if (items.isEmpty() && m_onlyGif) {
+        items.append(elementNote(QStringLiteral("No hay stickers que se muevan."), y));
+    } else if (items.isEmpty()) {
+        items.append(elementNote(QStringLiteral("Aún no tienes stickers. Trae un paquete de WhatsApp o tus imágenes."), y));
+        items.append(elementButton(QStringLiteral("import"), QStringLiteral("Traer stickers"), y));
     }
-    if (hasFav) {
-        auto* favBtn = new StickerPackIconBtn(
-            QStringLiteral("Favoritos"), {}, m_activePack == QLatin1String("__fav__"),
-            m_dark, m_packDock, QStringLiteral("star"));
-        favBtn->onClicked = [jumpTo] { jumpTo(QStringLiteral("__fav__")); };
-        row->addWidget(favBtn);
-    }
+}
 
-    for (const QString& pack : packs) {
-        const QDir pdir(root + QLatin1Char('/') + pack);
-        const QStringList imgs = pdir.entryList(stickerImageFilters(), QDir::Files, QDir::Name);
-        QPixmap iconPx;
-        if (!imgs.isEmpty()) {
-            const QString firstPath = pdir.filePath(imgs.first());
-            if (auto it = m_thumbCache.constFind(firstPath); it != m_thumbCache.constEnd())
-                iconPx = it->first;
+void EditorElementsPanel::rebuildSeals(QVector<ElementItem>& items, qreal& y) {
+    QVector<SealPreset> all;
+    const int own = [&] {
+        for (const QString& s : readAppSetting(kMySealsKey).toStringList())
+            all.append({s.section(QLatin1Char('|'), 1), QColor(s.section(QLatin1Char('|'), 0, 0)), QStringLiteral("Míos")});
+        return int(all.size());
+    }();
+    for (const SealPreset& s : sealPresets())
+        if (libraryPackOn(QStringLiteral("sel:") + s.category))
+            all.append(s);
+
+    constexpr qreal kSealH = 45.0;
+    const auto style = static_cast<SealStyle>(m_sealStyle);
+    QString category;
+    qreal x = kElLeft;
+    bool open = false;
+    for (int i = 0; i < all.size(); ++i) {
+        const SealPreset& s = all.at(i);
+        if (s.category != category) {
+            if (open)
+                y += kSealH;
+            category = s.category;
+            items.append(elementHeader(category, {}, y));
+            x = kElLeft;
+            open = true;
         }
-        auto* btn = new StickerPackIconBtn(pack, iconPx, pack == m_activePack, m_dark, m_packDock);
-        btn->onClicked = [jumpTo, pack] { jumpTo(pack); };
-        row->addWidget(btn);
-    }
-    row->addStretch(1);
-    m_packDock->show();
-}
-
-void EditorElementsPanel::resizeEvent(QResizeEvent* event) {
-    EditorGlassCard::resizeEvent(event);
-    layoutChildren();
-}
-
-void EditorElementsPanel::layoutChildren() {
-    const int innerW = width() - 24;
-    m_closeBtn->move(width() - 36, 11);
-    const QSize impSz = m_importBtn->sizeHint();
-    m_importBtn->setGeometry(width() - 42 - impSz.width(), 10, impSz.width(), 27);
-
-    m_filterSeg->setGeometry(12, 46, innerW, 28);
-
-    const int dockH = (m_packDock && !m_packDock->isHidden()) ? 44 : 0;
-    if (dockH > 0)
-        m_packDock->setGeometry(0, height() - dockH, width(), dockH);
-    m_scroll->setGeometry(12, 82, innerW, std::max(80, height() - 82 - dockH - 8));
-}
-
-void EditorElementsPanel::rebuildGrid() {
-    m_packHeaders.clear();
-    auto* oldLayout = m_gridHost->layout();
-    if (oldLayout) {
-        QLayoutItem* it = nullptr;
-        while ((it = oldLayout->takeAt(0)) != nullptr) {
-            if (it->widget())
-                it->widget()->deleteLater();
-            delete it;
+        const QSizeF art = sealThumbnailSize(s.text, style);
+        const qreal w = std::min(kElInner, art.width() * (kSealH - 10.0) / std::max(1.0, art.height()) + 10.0);
+        if (x > kElLeft && x + w > kElLeft + kElInner) {
+            x = kElLeft;
+            y += kSealH + 4.0;
         }
-        delete oldLayout;
+        ElementItem it;
+        it.kind = ElementItem::Seal;
+        it.rect = QRectF(x, y, w, kSealH);
+        it.text = s.text;
+        it.color = s.color;
+        it.own = i < own;
+        items.append(it);
+        x += w + 4.0;
     }
+    if (open)
+        y += kSealH;
+}
 
-    auto* vbox = new QVBoxLayout(m_gridHost);
-    vbox->setContentsMargins(0, 0, 2, 10);
-    vbox->setSpacing(10);
+// Lo que se puede agregar o quitar de la pestaña elegida.
+void EditorElementsPanel::rebuildStore(QVector<ElementItem>& items, qreal& y) {
+    const auto add = [&](const char* kind, const QString& id, const QString& name, const QString& count) -> ElementItem& {
+        ElementItem it;
+        it.kind = ElementItem::Pack;
+        it.rect = QRectF(kElLeft, y, kElInner, 68.0);
+        it.id = QLatin1String(kind) + id;
+        it.sub = name + QLatin1Char('\n') + count;
+        it.on = libraryPackOn(it.id);
+        items.append(it);
+        y += 76.0;
+        return items.last();
+    };
+    if (m_tab == Formulas) {
+        for (const FormulaCourse& course : allFormulaCourses()) {
+            ElementItem& it = add("for:", course.id, course.name, QStringLiteral("%1 fórmulas").arg(formulaCountForCourse(course.id)));
+            it.text = course.badge;
+            it.color = course.color;
+        }
+    } else if (m_tab == Stickers) {
+        items.append(elementButton(QStringLiteral("import"), QStringLiteral("Traer stickers"), y));
+        y += 10.0;
+        for (const Pack& pack : std::as_const(m_packs)) {
+            ElementItem& it = add("sti:", pack.name, pack.name, QStringLiteral("%1 stickers").arg(pack.files.size()));
+            for (const QString& file : pack.files.mid(0, 2))
+                it.thumbs.append(QLatin1Char('s') + file);
+        }
+    } else if (m_tab == Seals) {
+        const QVector<SealPreset> seals = sealPresets();
+        for (int i = 0; i < seals.size();) {
+            const SealPreset& first = seals.at(i);
+            int n = 0;
+            while (i < seals.size() && seals.at(i).category == first.category)
+                ++i, ++n;
+            add("sel:", first.category, first.category, QStringLiteral("%1 sellos").arg(n)).thumbs = {sealThumbKey(first.text, first.color)};
+        }
+    } else {
+        for (const auto& [name, list] : drawingPacks()) {
+            ElementItem& it = add("img:", name, name, QStringLiteral("%1 imágenes").arg(list.size()));
+            for (const FormulaEntry& e : list.mid(0, 2))
+                it.thumbs.append(QStringLiteral("f%1%2").arg(QLatin1Char(m_dark ? 'd' : 'l')).arg(e.templateId));
+        }
+    }
+}
 
-    const QString root = packsRootDir();
-    const QStringList packs = QDir(root).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
-    if (packs.isEmpty()) {
-        auto* emptyLbl = new QLabel(
-            QStringLiteral("Aún no tienes stickers.\nUsa «+ Importar» para añadir un pack de WhatsApp (.enc / .wastickers / .zip) o imágenes."),
-            m_gridHost);
-        emptyLbl->setWordWrap(true);
-        emptyLbl->setAlignment(Qt::AlignCenter);
-        emptyLbl->setFont(editorFont(12.0, QFont::Normal));
-        emptyLbl->setStyleSheet(QStringLiteral("color: %1; padding: 28px 14px;").arg(m_pal.muted.name()));
-        vbox->addWidget(emptyLbl);
-        vbox->addStretch(1);
+QString EditorElementsPanel::sealThumbKey(const QString& text, const QColor& color) const {
+    return QStringLiteral("z%1%2%3%4").arg(QLatin1Char(m_dark ? 'd' : 'l')).arg(m_sealStyle).arg(color.name(), text);
+}
+
+void EditorElementsPanel::rebuildStrips() {
+    if (m_tab != Stickers || m_store)
+        return;
+    QVector<ElementsStrip::Entry> entries;
+    if (!m_recents.isEmpty())
+        entries.append({kSecRecent, {}, QStringLiteral("clock"), {}});
+    if (!m_favorites.isEmpty())
+        entries.append({kSecFavorite, {}, QStringLiteral("star"), {}});
+    for (const Pack& pack : std::as_const(m_packs))
+        if (libraryPackOn(QStringLiteral("sti:") + pack.name))
+            entries.append({pack.name, pack.name, {}, QLatin1Char('s') + pack.files.first()});
+    if (!m_packs.isEmpty())
+        entries.append({kOnlyGif, QStringLiteral("GIF"), {}, {}, true, m_onlyGif});
+    entries.append({QStringLiteral("+"), {}, QStringLiteral("plus"), {}, true});
+    m_dock->setEntries(entries, m_sections.isEmpty() ? QString() : m_sections.first().first);
+    syncDockWithScroll(m_view->offset());
+}
+
+void EditorElementsPanel::jumpTo(const QString& section) {
+    for (const auto& s : std::as_const(m_sections)) {
+        if (s.first != section)
+            continue;
+        // Mientras viaja, la fila marca el destino y no los paquetes por los que pasa.
+        m_dock->setActive(section);
+        m_jumpTarget = std::min(s.second, std::max(0.0, m_view->contentHeight() - m_view->height()));
+        m_view->scrollTo(m_jumpTarget, true);
+        QTimer::singleShot(420, this, [this] { m_jumpTarget = -1.0; });
         return;
     }
-    if (m_activePack.isEmpty() || !packs.contains(m_activePack))
-        m_activePack = packs.first();
+}
 
-    const QStringList favs = favoriteStickers();
-    const QStringList recs = recentStickers();
-    const QSet<QString> favSet(favs.cbegin(), favs.cend());
+void EditorElementsPanel::syncDockWithScroll(qreal offset) {
+    if (m_tab != Stickers || m_store || m_jumpTarget >= 0.0 || m_sections.isEmpty())
+        return;
+    QString key = m_sections.first().first;
+    for (const auto& s : std::as_const(m_sections))
+        if (s.second <= offset + 40.0)
+            key = s.first;
+    m_dock->setActive(key);
+}
 
-    auto loadThumb = [this](const QString& fullPath, QPixmap& outThumb, bool& outAnim) -> bool {
-        auto cached = m_thumbCache.constFind(fullPath);
-        if (cached != m_thumbCache.constEnd()) {
-            outThumb = cached->first;
-            outAnim = cached->second;
-            return !outThumb.isNull();
+// Queda guardado en «Míos», con el color de tinta que se está usando. Repetirlo no lo duplica.
+void EditorElementsPanel::createSeal() {
+    const QString text = m_newSeal->text().trimmed();
+    const auto same = [&](const QString& t) { return editorSearchKey(t) == editorSearchKey(text); };
+    QStringList mine = readAppSetting(kMySealsKey).toStringList();
+    const auto presets = sealPresets();
+    if (text.isEmpty()
+        || std::any_of(mine.cbegin(), mine.cend(), [&](const QString& s) { return same(s.section(QLatin1Char('|'), 1)); })
+        || std::any_of(presets.cbegin(), presets.cend(), [&](const SealPreset& s) {
+               return same(s.text) && libraryPackOn(QStringLiteral("sel:") + s.category);
+           }))
+        return;
+    const QColor ink = m_canvas ? m_canvas->inkColor() : QColor("#1f5fa6");
+    mine.prepend(ink.name(QColor::HexRgb) + QLatin1Char('|') + text);
+    writeAppSetting(kMySealsKey, mine);
+    m_newSeal->clear();
+    m_view->scrollTo(0.0, false);
+    rebuild();
+}
+
+// El lienzo inserta en su centro: se corre un instante la vista para que ese centro sea el sitio libre.
+bool EditorElementsPanel::place(const std::function<bool()>& insert) {
+    if (!m_canvas)
+        return false;
+    const Viewport view = m_canvas->viewport();
+    if (m_dropPoint) {
+        const QPointF shift = QPointF(m_canvas->width() * 0.5, m_canvas->height() * 0.5) - m_dropPoint(m_dropped);
+        Viewport moved = view;
+        moved.x += shift.x();
+        moved.y += shift.y();
+        const QSignalBlocker blocker(m_canvas);
+        m_canvas->setViewport(moved);
+    }
+    m_placing = true;
+    const bool done = insert();
+    m_placing = false;
+    if (m_dropPoint)
+        m_canvas->setViewport(view);
+    m_dropped += done; // el panel sigue abierto para poner varios
+    return done;
+}
+
+void EditorElementsPanel::useItem(const ElementItem& item) {
+    if (item.kind == ElementItem::Button) {
+        importPackDialog();
+    } else if (item.kind == ElementItem::Pack) {
+        setLibraryPackOn(item.id, !item.on);
+        rebuild();
+    } else if (item.kind == ElementItem::Seal) {
+        place([&] { return m_canvas->insertSeal(item.text, item.color, m_sealStyle); });
+    } else if (item.kind == ElementItem::Sticker && place([&] { return m_canvas->insertStickerFile(item.id); })) {
+        const QString key = QStringLiteral("stickers/recents");
+        QStringList list = readAppSetting(key).toStringList();
+        list.removeAll(item.id);
+        list.prepend(item.id);
+        writeAppSetting(key, QStringList(list.mid(0, 12)));
+    }
+}
+
+void EditorElementsPanel::openItemMenu(const ElementItem& item, const QRect& rectInPanel) {
+    if (!m_dropdownOpener)
+        return;
+    QVector<EditorDropdownItem> menu;
+    if (item.kind == ElementItem::Sticker) {
+        menu.append({1, item.favorite ? QStringLiteral("Quitar de favoritos") : QStringLiteral("Añadir a favoritos"),
+                     {}, QStringLiteral("star"), QStringLiteral("ui")});
+        menu.append({2, QStringLiteral("Eliminar sticker"), {}, QStringLiteral("trash"), QStringLiteral("ui"), true, true});
+    } else if (item.kind == ElementItem::Seal && item.own) {
+        menu.append({3, QStringLiteral("Eliminar sello"), {}, QStringLiteral("trash"), QStringLiteral("ui"), false, true});
+    } else {
+        return;
+    }
+    m_menuAnchor->setGeometry(rectInPanel);
+    m_dropdownOpener(m_menuAnchor, menu, [this, item](int action) {
+        if (action == 1) {
+            toggleFavoriteSticker(item.id);
+        } else if (action == 2) {
+            QFile::remove(item.id);
+            m_thumbs->forget(QLatin1Char('s') + item.id);
+        } else if (action == 3) {
+            QStringList mine = readAppSetting(kMySealsKey).toStringList();
+            mine.removeAll(item.color.name() + QLatin1Char('|') + item.text);
+            writeAppSetting(kMySealsKey, mine);
         }
-        QImageReader reader(fullPath);
+        syncFromCanvas();
+    });
+}
+
+bool EditorElementsPanel::isAnimated(const QString& path) {
+    const auto it = m_animated.constFind(path);
+    if (it != m_animated.constEnd())
+        return *it;
+    bool moves = false;
+    if (path.endsWith(QLatin1String(".webp"), Qt::CaseInsensitive)) {
+        // La cabecera descarta casi todas sin abrir la imagen; las demás se confirman contando cuadros.
+        QFile f(path);
+        const QByteArray head = f.open(QIODevice::ReadOnly) ? f.read(21) : QByteArray();
+        moves = head.size() == 21 && head.mid(12, 4) == "VP8X" && (head.at(20) & 0x02)
+            && QImageReader(path).imageCount() > 1;
+    } else if (path.endsWith(QLatin1String(".gif"), Qt::CaseInsensitive)) {
+        moves = QImageReader(path).imageCount() > 1;
+    }
+    m_animated.insert(path, moves);
+    return moves;
+}
+
+QPixmap EditorElementsPanel::makeThumb(const QString& key) {
+    const QString body = key.mid(1);
+    if (key.startsWith(QLatin1Char('s'))) {
+        QImageReader reader(body);
         reader.setAutoTransform(true);
-        outAnim = reader.supportsAnimation() && reader.imageCount() > 1;
-        const QSize srcSz = reader.size();
-        if (srcSz.isValid())
-            reader.setScaledSize(srcSz.scaled(120, 120, Qt::KeepAspectRatio));
-        const QImage img = reader.read();
-        if (!img.isNull())
-            outThumb = QPixmap::fromImage(img);
-        m_thumbCache.insert(fullPath, {outThumb, outAnim});
-        return !outThumb.isNull();
-    };
-
-    int totalShown = 0;
-    auto addSection = [&](const QString& key, const QString& title, const QStringList& paths) {
-        QVector<QPair<QString, QPair<QPixmap, bool>>> filtered;
-        for (const QString& fullPath : paths) {
-            QPixmap thumb;
-            bool isAnim = false;
-            if (!loadThumb(fullPath, thumb, isAnim))
-                continue;
-            if (m_filterMode == 1 && isAnim)
-                continue;
-            if (m_filterMode == 2 && !isAnim)
-                continue;
-            filtered.append({fullPath, {thumb, isAnim}});
-        }
-        if (filtered.isEmpty())
-            return;
-
-        auto* hdr = new QLabel(title, m_gridHost);
-        hdr->setFont(editorFont(11.0, QFont::DemiBold));
-        hdr->setStyleSheet(QStringLiteral("color: %1; padding: 2px 4px;").arg(m_pal.muted.name()));
-        vbox->addWidget(hdr);
-        m_packHeaders.insert(key, hdr);
-
-        auto* gridWrap = new QWidget(m_gridHost);
-        auto* grid = new QGridLayout(gridWrap);
-        grid->setContentsMargins(0, 0, 0, 0);
-        grid->setSpacing(4);
-
-        int cell = 0;
-        for (const auto& entry : filtered) {
-            const QString fullPath = entry.first;
-            const bool isFav = favSet.contains(fullPath);
-            auto* tile = new StickerImageTile(entry.second.first, entry.second.second, isFav, m_dark, gridWrap);
-            tile->onClicked = [this, fullPath] {
-                if (m_canvas && m_canvas->insertStickerFile(fullPath)) {
-                    recordRecentSticker(fullPath);
-                    rebuildGrid();
-                    rebuildPackDock();
-                    layoutChildren();
-                }
-            };
-            tile->onRightClicked = [this, fullPath, isFav, tile] {
-                if (!m_dropdownOpener)
-                    return;
-                QVector<EditorDropdownItem> items = {
-                    {1, isFav ? QStringLiteral("Quitar de favoritos") : QStringLiteral("Añadir a favoritos"),
-                     {}, QStringLiteral("star"), QStringLiteral("ui")},
-                    {2, QStringLiteral("Insertar en el lienzo"), {}, QStringLiteral("plus"), QStringLiteral("ui")},
-                    {3, QStringLiteral("Eliminar sticker"), {}, QStringLiteral("trash"), QStringLiteral("ui"), true, true}
-                };
-                m_dropdownOpener(tile, items, [this, fullPath](int action) {
-                    if (action == 1) {
-                        toggleFavoriteSticker(fullPath);
-                        rebuildGrid();
-                        rebuildPackDock();
-                        layoutChildren();
-                    } else if (action == 2 && m_canvas) {
-                        if (m_canvas->insertStickerFile(fullPath)) {
-                            recordRecentSticker(fullPath);
-                            rebuildGrid();
-                            rebuildPackDock();
-                            layoutChildren();
-                        }
-                    } else if (action == 3) {
-                        QFile::remove(fullPath);
-                        m_thumbCache.remove(fullPath);
-                        rebuildGrid();
-                        rebuildPackDock();
-                        layoutChildren();
-                    }
-                });
-            };
-            grid->addWidget(tile, cell / 4, cell % 4);
-            ++cell;
-            ++totalShown;
-        }
-        vbox->addWidget(gridWrap);
-    };
-
-    // 1. Recientes y Favoritos arriba del todo (estilo WhatsApp / Telegram)
-    if (!recs.isEmpty())
-        addSection(QStringLiteral("__rec__"), QStringLiteral("Recientes"), recs);
-    if (!favs.isEmpty())
-        addSection(QStringLiteral("__fav__"), QStringLiteral("Favoritos"), favs);
-
-    // 2. Packs instalados
-    for (const QString& pack : packs) {
-        const QDir packDir(root + QLatin1Char('/') + pack);
-        const QStringList entries = packDir.entryList(
-            {QStringLiteral("*.webp"), QStringLiteral("*.gif"), QStringLiteral("*.png"),
-             QStringLiteral("*.jpg"), QStringLiteral("*.jpeg")},
-            QDir::Files, QDir::Name);
-        QStringList fullPaths;
-        fullPaths.reserve(entries.size());
-        for (const QString& fname : entries)
-            fullPaths.append(packDir.filePath(fname));
-        addSection(pack, pack, fullPaths);
+        const int px = int(std::ceil(80.0 * devicePixelRatioF()));
+        const QSize src = reader.size();
+        if (src.isValid() && (src.width() > px || src.height() > px))
+            reader.setScaledSize(src.scaled(px, px, Qt::KeepAspectRatio));
+        return QPixmap::fromImage(reader.read());
     }
-
-    if (totalShown == 0) {
-        auto* emptyLbl = new QLabel(QStringLiteral("No hay elementos en este filtro."), m_gridHost);
-        emptyLbl->setAlignment(Qt::AlignCenter);
-        emptyLbl->setFont(editorFont(12.0, QFont::Normal));
-        emptyLbl->setStyleSheet(QStringLiteral("color: %1; padding: 24px 12px;").arg(m_pal.muted.name()));
-        vbox->addWidget(emptyLbl);
+    const ThemeConfig theme = getThemeConfig(m_dark ? ThemeId::DarkBoard : ThemeId::PaperLight);
+    if (key.startsWith(QLatin1Char('f'))) {
+        const auto tpl = findStickerTemplate(body.mid(1));
+        return tpl ? renderStickerThumbnail(*tpl, QSize(152, 74), theme, StickerStyle::DiagramOnly) : QPixmap();
     }
-    vbox->addStretch(1);
-}
-
-void EditorElementsPanel::paintEvent(QPaintEvent* event) {
-    EditorGlassCard::paintEvent(event);
-    QPainter p(this);
-    p.setFont(editorFont(13.5, QFont::Bold));
-    p.setPen(m_pal.text);
-    p.drawText(QRectF(14, 12, 130, 24), Qt::AlignLeft | Qt::AlignVCenter,
-               QStringLiteral("Stickers"));
-}
-
-// ---------------- EditorAddPagesPopover ----------------
-
-EditorAddPagesPopover::EditorAddPagesPopover(QWidget* parent)
-    : EditorGlassCard(parent) {
-    setRole(Role::PopoverSolid);
-    setCornerRadius(14.0);
-    setFixedSize(216, 98);
-    hide();
-
-    // Fila 1: Stepper compacto editable [ − ] [ 3 ] [ + ]
-    m_minusBtn = new EditorIconButton(QStringLiteral("minus"), QStringLiteral("ui"), this);
-    m_minusBtn->setFixedSize(32, 30);
-    m_minusBtn->setIconSizePx(13.0);
-    m_minusBtn->move(26, 14);
-    connect(m_minusBtn, &EditorIconButton::clicked, this, [this] { setCount(m_count - 1); });
-
-    m_countEdit = new QLineEdit(this);
-    m_countEdit->setAlignment(Qt::AlignCenter);
-    m_countEdit->setValidator(new QIntValidator(1, 50, m_countEdit));
-    m_countEdit->setGeometry(66, 14, 84, 30);
-    connect(m_countEdit, &QLineEdit::textEdited, this, [this](const QString& txt) {
-        bool ok = false;
-        const int v = txt.trimmed().toInt(&ok);
-        if (ok && v >= 1 && v <= 50)
-            m_count = v;
-    });
-    connect(m_countEdit, &QLineEdit::returnPressed, this, [this] {
-        hide();
-        emit visibilityChanged();
-        emit addPagesRequested(m_count, false);
-    });
-
-    m_plusBtn = new EditorIconButton(QStringLiteral("plus"), QStringLiteral("ui"), this);
-    m_plusBtn->setFixedSize(32, 30);
-    m_plusBtn->setIconSizePx(13.0);
-    m_plusBtn->move(158, 14);
-    connect(m_plusBtn, &EditorIconButton::clicked, this, [this] { setCount(m_count + 1); });
-
-    // Fila 2: 2 acciones directas en 1 clic (Debajo | Al final)
-    m_belowBtn = new EditorChipButton(QStringLiteral("Debajo"), this);
-    m_belowBtn->setChecked(true);
-    m_belowBtn->setGeometry(12, 54, 93, 32);
-    connect(m_belowBtn, &EditorChipButton::clicked, this, [this] {
-        hide();
-        emit visibilityChanged();
-        emit addPagesRequested(m_count, false);
-    });
-
-    m_endBtn = new EditorChipButton(QStringLiteral("Al final"), this);
-    m_endBtn->setGeometry(111, 54, 93, 32);
-    connect(m_endBtn, &EditorChipButton::clicked, this, [this] {
-        hide();
-        emit visibilityChanged();
-        emit addPagesRequested(m_count, true);
-    });
-    setCount(3);
-}
-
-void EditorAddPagesPopover::setCount(int n) {
-    m_count = std::clamp(n, 1, 50);
-    if (m_countEdit && m_countEdit->text().toInt() != m_count)
-        m_countEdit->setText(QString::number(m_count));
-    update();
-}
-
-void EditorAddPagesPopover::applyEditorTheme(bool dark) {
-    EditorGlassCard::applyEditorTheme(dark);
-    m_minusBtn->applyEditorTheme(dark);
-    m_plusBtn->applyEditorTheme(dark);
-    m_belowBtn->applyEditorTheme(dark);
-    m_endBtn->applyEditorTheme(dark);
-    if (m_countEdit) {
-        m_countEdit->setStyleSheet(QStringLiteral(
-            "QLineEdit { background: %1; color: %2; border: 1px solid %3; border-radius: 8px; "
-            "font-size: 13px; font-weight: 700; padding: 0 4px; }")
-                                       .arg(m_pal.subtle.name(QColor::HexArgb),
-                                            m_pal.text.name(),
-                                            m_pal.border.name(QColor::HexArgb)));
-    }
-}
-
-void EditorAddPagesPopover::openAbove(const QRect& anchorInParent, const QSize& bounds) {
-    const int margin = 10;
-    const int x = std::clamp(anchorInParent.right() - width(), margin,
-                             std::max(margin, bounds.width() - width() - margin));
-    const int y = std::clamp(anchorInParent.top() - height() - 8, margin,
-                             std::max(margin, bounds.height() - height() - margin));
-    move(x, y);
-    show();
-    raise();
-    if (m_countEdit) {
-        m_countEdit->setText(QString::number(m_count));
-        m_countEdit->selectAll();
-    }
-    emit visibilityChanged();
-}
-
-void EditorAddPagesPopover::paintEvent(QPaintEvent* event) {
-    EditorGlassCard::paintEvent(event);
-}
-
-// ---------------- EditorPagesGridOverlay ----------------
-
-EditorPagesGridOverlay::EditorPagesGridOverlay(CanvasWidget* canvas, QWidget* parent)
-    : EditorGlassCard(parent),
-      m_canvas(canvas) {
-    setRole(Role::PopoverSolid);
-    setCornerRadius(18.0);
-    hide();
-
-    m_addBtn = new EditorChipButton(QStringLiteral("+ Página"), this);
-    connect(m_addBtn, &EditorChipButton::clicked, this, [this] {
-        if (m_canvas) {
-            m_canvas->addPage();
-            syncFromCanvas();
-        }
-    });
-
-    m_closeBtn = new EditorIconButton(QStringLiteral("x"), QStringLiteral("ui"), this);
-    m_closeBtn->setFixedSize(28, 28);
-    m_closeBtn->setIconSizePx(15.0);
-    connect(m_closeBtn, &EditorIconButton::clicked, this, &EditorPagesGridOverlay::closeRequested);
-
-    m_scroll = new QScrollArea(this);
-    m_scroll->setWidgetResizable(true);
-    m_scroll->setFrameShape(QFrame::NoFrame);
-    m_scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    m_scroll->setStyleSheet(editorScrollAreaStyle(m_dark));
-    connect(m_scroll->verticalScrollBar(), &QScrollBar::valueChanged, this, [this] {
-        emit transientDismissRequested();
-    });
-    m_gridHost = new QWidget();
-    m_gridHost->setStyleSheet(QStringLiteral("background: transparent;"));
-    m_scroll->setWidget(m_gridHost);
-
-    connect(&PdfPageCache::instance(), &PdfPageCache::thumbnailRendered, this,
-            [this](const QString& path, int pdfPage) {
-                if (!isVisible())
-                    return;
-                for (auto* card : m_gridHost->findChildren<PageThumbWidget*>())
-                    card->onPdfThumbnailReady(path, pdfPage);
-            });
-}
-
-void EditorPagesGridOverlay::setDropdownOpener(DropdownRequestFn fn) {
-    m_dropdownOpener = std::move(fn);
-}
-
-void EditorPagesGridOverlay::applyEditorTheme(bool dark) {
-    EditorGlassCard::applyEditorTheme(dark);
-    m_addBtn->applyEditorTheme(dark);
-    m_closeBtn->applyEditorTheme(dark);
-    m_scroll->setStyleSheet(editorScrollAreaStyle(dark));
-    if (isVisible())
-        rebuildGrid();
-}
-
-void EditorPagesGridOverlay::resizeEvent(QResizeEvent* event) {
-    EditorGlassCard::resizeEvent(event);
-    layoutChildren();
-    if (isVisible())
-        rebuildGrid();
-}
-
-void EditorPagesGridOverlay::hideEvent(QHideEvent* event) {
-    EditorGlassCard::hideEvent(event);
-    // Liberar las miniaturas de la cuadrícula completa al cerrarla para no retener RAM extra.
-    if (auto* old = m_gridHost ? m_gridHost->layout() : nullptr) {
-        QLayoutItem* it = nullptr;
-        while ((it = old->takeAt(0)) != nullptr) {
-            if (it->widget())
-                it->widget()->deleteLater();
-            delete it;
-        }
-        delete old;
-    }
-}
-
-void EditorPagesGridOverlay::layoutChildren() {
-    m_closeBtn->move(width() - 40, 13);
-    m_addBtn->setGeometry(width() - 134, 13, 86, 28);
-    m_scroll->setGeometry(14, 52, std::max(120, width() - 28), std::max(120, height() - 66));
-}
-
-void EditorPagesGridOverlay::syncFromCanvas() {
-    layoutChildren();
-    rebuildGrid();
-}
-
-void EditorPagesGridOverlay::syncActivePageOnly() {
-    if (!m_canvas || !isVisible())
-        return;
-    const int cur = m_canvas->currentPageIndex();
-    for (auto* card : m_gridHost->findChildren<PageThumbWidget*>())
-        card->setActive(card->pageIndex() == cur);
-}
-
-void EditorPagesGridOverlay::rebuildGrid() {
-    if (!m_canvas)
-        return;
-    if (auto* old = m_gridHost->layout()) {
-        QLayoutItem* it = nullptr;
-        while ((it = old->takeAt(0)) != nullptr) {
-            if (it->widget())
-                it->widget()->deleteLater();
-            delete it;
-        }
-        delete old;
-    }
-
-    auto* grid = new QGridLayout(m_gridHost);
-    grid->setContentsMargins(10, 10, 10, 10);
-    grid->setHorizontalSpacing(14);
-    grid->setVerticalSpacing(14);
-
-    const bool presentation = m_canvas->isPresentationDocument();
-    const int cardW = 224;
-    const int cols = std::max(2, (std::max(320, width() - 48)) / cardW);
-    const int count = m_canvas->pageCount();
-    const int cur = m_canvas->currentPageIndex();
-
-    for (int i = 0; i < count; ++i) {
-        const auto pdfRef = m_canvas->pdfPageRef(i);
-        auto* card = new PageThumbWidget(i, m_canvas->pageTitle(i), pdfRef, i == cur, presentation, m_gridHost);
-        if (!pdfRef.valid()) {
-            const QSize reqSz = card->requestedThumbPixels();
-            card->setLazyLoader([canvas = m_canvas, reqSz](int idx) {
-                return canvas ? canvas->pageThumbnail(idx, reqSz) : QImage();
-            });
-        }
-        card->applyEditorTheme(m_dark);
-        connect(card, &PageThumbWidget::clicked, this, [this](int idx) {
-            if (m_canvas)
-                m_canvas->goToPage(idx);
-            emit closeRequested();
-        });
-        auto openMenu = [this, count](int idx, QWidget* anchor) {
-            if (!m_dropdownOpener || !m_canvas)
-                return;
-            QVector<EditorDropdownItem> items = {
-                {6, QStringLiteral("Nombrar / marcar página…"), {}, QStringLiteral("text"), QStringLiteral("ui")},
-                {1, QStringLiteral("Nueva página debajo"), {}, QStringLiteral("plus"), QStringLiteral("ui"), true},
-                {2, QStringLiteral("Duplicar página"), {}, QStringLiteral("copy"), QStringLiteral("ui")},
-                {3, QStringLiteral("Subir"), {}, QStringLiteral("chevL"), QStringLiteral("ui"), true, false, false, idx > 0},
-                {4, QStringLiteral("Bajar"), {}, QStringLiteral("chevR"), QStringLiteral("ui"), false, false, false, idx + 1 < count},
-                {5, QStringLiteral("Eliminar página"), {}, QStringLiteral("trash"), QStringLiteral("ui"), true, true, false, count > 1}
-            };
-            m_dropdownOpener(anchor, items, [this, idx](int act) {
-                if (!m_canvas)
-                    return;
-                if (act == 6) {
-                    emit closeRequested();
-                    emit renamePageRequested(idx);
-                } else if (act == 1) m_canvas->insertPage(idx + 1);
-                else if (act == 2) m_canvas->duplicatePages({idx});
-                else if (act == 3) m_canvas->movePages({idx}, idx - 1);
-                else if (act == 4) m_canvas->movePages({idx}, idx + 2);
-                else if (act == 5) {
-                    m_canvas->deletePages({idx});
-                    emit pageDeletedToastRequested();
-                }
-            });
-        };
-        connect(card, &PageThumbWidget::menuButtonClicked, this, openMenu);
-        connect(card, &PageThumbWidget::contextMenuRequested, this, [card, openMenu](int idx, const QPoint&) {
-            openMenu(idx, card);
-        });
-        connect(card, &PageThumbWidget::pageDropped, this, [this](int fromIdx, int toIdx) {
-            if (!m_canvas)
-                return;
-            const int dest = (toIdx > fromIdx) ? (toIdx + 1) : toIdx;
-            m_canvas->movePages({fromIdx}, dest);
-        });
-        grid->addWidget(card, i / cols, i % cols, Qt::AlignHCenter);
-    }
-    grid->setRowStretch((count + cols - 1) / cols + 1, 1);
-}
-
-void EditorPagesGridOverlay::paintEvent(QPaintEvent* event) {
-    EditorGlassCard::paintEvent(event);
-    QPainter p(this);
-    p.setFont(editorFont(14.0, QFont::Bold));
-    p.setPen(m_pal.text);
-    p.drawText(QRectF(18, 13, 240, 26), Qt::AlignLeft | Qt::AlignVCenter,
-               QStringLiteral("Organizador de páginas"));
-    p.setFont(editorFont(11.5, QFont::Normal));
-    p.setPen(m_pal.muted);
-    p.drawText(QRectF(214, 14, std::max(0, width() - 360), 24), Qt::AlignLeft | Qt::AlignVCenter,
-               QStringLiteral("Arrastra para reordenar · clic para abrir · ⋯ para acciones"));
-}
-
-// ---------------- EditorPagesPanel ----------------
-
-EditorPagesPanel::EditorPagesPanel(CanvasWidget* canvas, QWidget* parent)
-    : EditorGlassCard(parent),
-      m_canvas(canvas) {
-    setRole(Role::PopoverSolid);
-    setCornerRadius(16.0);
-    setFixedWidth(252);
-    hide();
-
-    m_tabSeg = new EditorSegControl(this);
-    m_tabSeg->setOptions({QStringLiteral("Páginas"), QStringLiteral("Índice")});
-    connect(m_tabSeg, &EditorSegControl::currentIndexChanged, this, [this](int idx) {
-        emit transientDismissRequested();
-        m_tabIndex = idx;
-        layoutChildren();
-        rebuildContent();
-    });
-
-    m_gridBtn = new EditorIconButton(QStringLiteral("grid"), QStringLiteral("ui"), this);
-    m_gridBtn->setFixedSize(28, 28);
-    m_gridBtn->setIconSizePx(14.5);
-    m_gridBtn->setToolTip(QStringLiteral("Organizador en cuadrícula completa"));
-    connect(m_gridBtn, &EditorIconButton::clicked, this, &EditorPagesPanel::gridOrganizerRequested);
-
-    m_closeBtn = new EditorIconButton(QStringLiteral("x"), QStringLiteral("ui"), this);
-    m_closeBtn->setFixedSize(28, 28);
-    m_closeBtn->setIconSizePx(14.5);
-    connect(m_closeBtn, &EditorIconButton::clicked, this, &EditorPagesPanel::closeRequested);
-
-    m_prevBtn = new EditorIconButton(QStringLiteral("chevL"), QStringLiteral("ui"), this);
-    m_prevBtn->setFixedSize(24, 24);
-    m_prevBtn->setIconSizePx(11.5);
-    connect(m_prevBtn, &EditorIconButton::clicked, this, [this] {
-        emit transientDismissRequested();
-        if (m_canvas) m_canvas->prevPage();
-    });
-
-    m_jumpEdit = new QLineEdit(this);
-    m_jumpEdit->setAlignment(Qt::AlignCenter);
-    m_jumpEdit->setFrame(false);
-    connect(m_jumpEdit, &QLineEdit::returnPressed, this, &EditorPagesPanel::commitJumpEdit);
-
-    m_nextBtn = new EditorIconButton(QStringLiteral("chevR"), QStringLiteral("ui"), this);
-    m_nextBtn->setFixedSize(24, 24);
-    m_nextBtn->setIconSizePx(11.5);
-    connect(m_nextBtn, &EditorIconButton::clicked, this, [this] {
-        emit transientDismissRequested();
-        if (m_canvas) m_canvas->nextPage();
-    });
-
-    connect(&PdfPageCache::instance(), &PdfPageCache::thumbnailRendered, this,
-            [this](const QString& path, int pdfPage) {
-                if (!isVisible() || m_tabIndex != 0)
-                    return;
-                for (auto* card : m_listHost->findChildren<PageThumbWidget*>())
-                    card->onPdfThumbnailReady(path, pdfPage);
-            });
-
-    // Barra inline para nombrar/marcar una página sin QInputDialog
-    m_renameBar = new QWidget(this);
-    m_renameBar->hide();
-    m_renameEdit = new EditorLineEdit(m_renameBar);
-    m_renameEdit->setPlaceholderText(QStringLiteral("Nombre en el índice…"));
-    connect(m_renameEdit, &QLineEdit::returnPressed, this, [this] { commitInlineRename(true); });
-    m_renameOkBtn = new EditorIconButton(QStringLiteral("check"), QStringLiteral("ui"), m_renameBar);
-    m_renameOkBtn->setFixedSize(26, 26);
-    m_renameOkBtn->setIconSizePx(13.0);
-    connect(m_renameOkBtn, &EditorIconButton::clicked, this, [this] { commitInlineRename(true); });
-    m_renameCancelBtn = new EditorIconButton(QStringLiteral("x"), QStringLiteral("ui"), m_renameBar);
-    m_renameCancelBtn->setFixedSize(26, 26);
-    m_renameCancelBtn->setIconSizePx(12.0);
-    connect(m_renameCancelBtn, &EditorIconButton::clicked, this, [this] { commitInlineRename(false); });
-
-    m_scroll = new QScrollArea(this);
-    m_scroll->setWidgetResizable(true);
-    m_scroll->setFrameShape(QFrame::NoFrame);
-    m_scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    m_scroll->setStyleSheet(editorScrollAreaStyle(m_dark));
-    connect(m_scroll->verticalScrollBar(), &QScrollBar::valueChanged, this, [this] {
-        emit transientDismissRequested();
-    });
-    m_listHost = new QWidget();
-    m_listHost->setStyleSheet(QStringLiteral("background: transparent;"));
-    m_scroll->setWidget(m_listHost);
-
-    m_addPageBtn = new EditorChipButton(QStringLiteral("+ Página"), this);
-    connect(m_addPageBtn, &EditorChipButton::clicked, this, [this] {
-        emit transientDismissRequested();
-        addSlide();
-    });
-
-    m_addMoreBtn = new EditorChipButton(QStringLiteral("▾"), this);
-    m_addMoreBtn->setToolTip(QStringLiteral("Agregar varias páginas…"));
-    connect(m_addMoreBtn, &EditorChipButton::clicked, this, [this] { openAddPagesPicker(); });
-
-    m_layoutBtn = new EditorChipButton(QStringLiteral("Layout ▾"), this);
-    connect(m_layoutBtn, &EditorChipButton::clicked, this, [this] { openLayoutPicker(); });
-    m_layoutBtn->hide();
-
-    m_bookmarkNowBtn = new EditorChipButton(QStringLiteral("+ Marcar página actual"), this);
-    connect(m_bookmarkNowBtn, &EditorChipButton::clicked, this, [this] {
-        if (m_canvas)
-            startRenamePage(m_canvas->currentPageIndex());
-    });
-    m_bookmarkNowBtn->hide();
-
-    QWidget* overlayHost = parent ? parent : parentWidget();
-    m_layoutPopover = new EditorSlideLayoutPopover(overlayHost);
-    connect(m_layoutPopover, &EditorSlideLayoutPopover::layoutPicked, this, [this](int kind) {
-        m_lastSlideLayout = kind;
-        if (m_canvas)
-            m_canvas->addSlideWithLayout(kind);
-        syncFromCanvas();
-    });
-
-    m_addPagesPopover = new EditorAddPagesPopover(overlayHost);
-    connect(m_addPagesPopover, &EditorAddPagesPopover::addPagesRequested, this, [this](int count, bool atEnd) {
-        if (!m_canvas)
-            return;
-        const int idx = atEnd ? m_canvas->pageCount() : (m_canvas->currentPageIndex() + 1);
-        m_canvas->insertBlankPages(idx, count);
-        syncFromCanvas();
-    });
-}
-
-void EditorPagesPanel::setDropdownOpener(DropdownRequestFn fn) {
-    m_dropdownOpener = std::move(fn);
-}
-
-void EditorPagesPanel::applyEditorTheme(bool dark) {
-    EditorGlassCard::applyEditorTheme(dark);
-    m_tabSeg->applyEditorTheme(dark);
-    m_gridBtn->applyEditorTheme(dark);
-    m_closeBtn->applyEditorTheme(dark);
-    m_prevBtn->applyEditorTheme(dark);
-    m_nextBtn->applyEditorTheme(dark);
-    m_renameEdit->applyEditorTheme(dark);
-    m_renameOkBtn->applyEditorTheme(dark);
-    m_renameCancelBtn->applyEditorTheme(dark);
-    m_scroll->setStyleSheet(editorScrollAreaStyle(dark));
-    m_addPageBtn->applyEditorTheme(dark);
-    m_addMoreBtn->applyEditorTheme(dark);
-    m_layoutBtn->applyEditorTheme(dark);
-    m_bookmarkNowBtn->applyEditorTheme(dark);
-    if (m_jumpEdit) {
-        m_jumpEdit->setStyleSheet(QStringLiteral(
-            "QLineEdit { background: %1; color: %2; border: 1px solid %3; border-radius: 6px; "
-            "font-size: 11.5px; font-weight: 600; padding: 0 2px; }")
-                                      .arg(m_pal.subtle.name(QColor::HexArgb),
-                                           m_pal.text.name(),
-                                           m_pal.border.name(QColor::HexArgb)));
-    }
-    if (m_layoutPopover)
-        m_layoutPopover->applyEditorTheme(dark);
-    if (m_addPagesPopover)
-        m_addPagesPopover->applyEditorTheme(dark);
-    if (isVisible())
-        rebuildContent();
-}
-
-void EditorPagesPanel::resizeEvent(QResizeEvent* event) {
-    EditorGlassCard::resizeEvent(event);
-    layoutChildren();
-}
-
-void EditorPagesPanel::layoutChildren() {
-    // Cabecera limpia (y = 0..50)
-    m_closeBtn->move(width() - 38, 11);
-    m_gridBtn->move(width() - 70, 11);
-    m_tabSeg->setGeometry(12, 10, width() - 90, 30);
-
-    // Píldora compacta unificada de navegación (y = 56..86): [ ◄  [1] / 92  ► ]
-    const int cx = width() / 2;
-    m_prevBtn->move(cx - 72, 59);
-    m_jumpEdit->setGeometry(cx - 42, 60, 38, 22);
-    m_nextBtn->move(cx + 48, 59);
-
-    int listTop = 94;
-    if (m_renameBar->isVisible()) {
-        m_renameBar->setGeometry(12, listTop + 2, width() - 24, 34);
-        m_renameEdit->setGeometry(0, 2, width() - 24 - 58, 28);
-        m_renameOkBtn->move(width() - 24 - 54, 3);
-        m_renameCancelBtn->move(width() - 24 - 26, 3);
-        listTop += 42;
-    }
-
-    const int innerW = width() - 24;
-    const bool indexMode = (m_tabIndex == 1);
-    m_addPageBtn->setVisible(!indexMode);
-    m_addMoreBtn->setVisible(!indexMode && !m_presentation);
-    m_layoutBtn->setVisible(!indexMode && m_presentation);
-    m_bookmarkNowBtn->setVisible(indexMode);
-
-    const int footY = height() - 44;
-    if (indexMode) {
-        m_bookmarkNowBtn->setGeometry(12, footY, innerW, 32);
-    } else if (m_presentation) {
-        m_layoutBtn->setGeometry(width() - 12 - 68, footY, 68, 32);
-        m_addPageBtn->setGeometry(12, footY, innerW - 74, 32);
-    } else {
-        m_addMoreBtn->setGeometry(width() - 12 - 36, footY, 36, 32);
-        m_addPageBtn->setGeometry(12, footY, innerW - 42, 32);
-    }
-    m_scroll->setGeometry(8, listTop, width() - 16, std::max(60, height() - listTop - 54));
-}
-
-QRect EditorPagesPanel::layoutButtonRect() const {
-    if (!m_layoutBtn || !parentWidget())
-        return QRect();
-    return QRect(m_layoutBtn->mapTo(parentWidget(), QPoint(0, 0)), m_layoutBtn->size());
-}
-
-QRect EditorPagesPanel::addMoreButtonRect() const {
-    if (!m_addMoreBtn || !parentWidget())
-        return QRect();
-    return QRect(m_addMoreBtn->mapTo(parentWidget(), QPoint(0, 0)), m_addMoreBtn->size());
-}
-
-void EditorPagesPanel::startRenamePage(int index) {
-    if (!m_canvas || index < 0 || index >= m_canvas->pageCount())
-        return;
-    m_renamingPageIdx = index;
-    m_renameEdit->setText(m_canvas->pageTitle(index));
-    m_renameEdit->setPlaceholderText(QStringLiteral("Nombre de pág. %1…").arg(index + 1));
-    m_renameBar->show();
-    layoutChildren();
-    m_renameEdit->setFocus();
-    m_renameEdit->selectAll();
-}
-
-void EditorPagesPanel::commitInlineRename(bool accept) {
-    if (accept && m_canvas && m_renamingPageIdx >= 0 && m_renamingPageIdx < m_canvas->pageCount())
-        m_canvas->setPageTitle(m_renamingPageIdx, m_renameEdit->text());
-    m_renamingPageIdx = -1;
-    m_renameBar->hide();
-    layoutChildren();
-    rebuildContent();
-}
-
-void EditorPagesPanel::commitJumpEdit() {
-    if (!m_canvas || !m_jumpEdit)
-        return;
-    bool ok = false;
-    const int n = m_jumpEdit->text().trimmed().toInt(&ok);
-    if (ok && n >= 1 && n <= m_canvas->pageCount())
-        m_canvas->goToPage(n - 1);
-    else
-        m_jumpEdit->setText(QString::number(m_canvas->currentPageIndex() + 1));
-    m_jumpEdit->clearFocus();
-}
-
-void EditorPagesPanel::addSlide() {
-    if (!m_canvas)
-        return;
-    if (m_presentation) {
-        const int kind = std::clamp(m_lastSlideLayout, 0, int(slideLayoutCatalog().size()) - 1);
-        m_canvas->addSlideWithLayout(kind);
-    } else {
-        m_canvas->addPage();
-    }
-}
-
-void EditorPagesPanel::openLayoutPicker() {
-    if (!m_layoutPopover || !m_layoutPopover->parentWidget())
-        return;
-    if (m_layoutPopover->isVisible()) {
-        m_layoutPopover->hide();
-        return;
-    }
-    const QPoint anchor = m_layoutBtn->mapTo(m_layoutPopover->parentWidget(), QPoint(0, 0));
-    m_layoutPopover->openAbove(QRect(anchor, m_layoutBtn->size()), m_layoutPopover->parentWidget()->size());
-}
-
-void EditorPagesPanel::openAddPagesPicker() {
-    if (!m_addPagesPopover || !m_addPagesPopover->parentWidget())
-        return;
-    if (m_addPagesPopover->isVisible()) {
-        m_addPagesPopover->hide();
-        return;
-    }
-    const QPoint anchor = m_addMoreBtn->mapTo(m_addPagesPopover->parentWidget(), QPoint(0, 0));
-    m_addPagesPopover->openAbove(QRect(anchor, m_addMoreBtn->size()), m_addPagesPopover->parentWidget()->size());
-}
-
-void EditorPagesPanel::openPageActionsMenu(QWidget* anchor, int idx) {
-    if (!m_dropdownOpener || !m_canvas)
-        return;
-    const int count = m_canvas->pageCount();
-    QVector<EditorDropdownItem> items = {
-        {7, QStringLiteral("Abrir en vista dividida"), {}, QStringLiteral("pages"), QStringLiteral("ui")},
-        {6, QStringLiteral("Nombrar / marcar página…"), {}, QStringLiteral("text"), QStringLiteral("ui"), true},
-        {1, QStringLiteral("Nueva página debajo"), {}, QStringLiteral("plus"), QStringLiteral("ui"), true},
-        {2, QStringLiteral("Duplicar página"), {}, QStringLiteral("copy"), QStringLiteral("ui")},
-        {3, QStringLiteral("Subir"), {}, QStringLiteral("chevL"), QStringLiteral("ui"), true, false, false, idx > 0},
-        {4, QStringLiteral("Bajar"), {}, QStringLiteral("chevR"), QStringLiteral("ui"), false, false, false, idx + 1 < count},
-        {5, QStringLiteral("Eliminar página"), {}, QStringLiteral("trash"), QStringLiteral("ui"), true, true, false, count > 1}
-    };
-    m_dropdownOpener(anchor, items, [this, idx](int act) {
-        if (!m_canvas)
-            return;
-        if (act == 7) emit openPageInSplitRequested(idx);
-        else if (act == 6) startRenamePage(idx);
-        else if (act == 1) m_canvas->insertPage(idx + 1);
-        else if (act == 2) m_canvas->duplicatePages({idx});
-        else if (act == 3) m_canvas->movePages({idx}, idx - 1);
-        else if (act == 4) m_canvas->movePages({idx}, idx + 2);
-        else if (act == 5) {
-            m_canvas->deletePages({idx});
-            emit pageDeletedToastRequested();
-        }
-    });
-}
-
-void EditorPagesPanel::syncFromCanvas() {
-    const bool presentation = m_canvas && m_canvas->isPresentationDocument();
-    if (presentation != m_presentation) {
-        m_presentation = presentation;
-        setFixedWidth(252);
-        if (!presentation && m_layoutPopover)
-            m_layoutPopover->hide();
-    }
-    m_addPageBtn->setText(presentation ? QStringLiteral("+ Nueva diapo") : QStringLiteral("+ Página"));
-    if (m_canvas && m_jumpEdit && !m_jumpEdit->hasFocus())
-        m_jumpEdit->setText(QString::number(m_canvas->currentPageIndex() + 1));
-    layoutChildren();
-    rebuildContent();
-    update();
-}
-
-void EditorPagesPanel::syncActivePageOnly() {
-    if (!m_canvas)
-        return;
-    const int cur = m_canvas->currentPageIndex();
-    if (m_jumpEdit && !m_jumpEdit->hasFocus())
-        m_jumpEdit->setText(QString::number(cur + 1));
-    if (m_tabIndex == 0) {
-        for (auto* card : m_listHost->findChildren<PageThumbWidget*>())
-            card->setActive(card->pageIndex() == cur);
-    } else {
-        for (auto* row : m_listHost->findChildren<IndexRowWidget*>())
-            row->setActive(row->pageIndex() == cur);
-    }
-    update();
-}
-
-void EditorPagesPanel::rebuildContent() {
-    if (m_tabIndex == 1)
-        rebuildIndexList();
-    else
-        rebuildThumbnails();
-}
-
-void EditorPagesPanel::rebuildThumbnails() {
-    if (!m_canvas)
-        return;
-    if (auto* old = m_listHost->layout()) {
-        QLayoutItem* it = nullptr;
-        while ((it = old->takeAt(0)) != nullptr) {
-            if (it->widget())
-                it->widget()->deleteLater();
-            delete it;
-        }
-        delete old;
-    }
-
-    auto* vbox = new QVBoxLayout(m_listHost);
-    vbox->setContentsMargins(6, 12, 6, 12);
-    vbox->setSpacing(14);
-
-    const bool presentation = m_canvas->isPresentationDocument();
-    const int count = m_canvas->pageCount();
-    const int cur = m_canvas->currentPageIndex();
-    for (int i = 0; i < count; ++i) {
-        const auto pdfRef = m_canvas->pdfPageRef(i);
-        auto* card = new PageThumbWidget(i, m_canvas->pageTitle(i), pdfRef, i == cur, presentation, m_listHost);
-        if (!pdfRef.valid()) {
-            const QSize reqSz = card->requestedThumbPixels();
-            card->setLazyLoader([canvas = m_canvas, reqSz](int idx) {
-                return canvas ? canvas->pageThumbnail(idx, reqSz) : QImage();
-            });
-        }
-        card->applyEditorTheme(m_dark);
-        connect(card, &PageThumbWidget::clicked, this, [this](int idx) {
-            emit transientDismissRequested();
-            if (m_canvas)
-                m_canvas->goToPage(idx);
-        });
-        connect(card, &PageThumbWidget::menuButtonClicked, this, [this](int idx, QWidget* anchor) {
-            openPageActionsMenu(anchor, idx);
-        });
-        connect(card, &PageThumbWidget::contextMenuRequested, this, [this, card](int idx, const QPoint&) {
-            openPageActionsMenu(card, idx);
-        });
-        connect(card, &PageThumbWidget::pageDropped, this, [this](int fromIdx, int toIdx) {
-            if (!m_canvas)
-                return;
-            const int dest = (toIdx > fromIdx) ? (toIdx + 1) : toIdx;
-            m_canvas->movePages({fromIdx}, dest);
-        });
-        vbox->addWidget(card, 0, Qt::AlignHCenter);
-    }
-    vbox->addStretch(1);
-}
-
-void EditorPagesPanel::rebuildIndexList() {
-    if (!m_canvas)
-        return;
-    if (auto* old = m_listHost->layout()) {
-        QLayoutItem* it = nullptr;
-        while ((it = old->takeAt(0)) != nullptr) {
-            if (it->widget())
-                it->widget()->deleteLater();
-            delete it;
-        }
-        delete old;
-    }
-
-    auto* vbox = new QVBoxLayout(m_listHost);
-    vbox->setContentsMargins(2, 4, 2, 4);
-    vbox->setSpacing(3);
-
-    const int count = m_canvas->pageCount();
-    const int cur = m_canvas->currentPageIndex();
-    int totalRows = 0;
-
-    auto addSectionHeader = [&](const QString& text) {
-        auto* lbl = new QLabel(text, m_listHost);
-        lbl->setStyleSheet(QStringLiteral("color: %1; font-size: 10.5px; font-weight: 600; padding: 6px 8px 2px;")
-                               .arg(m_pal.muted.name()));
-        vbox->addWidget(lbl);
-    };
-
-    // 1. Etiquetas / marcadores propios del usuario (funcionan en cualquier cuaderno o PDF)
-    QVector<std::pair<int, QString>> customMarks;
-    for (int i = 0; i < count; ++i) {
-        const QString title = m_canvas->pageTitle(i);
-        if (!title.isEmpty())
-            customMarks.append({i, title});
-    }
-    if (!customMarks.isEmpty()) {
-        addSectionHeader(QStringLiteral("MIS MARCADORES"));
-        for (const auto& [pageIdx, title] : customMarks) {
-            auto* row = new IndexRowWidget(title, pageIdx, 0, pageIdx == cur, true, m_listHost);
-            row->applyEditorTheme(m_dark);
-            connect(row, &IndexRowWidget::clicked, this, [this](int p) {
-                if (m_canvas) m_canvas->jumpToPageFromLink(p);
-            });
-            connect(row, &IndexRowWidget::editRequested, this, [this](int p) {
-                startRenamePage(p);
-            });
-            vbox->addWidget(row);
-            ++totalRows;
-        }
-    }
-
-    // 2. Índice embebido del PDF (QPdfBookmarkModel)
-    const auto pdfBms = m_canvas->pdfBookmarks();
-    if (!pdfBms.isEmpty()) {
-        addSectionHeader(QStringLiteral("ÍNDICE DEL PDF"));
-        for (const auto& bm : pdfBms) {
-            auto* row = new IndexRowWidget(bm.title, bm.page, bm.level, bm.page == cur, false, m_listHost);
-            row->applyEditorTheme(m_dark);
-            connect(row, &IndexRowWidget::clicked, this, [this](int p) {
-                if (m_canvas) m_canvas->jumpToPageFromLink(p);
-            });
-            vbox->addWidget(row);
-            ++totalRows;
-        }
-    }
-
-    if (totalRows == 0) {
-        auto* empty = new QLabel(
-            QStringLiteral("Aún no hay marcadores.\n\nUsa «+ Marcar página actual» para crear tu propio índice de temas."),
-            m_listHost);
-        empty->setWordWrap(true);
-        empty->setAlignment(Qt::AlignCenter);
-        empty->setStyleSheet(QStringLiteral("color: %1; font-size: 11.5px; padding: 24px 12px;")
-                                 .arg(m_pal.muted.name()));
-        vbox->addWidget(empty);
-    }
-    vbox->addStretch(1);
-}
-
-void EditorPagesPanel::paintEvent(QPaintEvent* event) {
-    EditorGlassCard::paintEvent(event);
-    QPainter p(this);
-    p.setRenderHint(QPainter::Antialiasing, true);
-
-    // Divisores suaves de cabecera y pie
-    p.setPen(QPen(m_pal.borderSoft, 1.0));
-    p.drawLine(QPointF(12.0, 49.5), QPointF(width() - 12.0, 49.5));
-    p.drawLine(QPointF(12.0, height() - 53.5), QPointF(width() - 12.0, height() - 53.5));
-
-    // Píldora unificada de salto rápido [ ◄  1 / 92  ► ]
-    const int cx = width() / 2;
-    const QRectF pill(cx - 76, 56, 152, 30);
-    p.setPen(QPen(m_pal.borderSoft, 1.0));
-    p.setBrush(m_pal.subtle);
-    p.drawRoundedRect(pill, 15.0, 15.0);
-
-    const int count = m_canvas ? m_canvas->pageCount() : 1;
-    p.setFont(editorFont(11.5, QFont::Medium));
-    p.setPen(m_pal.muted);
-    p.drawText(QRectF(cx + 1, 60, 44, 22), Qt::AlignLeft | Qt::AlignVCenter,
-               QStringLiteral("/ %1").arg(count));
+    // Sello: tema, estilo, #rrggbb y texto.
+    const auto style = static_cast<SealStyle>(body.mid(1, 1).toInt());
+    return renderSealThumbnail(body.mid(9), inkOnPanel(QColor(body.mid(2, 7)), m_pal), style, QSize(), theme);
 }
 
 } // namespace finily
-
-#include "EditorSidePanels.moc"

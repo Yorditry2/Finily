@@ -124,15 +124,15 @@ void UpdateBanner::relayout(int availableWidth) {
     const int w = availableWidth > 20 ? availableWidth : 194;
     const qreal cardX = 2.0;
     const qreal cardW = std::max<qreal>(140.0, w - 4.0);
-    const qreal padX = 11.0;
-    const qreal padY = 10.0;
+    const qreal padX = 12.0;
+    const qreal padY = 12.0;
     const qreal innerW = std::max<qreal>(80.0, cardW - 2.0 * padX);
     const qreal leftX = cardX + padX;
 
-    const QFont fTitle = uiFont(11.5, QFont::DemiBold);
-    const QFont fBody = uiFont(11.0, QFont::Normal);
-    const QFont fBtn = uiFont(11.5, QFont::DemiBold);
-    const QFont fPct = uiFont(11.0, QFont::Medium);
+    const QFont fTitle = uiFont(13, QFont::DemiBold);
+    const QFont fBody = uiFont(13, QFont::Normal);
+    const QFont fBtn = uiFont(13, QFont::DemiBold);
+    const QFont fPct = uiFont(13, QFont::Medium);
     const QFontMetricsF fmTitle(fTitle);
     const QFontMetricsF fmBody(fBody);
     const QFontMetricsF fmBtn(fBtn);
@@ -206,8 +206,8 @@ void UpdateBanner::relayout(int availableWidth) {
         y += cancelSize;
     } else {
         auto addButtonPair = [&](const QString& lbl1, HitAction act1, const QString& lbl2, HitAction act2) {
-            y += 8.0;
-            const qreal btnH = 26.0;
+            y += 10.0;
+            const qreal btnH = 30.0;
             if (lbl2.isEmpty()) {
                 const qreal w1 = std::min(innerW, std::ceil(fmBtn.horizontalAdvance(lbl1)) + 20.0);
                 m_hits.append({QRectF(leftX, y, w1, btnH), lbl1, act1, true, false});
@@ -267,15 +267,7 @@ void UpdateBanner::paintEvent(QPaintEvent*) {
 
     const tokens::Palette tk = tokens::paletteFor(m_dark);
 
-    // Sombra suave bajo la tarjeta (.upd).
-    p.setPen(Qt::NoPen);
-    p.setBrush(QColor(15, 23, 42, m_dark ? 78 : 20));
-    p.drawRoundedRect(m_cardRect.translated(0.0, 2.0), 12.0, 12.0);
-
-    const QColor border = m_dark ? QColor(255, 255, 255, 22) : QColor(15, 23, 42, 18);
-    p.setPen(QPen(border, 1.0));
-    p.setBrush(tk.surface);
-    p.drawRoundedRect(m_cardRect.adjusted(0.5, 0.5, -0.5, -0.5), 12.0, 12.0);
+    paintSheetPanel(p, m_cardRect, tokens::radius::Row, tk.surface, m_dark);
 
     QString iconName = QStringLiteral("download");
     QColor iconColor = tk.text;
@@ -287,25 +279,25 @@ void UpdateBanner::paintEvent(QPaintEvent*) {
     }
     paintUiIcon(&p, m_iconRect, iconName, iconColor);
 
-    p.setFont(uiFont(11.5, QFont::DemiBold));
+    p.setFont(uiFont(13, QFont::DemiBold));
     p.setPen(tk.text);
     p.drawText(m_titleRect, Qt::AlignLeft | Qt::AlignTop | Qt::TextWordWrap, m_titleText);
 
     if (!m_percentText.isEmpty()) {
-        p.setFont(uiFont(11.0, QFont::Medium));
+        p.setFont(uiFont(13, QFont::Medium));
         p.setPen(tk.faint);
         p.drawText(m_percentRect, Qt::AlignRight | Qt::AlignVCenter, m_percentText);
     }
 
     if (!m_bodyText.isEmpty()) {
-        p.setFont(uiFont(11.0, QFont::Normal));
+        p.setFont(uiFont(13, QFont::Normal));
         p.setPen(tk.muted);
         p.drawText(m_bodyRect, Qt::AlignLeft | Qt::AlignTop | Qt::TextWordWrap, m_bodyText);
     }
 
     if (m_state == State::Downloading && !m_pbarRect.isEmpty()) {
         p.setPen(Qt::NoPen);
-        p.setBrush(tk.field);
+        p.setBrush(tk.raised);
         p.drawRoundedRect(m_pbarRect, 2.0, 2.0);
         const qreal frac = std::clamp(m_progress / 100.0, 0.0, 1.0);
         if (frac > 0.0) {
@@ -319,7 +311,7 @@ void UpdateBanner::paintEvent(QPaintEvent*) {
         }
     }
 
-    p.setFont(uiFont(11.5, QFont::DemiBold));
+    p.setFont(uiFont(13, QFont::DemiBold));
     for (int i = 0; i < m_hits.size(); ++i) {
         const HitButton& hb = m_hits.at(i);
         const bool hovered = (i == m_hoveredHit);
@@ -327,7 +319,7 @@ void UpdateBanner::paintEvent(QPaintEvent*) {
             if (hovered) {
                 p.setPen(Qt::NoPen);
                 p.setBrush(tk.hover);
-                p.drawRoundedRect(hb.rect, 6.0, 6.0);
+                p.drawEllipse(hb.rect);
             }
             const qreal sz = 11.5;
             const QRectF ir(hb.rect.center().x() - sz * 0.5, hb.rect.center().y() - sz * 0.5, sz, sz);
@@ -338,8 +330,8 @@ void UpdateBanner::paintEvent(QPaintEvent*) {
         if (hb.primary)
             p.setBrush(hovered ? m_pal.accentHover : tk.accent);
         else
-            p.setBrush(hovered ? tk.hover : tk.field);
-        p.drawRoundedRect(hb.rect, 8.0, 8.0);
+            p.setBrush(hovered ? tk.hover : tk.raised);
+        p.drawRoundedRect(hb.rect, hb.rect.height() / 2.0, hb.rect.height() / 2.0);
         p.setPen(hb.primary ? tk.accentFg : tk.icon);
         p.drawText(hb.rect, Qt::AlignCenter, hb.label);
     }
