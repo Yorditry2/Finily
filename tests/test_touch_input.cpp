@@ -1,7 +1,12 @@
 // Dedos sobre la app: qué desplaza, qué pulsa y qué se ignora por ser la palma.
 #include "ui/CanvasWidget.h"
+#include "ui/CanvasWidgetInternal.h"
 #include "ui/TouchInput.h"
+#include "engine/GeometryEngine.h"
+#include "engine/TextEngine.h"
 
+#include <QFocusEvent>
+#include <QInputMethodEvent>
 #include <QPointingDevice>
 #include <QPlainTextEdit>
 #include <QPushButton>
@@ -228,7 +233,7 @@ private slots:
 
     void tapsWithTwoAndThreeFingers() {
         const Viewport before = m_canvas->viewport();
-        for (const ToolType tool : {ToolType::Pen, ToolType::Fill, ToolType::Text, ToolType::Select}) {
+        for (const ToolType tool : {ToolType::Pen, ToolType::Fill, ToolType::Text, ToolType::Select, ToolType::Lasso}) {
             m_canvas->setTool(tool);
             m_taps.clear();
             multiTouch(2, {3, 0});
@@ -534,6 +539,338 @@ private slots:
         QCOMPARE(m_canvas->pageDataAt(0)->texts.size(), 0);
         m_canvas->undo();
         QCOMPARE(m_canvas->pageDataAt(0)->texts.size(), 1);
+    }
+
+    void fingerSelectionInLassoWithPalmRejection() {
+        QWindow* w = m_root->windowHandle();
+        auto toWin = [this](const QPointF& canvasPos) {
+            return m_canvas->mapTo(m_root.get(), canvasPos.toPoint());
+        };
+        auto tapAt = [&](const QPointF& canvasPos) {
+            const QPoint p = toWin(canvasPos);
+            QTest::touchEvent(w, m_touch).press(0, p, w);
+            QTest::touchEvent(w, m_touch).release(0, p, w);
+        };
+        auto fingerDrag = [&](const QPointF& from, const QPointF& to, int steps = 10) {
+            const QPoint a = toWin(from);
+            const QPoint b = toWin(to);
+            QTest::touchEvent(w, m_touch).press(0, a, w);
+            for (int i = 1; i <= steps; ++i)
+                QTest::touchEvent(w, m_touch).move(0, a + (b - a) * i / steps, w);
+            QTest::qWait(80);
+            QTest::touchEvent(w, m_touch).release(0, b, w);
+        };
+
+        NotebookSession session = m_canvas->exportSession();
+        PageData& page = session.pages[0];
+        Stroke s;
+        s.id = QStringLiteral("stroke-1");
+        s.points = {{100, 120, 0.5, 1}, {220, 120, 0.5, 2}};
+        s.bounds = QRectF(100, 120, 120, 1).adjusted(-4, -4, 4, 4);
+        page.strokes.append(s);
+
+        ShapeItem rect;
+        rect.id = QStringLiteral("shape-1");
+        rect.kind = ShapeKind::Rectangle;
+        rect.vertices = {{100, 220}, {220, 300}};
+        rect.bounds = computeShapeBounds(rect);
+        page.shapes.append(rect);
+
+        TextItem txt;
+        txt.id = QStringLiteral("text-1");
+        txt.pos = QPointF(100, 380);
+        txt.text = QStringLiteral("Nota tactil");
+        txt.fontSize = 24.0;
+        txt.bounds = computeTextWorldBounds(txt);
+        page.texts.append(txt);
+
+        m_canvas->importSession(session);
+        m_canvas->setViewport({0, 0, 1.0});
+        m_canvas->setPalmRejectionEnabled(true);
+        m_canvas->setTool(ToolType::Lasso);
+        const Viewport before = m_canvas->viewport();
+
+        // 1) Toque con un dedo selecciona trazo sin mover la hoja.
+        tapAt({160, 120});
+        QVERIFY(m_canvas->hasLassoSelection());
+        QCOMPARE(m_canvas->viewport().x, before.x);
+        QCOMPARE(m_canvas->viewport().y, before.y);
+
+        // 2) Toque dentro de figura la selecciona; arrastrar la mueve y el tirador la redimensiona.
+        tapAt({160, 260});
+        QVERIFY(m_canvas->hasSelectedShape());
+        const QRectF shapeBefore = m_canvas->pageDataAt(0)->shapes.first().bounds;
+        fingerDrag({160, 260}, {220, 260});
+        const QRectF shapeMoved = m_canvas->pageDataAt(0)->shapes.first().bounds;
+        QVERIFY2(shapeMoved.left() > shapeBefore.left() + 40.0,
+                 qPrintable(QStringLiteral("left before=%1 after=%2").arg(shapeBefore.left()).arg(shapeMoved.left())));
+        const QPointF corner = m_canvas->pageDataAt(0)->shapes.first().vertices[1];
+        fingerDrag(corner, corner + QPointF(50, 35));
+        const QRectF shapeResized = m_canvas->pageDataAt(0)->shapes.first().bounds;
+        QVERIFY2(shapeResized.width() > shapeMoved.width() + 30.0,
+                 qPrintable(QStringLiteral("width before=%1 after=%2").arg(shapeMoved.width()).arg(shapeResized.width())));
+
+        // 3) Toque sobre texto lo selecciona; arrastrar esquina lo escala sin abrir nuevo lazo.
+        const QRectF textRect = m_canvas->pageDataAt(0)->texts.first().bounds;
+        tapAt(textRect.center());
+        QVERIFY(m_canvas->hasSelectedText());
+        const QPolygonF textQuad = textOrientedQuad(m_canvas->pageDataAt(0)->texts.first());
+        const double fontBefore = m_canvas->pageDataAt(0)->texts.first().fontSize;
+        fingerDrag(textQuad[2], textQuad[2] + QPointF(45, 25));
+        QVERIFY2(m_canvas->pageDataAt(0)->texts.first().fontSize > fontBefore + 1.0,
+                 qPrintable(QStringLiteral("fontSize before=%1 after=%2")
+                                .arg(fontBefore).arg(m_canvas->pageDataAt(0)->texts.first().fontSize)));
+
+        // 4) Arrastre libre de lazo encierra trazo + texto sin hacer pan.
+        tapAt({560, 560}); // limpiar selección
+        const QPointF tCenter = m_canvas->pageDataAt(0)->texts.first().bounds.center();
+        const QVector<QPointF> loop = {
+            {60, 80}, {460, 80}, {460, tCenter.y() + 60}, {60, tCenter.y() + 60}, {60, 80}
+        };
+        QTest::touchEvent(w, m_touch).press(0, toWin(loop.first()), w);
+        for (int i = 1; i < loop.size(); ++i) {
+            const QPoint a = toWin(loop[i - 1]);
+            const QPoint b = toWin(loop[i]);
+            for (int k = 1; k <= 4; ++k)
+                QTest::touchEvent(w, m_touch).move(0, a + (b - a) * k / 4, w);
+        }
+        QTest::qWait(80);
+        QTest::touchEvent(w, m_touch).release(0, toWin(loop.last()), w);
+        QVERIFY(m_canvas->hasLassoSelection());
+        QCOMPARE(m_canvas->viewport().x, before.x);
+        QCOMPARE(m_canvas->viewport().y, before.y);
+
+        // Arrastrar dentro del marco mueve la selección.
+        const double strokeBeforeX = m_canvas->pageDataAt(0)->strokes.first().points.first().x;
+        fingerDrag({160, 120}, {210, 140});
+        const double strokeAfterX = m_canvas->pageDataAt(0)->strokes.first().points.first().x;
+        QVERIFY(strokeAfterX > strokeBeforeX + 30.0);
+
+        // 5) Pellizco con 2 dedos sigue haciendo zoom y pan en Lazo.
+        const Viewport pinchBefore = m_canvas->viewport();
+        QTest::touchEvent(w, m_touch).press(0, QPoint(580, 340), w).press(1, QPoint(680, 340), w);
+        for (int i = 1; i <= 12; ++i) {
+            QTest::touchEvent(w, m_touch)
+                .move(0, QPoint(580 - i * 4 + i * 3, 340 + i * 2), w)
+                .move(1, QPoint(680 + i * 4 + i * 3, 340 + i * 2), w);
+        }
+        QTest::touchEvent(w, m_touch).release(0, QPoint(568, 364), w).release(1, QPoint(764, 364), w);
+        QVERIFY(m_canvas->viewport().zoom > pinchBefore.zoom * 1.1);
+    }
+
+    void fingerSelectionInSelectWithPalmRejection() {
+        QWindow* w = m_root->windowHandle();
+        auto toWin = [this](const QPointF& canvasPos) {
+            return m_canvas->mapTo(m_root.get(), canvasPos.toPoint());
+        };
+        auto tapAt = [&](const QPointF& canvasPos) {
+            const QPoint p = toWin(canvasPos);
+            QTest::touchEvent(w, m_touch).press(0, p, w);
+            QTest::touchEvent(w, m_touch).release(0, p, w);
+        };
+        auto fingerDrag = [&](const QPointF& from, const QPointF& to, int steps = 10) {
+            const QPoint a = toWin(from);
+            const QPoint b = toWin(to);
+            QTest::touchEvent(w, m_touch).press(0, a, w);
+            for (int i = 1; i <= steps; ++i)
+                QTest::touchEvent(w, m_touch).move(0, a + (b - a) * i / steps, w);
+            QTest::qWait(80);
+            QTest::touchEvent(w, m_touch).release(0, b, w);
+        };
+
+        NotebookSession session = m_canvas->exportSession();
+        PageData& page = session.pages[0];
+
+        Stroke s;
+        s.id = QStringLiteral("sel-stroke");
+        s.points = {{100, 100, 0.5, 1}, {220, 100, 0.5, 2}};
+        s.bounds = QRectF(100, 100, 120, 1).adjusted(-4, -4, 4, 4);
+        page.strokes.append(s);
+
+        ShapeItem rect;
+        rect.id = QStringLiteral("sel-shape");
+        rect.kind = ShapeKind::Rectangle;
+        rect.vertices = {{100, 180}, {220, 260}};
+        rect.bounds = computeShapeBounds(rect);
+        page.shapes.append(rect);
+
+        TextItem txt;
+        txt.id = QStringLiteral("sel-text");
+        txt.pos = QPointF(100, 320);
+        txt.text = QStringLiteral("Texto");
+        txt.fontSize = 24.0;
+        txt.bounds = computeTextWorldBounds(txt);
+        page.texts.append(txt);
+
+        ImageItem img;
+        img.id = QStringLiteral("sel-img");
+        img.rect = QRectF(320, 180, 100, 80);
+        img.image = QImage(40, 32, QImage::Format_ARGB32_Premultiplied);
+        img.image.fill(Qt::red);
+        page.images.append(img);
+
+        m_canvas->importSession(session);
+        m_canvas->setViewport({0, 0, 1.0});
+        m_canvas->setPalmRejectionEnabled(true);
+        m_canvas->setTool(ToolType::Select);
+        const Viewport before = m_canvas->viewport();
+
+        tapAt({160, 100});
+        QVERIFY(m_canvas->hasLassoSelection());
+        tapAt({160, 220});
+        QVERIFY(m_canvas->hasSelectedShape());
+        const QPointF corner = m_canvas->pageDataAt(0)->shapes.first().vertices[1];
+        const double widthBefore = m_canvas->pageDataAt(0)->shapes.first().bounds.width();
+        fingerDrag(corner, corner + QPointF(40, 25));
+        QVERIFY(m_canvas->pageDataAt(0)->shapes.first().bounds.width() > widthBefore + 25.0);
+
+        tapAt(m_canvas->pageDataAt(0)->texts.first().bounds.center());
+        QVERIFY(m_canvas->hasSelectedText());
+        tapAt({370, 220});
+        QVERIFY(m_canvas->hasSelectedImage());
+        QCOMPARE(m_canvas->viewport().x, before.x);
+        QCOMPARE(m_canvas->viewport().y, before.y);
+
+        // Marco de selección arrastrado sobre zona vacía.
+        fingerDrag({50, 50}, {280, 380});
+        QVERIFY(m_canvas->hasLassoSelection());
+        const double strokeBeforeX = m_canvas->pageDataAt(0)->strokes.first().points.first().x;
+        fingerDrag({160, 100}, {210, 100});
+        QVERIFY(m_canvas->pageDataAt(0)->strokes.first().points.first().x > strokeBeforeX + 30.0);
+
+        // Pellizco de 2 dedos sigue activo.
+        const Viewport pinchBefore = m_canvas->viewport();
+        QTest::touchEvent(w, m_touch).press(0, QPoint(580, 340), w).press(1, QPoint(680, 340), w);
+        for (int i = 1; i <= 12; ++i) {
+            QTest::touchEvent(w, m_touch)
+                .move(0, QPoint(580 - i * 4, 340 + i * 2), w)
+                .move(1, QPoint(680 + i * 4, 340 + i * 2), w);
+        }
+        QTest::touchEvent(w, m_touch).release(0, QPoint(532, 364), w).release(1, QPoint(728, 364), w);
+        QVERIFY(m_canvas->viewport().zoom > pinchBefore.zoom * 1.1);
+    }
+
+    void inlineTextEditorPreeditFocusAndSwitchStability() {
+        QWindow* w = m_root->windowHandle();
+        auto toWin = [this](const QPointF& canvasPos) {
+            return m_canvas->mapTo(m_root.get(), canvasPos.toPoint());
+        };
+        auto tapAt = [&](const QPointF& canvasPos) {
+            const QPoint p = toWin(canvasPos);
+            QTest::touchEvent(w, m_touch).press(0, p, w);
+            QTest::touchEvent(w, m_touch).release(0, p, w);
+        };
+        auto findVisibleEditor = [this]() -> QPlainTextEdit* {
+            for (auto* e : m_canvas->findChildren<QPlainTextEdit*>()) {
+                if (e->isVisible())
+                    return e;
+            }
+            return nullptr;
+        };
+
+        m_canvas->setViewport({0, 0, 1.0});
+        m_canvas->setPalmRejectionEnabled(true);
+        m_canvas->setTool(ToolType::Text);
+
+        tapAt({100, 160});
+        QVERIFY(m_canvas->isInlineTextEditing());
+        QPlainTextEdit* editor = findVisibleEditor();
+        QVERIFY(editor);
+        const int initialW = editor->width();
+
+        QInputMethodEvent preedit(QStringLiteral("escribiendo muy largo"), {});
+        QCoreApplication::sendEvent(editor, &preedit);
+        QVERIFY2(editor->width() > initialW,
+                 qPrintable(QStringLiteral("Expected width > %1, got %2").arg(initialW).arg(editor->width())));
+
+        // FocusOut nulo espurio (dentro y fuera de la ventana inicial de 450 ms) no cierra el editor.
+        editor->clearFocus();
+        QTest::qWait(20);
+        QVERIFY(m_canvas->isInlineTextEditing());
+        editor->setFocus();
+        QTest::qWait(480);
+        editor->clearFocus();
+        QTest::qWait(20);
+        QVERIFY(m_canvas->isInlineTextEditing());
+
+        // Tocar fuera cierra y rescata el preedit sin confirmar.
+        tapAt({420, 520});
+        QVERIFY(!m_canvas->isInlineTextEditing());
+        QCOMPARE(m_canvas->pageDataAt(0)->texts.size(), 1);
+        QCOMPARE(m_canvas->pageDataAt(0)->texts.first().text, QStringLiteral("escribiendo muy largo"));
+
+        // Añadir un segundo texto y cambiar directamente de uno a otro con un toque.
+        NotebookSession session = m_canvas->exportSession();
+        TextItem second;
+        second.id = QStringLiteral("text-2");
+        second.pos = QPointF(100, 320);
+        second.text = QStringLiteral("segundo");
+        second.fontSize = 22.0;
+        second.bounds = computeTextWorldBounds(second);
+        session.pages[0].texts.append(second);
+        m_canvas->importSession(session);
+        m_canvas->setViewport({0, 0, 1.0});
+        m_canvas->setPalmRejectionEnabled(true);
+        m_canvas->setTool(ToolType::Text);
+
+        const QRectF firstBounds = m_canvas->pageDataAt(0)->texts.at(0).bounds;
+        const QRectF secondBounds = m_canvas->pageDataAt(0)->texts.at(1).bounds;
+        tapAt(firstBounds.center());
+        QVERIFY(m_canvas->isInlineTextEditing());
+        editor = findVisibleEditor();
+        QVERIFY(editor);
+        editor->moveCursor(QTextCursor::End);
+        editor->insertPlainText(QStringLiteral(" ok"));
+
+        tapAt(secondBounds.center());
+        QVERIFY(m_canvas->isInlineTextEditing());
+        QCOMPARE(m_canvas->pageDataAt(0)->texts.at(0).text, QStringLiteral("escribiendo muy largo ok"));
+
+        tapAt({460, 560});
+        QVERIFY(!m_canvas->isInlineTextEditing());
+        QCOMPARE(m_canvas->pageDataAt(0)->texts.size(), 2);
+    }
+
+    void inlineTextEditorImPreeditCommitAndCancel() {
+        QWidget host;
+        host.resize(600, 300);
+        host.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&host));
+
+        QString committed;
+        int commitCalls = 0;
+        auto* ed = new InlineTextEditor(&host);
+        ed->minEditorWidth = 120;
+        ed->adjustSizeToText(120);
+        ed->commit = [&](const QString& text) {
+            committed = text;
+            ++commitCalls;
+        };
+        ed->show();
+
+        QInputMethodEvent preeditLong(QStringLiteral("texto compuesto muy largo de prueba"), {});
+        QCoreApplication::sendEvent(ed, &preeditLong);
+        QVERIFY2(ed->width() > 120, qPrintable(QStringLiteral("Expected width > 120, got %1").arg(ed->width())));
+
+        QInputMethodEvent commitList;
+        commitList.setCommitString(QStringLiteral("- "));
+        QCoreApplication::sendEvent(ed, &commitList);
+        QCOMPARE(ed->draft.listKind, TextListKind::Bullet);
+
+        QInputMethodEvent pending(QStringLiteral("pendiente"), {});
+        QCoreApplication::sendEvent(ed, &pending);
+        ed->finish(true);
+        QCOMPARE(commitCalls, 1);
+        QCOMPARE(committed, QStringLiteral("pendiente"));
+
+        int cancelCalls = 0;
+        auto* ed2 = new InlineTextEditor(&host);
+        ed2->commit = [&](const QString&) { ++cancelCalls; };
+        ed2->show();
+        QInputMethodEvent discard(QStringLiteral("descartar"), {});
+        QCoreApplication::sendEvent(ed2, &discard);
+        ed2->finish(false);
+        QCOMPARE(cancelCalls, 0);
     }
 
     void cleanup() { m_root.reset(); }
