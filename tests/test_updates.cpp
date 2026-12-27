@@ -33,6 +33,11 @@ private slots:
             "Finily-Setup-x64.exe\","
             "\"sha256\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\""
             "},"
+            "\"android\":{"
+            "\"asset\":\"Finily.apk\","
+            "\"url\":\"https://github.com/Yorditry2/Finily/releases/download/v0.2.1/Finily.apk\","
+            "\"sha256\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\""
+            "},"
             "\"linux\":{"
             "\"tarball\":{\"asset\":\"Finily-Linux-x64.tar.gz\","
             "\"url\":\"https://github.com/Yorditry2/Finily/releases/download/v0.2.1/Finily-Linux-x64.tar.gz\","
@@ -44,6 +49,10 @@ private slots:
         QCOMPARE(parsed->version, QStringLiteral("0.2.1"));
         QCOMPARE(parsed->installerAsset, QStringLiteral("Finily-Setup-x64.exe"));
         QCOMPARE(parsed->installerSha256.size(), 64);
+
+        const auto tablet = parseUpdateManifest(validJson, "android");
+        QVERIFY(tablet.has_value());
+        QCOMPARE(tablet->installerAsset, QStringLiteral("Finily.apk"));
 
         const QByteArray httpRelease = QByteArrayLiteral(
             "{\"version\":\"0.2.1\","

@@ -4,6 +4,7 @@
 #include "engine/GeometryEngine.h"
 #include "engine/RegionGeometry.h"
 
+#include <QRandomGenerator>
 #include <QColor>
 #include <QPointF>
 #include <QRectF>
@@ -499,13 +500,6 @@ private slots:
         const Stroke quadStroke =
             makePolyStroke({{20, 0}, {100, 0}, {135, 80}, {0, 80}, {20, 0}}, 8);
 
-        QVector<QPointF> hexPts;
-        for (int i = 0; i <= 6; ++i) {
-            const double a = (double(i % 6) / 6.0) * 2.0 * std::numbers::pi;
-            hexPts.append(QPointF(90.0 + 82.0 * std::cos(a), 80.0 + 60.0 * std::sin(a)));
-        }
-        const Stroke polyStroke = makePolyStroke(hexPts, 3);
-
         Stroke circleStroke;
         circleStroke.tool = ToolType::Pen;
         circleStroke.size = 2.4;
@@ -528,7 +522,7 @@ private slots:
             curveStroke.points.push_back({p.x(), p.y(), 0.5, i * 4, 0.0, 0.0});
         }
 
-        // Default options recognize all 9 shape kinds.
+        // Default options recognize all 8 shape kinds.
         QCOMPARE(recognizeFreehandShape(lineStroke)->kind, ShapeKind::Line);
         QCOMPARE(recognizeFreehandShape(radicalStroke)->kind, ShapeKind::Radical);
         QCOMPARE(recognizeFreehandShape(triStroke)->kind, ShapeKind::Triangle);
@@ -538,10 +532,6 @@ private slots:
         QCOMPARE(qDefault->kind, ShapeKind::Polyline);
         QCOMPARE(qDefault->vertices.size(), 4);
         QVERIFY(qDefault->closed);
-        const auto pDefault = recognizeFreehandShape(polyStroke);
-        QVERIFY(pDefault.has_value());
-        QCOMPARE(pDefault->kind, ShapeKind::Polyline);
-        QCOMPARE(pDefault->vertices.size(), 6);
         QCOMPARE(recognizeFreehandShape(circleStroke)->kind, ShapeKind::Circle);
         const auto lDefault = recognizeFreehandShape(rightAngleLStroke);
         QVERIFY(lDefault.has_value());
@@ -576,11 +566,6 @@ private slots:
             QVERIFY(!recognizeFreehandShape(quadStroke, opts).has_value());
         }
         {
-            AutoShapeOptions opts;
-            opts.polygon = false;
-            QVERIFY(!recognizeFreehandShape(polyStroke, opts).has_value());
-        }
-        {
             // Very round stroke must return nullopt when opts.circle == false (no polygon/square fallback).
             AutoShapeOptions opts;
             opts.circle = false;
@@ -601,6 +586,76 @@ private slots:
             opts.curve = false;
             QVERIFY(!recognizeFreehandShape(curveStroke, opts).has_value());
         }
+    }
+
+    // Trazos como los de una mano: temblor, óvalos, sin cerrar del todo o con la colita pasada de largo.
+    void sloppyRoundStrokesAreAlwaysRound() {
+        QRandomGenerator rng(7);
+        const auto r = [&](double a, double b) { return a + (b - a) * rng.generateDouble(); };
+        constexpr double kTurn = 2.0 * std::numbers::pi;
+        int round = 0;
+        constexpr int kTries = 600;
+        for (int n = 0; n < kTries; ++n) {
+            const double radius = r(18.0, 260.0), aspect = r(0.8, 1.25), start = r(0.0, kTurn);
+            const double sweep = r(0.93, 1.10) * kTurn, drift = r(-0.12, 0.12);
+            const double a2 = r(0.0, 0.05), a3 = r(0.0, 0.05), a4 = r(0.0, 0.035), a5 = r(0.0, 0.025);
+            const double p2 = r(0.0, kTurn), p3 = r(0.0, kTurn), p4 = r(0.0, kTurn), p5 = r(0.0, kTurn);
+            Stroke s;
+            s.size = 2.4;
+            const int count = 24 + int(rng.bounded(90));
+            for (int i = 0; i <= count; ++i) {
+                const double u = double(i) / count, t = start + sweep * (u + 0.05 * std::sin(kTurn * u));
+                const double k = radius * (1.0 + drift * u + a2 * std::cos(2 * t + p2) + a3 * std::cos(3 * t + p3)
+                                           + a4 * std::cos(4 * t + p4) + a5 * std::cos(5 * t + p5));
+                s.points.push_back({500.0 + k * aspect * std::cos(t) + r(-0.6, 0.6), 500.0 + k * std::sin(t) + r(-0.6, 0.6), 0.5, i * 5, 0.0, 0.0});
+            }
+            const auto shape = recognizeFreehandShape(s);
+            round += shape && (shape->kind == ShapeKind::Circle || shape->kind == ShapeKind::Ellipse);
+        }
+        qInfo("redondos: %d de %d", round, kTries);
+        QVERIFY(round >= kTries * 98 / 100);
+    }
+
+    void sloppyCornersKeepTheirCorners() {
+        QRandomGenerator rng(11);
+        const auto r = [&](double a, double b) { return a + (b - a) * rng.generateDouble(); };
+        const QVector<QVector<QPointF>> shapes = {
+            {{0, 0}, {1, 0}, {1, 1}, {0, 1}},
+            {{0, 0}, {1.7, 0}, {1.7, 1}, {0, 1}},
+            {{0.5, 0}, {1, 1}, {0, 1}},
+            {{0, 0}, {1.3, 1}, {0, 1}},
+            {{0.5, 0}, {1, 0.6}, {0.5, 1.2}, {0, 0.6}},
+        };
+        int kept = 0, tries = 0;
+        for (int n = 0; n < 600; ++n) {
+            const QVector<QPointF>& unit = shapes[n % shapes.size()];
+            const double size = r(60.0, 420.0), corner = r(0.0, 0.10);
+            const qsizetype m = unit.size();
+            QVector<QPointF> v;
+            for (const QPointF& c : unit)
+                v.append((c + QPointF(r(-0.04, 0.04), r(-0.04, 0.04))) * size);
+            Stroke s;
+            s.size = 2.4;
+            for (qsizetype i = 0; i < m; ++i) {
+                const QPointF a = v[i], b = v[(i + 1) % m], c = v[(i + 2) % m], bow(r(-0.02, 0.02) * size, r(-0.02, 0.02) * size);
+                for (int k = 0; k <= 14; ++k) { // lado algo curvo, luego esquina redondeada
+                    const double u = corner + (1.0 - 2.0 * corner) * k / 14.0;
+                    const QPointF p = a + (b - a) * u + bow * 4.0 * u * (1.0 - u);
+                    s.points.push_back({p.x() + r(-0.6, 0.6), p.y() + r(-0.6, 0.6), 0.5, 0, 0.0, 0.0});
+                }
+                const QPointF in = a + (b - a) * (1.0 - corner), out = b + (c - b) * corner;
+                for (int k = 1; k < 5 && corner > 0.01; ++k) {
+                    const double u = k / 5.0;
+                    const QPointF p = in * (1 - u) * (1 - u) + b * 2 * u * (1 - u) + out * u * u;
+                    s.points.push_back({p.x(), p.y(), 0.5, 0, 0.0, 0.0});
+                }
+            }
+            const auto shape = recognizeFreehandShape(s);
+            ++tries;
+            kept += shape && shape->kind == (m == 3 ? ShapeKind::Triangle : shape->kind == ShapeKind::Polyline && shape->vertices.size() == 4 ? ShapeKind::Polyline : ShapeKind::Rectangle);
+        }
+        qInfo("con esquinas: %d de %d", kept, tries);
+        QVERIFY(kept >= tries * 97 / 100);
     }
 
     void trySnapAngleArcAtVertexRespectsIndividualSwitches() {

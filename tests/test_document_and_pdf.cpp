@@ -9,6 +9,7 @@
 #include "engine/NotebookDocument.h"
 #include "engine/PdfEngine.h"
 #include "engine/PdfImport.h"
+#include "engine/PdfKeeper.h"
 #include "engine/PdfPageCache.h"
 #include "engine/PageBackdrop.h"
 #include "engine/StickerLibrary.h"
@@ -49,6 +50,13 @@ using finily::test::ScopedTestPaths;
 using finily::test::makeLineStroke;
 using finily::test::makeShape;
 using finily::test::makeText;
+
+static int undoEverything(NotebookDocument& doc) {
+    int count = 0;
+    while (doc.canUndo() && doc.undo().applied)
+        ++count;
+    return count;
+}
 
 class TestDocumentAndPdf : public QObject {
     Q_OBJECT
@@ -175,10 +183,9 @@ private slots:
 
         const QJsonObject loaded = loadDocumentFromFile(filePath);
         QVERIFY(!loaded.isEmpty());
-        QHash<QString, QVector<ImageItem>> pdfSources;
         const auto pagesArray = loaded.value("pages").toArray();
         QCOMPARE(pagesArray.size(), 1);
-        const PageData restored = deserializePage(pagesArray.at(0).toObject(), pdfSources);
+        const PageData restored = deserializePage(pagesArray.at(0).toObject());
 
         QCOMPARE(restored.strokes.size(), 1);
         QCOMPARE(restored.strokes[0].tipStyle, 3);
@@ -208,10 +215,8 @@ private slots:
                                        QRectF(20, 20, 50, 20), QString(), false});
         QVERIFY(!serializeDocumentToFile(filePath, {page2}, 0, settings, true));
 
-        QHash<QString, QVector<ImageItem>> pdfSources;
         const QJsonObject loaded = loadDocumentFromFile(filePath);
-        const PageData restored = deserializePage(loaded.value("pages").toArray().at(0).toObject(),
-                                                  pdfSources);
+        const PageData restored = deserializePage(loaded.value("pages").toArray().at(0).toObject());
         QCOMPARE(restored.texts.size(), 1);
         QCOMPARE(restored.texts[0].text, QStringLiteral("Primero"));
     }
@@ -268,16 +273,15 @@ private slots:
         QVERIFY(!loadedRoot.isEmpty());
         QCOMPARE(loadedRoot.value("template").toInt(), int(BackgroundTemplate::Engineering));
 
-        QHash<QString, QVector<ImageItem>> pdfSources;
         const QJsonArray pages = loadedRoot.value("pages").toArray();
         QCOMPARE(pages.size(), 3);
-        const PageData dp0 = deserializePage(pages[0].toObject(), pdfSources);
-        const PageData dp1 = deserializePage(pages[1].toObject(), pdfSources);
+        const PageData dp0 = deserializePage(pages[0].toObject());
+        const PageData dp1 = deserializePage(pages[1].toObject());
         QVERIFY(dp0.background.has_value());
         QCOMPARE(*dp0.background, BackgroundTemplate::Cornell);
         QVERIFY(dp1.background.has_value());
         QCOMPARE(*dp1.background, BackgroundTemplate::Isometric);
-        const PageData dp2 = deserializePage(pages[2].toObject(), pdfSources);
+        const PageData dp2 = deserializePage(pages[2].toObject());
         QVERIFY(dp2.background.has_value());
         QCOMPARE(*dp2.background, BackgroundTemplate::Flashcards);
     }
@@ -568,8 +572,7 @@ private slots:
         bool valid = true;
         const QJsonObject json = serializePage(page, valid);
         QVERIFY(valid);
-        QHash<QString, QVector<ImageItem>> sources;
-        const PageData loaded = deserializePage(json, sources);
+        const PageData loaded = deserializePage(json);
         QCOMPARE(loaded.strokes.size(), 2);
         QCOMPARE(loaded.strokes[0].pressureProfile, PressureProfile::Custom);
         QVERIFY(loaded.strokes[0].pressureCurve == custom.pressureCurve);
@@ -581,7 +584,7 @@ private slots:
         legacy.remove("pressureProfile");
         legacy.remove("pressureCurve");
         QJsonObject legacyPage{{"strokes", QJsonArray{legacy}}};
-        const PageData old = deserializePage(legacyPage, sources);
+        const PageData old = deserializePage(legacyPage);
         QCOMPARE(old.strokes.size(), 1);
         QCOMPARE(old.strokes[0].pressureProfile, PressureProfile::Light);
         QVERIFY(old.strokes[0].pressureCurve == PressureCurve{});
@@ -589,7 +592,7 @@ private slots:
         // Custom sin curva válida degrada a Light en vez de descartar el trazo.
         QJsonObject broken = json.value("strokes").toArray()[0].toObject();
         broken.remove("pressureCurve");
-        const PageData degraded = deserializePage(QJsonObject{{"strokes", QJsonArray{broken}}}, sources);
+        const PageData degraded = deserializePage(QJsonObject{{"strokes", QJsonArray{broken}}});
         QCOMPARE(degraded.strokes.size(), 1);
         QCOMPARE(degraded.strokes[0].pressureProfile, PressureProfile::Light);
 
@@ -682,9 +685,8 @@ private slots:
 
         const QJsonObject loaded = loadDocumentFromFile(filePath);
         QVERIFY(!loaded.isEmpty());
-        QHash<QString, QVector<ImageItem>> pdfSources;
         const PageData restored =
-            deserializePage(loaded.value(QStringLiteral("pages")).toArray().at(0).toObject(), pdfSources);
+            deserializePage(loaded.value(QStringLiteral("pages")).toArray().at(0).toObject());
 
         QCOMPARE(restored.images.size(), 1);
         QCOMPARE(restored.images[0].id, validImg.id);
@@ -948,11 +950,10 @@ private slots:
                                                PageFormat::A4, 1.0, -1, 0, QColor());
         QVERIFY(serializeDocumentToFile(path, {page}, 0, settings));
 
-        QHash<QString, QVector<ImageItem>> pdfSources;
         const QJsonObject loaded = loadDocumentFromFile(path);
         const QJsonArray pagesArr = loaded.value(QStringLiteral("pages")).toArray();
         QCOMPARE(pagesArr.size(), 1);
-        const PageData restored = deserializePage(pagesArr.at(0).toObject(), pdfSources);
+        const PageData restored = deserializePage(pagesArr.at(0).toObject());
         QCOMPARE(restored.texts.size(), 1);
         QCOMPARE(restored.texts[0].fontFamilyIndex, 2);
         QCOMPARE(restored.texts[0].bold, true);
@@ -996,9 +997,8 @@ private slots:
         QCOMPARE(loaded.value(QStringLiteral("docKind")).toInt(-1), int(DocumentKind::Presentation));
         QCOMPARE(loaded.value(QStringLiteral("pageFormat")).toInt(-1), int(PageFormat::Slide16x9));
 
-        QHash<QString, QVector<ImageItem>> pdfSources;
         const PageData restored = deserializePage(
-            loaded.value(QStringLiteral("pages")).toArray().at(0).toObject(), pdfSources);
+            loaded.value(QStringLiteral("pages")).toArray().at(0).toObject());
         QVERIFY(restored.backdrop.has_value());
         QCOMPARE(restored.backdrop->gradientEndColor, backdrop.gradientEndColor);
         QVERIFY(std::abs(restored.backdrop->gradientAngleDeg - 135.0) < 1e-6);
@@ -1378,7 +1378,8 @@ private slots:
 
     void undoStackRespectsMemoryBudget() {
         NotebookDocument doc;
-        // Cada imagen 2300x2300 ARGB32 ocupa ~21.16 MB; 10 snapshots > 210 MB (tope = 128 MB, mín = 5).
+        // Cada cambio sustituye la imagen por otra de ~21 MB: esas sí las guarda solo el historial
+        // (10 estados > 190 MB; tope = 128 MB, mínimo 5).
         for (int i = 0; i < 10; ++i) {
             const DocumentSnapshot before = doc.currentSnapshot();
             ImageItem bigImg;
@@ -1386,18 +1387,94 @@ private slots:
             bigImg.image = QImage(2300, 2300, QImage::Format_ARGB32_Premultiplied);
             bigImg.image.fill(QColor(i * 20, 40, 80));
             bigImg.rect = QRectF(0.0, 0.0, 500.0, 500.0);
-            doc.images().append(bigImg);
+            doc.images() = {bigImg};
             doc.pushUndoSnapshot(before);
         }
-
-        int undoCount = 0;
-        while (doc.canUndo()) {
-            const auto res = doc.undo();
-            QVERIFY(res.applied);
-            ++undoCount;
-        }
+        const int undoCount = undoEverything(doc);
         QVERIFY2(undoCount >= 5 && undoCount < 10,
                  qPrintable(QStringLiteral("undoCount=%1").arg(undoCount)));
+    }
+
+    // Una foto que sigue en la hoja no gasta historial, aunque se edite, se deshaga o se cambie de página.
+    void photosThatStayDoNotShortenUndo() {
+        NotebookDocument doc;
+        ImageItem photo;
+        photo.id = QStringLiteral("foto");
+        photo.image = QImage(4000, 3000, QImage::Format_ARGB32_Premultiplied);
+        photo.image.fill(Qt::darkGreen);
+        photo.rect = QRectF(0.0, 0.0, 400.0, 300.0);
+        ImageItem second = photo, third = photo;
+        second.image.setPixelColor(0, 0, Qt::red); // copias de verdad: 3 fotos distintas, 137 MB
+        third.image.setPixelColor(0, 0, Qt::blue);
+        doc.images() = {photo, second, third};
+        auto edit = [&doc](int i) {
+            const DocumentSnapshot before = doc.currentSnapshot();
+            doc.texts().append(TextItem{QStringLiteral("t%1").arg(i), QPointF(i, i), QStringLiteral("nota")});
+            doc.pushUndoSnapshot(before);
+        };
+        for (int i = 0; i < 20; ++i)
+            edit(i);
+        QVERIFY(doc.insertPages(1, {PageData{}}));
+        for (int i = 20; i < 30; ++i)
+            edit(i);
+        QCOMPARE(undoEverything(doc), 31);
+        int redone = 0;
+        while (doc.canRedo()) {
+            QVERIFY(doc.redo().applied);
+            ++redone;
+        }
+        QCOMPARE(redone, 31);
+        QCOMPARE(undoEverything(doc), 31);
+        QCOMPARE(doc.images().size(), 3);
+        QVERIFY(doc.texts().isEmpty());
+    }
+
+    // Mover o borrar el PDF original no deja el cuaderno en blanco.
+    void movedPdfIsStillFound() {
+        ScopedTestPaths paths;
+        const QString pdf = paths.path(QStringLiteral("Biología.pdf"));
+        {
+            QPdfWriter writer(pdf);
+            QPainter painter(&writer);
+            painter.fillRect(QRect(0, 0, 3000, 3000), Qt::red);
+        }
+        NotebookDocument doc;
+        doc.insertPdfPages(importPdfPages(pdf, 0.0));
+        const QString notebook = paths.path(QStringLiteral("clase.finily"));
+        QVERIFY(doc.saveToFile(notebook, {}));
+        waitForKeptPdfs();
+        QVERIFY(QFile::rename(pdf, paths.path(QStringLiteral("otro nombre.pdf"))));
+
+        NotebookDocument reopened;
+        QVERIFY(reopened.loadFromFile(notebook));
+        const QString now = reopened.images().first().pdfSourcePath;
+        QVERIFY(now != pdf);
+        QCOMPARE(QFileInfo(now).fileName(), QStringLiteral("Biología.pdf"));
+        QVERIFY(!PdfPageCache::renderSync(now, 0, QSize(100, 140)).isNull());
+        QVERIFY(reopened.saveToFile(notebook, {}));
+        NotebookDocument again;
+        QVERIFY(again.loadFromFile(notebook));
+        QCOMPARE(again.images().first().pdfSourcePath, now);
+        QVERIFY(keptPdf(paths.path(QStringLiteral("nunca.pdf"))).isEmpty());
+    }
+
+    // El archivo se arma por trozos: debe ser el mismo JSON que saldría de una pieza.
+    void savedFileIsCanonicalJson() {
+        ScopedTestPaths paths;
+        PageData page;
+        page.texts.append(TextItem{QStringLiteral("t"), QPointF(1.5, 2), QStringLiteral("trampa \"pages\":\"\" ñ")});
+        const QString path = paths.path(QStringLiteral("trozos.finily"));
+        const QJsonObject settings{{"aaa", QStringLiteral("\"pages\":\"\"")}, {"zzz", 3}};
+        QVERIFY(serializeDocumentToFile(path, {page, PageData{}, page}, 7, settings));
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QByteArray bytes = file.readAll();
+        const QJsonDocument parsed = QJsonDocument::fromJson(bytes);
+        QCOMPARE(parsed.toJson(QJsonDocument::Compact), bytes);
+        QCOMPARE(parsed["pages"].toArray().size(), 3);
+        QCOMPARE(parsed["currentPageIndex"].toInt(), 2);
+        QCOMPARE(parsed["aaa"].toString(), settings["aaa"].toString());
+        QCOMPARE(parsed["pages"][0]["texts"][0]["text"].toString(), page.texts.first().text);
     }
 
     void loadDocumentFromFileReportsDistinctErrors() {
@@ -1769,7 +1846,6 @@ private slots:
         QCOMPARE(big.bytes, 128LL * 1024 * 1024);
         const auto small = PdfPageCache::limitsFor(4 * gb - 200LL * 1024 * 1024);
         QCOMPARE(small.bytes, big.bytes / 2);
-        QCOMPARE(small.thumbs, big.thumbs / 2);
         QCOMPARE(PdfPageCache::limitsFor(0).bytes, big.bytes); // sin dato: como siempre
     }
 };

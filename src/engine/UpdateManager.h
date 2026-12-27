@@ -27,7 +27,13 @@ struct UpdateInfo {
 bool isTrustedUpdateUrl(const QUrl& url);
 bool isSafeInstallerAssetName(const QString& asset);
 bool isNewerVersion(const QString& candidateVersion, const QString& currentVersion);
-std::optional<UpdateInfo> parseUpdateManifest(const QByteArray& jsonBytes);
+// La parte del manifiesto que le toca a este equipo.
+#ifdef Q_OS_ANDROID
+inline constexpr char kUpdatePlatform[] = "android";
+#else
+inline constexpr char kUpdatePlatform[] = "windows";
+#endif
+std::optional<UpdateInfo> parseUpdateManifest(const QByteArray& jsonBytes, const char* platform = kUpdatePlatform);
 QString computeFileSha256(const QString& filePath);
 
 class UpdateManager final : public QObject {

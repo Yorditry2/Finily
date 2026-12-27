@@ -201,7 +201,6 @@ public:
     // Traslada el lienzo a este lado; false si ahora no se puede.
     void setActivateHandler(std::function<bool()> handler) { m_activate = std::move(handler); }
 
-    SourceKind sourceKind() const { return m_source; }
     int pageIndex() const { return m_pageIndex; }
     int pageCount() const;
     const PageData* pageAt(int index) const;

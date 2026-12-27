@@ -51,7 +51,7 @@ private slots:
                 lastDirty = dirty;
                 p.fillRect(dirty, QColor(200, 30, 60));
             },
-            [](GpuCanvasSurface::FastView&) { return false; }, &host);
+            &host);
         surface->setGeometry(host.rect());
         bool failed = false;
         bool swapped = false;

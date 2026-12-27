@@ -95,6 +95,7 @@ signals:
 
 protected:
     void paintEvent(QPaintEvent* event) override;
+    void keyPressEvent(QKeyEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
     void dragEnterEvent(QDragEnterEvent* event) override;
     void dragMoveEvent(QDragMoveEvent* event) override;
@@ -191,7 +192,6 @@ private:
     static QHash<QString, QVector<QImage>> folderSheets(const QVector<NotebookMeta>& docs,
                                                         const QVector<FolderMeta>& folders);
     ObjectCard* hoveredCard() const;
-    FolderCard* folderCardFor(const QString& relativePath) const;
     NotebookCard* notebookCardFor(const QString& filePath) const;
 
     void applyTheme();

@@ -97,10 +97,9 @@ void main() {
 
 } // namespace
 
-GpuCanvasSurface::GpuCanvasSurface(ComposeFn compose, FastViewFn fastView, QWidget* parent)
+GpuCanvasSurface::GpuCanvasSurface(ComposeFn compose, QWidget* parent)
     : QOpenGLWidget(parent)
-    , m_compose(std::move(compose))
-    , m_fastView(std::move(fastView)) {
+    , m_compose(std::move(compose)) {
     // El lienzo (padre) recibe ratón, tableta, táctil y rueda: childAt() salta este hijo.
     setAttribute(Qt::WA_TransparentForMouseEvents);
     setFocusPolicy(Qt::NoFocus);
@@ -142,25 +141,25 @@ GpuCanvasSurface::GpuCanvasSurface(ComposeFn compose, FastViewFn fastView, QWidg
 
 GpuCanvasSurface::~GpuCanvasSurface() {
     releaseGl();
+    // El contexto lo destruye la clase base, cuando esta ya no existe: que no avise aquí.
+    if (context())
+        disconnect(context(), nullptr, this, nullptr);
 }
 
 void GpuCanvasSurface::releaseGl() {
-    if (!m_program && !m_vbo && !m_frameTex && !m_staticTex)
+    if (!m_program && !m_vbo && !m_frameTex)
         return;
     if (!context() || !isValid())
         return;
     makeCurrent();
     if (m_frameTex)
         glDeleteTextures(1, &m_frameTex);
-    if (m_staticTex)
-        glDeleteTextures(1, &m_staticTex);
     if (m_vbo)
         glDeleteBuffers(1, &m_vbo);
     delete m_program;
     m_program = nullptr;
-    m_frameTex = m_staticTex = m_vbo = 0;
-    m_frameTexSize = m_staticTexSize = {};
-    m_staticGeneration = ~quint64(0);
+    m_frameTex = m_vbo = 0;
+    m_frameTexSize = {};
     m_frameStale = true;
     doneCurrent();
 }
@@ -169,11 +168,6 @@ void GpuCanvasSurface::requestRepaint(const QRegion& logical) {
     if (logical.isEmpty())
         return;
     m_pendingDirty += logical;
-    update();
-}
-
-void GpuCanvasSurface::requestFullRepaint() {
-    m_frameStale = true;
     update();
 }
 
@@ -221,15 +215,14 @@ void GpuCanvasSurface::resizeGL(int, int) {
     m_frameStale = true;
 }
 
-void GpuCanvasSurface::ensureTexture(unsigned& tex, QSize& texSize, const QSize& size, bool linear) {
+void GpuCanvasSurface::ensureTexture(unsigned& tex, QSize& texSize, const QSize& size) {
     if (tex && texSize == size)
         return;
     if (!tex)
         glGenTextures(1, &tex);
     glBindTexture(GL_TEXTURE_2D, tex);
-    const GLint filter = linear ? GL_LINEAR : GL_NEAREST;
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, size.width(), size.height(), 0, GL_RGBA,
@@ -255,7 +248,7 @@ void GpuCanvasSurface::uploadRect(unsigned tex, const QImage& img, const QRect& 
     }
 }
 
-void GpuCanvasSurface::drawQuad(unsigned tex, const QRectF& r, const QSize& target, bool) {
+void GpuCanvasSurface::drawQuad(unsigned tex, const QRectF& r, const QSize& target) {
     if (!m_program || target.isEmpty())
         return;
     const float w = float(target.width());
@@ -301,24 +294,6 @@ void GpuCanvasSurface::paintGL() {
     glDisable(GL_SCISSOR_TEST);
     const double dpr = devicePixelRatioF();
 
-    FastView fv;
-    if (m_fastView && m_fastView(fv) && fv.image && !fv.image->isNull()) {
-        const bool fresh = m_staticTexSize != fv.image->size() || !m_staticTex;
-        ensureTexture(m_staticTex, m_staticTexSize, fv.image->size(), true);
-        if (fresh || fv.generation != m_staticGeneration) {
-            uploadRect(m_staticTex, *fv.image, fv.image->rect());
-            m_staticGeneration = fv.generation;
-        }
-        const QColor c = fv.clearColor.toRgb();
-        glClearColor(GLfloat(c.redF()), GLfloat(c.greenF()), GLfloat(c.blueF()), 1.0f);
-        glClear(GL_COLOR_BUFFER_BIT);
-        // Misma transformación que el camino raster: traslación lógica + escala, en píxeles.
-        const QRectF pixelRect(fv.offset * dpr, QSizeF(fv.image->size()) * fv.scale);
-        drawQuad(m_staticTex, pixelRect, target, true);
-        m_frameStale = true; // el espejo CPU ya no coincide con la vista
-        return;
-    }
-
     const QSize px(qCeil(width() * dpr), qCeil(height() * dpr));
     if (px.isEmpty())
         return;
@@ -328,7 +303,7 @@ void GpuCanvasSurface::paintGL() {
         m_frameStale = true;
     }
     const bool texFresh = !m_frameTex || m_frameTexSize != px;
-    ensureTexture(m_frameTex, m_frameTexSize, px, false);
+    ensureTexture(m_frameTex, m_frameTexSize, px);
     if (texFresh)
         m_frameStale = true;
 
@@ -354,7 +329,7 @@ void GpuCanvasSurface::paintGL() {
         m_lastUploadMs = double(t.nsecsElapsed()) / 1.0e6;
         m_frameStale = false;
     }
-    drawQuad(m_frameTex, QRectF(QPointF(0, 0), QSizeF(px)), target, false);
+    drawQuad(m_frameTex, QRectF(QPointF(0, 0), QSizeF(px)), target);
 }
 
 #endif

@@ -5,6 +5,7 @@
 #include "engine/GeometryEngine.h"
 #include "engine/InkEngine.h"
 #include "engine/PdfEngine.h"
+#include "engine/PdfKeeper.h"
 #include "engine/PdfPageCache.h"
 #include "engine/PageBackdrop.h"
 
@@ -339,6 +340,8 @@ QJsonObject serializePage(const PageData& document, bool& valid) {
         const bool linkedPdfExists = hasLinkedPdfRef && QFileInfo::exists(image.pdfSourcePath);
         if (!hasLinkedPdfRef && image.image.isNull())
             continue;
+        if (linkedPdfExists)
+            keepPdf(image.pdfSourcePath);
         const QJsonArray rectJson{image.rect.x(), image.rect.y(),
                                   image.rect.width(), image.rect.height()};
         QJsonObject value{{"id", image.id},
@@ -435,25 +438,31 @@ QJsonObject serializePage(const PageData& document, bool& valid) {
     return page;
 }
 
-bool serializePagesArray(const QVector<PageData>& pages, QJsonArray& out) {
-    out = QJsonArray();
-    bool valid = true;
+bool serializePages(const QVector<PageData>& pages, SerializedPages& out) {
+    out = {QByteArrayLiteral("["), 0};
+    auto append = [&out](const PageData& page) {
+        bool valid = true;
+        const QJsonObject object = serializePage(page, valid);
+        if (!valid)
+            return false;
+        if (out.count++ > 0)
+            out.json += ',';
+        out.json += QJsonDocument(object).toJson(QJsonDocument::Compact);
+        return true;
+    };
+    if (pages.isEmpty() && !append(PageData{}))
+        return false;
     for (const auto& page : pages) {
-        out.append(serializePage(page, valid));
-        if (!valid)
+        if (!append(page))
             return false;
     }
-    if (out.isEmpty()) {
-        out.append(serializePage(PageData{}, valid));
-        if (!valid)
-            return false;
-    }
+    out.json += ']';
     return true;
 }
 
-bool writeSerializedDocumentToFile(const QString& path, const QJsonArray& serializedPages,
+bool writeSerializedDocumentToFile(const QString& path, const SerializedPages& pages,
                                    int currentPage, QJsonObject root, bool newFile) {
-    if (path.isEmpty() || serializedPages.isEmpty())
+    if (path.isEmpty() || pages.count == 0)
         return false;
     static QMutex writeMutex;
     QMutexLocker writeLocker(&writeMutex);
@@ -462,16 +471,29 @@ bool writeSerializedDocumentToFile(const QString& path, const QJsonArray& serial
     if (!parentDir.isEmpty() && !QDir().mkpath(parentDir))
         return false;
 
-    const int clampedPage = std::clamp(currentPage, 0, std::max(0, int(serializedPages.size()) - 1));
+    const int clampedPage = std::clamp(currentPage, 0, pages.count - 1);
     root.remove("viewport");
     root.insert("version", 5);
-    root.insert("pages", serializedPages);
+    root.insert("pages", QString()); // hueco: aquí va el texto ya preparado de las páginas
     root.insert("currentPageIndex", clampedPage);
-    const auto data = QJsonDocument(root).toJson(QJsonDocument::Compact);
+    const QByteArray frame = QJsonDocument(root).toJson(QJsonDocument::Compact);
+    const QByteArray slot = QByteArrayLiteral("\"pages\":\"\"");
+    const qsizetype cut = frame.indexOf(slot);
+    if (cut < 0)
+        return false;
+    const QByteArrayView head = QByteArrayView(frame).first(cut + slot.size() - 2);
+    const QByteArrayView tail = QByteArrayView(frame).sliced(cut + slot.size());
+    auto writeTo = [&](QIODevice& device) {
+        for (const QByteArrayView part : {head, QByteArrayView(pages.json), tail}) {
+            if (device.write(part.data(), part.size()) != part.size())
+                return false;
+        }
+        return true;
+    };
     if (newFile) {
         // Escribir en el temporal y publicarlo en la misma carpeta sin reemplazar otro cuaderno.
         QTemporaryFile pending(parentDir + QStringLiteral("/.finily-XXXXXX"));
-        if (!pending.open() || pending.write(data) != data.size() || !pending.flush()
+        if (!pending.open() || !writeTo(pending) || !pending.flush()
             || !pending.rename(path)) {
             return false;
         }
@@ -481,7 +503,7 @@ bool writeSerializedDocumentToFile(const QString& path, const QJsonArray& serial
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly))
         return false;
-    if (file.write(data) != data.size()) {
+    if (!writeTo(file)) {
         file.cancelWriting();
         return false;
     }
@@ -492,8 +514,8 @@ bool serializeDocumentToFile(const QString& path, const QVector<PageData>& pages
                              int currentPage, QJsonObject root, bool newFile) {
     if (path.isEmpty())
         return false;
-    QJsonArray serialized;
-    if (!serializePagesArray(pages, serialized))
+    SerializedPages serialized;
+    if (!serializePages(pages, serialized))
         return false;
     return writeSerializedDocumentToFile(path, serialized, currentPage, std::move(root), newFile);
 }
@@ -590,7 +612,6 @@ QVector<QVector<DecodedImage>> decodePageImages(const QJsonArray& pages) {
 }
 
 PageData deserializePage(const QJsonObject& root,
-                         QHash<QString, QVector<ImageItem>>& pdfSources,
                          const QVector<DecodedImage>& decodedImages) {
     QVector<Stroke> loaded;
     for (const auto& value : root.value("strokes").toArray()) {
@@ -844,7 +865,10 @@ PageData deserializePage(const QJsonObject& root,
             // Carga diferida: no rasterizar todas las páginas del PDF al abrir; PdfPageCache
             // renderiza bajo demanda la página visible a escala 1:1 (y si falta el archivo,
             // se conserva la referencia para no perder la página en el autoguardado).
-            Q_UNUSED(pdfSources);
+            if (QFileInfo::exists(image.pdfSourcePath))
+                keepPdf(image.pdfSourcePath);
+            else if (const QString kept = keptPdf(image.pdfSourcePath); !kept.isEmpty())
+                image.pdfSourcePath = kept;
             loadedImages.append(image);
         } else if (!image.image.isNull()) {
             loadedImages.append(image);
@@ -1287,8 +1311,7 @@ QImage renderCoverFromFile(const QString& notebookPath) {
             return {};
         firstPageObj = pagesArr.first().toObject();
     }
-    QHash<QString, QVector<ImageItem>> pdfSources;
-    const PageData firstPage = deserializePage(firstPageObj, pdfSources);
+    const PageData firstPage = deserializePage(firstPageObj);
     if (!pageHasContent(firstPage))
         return {};
     return renderPageThumbnail(firstPage, static_cast<ThemeId>(themeInt),

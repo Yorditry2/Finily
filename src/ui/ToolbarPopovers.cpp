@@ -1,5 +1,7 @@
+#include "ui/ToolShortcuts.h"
 #include "ui/FloatingToolbar.h"
 #include "ui/Notices.h"
+#include "ui/FileDialogs.h"
 
 #include "core/Utils.h"
 #include "engine/LibraryStore.h"
@@ -12,7 +14,6 @@
 #include "ui/home/NewBoardSheet.h"
 #include "ui/home/NewNotebookSheet.h"
 
-#include <QFileDialog>
 #include <QFileInfo>
 #include <QFontMetricsF>
 #include <QStringList>
@@ -38,7 +39,7 @@ void FloatingToolbar::showNewTabMenu(const QRect& anchorRect) {
 void FloatingToolbar::showTabMenu(int index, const QPoint& globalPos) {
     // Solo lo que no tiene otra puerta: renombrar es doble clic, y Exportar ya guarda una copia en Finily.
     closeTransientPopovers();
-    m_dropdownMenu->openMenu({{1, QStringLiteral("Cerrar pestaña"), QStringLiteral("Ctrl+W"), QStringLiteral("x"), QStringLiteral("ui")}},
+    m_dropdownMenu->openMenu({{1, QStringLiteral("Cerrar pestaña"), shortcuts::kKeyboard ? QStringLiteral("Ctrl+W") : QString(), QStringLiteral("x"), QStringLiteral("ui")}},
                              QRect(mapFromGlobal(globalPos), QSize(1, 1)), size(), [this, index](int) {
         updateOverlayMask();
         emit closeTabRequested(index);
@@ -107,7 +108,7 @@ void FloatingToolbar::insertImageDialog() {
     if (!m_canvas)
         return;
     closeTransientPopovers();
-    const QString path = QFileDialog::getOpenFileName(
+    const QString path = files::open(
         window(), tr("Insertar imagen"), QString(),
         tr("Imágenes (*.png *.jpg *.jpeg *.webp *.bmp *.svg)"));
     if (path.isEmpty())
@@ -130,7 +131,7 @@ void FloatingToolbar::importPdfDialog() {
         return;
     closeTransientPopovers();
     const QString path =
-        QFileDialog::getOpenFileName(window(), tr("Importar PDF"), QString(), tr("Archivos PDF (*.pdf)"));
+        files::open(window(), tr("Importar PDF"), QString(), tr("Archivos PDF (*.pdf)"));
     if (path.isEmpty())
         return;
     m_canvas->importPdfFile(path);
@@ -163,7 +164,7 @@ void FloatingToolbar::openNotebookDialog() {
     closeTransientPopovers();
     if (!confirmDiscardChanges(QStringLiteral("abrir otro cuaderno")))
         return;
-    const QString path = QFileDialog::getOpenFileName(window(), tr("Abrir cuaderno"), QString(),
+    const QString path = files::open(window(), tr("Abrir cuaderno"), QString(),
                                                       tr("Cuaderno Finily (*.finily)"));
     if (path.isEmpty())
         return;
@@ -202,10 +203,9 @@ void FloatingToolbar::saveNotebookAsDialog() {
     if (!m_canvas)
         return;
     closeTransientPopovers();
-    QString path = QFileDialog::getSaveFileName(window(), tr("Guardar cuaderno"),
+    QString path = files::save(window(), tr("Guardar cuaderno"),
                                                 QStringLiteral("cuaderno.finily"),
-                                                tr("Cuaderno Finily (*.finily)"), nullptr,
-                                                QFileDialog::DontConfirmOverwrite);
+                                                tr("Cuaderno Finily (*.finily)"), false);
     if (path.isEmpty())
         return;
     if (!path.endsWith(QStringLiteral(".finily"), Qt::CaseInsensitive))
@@ -215,7 +215,7 @@ void FloatingToolbar::saveNotebookAsDialog() {
                                   tr("Se perderá el archivo anterior."), tr("Reemplazar"), true) != ConfirmDialog::Confirmed)
         return;
     if (m_canvas->saveToFile(path, !exists))
-        showToast(tr("Copia guardada"));
+        showToast(files::savedNotice(tr("Copia guardada")));
     refreshFromCanvas();
 }
 

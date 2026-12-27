@@ -1,5 +1,6 @@
 #include "ui/HomeScreen.h"
 #include "ui/Notices.h"
+#include "ui/FileDialogs.h"
 
 #include "core/Utils.h"
 #include "engine/DocumentSerializer.h"
@@ -28,7 +29,6 @@
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QMimeData>
-#include <QFileDialog>
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QImage>
@@ -177,7 +177,7 @@ protected:
         p.setPen(m_c.text);
         const QString title = m_message.isEmpty() ? QStringLiteral("Elige un PDF") : m_message;
         p.drawText(QRectF(box.left() + 16, box.center().y() + 8, box.width() - 32, 26), Qt::AlignCenter, title);
-        if (m_message.isEmpty()) {
+        if (m_message.isEmpty() && shortcuts::kKeyboard) {
             QFont sf = QApplication::font();
             sf.setPixelSize(14);
             p.setFont(sf);
@@ -352,7 +352,7 @@ protected:
 
 private:
     void pickFile() {
-        const QString path = QFileDialog::getOpenFileName(this, QStringLiteral("Importar PDF"), {},
+        const QString path = files::open(this, QStringLiteral("Importar PDF"), {},
                                                           QStringLiteral("Archivos PDF (*.pdf)"));
         if (!path.isEmpty())
             loadFile(path);
@@ -995,7 +995,7 @@ void HomeScreen::exportNotebooksToPdf(const QStringList& paths) {
         return;
     if (paths.size() == 1) {
         const QString base = QFileInfo(paths.first()).completeBaseName();
-        const QString dest = QFileDialog::getSaveFileName(
+        const QString dest = files::save(
             this, QStringLiteral("Exportar como PDF"),
             QDir::home().filePath(base + QStringLiteral(".pdf")),
             QStringLiteral("Documentos PDF (*.pdf)"));
@@ -1007,12 +1007,12 @@ void HomeScreen::exportNotebooksToPdf(const QStringList& paths) {
             return;
         }
         if (m_toast)
-            m_toast->showMessage(QStringLiteral("PDF exportado: «%1»").arg(QFileInfo(dest).fileName()),
+            m_toast->showMessage(files::savedNotice(QStringLiteral("PDF exportado: «%1»").arg(QFileInfo(dest).fileName())),
                                  {}, {}, QStringLiteral("export"));
         return;
     }
 
-    const QString destDir = QFileDialog::getExistingDirectory(
+    const QString destDir = files::folder(
         this, QStringLiteral("Elegir carpeta para exportar %1 PDF").arg(paths.size()),
         QDir::homePath());
     if (destDir.isEmpty())
@@ -1024,7 +1024,7 @@ void HomeScreen::exportNotebooksToPdf(const QStringList& paths) {
             ++exported;
     }
     if (m_toast)
-        m_toast->showMessage(QStringLiteral("Exportados %1 de %2 PDF").arg(exported).arg(paths.size()),
+        m_toast->showMessage(files::savedNotice(QStringLiteral("Exportados %1 de %2 PDF").arg(exported).arg(paths.size())),
                              {}, {}, QStringLiteral("export"));
 }
 
@@ -1612,13 +1612,6 @@ ObjectCard* HomeScreen::hoveredCard() const {
     for (NotebookCard* c : m_cards)
         if (c && c->isVisible() && c->underMouse())
             return c;
-    return nullptr;
-}
-
-FolderCard* HomeScreen::folderCardFor(const QString& relativePath) const {
-    for (FolderCard* fc : m_folderCards)
-        if (fc && fc->meta().relativePath == relativePath)
-            return fc;
     return nullptr;
 }
 

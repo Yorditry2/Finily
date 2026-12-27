@@ -41,7 +41,7 @@ ToolType barToolFor(ToolType tool) {
 QString shortcutTip(const QString& id) {
     for (int i = 0; i < shortcuts::kToolCount; ++i)
         if (id == QLatin1String(shortcuts::kTools[i].id))
-            return QStringLiteral("%1 · %2").arg(QString::fromUtf8(shortcuts::kTools[i].name), shortcuts::toolKey(i));
+            return shortcuts::withKey(QString::fromUtf8(shortcuts::kTools[i].name), shortcuts::toolKey(i));
     return {};
 }
 } // namespace

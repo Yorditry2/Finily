@@ -817,15 +817,16 @@ void EditorTopBar::mouseMoveEvent(QMouseEvent* event) {
             anchorInParent = QRect(mapTo(parentWidget(), h.rect.topLeft().toPoint()), h.rect.size().toSize());
             switch (h.kind) {
             case HitKind::Home: tip = QStringLiteral("Inicio"); break;
-            case HitKind::TitleMenu: tip = QStringLiteral("%1 · Doble clic para cambiarle el nombre").arg(h.label); break;
+            case HitKind::TitleMenu: tip = (shortcuts::kKeyboard ? QStringLiteral("%1 · Doble clic para cambiarle el nombre")
+                                                             : QStringLiteral("%1 · Toca dos veces para cambiarle el nombre")).arg(h.label); break;
             case HitKind::Tab: tip = h.label; break;
-            case HitKind::TabClose: tip = QStringLiteral("Cerrar pestaña · Ctrl W"); break;
+            case HitKind::TabClose: tip = shortcuts::withKey(QStringLiteral("Cerrar pestaña"), QStringLiteral("Ctrl W")); break;
             case HitKind::NewTab: tip = QStringLiteral("Abrir otro"); break;
-            case HitKind::Undo: tip = QStringLiteral("Deshacer · Ctrl Z"); break;
-            case HitKind::Redo: tip = QStringLiteral("Rehacer · Ctrl Y"); break;
+            case HitKind::Undo: tip = shortcuts::withKey(QStringLiteral("Deshacer"), QStringLiteral("Ctrl Z")); break;
+            case HitKind::Redo: tip = shortcuts::withKey(QStringLiteral("Rehacer"), QStringLiteral("Ctrl Y")); break;
             case HitKind::Paper: tip = QStringLiteral("Color y rayado de la hoja"); break;
             case HitKind::Split: tip = m_splitViewOpen ? QStringLiteral("Volver a un solo lado") : QStringLiteral("Ver dos a la vez"); break;
-            case HitKind::Export: tip = QStringLiteral("Exportar · Ctrl E"); break;
+            case HitKind::Export: tip = shortcuts::withKey(QStringLiteral("Exportar"), QStringLiteral("Ctrl E")); break;
             case HitKind::Gear: tip = QStringLiteral("Ajustes"); break;
             case HitKind::None:
             case HitKind::WinMinimize:
@@ -1457,7 +1458,7 @@ void EditorPageCapsule::mouseMoveEvent(QMouseEvent* event) {
             case Part::PageBtn: tip = QStringLiteral("Ver todas las páginas"); break;
             case Part::Next: tip = QStringLiteral("Página siguiente"); break;
             case Part::ZoomOut: tip = QStringLiteral("Alejar"); break;
-            case Part::ZoomReset: tip = QStringLiteral("Ver todo · Ctrl 0"); break;
+            case Part::ZoomReset: tip = shortcuts::withKey(QStringLiteral("Ver todo"), QStringLiteral("Ctrl 0")); break;
             case Part::ZoomIn: tip = QStringLiteral("Acercar"); break;
             case Part::None: break;
             }

@@ -178,37 +178,4 @@ QPointF wheelScroll(const QWheelEvent& event) {
     return QPointF(event.pixelDelta().isNull() ? event.angleDelta() : event.pixelDelta()) * 1.5;
 }
 
-FinilyBadge::FinilyBadge(QWidget* parent)
-    : QWidget(parent) {
-    setFixedSize(32, 32);
-    setFocusPolicy(Qt::NoFocus);
-}
-
-void FinilyBadge::paintEvent(QPaintEvent*) {
-    QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    const QRectF frame = QRectF(rect()).adjusted(1.0, 1.0, -1.0, -1.0);
-    // Marcador neutro «Tinta» hasta elegir el logo definitivo (DESIGN.md).
-    const tokens::Palette t = tokens::paletteFor(m_dark);
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(t.accent);
-    painter.drawRoundedRect(frame, 9.0, 9.0);
-
-    QPainterPath f;
-    f.moveTo(20.2, 9.0);
-    f.cubicTo(17.4, 7.2, 14.2, 8.2, 14.2, 12.4);
-    f.lineTo(14.2, 23.8);
-    painter.setPen(QPen(t.accentFg, 2.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-    painter.setBrush(Qt::NoBrush);
-    painter.drawPath(f);
-    painter.drawLine(QPointF(10.8, 14.8), QPointF(18.8, 14.8));
-}
-
-void FinilyBadge::setDark(bool dark) {
-    if (m_dark == dark)
-        return;
-    m_dark = dark;
-    update();
-}
-
 } // namespace finily

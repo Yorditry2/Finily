@@ -2,6 +2,7 @@
 
 #include "core/Types.h"
 #include "ui/editor/EditorTheme.h"
+#include "ui/editor/LiveSlide.h"
 
 #include <QRect>
 #include <QVector>
@@ -26,11 +27,16 @@ public:
     ToolbarDockMode side() const { return m_side; }
     bool vertical() const { return m_side == ToolbarDockMode::Left || m_side == ToolbarDockMode::Right; }
     bool isEmpty() const { return m_items.isEmpty(); }
-    bool isBusy() const { return m_slide >= 0 || m_moving; } // a medio arrastrar: no se recoloca
     void fitLength(int length);
     // Dónde está una pieza, en coordenadas del padre; si no la hay, toda la barra.
     QRect itemRect(const QString& key) const;
     bool hasItem(const QString& key) const { return indexOf(key) >= 0; }
+
+    // Abajo, sobre la hoja, se queda tenue mientras no se la busca para dejar ver lo escrito.
+    void wake();
+    void rest(); // en un momento, si nada lo impide
+    bool isResting() const { return m_resting; }
+    void setStaysAwake(std::function<bool()> staysAwake) { m_staysAwake = std::move(staysAwake); }
 
 signals:
     void tooltipRequested(const QString& text, const QRect& anchorInParent, bool above, bool beside);
@@ -75,7 +81,9 @@ protected:
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
+    void enterEvent(QEnterEvent* event) override;
     void leaveEvent(QEvent* event) override;
+    void showEvent(QShowEvent* event) override;
 
 private:
     int indexOf(const QString& key) const;
@@ -86,6 +94,9 @@ private:
     void setHover(int index);
     qreal lengthOf(const QVector<Item>& items) const;
     void moveKnob();
+    void paintBar(QPainter& p);
+    void setResting(bool resting);
+    void setStrength(qreal strength);
 
     bool m_roomy = true;
     QVector<Item> m_items;
@@ -97,7 +108,13 @@ private:
     bool m_gripped = false;
     bool m_moving = false;
     QPointF m_pressPos;
+    LiveSlide m_live;
     QTimer* m_repeat = nullptr;
+    QTimer* m_restTimer = nullptr;
+    QVariantAnimation* m_strengthAnim = nullptr;
+    qreal m_strength = 1.0; // 1: se ve entera
+    bool m_resting = false;
+    std::function<bool()> m_staysAwake;
     // El fondo de color de lo elegido se desliza de un botón a otro.
     QVariantAnimation* m_knobAnim = nullptr;
     QRectF m_knob, m_knobFrom, m_knobTo;

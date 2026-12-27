@@ -103,6 +103,7 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
     if (m_canvas) {
         m_canvas->installEventFilter(this);
         connect(m_canvas, &CanvasWidget::stateChanged, this, &FloatingToolbar::refreshFromCanvas);
+        connect(m_canvas, &CanvasWidget::styleSliding, this, [this] { m_optionsBar->showSliding(); });
         connect(m_canvas, &CanvasWidget::pageStructureChanged, this, [this] {
             if (m_pagesViewer && m_pagesViewer->isVisible())
                 m_pagesViewer->syncFromCanvas();
@@ -274,13 +275,13 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
     });
 
     m_colorPopover = new EditorColorPopover(this);
-    connect(m_colorPopover, &EditorColorPopover::colorPicked, this, [this](const QColor& c) {
+    connect(m_colorPopover, &EditorColorPopover::colorPicked, this, [this](const QColor& c, bool live) {
         if (!m_canvas)
             return;
         if (!m_selectionColorMode)
-            m_canvas->setCustomSwatchColor(m_colorTargetTool, c);
+            m_canvas->setCustomSwatchColor(m_colorTargetTool, c, live);
         if (m_selectionColorMode || m_canvas->hasSelection())
-            m_canvas->setTextOrSelectionColor(c);
+            m_canvas->setTextOrSelectionColor(c, live);
     });
     connect(m_colorPopover, &EditorColorPopover::paletteChosen, this, [this](const QVector<QColor>& pal) {
         if (!m_canvas) return;
@@ -463,6 +464,10 @@ void FloatingToolbar::usePen(int index) {
 void FloatingToolbar::connectBar(EditorBar* bar) {
     connect(bar, &EditorBar::tooltipRequested, this, [this](const QString& text, const QRect& anchor, bool above, bool beside) {
         m_tooltipPill->scheduleShow(text, anchor, above, beside);
+    });
+    // Con su ventanita abierta sigue despierta.
+    bar->setStaysAwake([this, bar] {
+        return m_openPopover && m_openPopover->isVisible() && bar->geometry().contains(m_openPopoverAnchor.center());
     });
     connect(bar, &EditorBar::moving, this, [this, bar](const QPoint& at) {
         closeTransientPopovers();
@@ -702,15 +707,6 @@ void FloatingToolbar::setNotebookTabs(const QVector<TabEntry>& tabs) {
 
 void FloatingToolbar::setDocumentTitle(const QString&, bool) {
     // El título vive ahora en cada pestaña de Fila 1.
-}
-
-void FloatingToolbar::showTooltipAt(const QString& text, const QRect& anchorInContainer, bool preferAbove) {
-    if (!m_tooltipPill)
-        return;
-    if (text.isEmpty())
-        m_tooltipPill->hideTooltip();
-    else
-        m_tooltipPill->scheduleShow(text, anchorInContainer.translated(-pos()), preferAbove);
 }
 
 void FloatingToolbar::setUpdateAvailable(const QString& version) {
@@ -1303,6 +1299,23 @@ void FloatingToolbar::tabletEvent(QTabletEvent* event) {
     event->ignore();
 }
 
+// Al acercarse el cursor, la barra de abajo despierta antes de llegar a ella; escribiendo cerca, no.
+void FloatingToolbar::followPointer(QEvent* event) {
+    const QEvent::Type type = event->type();
+    const bool press = type == QEvent::MouseButtonPress || type == QEvent::TabletPress;
+    if (!press && type != QEvent::MouseMove && type != QEvent::TabletMove)
+        return;
+    constexpr int kNear = 48;
+    const bool drawing = press || static_cast<QSinglePointEvent*>(event)->buttons() != Qt::NoButton;
+    const QPoint at = mapFromGlobal(m_canvas->mapToGlobal(pointerPos(event).toPoint()));
+    for (EditorBar* bar : {static_cast<EditorBar*>(m_toolsBar), static_cast<EditorBar*>(m_optionsBar)}) {
+        if (!drawing && bar->geometry().adjusted(-kNear, -kNear, kNear, kNear).contains(at))
+            bar->wake();
+        else
+            bar->rest();
+    }
+}
+
 bool FloatingToolbar::eventFilter(QObject* watched, QEvent* event) {
     if (event->type() == QEvent::ChildAdded) {
         auto* ce = static_cast<QChildEvent*>(event);
@@ -1338,6 +1351,7 @@ bool FloatingToolbar::eventFilter(QObject* watched, QEvent* event) {
         }
     }
     if (watched == m_canvas) {
+        followPointer(event);
         if (m_dropper && (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::TabletPress)) {
             const auto picked = std::exchange(m_dropper, {});
             const QPoint at = pointerPos(event).toPoint();
@@ -1437,7 +1451,6 @@ void FloatingToolbar::probeSheets() {
 
     m_settingsModal->openSection(QStringLiteral("lapiz"));
     flips("eraserTip", [this] { return m_canvas->stylusEraserTipEnabled(); });
-    flips("radial", [this] { return m_canvas->radialMenuEnabled(); });
     flips("palm", [this] { return m_canvas->palmRejectionEnabled(); });
     const TabletAction upper = m_canvas->stylusUpperAction();
     row(form, "upper");

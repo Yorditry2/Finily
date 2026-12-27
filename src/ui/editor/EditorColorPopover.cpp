@@ -187,10 +187,11 @@ int EditorColorPopover::hitAt(const QPointF& pos) const {
 
 void EditorColorPopover::pickColor(const QColor& c, bool commit) {
     setColor(c);
-    emit colorPicked(m_color);
-    if (commit)
-        emit colorCommitted(m_color);
     update();
+    if (commit)
+        m_live.finish([this] { emit colorPicked(m_color, false); });
+    else
+        m_live.drag([this] { emit colorPicked(m_color, true); });
 }
 
 void EditorColorPopover::paintEvent(QPaintEvent* event) {
@@ -345,7 +346,7 @@ void EditorColorPopover::leaveEvent(QEvent* event) {
 void EditorColorPopover::mouseReleaseEvent(QMouseEvent*) {
     if (m_dragBar >= 0) {
         m_dragBar = -1;
-        emit colorCommitted(m_color);
+        m_live.finish([this] { emit colorPicked(m_color, false); });
     }
 }
 
@@ -389,8 +390,10 @@ void EditorSliderPopover::paintEvent(QPaintEvent* event) {
 void EditorSliderPopover::dragTo(qreal x, bool finished) {
     m_spec.value = std::clamp((x - kTrackLeft) / (width() - 2.0 * kTrackLeft), 0.0, 1.0);
     update();
-    const auto set = m_spec.set; // al avisar puede cambiar lo que se ajusta
-    set(m_spec.value, finished);
+    if (finished)
+        m_live.finish([set = m_spec.set, value = m_spec.value] { set(value, true); });
+    else
+        m_live.drag([set = m_spec.set, value = m_spec.value] { set(value, false); });
 }
 
 void EditorSliderPopover::mousePressEvent(QMouseEvent* event) {

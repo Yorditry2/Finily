@@ -1,0 +1,77 @@
+#pragma once
+
+#include "core/Types.h"
+
+#include <QElapsedTimer>
+#include <QEvent>
+#include <QHash>
+#include <QObject>
+#include <QPointF>
+#include <QPointer>
+#include <QTimer>
+#include <QVector>
+
+#include <functional>
+#include <utility>
+
+class QTouchEvent;
+class QWidget;
+class QWindow;
+
+namespace finily {
+
+// Dedos en pantallas táctiles, todo en un solo sitio. Recibe los toques antes que los widgets y los
+// convierte en lo que ya entienden: rueda (desplazar), Ctrl+rueda (pellizcar) y ratón (tocar y arrastrar).
+// En el lienzo, con «Ignorar la palma», un dedo mueve la hoja y solo el lápiz escribe.
+class TouchInput : public QObject {
+public:
+    explicit TouchInput(QWidget* root); // la ventana principal, ya creada
+
+    std::function<void(int fingers)> onFingersTap; // toque corto en la hoja con dos o tres dedos a la vez
+    std::function<void()> onSheetTouched; // un dedo va a mover la hoja: cerrar lo que esté abierto encima
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;
+
+private:
+    enum class Mode { Idle, Waiting, Mouse, Scroll, Pinch, Ignored };
+
+    void handleTouch(QTouchEvent* event);
+    void begin(const QPointF& pos);
+    void moveOne(const QPointF& pos);
+    void moveTwo(const QPointF& a, const QPointF& b);
+    void finish(const QPointF& pos);
+    void cancel();
+    void watchTap(const QTouchEvent& event);
+    bool finishTap();
+    void pressMouse(Qt::MouseButton button);
+    void sendMouse(QEvent::Type type, const QPointF& pos, Qt::MouseButton button, Qt::MouseButtons buttons);
+    void dropMouse();
+    bool scroll(const QPointF& delta, bool probe);
+    bool sendWheel(const QPoint& pixels, int zoom, const QPointF& pos);
+    QPointF releaseSpeed() const;
+    void coast();
+
+    QWidget* m_root;
+    QWindow* m_window;
+    QPointer<QWidget> m_target;
+    Mode m_mode = Mode::Idle;
+    bool m_onCanvas = false;
+    bool m_decided = false;   // ya se sabe si este dedo desplaza o arrastra
+    bool m_penDown = false;
+    QPointF m_start, m_last;
+    QPointF m_carry;          // lo que queda por debajo de un píxel
+    double m_spread = 0.0;    // separación de los dos dedos
+    double m_zoomCarry = 0.0;
+    QPointF m_speed;          // px/ms, para la inercia
+    ulong m_eventTime = 0;    // hora del toque según la pantalla: llegan en ráfagas y el reloj propio engaña
+    QVector<std::pair<ulong, QPointF>> m_trail; // por dónde pasó el dedo al desplazar
+    QHash<int, QPointF> m_tapSpots; // dónde se posó cada dedo
+    bool m_tapPossible = false;
+    ulong m_tapStart = 0;
+    Viewport m_tapView;             // la hoja antes del toque: los dedos siempre resbalan un poco
+    QElapsedTimer m_clock, m_sincePen, m_sincePenNear;
+    QTimer m_holdTimer, m_menuTimer, m_coastTimer;
+};
+
+} // namespace finily

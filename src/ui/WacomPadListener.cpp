@@ -5,7 +5,7 @@
 #include <QSocketNotifier>
 #include <QTimer>
 
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
 #include <cerrno>
 #include <fcntl.h>
 #include <linux/joystick.h>
@@ -24,7 +24,7 @@ WacomPadListener::~WacomPadListener() {
 }
 
 void WacomPadListener::start() {
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
     if (!m_reconnectTimer) {
         m_reconnectTimer = new QTimer(this);
         m_reconnectTimer->setInterval(3000);
@@ -40,7 +40,7 @@ void WacomPadListener::disconnectDevice() {
         m_notifier->deleteLater();
         m_notifier = nullptr;
     }
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
     if (m_fd >= 0) {
         ::close(m_fd);
         m_fd = -1;
@@ -49,7 +49,7 @@ void WacomPadListener::disconnectDevice() {
 }
 
 void WacomPadListener::tryConnect() {
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
     if (m_fd >= 0) {
         m_reconnectTimer->stop();
         return;
@@ -94,7 +94,7 @@ void WacomPadListener::tryConnect() {
 }
 
 void WacomPadListener::onReadable() {
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
     if (m_fd < 0)
         return;
 

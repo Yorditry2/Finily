@@ -38,25 +38,14 @@ class GpuCanvasSurface : public QOpenGLWidget, protected QOpenGLFunctions {
     Q_OBJECT
 
 public:
-    // Vista rápida (zoom/pan animado): la caché estática se dibuja transformada.
-    struct FastView {
-        const QImage* image = nullptr;   // caché estática (píxeles físicos, ARGB32P)
-        quint64 generation = 0;          // cambia cuando cambia el contenido de `image`
-        QPointF offset;                  // traslación lógica de la imagen
-        double scale = 1.0;              // escala respecto a la caché
-        QColor clearColor;               // color de "mesa"/fondo alrededor
-    };
     // Compone el área `dirty` (lógica) con `painter` ya recortado; el pintor usa
     // coordenadas lógicas sobre una imagen con devicePixelRatio, igual que un paintEvent.
     using ComposeFn = std::function<void(QPainter& painter, const QRect& dirty)>;
-    // Devuelve true y rellena `view` si toca la vista rápida.
-    using FastViewFn = std::function<bool(FastView& view)>;
 
-    GpuCanvasSurface(ComposeFn compose, FastViewFn fastView, QWidget* parent);
+    GpuCanvasSurface(ComposeFn compose, QWidget* parent);
     ~GpuCanvasSurface() override;
 
     void requestRepaint(const QRegion& logical);
-    void requestFullRepaint();
 
     bool glFailed() const { return m_failed; }
     double lastUploadMs() const { return m_lastUploadMs; }
@@ -74,12 +63,11 @@ protected:
 
 private:
     void releaseGl();
-    void ensureTexture(unsigned& tex, QSize& texSize, const QSize& size, bool linear);
+    void ensureTexture(unsigned& tex, QSize& texSize, const QSize& size);
     void uploadRect(unsigned tex, const QImage& img, const QRect& pixelRect);
-    void drawQuad(unsigned tex, const QRectF& pixelRect, const QSize& target, bool linear);
+    void drawQuad(unsigned tex, const QRectF& pixelRect, const QSize& target);
 
     ComposeFn m_compose;
-    FastViewFn m_fastView;
     QImage m_frame;           // espejo CPU de lo mostrado (como el backing store raster)
     QRegion m_pendingDirty;   // lógico
     bool m_frameStale = true; // recomponer todo en el próximo cuadro
@@ -91,9 +79,6 @@ private:
     unsigned m_vbo = 0;
     unsigned m_frameTex = 0;
     QSize m_frameTexSize;
-    unsigned m_staticTex = 0;
-    QSize m_staticTexSize;
-    quint64 m_staticGeneration = ~quint64(0);
     double m_lastUploadMs = 0.0;
     QString m_glDescription;
 };

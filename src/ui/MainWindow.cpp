@@ -1,4 +1,14 @@
 #include "ui/MainWindow.h"
+#include "ui/FileDialogs.h"
+#ifdef Q_OS_ANDROID
+#include "platform/AndroidPlatform.h"
+#include "ui/Motion.h"
+#include "ui/TouchInput.h"
+#include "ui/WelcomeScreen.h"
+#include <QInputMethod>
+#include <QKeyEvent>
+#include <QWindow>
+#endif
 
 #include "ui/ToolShortcuts.h"
 
@@ -24,7 +34,6 @@
 #include <QDir>
 #include <QEvent>
 #include <QFile>
-#include <QFileDialog>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QJsonArray>
@@ -70,7 +79,9 @@ MainWindow::MainWindow() {
     qApp->installEventFilter(this);
 #endif
     resize(1360, 840);
+#ifndef Q_OS_ANDROID // ahí la ventana es siempre la pantalla entera
     setMinimumSize(960, 640);
+#endif
 
     setupEditorPage();
     setupHomeConnections();
@@ -277,29 +288,7 @@ void MainWindow::setupToolbarConnections() {
         connect(m_canvas, &CanvasWidget::tabletActionTriggered, this, &MainWindow::executeTabletAction);
     }
 
-    // Botón 'Inicio' de la pill: guardar solo si hubo cambios y volver a la biblioteca.
-    connect(m_toolbar, &FloatingToolbar::homeRequested, this, [this] {
-        if (!m_canvas)
-            return;
-        materializeEphemeralTabIfNeeded();
-        bool needsLibraryRefresh = true;
-        if (isActiveTabEmptyEphemeral()) {
-            discardActiveEphemeralTab();
-        } else if (!m_canvas->currentFilePath().isEmpty()) {
-            if (m_canvas->hasUnsavedChanges()) {
-                if (!m_canvas->saveToFile(m_canvas->currentFilePath()))
-                    return;
-            } else {
-                needsLibraryRefresh = false;
-            }
-        } else {
-            m_canvas->saveAutosave();  // programa el autoguardado
-            m_canvas->flushAutosave(); // y lo escribe ya antes de salir
-        }
-        if (needsLibraryRefresh && m_homeScreen)
-            m_homeScreen->refreshLibrary();
-        showHomePage();
-    });
+    connect(m_toolbar, &FloatingToolbar::homeRequested, this, &MainWindow::leaveEditor);
 
     connect(m_toolbar, &FloatingToolbar::renameRequested, this, [this](const QString& rawName) {
         if (!m_canvas || !m_toolbar)
@@ -379,7 +368,7 @@ void MainWindow::setupToolbarConnections() {
 
 void MainWindow::setupUpdateCallbacks() {
     m_updater = new UpdateManager(this);
-#ifdef Q_OS_WIN
+#if defined(Q_OS_WIN) || defined(Q_OS_ANDROID)
     constexpr bool kCanInstallInApp = true;
 #else
     constexpr bool kCanInstallInApp = false;
@@ -448,10 +437,8 @@ void MainWindow::setupUpdateCallbacks() {
             if (!m_pendingInstallerPath.isEmpty()) {
                 if (!readyToExit())
                     return;
-                if (QProcess::startDetached(m_pendingInstallerPath, {})) {
-                    QApplication::quit();
+                if (launchInstaller(m_pendingInstallerPath))
                     return;
-                }
                 if (m_homeScreen) {
                     m_homeScreen->showUpdateError(
                         tr("No se pudo iniciar el instalador descargado"));
@@ -500,9 +487,7 @@ void MainWindow::setupUpdateCallbacks() {
                     m_homeScreen->resetUpdateBannerState();
                 if (!readyToExit())
                     return;
-                if (QProcess::startDetached(installerPath, {})) {
-                    QApplication::quit();
-                } else if (m_toolbar) {
+                if (!launchInstaller(installerPath) && m_toolbar) {
                     m_toolbar->showToast(tr("Instalador guardado en: %1").arg(installerPath));
                 }
             });
@@ -874,10 +859,21 @@ void MainWindow::discardActiveEphemeralTab() {
     syncTabBarUi();
 }
 
+bool MainWindow::launchInstaller(const QString& path) {
+#ifdef Q_OS_ANDROID // el sistema pide permiso y cierra la app por su cuenta al instalar
+    return android::installPackage(path);
+#else
+    if (!QProcess::startDetached(path, {}))
+        return false;
+    QApplication::quit();
+    return true;
+#endif
+}
+
 void MainWindow::startUpdateInstall() {
     if (!m_availableUpdate.valid)
         return;
-#ifdef Q_OS_WIN
+#if defined(Q_OS_WIN) || defined(Q_OS_ANDROID)
     if (m_updater && !m_availableUpdate.installerUrl.isEmpty()
         && !m_availableUpdate.installerSha256.isEmpty()) {
         if (m_updater->isDownloading())
@@ -1004,6 +1000,22 @@ void MainWindow::showEditorPage() {
     updateWindowTitle();
 }
 
+// Vuelve a la biblioteca con todo guardado: el botón Inicio y el Atrás de Android salen por aquí.
+void MainWindow::leaveEditor() {
+    if (!m_canvas)
+        return;
+    materializeEphemeralTabIfNeeded();
+    if (isActiveTabEmptyEphemeral()) {
+        discardActiveEphemeralTab();
+    } else if (m_canvas->currentFilePath().isEmpty()) {
+        m_canvas->saveAutosave();  // programa el autoguardado
+        m_canvas->flushAutosave(); // y lo escribe ya antes de salir
+    } else if (m_canvas->hasUnsavedChanges() && !m_canvas->saveToFile(m_canvas->currentFilePath())) {
+        return;
+    }
+    showHomePage();
+}
+
 void MainWindow::showHomePage() {
     if (m_canvas)
         flushLeftTabs();
@@ -1013,6 +1025,7 @@ void MainWindow::showHomePage() {
         m_toolbar->closeTransientPopovers();
     if (m_stack) {
         m_homeScreen->setDarkMode(savedThemeMode() == ThemeDark); // pudo cambiar en los Ajustes del editor
+        m_homeScreen->refreshLibrary(); // el autoguardado cambia miniaturas y fechas mientras se escribe
         m_stack->setCurrentWidget(m_homeScreen);
     }
     setWindowTitle(tr("Finily — Biblioteca"));
@@ -1035,7 +1048,7 @@ void MainWindow::reloadPadActions() {
         TabletAction::Undo,
         TabletAction::Redo,
         TabletAction::Lasso,
-        TabletAction::RadialMenu,
+        TabletAction::LastWriteTool,
     };
     for (int i = 0; i < 4; ++i) {
         m_padActions[i] = tabletActionFrom(readAppSetting(QStringLiteral("tablet/padButton%1").arg(i)), defaults[i]);
@@ -1072,22 +1085,7 @@ void MainWindow::executeTabletAction(TabletAction action, const QPointF& screenP
                                   : ToolType::Pen);
         return;
     case TabletAction::RightClickMenu:
-        if (m_canvas->hasSelection() || !m_canvas->radialMenuEnabled()) {
-            m_canvas->openContextMenu(screenPos.isNull() ? m_canvas->lastHoverScreenPos() : screenPos);
-        } else if (m_canvas->isRadialMenuOpen()) {
-            m_canvas->closeRadialMenu();
-        } else {
-            const QPointF target = screenPos.isNull() ? m_canvas->lastHoverScreenPos() : screenPos;
-            m_canvas->openRadialMenu(target);
-        }
-        return;
-    case TabletAction::RadialMenu:
-        if (m_canvas->isRadialMenuOpen()) {
-            m_canvas->closeRadialMenu();
-        } else if (m_canvas->radialMenuEnabled()) {
-            const QPointF target = screenPos.isNull() ? m_canvas->lastHoverScreenPos() : screenPos;
-            m_canvas->openRadialMenu(target);
-        }
+        m_canvas->openContextMenu(screenPos.isNull() ? m_canvas->lastHoverScreenPos() : screenPos);
         return;
     case TabletAction::Lasso:
         m_toolbar->selectTool(ToolType::Lasso);
@@ -1196,7 +1194,79 @@ void MainWindow::closeEvent(QCloseEvent* event) {
     event->accept();
 }
 
+#ifdef Q_OS_ANDROID
+void MainWindow::showEvent(QShowEvent* event) {
+    QMainWindow::showEvent(event);
+    if (m_touchInput)
+        return;
+    m_touchInput = new TouchInput(this);
+    m_touchInput->onSheetTouched = [this] { m_toolbar->closeTransientPopovers(); };
+    m_touchInput->onFingersTap = [this](int fingers) {
+        executeTabletAction(fingers == 2 ? TabletAction::Undo : TabletAction::Redo);
+    };
+    if (WelcomeScreen::pending())
+        showWelcome();
+    windowHandle()->installEventFilter(this); // el gesto Atrás
+    android::installPen(windowHandle());
+    // Qt solo saca el teclado al tocar un campo que ya tenía el foco; aquí muchos se abren con el mismo toque.
+    connect(qApp, &QGuiApplication::focusObjectChanged, this, [](QObject* focus) {
+        if (focus && QInputMethod::queryFocusObject(Qt::ImEnabled, {}).toBool())
+            QTimer::singleShot(0, focus, [] { QGuiApplication::inputMethod()->show(); });
+    });
+    // Android puede cerrar la app en cualquier momento cuando no se ve, y sin avisar: se guarda al salir de ella.
+    connect(qApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
+        if (state == Qt::ApplicationSuspended || state == Qt::ApplicationHidden)
+            saveAllDirtyTabsBeforeExit();
+        else if (state == Qt::ApplicationInactive)
+            m_canvas->flushAutosave();
+    });
+}
+
+void MainWindow::showWelcome() {
+    m_welcome = new WelcomeScreen(savedThemeMode() == ThemeDark, this);
+    connect(m_welcome, &WelcomeScreen::themeChosen, this, [this](bool dark) {
+        saveThemeMode(dark ? ThemeDark : ThemeLight);
+        m_homeScreen->setDarkMode(dark);
+    });
+    connect(m_welcome, &WelcomeScreen::finished, this, [this] {
+        playExit(m_welcome);
+        m_welcome->hide();
+        m_welcome->deleteLater();
+    });
+    m_welcome->show();
+    m_welcome->raise();
+}
+
+// Atrás cierra lo que esté abierto; si no hay nada, vuelve a la biblioteca, y desde ahí deja la app.
+void MainWindow::goBack() {
+    if (m_welcome && m_welcome->isVisible()) {
+        if (!m_welcome->goBack())
+            android::moveToBack();
+        return;
+    }
+    if (m_stack->currentWidget() == m_container) {
+        if (!m_canvas->commitTextEditor() && !m_toolbar->handleEscape())
+            leaveEditor();
+        return;
+    }
+    QWidget* const focus = QApplication::focusWidget();
+    QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+    QApplication::sendEvent(focus && m_homeScreen->isAncestorOf(focus) ? focus : m_homeScreen, &escape);
+    if (!escape.isAccepted()) // nadie la usó
+        android::moveToBack();
+}
+#endif
+
 bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
+#ifdef Q_OS_ANDROID
+    if (watched == windowHandle() && (event->type() == QEvent::KeyPress || event->type() == QEvent::KeyRelease)
+        && static_cast<QKeyEvent*>(event)->key() == Qt::Key_Back) {
+        event->accept();
+        if (event->type() == QEvent::KeyRelease)
+            goBack();
+        return true;
+    }
+#endif
     if (watched == m_container && (event->type() == QEvent::Resize || event->type() == QEvent::Show))
         layoutChildren();
     if (watched == m_canvas && m_splitSync && m_splitActive && !m_splitMirrorQueued
@@ -1307,10 +1377,7 @@ void MainWindow::installShortcuts() {
     const std::function<void()> toolActions[] = {
         [this] { m_toolbar->selectTool(ToolType::Select); },
         [this] { m_toolbar->selectTool(ToolType::Hand); },
-        [this] { // un toque: lápiz; dos toques rápidos: rueda de colores
-            m_canvas->triggerPenOrRadialShortcut();
-            m_toolbar->refreshFromCanvas();
-        },
+        [this] { m_toolbar->selectTool(m_canvas->lastWriteTool()); },
         [this] { m_toolbar->selectTool(ToolType::Highlighter); },
         [this] { m_toolbar->selectTool(ToolType::Eraser); },
         [this] { m_toolbar->selectTool(ToolType::Fill); },
@@ -1556,12 +1623,12 @@ void MainWindow::exportCurrentPageImage() {
                                   .filePath(QStringLiteral("%1-pag-%2.png")
                                                 .arg(baseName)
                                                 .arg(m_canvas->currentPageIndex() + 1));
-    const QString outPath = QFileDialog::getSaveFileName(
+    const QString outPath = files::save(
         this, tr("Exportar página como PNG"), suggested, tr("Imagen PNG (*.png)"));
     if (outPath.isEmpty())
         return;
     if (m_canvas->exportCurrentPageToPng(outPath))
-        m_toolbar->showToast(tr("Página exportada como PNG ✓"));
+        m_toolbar->showToast(files::savedNotice(tr("Página exportada como PNG ✓")));
     else
         m_toolbar->showToast(tr("No se pudo exportar la imagen PNG"));
 }

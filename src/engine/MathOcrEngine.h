@@ -15,6 +15,13 @@
 
 namespace finily {
 
+// La app para tabletas no lleva el motor de reconocimiento: allí ni se ofrece.
+#ifdef Q_OS_ANDROID
+inline constexpr bool kMathOcrIncluded = false;
+#else
+inline constexpr bool kMathOcrIncluded = true;
+#endif
+
 struct MathOcrResult {
     bool ok = false;
     QString latex;
@@ -36,7 +43,6 @@ public:
     int64_t padTokenId() const { return m_padId; }
     int64_t bosTokenId() const { return m_bosId; }
     int64_t eosTokenId() const { return m_eosId; }
-    int64_t unkTokenId() const { return m_unkId; }
 
 private:
     QHash<int64_t, QString> m_idToToken;

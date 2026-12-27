@@ -30,6 +30,7 @@ public:
 
     void applyEditorTheme(bool dark) override;
     void syncFromCanvas(ToolbarDockMode side);
+    void showSliding(); // a medio arrastrar un deslizador
     ToolType tool() const { return m_tool; }
     void usePen(int index);
     void addPen(const InkPreset& preset);

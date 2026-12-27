@@ -3,6 +3,7 @@
 #include "core/Types.h"
 #include "ui/editor/EditorOptionsBar.h"
 #include "ui/editor/EditorTheme.h"
+#include "ui/editor/LiveSlide.h"
 
 #include <QColor>
 #include <QVector>
@@ -27,8 +28,7 @@ public:
 
 signals:
     void paletteChosen(const QVector<QColor>& colors);
-    void colorPicked(const QColor& color);
-    void colorCommitted(const QColor& color);
+    void colorPicked(const QColor& color, bool live); // live: todavía arrastrando
     void dropperRequested();
     void panelResized();
 
@@ -64,6 +64,7 @@ private:
     bool m_paletteMode = false;
     QVector<QColor> m_barColors;
     QVector<QColor> m_userPalette;
+    LiveSlide m_live;
 };
 
 // Un deslizador en su ventanita: el tamaño del punto que se tocó o, con la barra de pie, cualquier otro.
@@ -86,6 +87,7 @@ private:
     void dragTo(qreal x, bool finished);
     EditorSliderSpec m_spec;
     bool m_dragging = false;
+    LiveSlide m_live;
 };
 
 } // namespace finily

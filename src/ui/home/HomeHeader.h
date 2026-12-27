@@ -29,7 +29,6 @@ public:
     void setTitle(const QString& title, const QColor& dot = {}); // `dot`: color de la etiqueta
     void setFiltersVisible(bool visible);
     void setSortVisible(bool visible); // la Tienda no se ordena
-    void setSearchVisible(bool visible);
     void setFilter(int kind, const QString& sortLabel); // kind -1: ninguno de los cuatro
     void setScope(const QString& name);
     void applyTheme(const HomePalette& pal, bool dark);
@@ -54,7 +53,7 @@ private:
 
     QString m_title;
     QColor m_dot;
-    bool m_filters = true, m_searchOn = true;
+    bool m_filters = true;
     bool m_dark = false;
     QLineEdit* m_edit = nullptr;
     SearchScopeChip* m_scope = nullptr;

@@ -1,6 +1,7 @@
 #include "ui/editor/EditorLibraryPage.h"
 
 #include "core/FontCatalog.h"
+#include "core/UsageRank.h"
 #include "core/Utils.h"
 #include "engine/MathRenderEngine.h"
 #include "engine/SealLibrary.h"
@@ -513,14 +514,8 @@ void EditorLibraryPage::hideEvent(QHideEvent* event) {
 }
 
 void EditorLibraryPage::recordRecent(const QString& id) {
-    if (id.isEmpty())
-        return;
-    QStringList list = readAppSetting(kRecentFormulasSetting).toStringList();
-    list.removeAll(id);
-    list.prepend(id);
-    while (list.size() > 4)
-        list.removeLast();
-    writeAppSetting(kRecentFormulasSetting, list);
+    if (!id.isEmpty())
+        recordUse(kRecentFormulasSetting, id, 4);
 }
 
 // Todas las fórmulas al mismo tamaño; solo se achica la que no cabe a lo ancho.
@@ -659,11 +654,11 @@ void EditorLibraryPage::rebuildContent(int slideDir) {
     } else {
         addAction(QStringLiteral("pen"), tr("Escribir una fórmula"));
         QVector<FormulaEntry> recents;
-        for (const QString& id : readAppSetting(kRecentFormulasSetting).toStringList())
+        for (const QString& id : frequentItems(kRecentFormulasSetting, 4))
             if (const auto found = findFormulaEntry(id); found && !found->courseId.isEmpty())
                 recents.append(*found);
         if (!recents.isEmpty()) {
-            addHeader(tr("Usadas hace poco"));
+            addHeader(tr("Frecuentes"));
             addGrid(recents);
         }
         addHeader(tr("Cursos"));

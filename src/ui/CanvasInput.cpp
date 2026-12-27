@@ -145,18 +145,13 @@ void CanvasWidget::cancelInteraction() {
     if (snapshot) {
         m_doc.restoreSnapshot(*snapshot);
     }
-    const bool wasRadial = m_radialOpen;
     m_holdTimer->stop();
-    m_radialOpen = false;
     m_tabletPendingPress = false;
     m_tabletPendingSamples.clear();
     m_holdEraseUpper = false;
     m_holdEraseLower = false;
     clearEraserCursor();
     m_liveInk.reset(m_liveInkLayer);
-    m_useIncrementalBezier = false;
-    m_bezierBuilder.reset();
-    clearIncrementalLayer();
     m_lastLiveDirtyRect = {};
     m_hasActiveStroke = false;
     m_hasActiveShape = false;
@@ -172,8 +167,6 @@ void CanvasWidget::cancelInteraction() {
     m_activeGuides.clear();
     clearSelection();
     updateCursorShape();
-    if (wasRadial)
-        update(radialMenuRect());
 }
 
 void CanvasWidget::beginInput(const QPointF& screenPos,
@@ -184,11 +177,6 @@ void CanvasWidget::beginInput(const QPointF& screenPos,
                               bool isEraserTip,
                               Qt::MouseButton button,
                               Qt::KeyboardModifiers mods) {
-    if (m_radialOpen) {
-        updateRadialHover(screenPos);
-        commitRadialSelection(false);
-        return;
-    }
     if (m_mode != InteractionMode::None) {
         return;
     }
@@ -813,15 +801,10 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
                 m_activeStroke.points = {m_rawStartPoint, snappedPoint(m_rawStartPoint, end)};
             } else if (straightHighlight()) {
                 m_activeStroke.points = {m_rawStartPoint, straightHighlightEnd(end)};
-            } else if (m_useIncrementalBezier) {
-                m_bezierBuilder.finish(m_activeStroke, end);
             } else if (pointDistance({last.x, last.y}, {end.x, end.y}) > 0.001) {
                 m_inkSmoother.add(m_activeStroke, end);
             }
         }
-        m_useIncrementalBezier = false;
-        m_bezierBuilder.reset();
-        clearIncrementalLayer();
         if ((m_activeStroke.tool == ToolType::Pen || m_activeStroke.tool == ToolType::Ballpoint)
             && m_activeStroke.tipStyle != int(PenTip::Ballpoint)
             && m_activeStroke.tipStyle != int(PenTip::Calligraphy)) {

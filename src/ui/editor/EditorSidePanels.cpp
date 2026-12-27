@@ -1,5 +1,7 @@
 #include "ui/editor/EditorSidePanels.h"
+#include "ui/FileDialogs.h"
 
+#include "core/UsageRank.h"
 #include "core/Utils.h"
 #include "ui/CanvasWidget.h"
 #include "ui/UiIcons.h"
@@ -13,7 +15,6 @@
 #include <QDirIterator>
 #include <QElapsedTimer>
 #include <QFile>
-#include <QFileDialog>
 #include <QFileInfo>
 #include <QImageReader>
 #include <QLineEdit>
@@ -112,7 +113,9 @@ void paintFitted(QPainter& p, const QRectF& box, const QPixmap& pm) {
 // Lista de Elementos.
 class ElementsView : public EditorScrollView {
 public:
-    ElementsView(ElementsThumbs* thumbs, QWidget* parent) : EditorScrollView(parent), m_thumbs(thumbs) {}
+    ElementsView(ElementsThumbs* thumbs, QWidget* parent) : EditorScrollView(parent), m_thumbs(thumbs) {
+        setProperty("longPressMenu", true);
+    }
 
     std::function<void(const ElementItem&)> onTap;
     std::function<void(const ElementItem&, const QRect&)> onMenu;
@@ -779,15 +782,15 @@ void EditorElementsPanel::loadPacks() {
         if (!pack.files.isEmpty())
             m_packs.append(pack);
     }
-    const auto existing = [](const QString& key) {
+    const auto existing = [](const QStringList& paths) {
         QStringList out;
-        for (const QString& p : readAppSetting(key).toStringList())
+        for (const QString& p : paths)
             if (!out.contains(p) && QFileInfo::exists(p))
                 out.append(p);
         return out;
     };
-    m_recents = existing(QStringLiteral("stickers/recents"));
-    m_favorites = existing(QStringLiteral("stickers/favorites"));
+    m_recents = existing(frequentItems(QStringLiteral("stickers/recents"), 12));
+    m_favorites = existing(readAppSetting(QStringLiteral("stickers/favorites")).toStringList());
 }
 
 void EditorElementsPanel::toggleFavoriteSticker(const QString& path) {
@@ -797,7 +800,7 @@ void EditorElementsPanel::toggleFavoriteSticker(const QString& path) {
 }
 
 void EditorElementsPanel::importPackDialog() {
-    const QStringList files = QFileDialog::getOpenFileNames(
+    const QStringList files = files::openMany(
         window(),
         QStringLiteral("Importar stickers o pack de WhatsApp"),
         QStandardPaths::writableLocation(QStandardPaths::DownloadLocation),
@@ -911,7 +914,7 @@ void EditorElementsPanel::rebuildStickers(QVector<ElementItem>& items, qreal& y)
         }
         y += (files.size() + 3) / 4 * (kCell + 4.0) - 4.0;
     };
-    section(kSecRecent, QStringLiteral("Recientes"), false, m_recents);
+    section(kSecRecent, QStringLiteral("Frecuentes"), false, m_recents);
     section(kSecFavorite, QStringLiteral("Favoritos"), false, m_favorites);
     for (const Pack& pack : std::as_const(m_packs))
         if (libraryPackOn(QStringLiteral("sti:") + pack.name))
@@ -1110,11 +1113,7 @@ void EditorElementsPanel::useItem(const ElementItem& item) {
     } else if (item.kind == ElementItem::Seal) {
         place([&] { return m_canvas->insertSeal(item.text, item.color, m_sealStyle); });
     } else if (item.kind == ElementItem::Sticker && place([&] { return m_canvas->insertStickerFile(item.id); })) {
-        const QString key = QStringLiteral("stickers/recents");
-        QStringList list = readAppSetting(key).toStringList();
-        list.removeAll(item.id);
-        list.prepend(item.id);
-        writeAppSetting(key, QStringList(list.mid(0, 12)));
+        recordUse(QStringLiteral("stickers/recents"), item.id, 12);
     }
 }
 

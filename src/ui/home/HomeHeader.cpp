@@ -316,14 +316,6 @@ void LibraryTop::setSortVisible(bool visible) {
     update();
 }
 
-void LibraryTop::setSearchVisible(bool visible) {
-    m_searchOn = visible;
-    m_edit->setVisible(visible);
-    if (!visible)
-        m_scope->hide();
-    update();
-}
-
 void LibraryTop::setFilter(int kind, const QString& sortLabel) {
     m_kinds->setCurrent(kind);
     m_sort->setToolTip(QStringLiteral("Ordenar · %1").arg(sortLabel));
@@ -376,8 +368,6 @@ void LibraryTop::paintEvent(QPaintEvent*) {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
     const SheetColors c = sheetColors(m_dark);
-    if (!m_searchOn)
-        return;
     const QRectF sr = QRectF(searchRect());
     const bool focused = m_edit && m_edit->hasFocus();
     p.setBrush(c.menu);
@@ -390,7 +380,7 @@ void LibraryTop::paintEvent(QPaintEvent*) {
 }
 
 void LibraryTop::mousePressEvent(QMouseEvent* event) {
-    if (event->button() == Qt::LeftButton && m_searchOn) {
+    if (event->button() == Qt::LeftButton) {
         if (!m_edit->text().isEmpty() && clearRect().contains(event->pos())) {
             m_edit->clear();
             return;
@@ -404,8 +394,8 @@ void LibraryTop::mousePressEvent(QMouseEvent* event) {
 }
 
 void LibraryTop::mouseMoveEvent(QMouseEvent* event) {
-    const bool clear = m_searchOn && !m_edit->text().isEmpty() && clearRect().contains(event->pos());
-    setCursor(clear ? Qt::PointingHandCursor : (m_searchOn && searchRect().contains(event->pos()) ? Qt::IBeamCursor
+    const bool clear = !m_edit->text().isEmpty() && clearRect().contains(event->pos());
+    setCursor(clear ? Qt::PointingHandCursor : (searchRect().contains(event->pos()) ? Qt::IBeamCursor
                                                                                                  : Qt::ArrowCursor));
 }
 

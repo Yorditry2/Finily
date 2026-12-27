@@ -53,6 +53,7 @@ public:
     void makeTreeItem(const FolderMeta& meta) {
         m_meta = meta;
         m_isFolder = true;
+        setProperty("longPressMenu", true);
         m_dot = tokens::folderColor(meta.colorIndex).body2;
         m_count = meta.documentCount;
     }
@@ -61,6 +62,7 @@ public:
     void makeTagItem(const TagInfo& tag) {
         m_tag = tag;
         m_isTag = true;
+        setProperty("longPressMenu", true);
         m_dot = tokens::folderColor(tag.colorIndex).body2;
     }
 

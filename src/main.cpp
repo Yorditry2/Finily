@@ -109,7 +109,11 @@ int main(int argc, char* argv[]) {
     app.installEventFilter(&fontKeeper);
 
     finily::MainWindow window;
+#ifdef Q_OS_ANDROID
+    window.showFullScreen(); // sin las barras del sistema encima de la hoja
+#else
     window.show();
+#endif
 
     // Doble clic en un .finily / .pdf (o 'finily archivo.finily'): abrir directo
     // en el editor; sin argumento, arranca limpio en la biblioteca.

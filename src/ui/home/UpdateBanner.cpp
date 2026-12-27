@@ -1,5 +1,6 @@
 #include "ui/home/UpdateBanner.h"
 
+#include "ui/ToolShortcuts.h"
 #include "ui/DesignTokens.h"
 #include "ui/UiIcons.h"
 
@@ -236,7 +237,7 @@ void UpdateBanner::relayout(int availableWidth) {
             addButtonPair(m_canInstall ? QStringLiteral("Actualizar") : QStringLiteral("Descargar"),
                           HitAction::Install, QStringLiteral("Novedades"), HitAction::Notes);
         } else if (m_state == State::ReadyToInstall) {
-            addButtonPair(QStringLiteral("Reiniciar ahora"), HitAction::RestartNow,
+            addButtonPair(shortcuts::kKeyboard ? QStringLiteral("Reiniciar ahora") : QStringLiteral("Instalar"), HitAction::RestartNow,
                           QStringLiteral("Después"), HitAction::Later);
         } else if (m_state == State::Error) {
             addButtonPair(QStringLiteral("Reintentar"), HitAction::Install, QString(), HitAction::Install);

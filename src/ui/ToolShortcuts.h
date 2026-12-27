@@ -9,6 +9,16 @@
 // Teclas de las herramientas del editor. Se cambian en Ajustes > Atajos.
 namespace finily::shortcuts {
 
+// En la tableta no hay teclado: allí no se anuncia ninguna tecla.
+#ifdef Q_OS_ANDROID
+inline constexpr bool kKeyboard = false;
+#else
+inline constexpr bool kKeyboard = true;
+#endif
+inline QString withKey(const QString& text, const QString& key) {
+    return kKeyboard ? QStringLiteral("%1 · %2").arg(text, key) : text;
+}
+
 struct Tool {
     const char* id;
     const char* name;

@@ -300,13 +300,13 @@ CanvasWidget::CanvasWidget(QWidget* parent)
             });
 
     // Autoguardado diferido: se agrupan los cambios y se escribe 3.5 s después
-    // del último, nunca en mitad de un trazo (evita picos continuos en clase/Meet).
+    // del último, nunca en mitad de un trazo (evita picos continuos en clase/Meet). Si no hay
+    // pausas, a los 30 s se guarda entre dos trazos.
     m_autosaveTimer = new QTimer(this);
     m_autosaveTimer->setSingleShot(true);
-    m_autosaveTimer->setInterval(3500);
     connect(m_autosaveTimer, &QTimer::timeout, this, [this] {
         if (m_mode != InteractionMode::None) {
-            m_autosaveTimer->start(m_saveRequested ? 200 : 3500);
+            m_autosaveTimer->start(m_saveRequested ? 200 : std::max(200, autosaveDelay())); // al acabar el trazo
             return;
         }
         writeAutosaveNow();
@@ -362,8 +362,6 @@ CanvasWidget::~CanvasWidget() {
     finishTextEditor(false);
     m_autosaveTimer->stop();
     waitForAutosave();
-    if (m_pdfExportFuture.valid())
-        m_pdfExportFuture.wait();
     writeAutosaveNow(false);
     waitForCoverThumbnails();
 }
@@ -376,8 +374,6 @@ void CanvasWidget::setTool(ToolType tool) {
     }
     clearPenCursor();
     clearEraserCursor();
-    const bool hadRadial = m_radialOpen;
-    m_radialOpen = false;
     finishTextEditor(true);
     if (tool != m_tool && m_mode != InteractionMode::None)
         cancelInteraction();
@@ -398,8 +394,6 @@ void CanvasWidget::setTool(ToolType tool) {
     if (tool == ToolType::Polyline && m_linePattern == LinePattern::Dimension)
         m_linePattern = LinePattern::Solid;
     updateCursorShape();
-    if (hadRadial)
-        update(radialMenuRect());
     emit stateChanged();
 }
 
@@ -471,7 +465,7 @@ void CanvasWidget::setShadeOpacity(double opacity, bool live) {
         if (!live)
             saveAutosave();
     }
-    emit stateChanged();
+    announceStyle(live);
 }
 
 void CanvasWidget::setPenTip(int tip) {
@@ -1003,7 +997,6 @@ void CanvasWidget::loadToolBanksAndSettings() {
     m_autoShapeOptions.triangle = settings->value(QStringLiteral("autoShape/triangle"), true).toBool();
     m_autoShapeOptions.rectangle = settings->value(QStringLiteral("autoShape/rectangle"), true).toBool();
     m_autoShapeOptions.quadrilateral = settings->value(QStringLiteral("autoShape/quadrilateral"), true).toBool();
-    m_autoShapeOptions.polygon = settings->value(QStringLiteral("autoShape/polygon"), true).toBool();
     m_autoShapeOptions.radical = settings->value(QStringLiteral("autoShape/radical"), true).toBool();
     m_autoShapeOptions.rightAngleL = settings->value(QStringLiteral("autoShape/rightAngleL"), true).toBool();
     m_holdToShapeEnabled = settings->value(QStringLiteral("autoShape/holdToShape"), true).toBool();
@@ -1026,11 +1019,16 @@ void CanvasWidget::loadToolBanksAndSettings() {
     auto readTabletAction = [&](const QString& key, TabletAction def) {
         return tabletActionFrom(settings->value(key), def);
     };
-    m_stylusLowerAction = readTabletAction(QStringLiteral("tablet/lowerAction"), TabletAction::LastWriteTool);
+    // El lápiz de las tabletas Android tiene un solo botón: apretado borra y al soltarlo sigue escribiendo.
+#ifdef Q_OS_ANDROID
+    constexpr TabletAction kLowerDefault = TabletAction::HoldEraser;
+#else
+    constexpr TabletAction kLowerDefault = TabletAction::LastWriteTool;
+#endif
+    m_stylusLowerAction = readTabletAction(QStringLiteral("tablet/lowerAction"), kLowerDefault);
     m_stylusUpperAction = readTabletAction(QStringLiteral("tablet/upperAction"), TabletAction::Eraser);
     m_stylusEraserTipEnabled = settings->value(QStringLiteral("tablet/eraserTipEnabled"), true).toBool();
     m_swapPenButtons = settings->value(QStringLiteral("tablet/swapPenButtons"), false).toBool();
-    m_radialMenuEnabled = settings->value(QStringLiteral("tablet/radialMenuEnabled"), true).toBool();
     m_stylusOnlyNavigation = false;
     const bool palmDef = settings->contains(QStringLiteral("tablet/palmRejection"))
         ? settings->value(QStringLiteral("tablet/palmRejection"), true).toBool()
@@ -1084,8 +1082,15 @@ void CanvasWidget::setToolFineWidth(ToolType tool, double mm, bool live) {
         syncActiveToolFromBank();
     clearPenCursor();
     updateCursorShape();
-    update();
-    emit stateChanged();
+    announceStyle(live);
+}
+
+// A medio arrastrar basta con repintar la barra del deslizador; al soltar se pone al día todo.
+void CanvasWidget::announceStyle(bool live) {
+    if (live)
+        emit styleSliding();
+    else
+        emit stateChanged();
 }
 
 QVector<QColor> CanvasWidget::toolPalette(ToolType tool) const {
@@ -1115,7 +1120,7 @@ void CanvasWidget::setToolColorIndex(ToolType tool, int idx) {
     emit stateChanged();
 }
 
-void CanvasWidget::setCustomSwatchColor(ToolType tool, const QColor& color) {
+void CanvasWidget::setCustomSwatchColor(ToolType tool, const QColor& color, bool live) {
     if (!color.isValid())
         return;
     const BankKey key = bankKeyForTool(tool);
@@ -1128,15 +1133,15 @@ void CanvasWidget::setCustomSwatchColor(ToolType tool, const QColor& color) {
         bank.palette[idx] = color;
         bank.activeColorIndex = idx;
     }
-    saveToolBank(key);
+    if (!live)
+        saveToolBank(key);
     if (key == BankKey::Laser)
         m_laserColor = resolvedColorForBank(BankKey::Laser);
     if (bankKeyForTool(m_tool) == key)
         syncActiveToolFromBank();
     clearPenCursor();
     updateCursorShape();
-    update();
-    emit stateChanged();
+    announceStyle(live);
 }
 
 void CanvasWidget::setToolPalette(ToolType tool, const QVector<QColor>& palette) {
@@ -1206,7 +1211,6 @@ void CanvasWidget::setAutoShapeOptions(const AutoShapeOptions& opts) {
     settings->setValue(QStringLiteral("autoShape/triangle"), opts.triangle);
     settings->setValue(QStringLiteral("autoShape/rectangle"), opts.rectangle);
     settings->setValue(QStringLiteral("autoShape/quadrilateral"), opts.quadrilateral);
-    settings->setValue(QStringLiteral("autoShape/polygon"), opts.polygon);
     settings->setValue(QStringLiteral("autoShape/radical"), opts.radical);
     settings->setValue(QStringLiteral("autoShape/rightAngleL"), opts.rightAngleL);
     emit stateChanged();
@@ -1362,19 +1366,6 @@ void CanvasWidget::setStylusEraserTipEnabled(bool enabled) {
         return;
     m_stylusEraserTipEnabled = enabled;
     writeAppSetting(QStringLiteral("tablet/eraserTipEnabled"), enabled);
-    emit stateChanged();
-}
-
-void CanvasWidget::setRadialMenuEnabled(bool enabled) {
-    if (m_radialMenuEnabled == enabled)
-        return;
-    m_radialMenuEnabled = enabled;
-    writeAppSetting(QStringLiteral("tablet/radialMenuEnabled"), enabled);
-    if (!enabled && m_radialOpen) {
-        m_radialOpen = false;
-        updateCursorShape();
-        update(radialMenuRect());
-    }
     emit stateChanged();
 }
 
@@ -1669,58 +1660,6 @@ void CanvasWidget::resizeEvent(QResizeEvent* event) {
     invalidateStaticCache();
 }
 
-void CanvasWidget::openRadialMenu(const QPointF& centerScreen) {
-    clearPenCursor();
-    clearEraserCursor();
-    m_radialOpen = true;
-    m_radialHoveredColor = -1;
-    QPointF c = centerScreen;
-    c.setX(std::clamp(c.x(), 90.0, std::max(90.0, width() - 90.0)));
-    c.setY(std::clamp(c.y(), 90.0, std::max(90.0, height() - 90.0)));
-    m_radialCenter = c;
-    m_radialCursorPos = c;
-    updateCursorShape();
-    update(radialMenuRect());
-}
-
-void CanvasWidget::closeRadialMenu() {
-    if (!m_radialOpen)
-        return;
-    const QRect dirty = radialMenuRect();
-    m_radialOpen = false;
-    m_radialHoveredColor = -1;
-    m_radialHoveredTool = -1;
-    updateCursorShape();
-    if (!dirty.isEmpty())
-        update(dirty);
-}
-
-void CanvasWidget::triggerPenOrRadialShortcut() {
-    if (m_radialOpen) {
-        closeRadialMenu();
-        return;
-    }
-    const qint64 now = nowMs();
-    const qint64 dt = now - m_lastPenTriggerMs;
-    if (m_radialMenuEnabled && m_mode == InteractionMode::None
-        && m_lastPenTriggerMs > 0 && dt >= 70 && dt <= 420) {
-        m_lastPenTriggerMs = 0;
-        QPointF c;
-        if (m_hasHoverScreenPos && rect().contains(m_lastHoverScreenPos.toPoint())) {
-            c = m_lastHoverScreenPos;
-        } else {
-            c = QPointF(mapFromGlobal(QCursor::pos()));
-            if (!rect().contains(c.toPoint()))
-                c = QPointF(width() / 2.0, height() / 2.0);
-        }
-        openRadialMenu(c);
-    } else {
-        m_lastPenTriggerMs = now;
-        const ToolType targetPen = (m_lastWriteTool == ToolType::Ballpoint) ? ToolType::Ballpoint : ToolType::Pen;
-        setTool(targetPen);
-    }
-}
-
 bool CanvasWidget::eventFilter(QObject* watched, QEvent* event) {
     if (watched == qApp && event) {
         if (event->type() == QEvent::TabletEnterProximity) {
@@ -1797,6 +1736,8 @@ void CanvasWidget::tabletEvent(QTabletEvent* event) {
     m_lastTabletButtons = effectiveBtns;
 
     const bool prevTip = m_tabletTipDown;
+    if (!prevTip)
+        m_tabletResumeFrom.reset();
     const bool isPressEvt = (event->type() == QEvent::TabletPress);
     const bool isReleaseEvt = (event->type() == QEvent::TabletRelease);
     // Nunca iniciar un trazo nuevo en hover solo por ruido residual de presión del sensor Wacom:
@@ -1812,8 +1753,16 @@ void CanvasWidget::tabletEvent(QTabletEvent* event) {
     // Umbrales según Ajustes → "Filtro de toques fantasma" (Suave / Normal / Estricto).
     static constexpr double kLiftByLevel[3] = {0.012, 0.030, 0.075};
     static constexpr double kRetouchByLevel[3] = {0.025, 0.060, 0.15};
+#ifdef Q_OS_ANDROID
+    // La pantalla ya avisa cuándo toca y cuándo se levanta la punta: todo contacto es tinta, también el muy suave.
+    const double kTipLift = 0.0;
+    const double kTipRetouch = 0.0;
+    Q_UNUSED(kLiftByLevel);
+    Q_UNUSED(kRetouchByLevel);
+#else
     const double kTipLift = kLiftByLevel[std::clamp(m_contactFilterLevel, 0, 2)];
     const double kTipRetouch = kRetouchByLevel[std::clamp(m_contactFilterLevel, 0, 2)];
+#endif
     const bool hoverButtonIsReal = !reportsPressure || event->pressure() >= kTipRetouch;
     // La misma tableta emite TabletPress falsos con presión de aire (0.055-0.067) mientras el lápiz
     // planea, y luego arrastra cientos de px con presión <0.07: un trazo fantasma completo. Con
@@ -1831,32 +1780,6 @@ void CanvasWidget::tabletEvent(QTabletEvent* event) {
     auto handleButtonTrigger = [&](TabletAction action) -> bool {
         if (action == TabletAction::None || action == TabletAction::HoldEraser)
             return false;
-        if (action == TabletAction::RadialMenu) {
-            if (m_radialOpen)
-                closeRadialMenu();
-            else if (m_radialMenuEnabled)
-                openRadialMenu(event->position());
-            return true;
-        }
-        if (action == TabletAction::LastWriteTool) {
-            const qint64 now = nowMs();
-            if (m_radialOpen) {
-                closeRadialMenu();
-                return true;
-            }
-            const qint64 dt = now - m_lastPenTriggerMs;
-            if (m_radialMenuEnabled && m_mode == InteractionMode::None
-                && m_lastPenTriggerMs > 0 && dt >= 70 && dt <= 420) {
-                m_lastPenTriggerMs = 0;
-                openRadialMenu(event->position());
-            } else {
-                m_lastPenTriggerMs = now;
-                switchTabletTool(m_lastWriteTool == ToolType::Ballpoint ? ToolType::Ballpoint : ToolType::Pen);
-            }
-            return true;
-        }
-        if (m_radialOpen)
-            closeRadialMenu();
         executeTabletAction(action, event->position());
         return true;
     };
@@ -1947,11 +1870,6 @@ void CanvasWidget::tabletEvent(QTabletEvent* event) {
             m_tabletPendingPress = false;
             m_tabletPendingSamples.clear();
         }
-    }
-
-    if (m_radialOpen && !curTip) {
-        updateRadialHover(event->position());
-        return;
     }
 
     m_holdEraseUpper = (m_stylusUpperAction == TabletAction::HoldEraser) && isUpperDown;
@@ -2046,9 +1964,22 @@ void CanvasWidget::tabletEvent(QTabletEvent* event) {
         m_lastTipScreenPos = event->position();
 
     if (prevTip && curTip) {
-        if (m_mode == InteractionMode::Erase && m_tool != ToolType::Eraser && !useEraser) {
+        // El botón del lápiz también vale sin levantar la punta: apretarlo borra y soltarlo vuelve a escribir.
+        const bool erasing = m_mode == InteractionMode::Erase && m_tool != ToolType::Eraser;
+        if ((erasing && !useEraser) || (useEraser && m_mode == InteractionMode::Draw)) {
             endInput(event->position(), event->modifiers());
-            updateHoverCursors(screenToWorld(event->position()), false);
+            updateHoverCursors(screenToWorld(event->position()), useEraser);
+            updateCursorShape();
+            m_tabletResumeFrom = event->position();
+            return;
+        }
+        if (m_tabletResumeFrom) {
+            // Quien ya iba a levantar el lápiz no deja una rayita: se sigue cuando la punta avanza un poco.
+            if (QLineF(*m_tabletResumeFrom, event->position()).length() < 7.0)
+                return;
+            m_tabletResumeFrom.reset();
+            beginInput(event->position(), event->pressure(), event->xTilt(), event->yTilt(),
+                       true, useEraser, Qt::LeftButton, event->modifiers());
             updateCursorShape();
             return;
         }
@@ -2173,10 +2104,6 @@ void CanvasWidget::mouseMoveEvent(QMouseEvent* event) {
     m_lastHoverScreenPos = event->position();
     m_hasHoverScreenPos = true;
     if (m_mode == InteractionMode::None) {
-        if (m_radialOpen) {
-            updateRadialHover(event->position());
-            return;
-        }
         const auto world = screenToWorld(event->position());
         updateHoveredPdfLink(world, event->modifiers());
         const bool showPen = !m_spaceHeld && !m_hoveredPdfLink.valid()
@@ -2335,7 +2262,7 @@ void CanvasWidget::keyPressEvent(QKeyEvent* event) {
         return;
     }
     if (event->key() == Qt::Key_P && !event->isAutoRepeat() && event->modifiers() == Qt::NoModifier) {
-        triggerPenOrRadialShortcut();
+        setTool(m_lastWriteTool);
         event->accept();
         return;
     }
@@ -2440,7 +2367,6 @@ void CanvasWidget::focusOutEvent(QFocusEvent* event) {
     m_lastTabletButtons = Qt::NoButton;
     clearPenCursor();
     clearEraserCursor();
-    closeRadialMenu();
     updateCursorShape();
     QWidget::focusOutEvent(event);
 }
@@ -2498,15 +2424,6 @@ void CanvasWidget::executeTabletAction(TabletAction action, const QPointF& scree
     case TabletAction::PrevPage:
         prevPage();
         return;
-    case TabletAction::RadialMenu:
-        if (m_radialOpen) {
-            m_radialOpen = false;
-            updateCursorShape();
-            update(radialMenuRect());
-        } else if (m_radialMenuEnabled) {
-            openRadialMenu(screenPos);
-        }
-        return;
     case TabletAction::RightClickMenu:
         if (m_polylineActive) {
             finishActivePolyline();
@@ -2514,13 +2431,8 @@ void CanvasWidget::executeTabletAction(TabletAction action, const QPointF& scree
         }
         if (const int naIdx = noteAnchorIndexAtWorld(screenToWorld(screenPos)); naIdx >= 0) {
             emit noteAnchorMenuRequested(mapToGlobal(screenPos.toPoint()), m_doc.noteAnchors().at(naIdx).id);
-        } else if (hasSelection() || !m_radialMenuEnabled) {
-            openContextMenu(screenPos);
         } else {
-            if (m_radialOpen)
-                closeRadialMenu();
-            else
-                openRadialMenu(screenPos);
+            openContextMenu(screenPos);
         }
         return;
     }
@@ -2737,9 +2649,7 @@ QCursor cachedDrawingDotCursor(const QColor& ink, bool darkSheet) {
 
 void CanvasWidget::updateCursorShape() {
     CursorKey key;
-    if (m_radialOpen) {
-        key.kind = 0;
-    } else if (m_mode == InteractionMode::Pan) {
+    if (m_mode == InteractionMode::Pan) {
         key.kind = 1;
     } else if (m_spaceHeld || m_tool == ToolType::Hand) {
         key.kind = 2;

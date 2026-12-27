@@ -67,6 +67,13 @@ int CanvasWidget::hitTestTextHandle(const TextItem& item, const QPointF& world) 
     return -1;
 }
 
+bool CanvasWidget::commitTextEditor() {
+    if (!m_textEditor)
+        return false;
+    finishTextEditor(true);
+    return true;
+}
+
 void CanvasWidget::openInlineTextEditor(const TextItem& draft,
                                         const QPointF& anchorScreen,
                                         const QString& existingTextId) {

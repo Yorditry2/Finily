@@ -1,5 +1,6 @@
 #include "TestHelpers.h"
 #include "core/ShapeProtocols.h"
+#include "core/UsageRank.h"
 
 #include "engine/GeometryEngine.h"
 #include "engine/NotebookDocument.h"
@@ -877,8 +878,9 @@ private slots:
     }
 
     void removedTabletActionsFallBack() {
-        QCOMPARE(tabletActionFrom(16, TabletAction::RadialMenu), TabletAction::RadialMenu); // era «Dar clase»
-        QCOMPARE(tabletActionFrom(17, TabletAction::RadialMenu), TabletAction::NextPage);
+        QCOMPARE(tabletActionFrom(15, TabletAction::Lasso), TabletAction::Lasso); // era la rueda de colores
+        QCOMPARE(tabletActionFrom(16, TabletAction::Lasso), TabletAction::Lasso); // era «Dar clase»
+        QCOMPARE(tabletActionFrom(17, TabletAction::Lasso), TabletAction::NextPage);
     }
 
     void writingNeverRedrawsEverything() {
@@ -899,6 +901,101 @@ private slots:
         }
         QCOMPARE(c.staticCacheRebuilds(), before);
         QCOMPARE_LE(maxDifference(frame(c), fullFrame(c)), 2);
+    }
+
+    // Arrastrar el grosor de una figura no redibuja la hoja en cada paso, y se deshace de una vez.
+    void slidingTheWidthOnlyRedrawsTheShape() {
+        const ScopedTestPaths paths;
+        NotebookDocument doc;
+        doc.resetNew();
+        for (int i = 0; i < 40; ++i)
+            doc.strokes().append(makeLineStroke(QPointF(40, 20 + i * 14), QPointF(860, 26 + i * 14), 60));
+        doc.shapes().append(makeShape(ShapeKind::Circle, {{450, 300}, {600, 300}}));
+        const QString path = paths.path(QStringLiteral("grosor.finily"));
+        QVERIFY(doc.saveToFile(path, {}));
+        CanvasWidget c;
+        c.resize(900, 600);
+        c.show();
+        QVERIFY(c.loadFromFile(path));
+        c.setViewport({0, 0, 1});
+        c.setTool(ToolType::Select);
+        mouse(c, QEvent::MouseButtonPress, {600, 300});
+        mouse(c, QEvent::MouseButtonRelease, {600, 300});
+        QVERIFY(c.hasSelectedShape());
+        frame(c);
+        const auto width = [&] { return c.pageDataAt(0)->shapes.first().size; };
+        const double old = width();
+        const quint64 before = c.staticCacheRebuilds();
+        QSignalSpy everything(&c, &CanvasWidget::stateChanged);
+        SelectionStyle style;
+        for (int i = 1; i <= 30; ++i) {
+            style.width = 2.0 + i * 0.5;
+            c.setSelectionStyle(style, true);
+            frame(c);
+        }
+        QCOMPARE(c.staticCacheRebuilds(), before);
+        QCOMPARE(everything.count(), 0);
+        c.setSelectionStyle(style, false); // soltar, con el mismo valor que ya se veía
+        QCOMPARE(everything.count(), 1);
+        QCOMPARE(width(), 17.0);
+        QCOMPARE_LE(maxDifference(frame(c), fullFrame(c)), 2);
+        c.undo();
+        QCOMPARE(width(), old);
+    }
+
+    // El botón del lápiz: apretado borra y, al soltarlo, sigue escribiendo sin levantar la punta.
+    void penButtonErasesWhileHeld() {
+        const ScopedTestPaths paths;
+        CanvasWidget c;
+        c.newDocument();
+        c.resize(900, 600);
+        c.show();
+        c.setViewport({0, 0, 1});
+        c.setTool(ToolType::Pen);
+        c.setStylusLowerAction(TabletAction::HoldEraser);
+        c.setEraserMode(EraserMode::Partial); // otra prueba pudo dejar guardado otro modo
+        c.setEraserSize(24.0);
+        static const QPointingDevice device(QStringLiteral("lápiz"), 78, QInputDevice::DeviceType::Stylus,
+                                            QPointingDevice::PointerType::Pen,
+                                            QInputDevice::Capability::Position | QInputDevice::Capability::Pressure, 1, 3);
+        ulong time = 1000;
+        const auto pen = [&](QEvent::Type type, QPointF p, Qt::MouseButtons buttons) {
+            QTabletEvent e(type, &device, p, c.mapToGlobal(p), type == QEvent::TabletRelease ? 0.0 : 0.5, 0, 0, 0, 0, 0,
+                           Qt::NoModifier, type == QEvent::TabletMove ? Qt::NoButton : Qt::LeftButton, buttons);
+            e.setTimestamp(time += 5);
+            QApplication::sendEvent(&c, &e);
+        };
+        const auto line = [&](QPointF from, QPointF to, Qt::MouseButtons buttons) {
+            for (int i = 1; i <= 20; ++i)
+                pen(QEvent::TabletMove, from + (to - from) * i / 20.0, buttons);
+        };
+        const auto strokes = [&] { return c.exportSession().pages.first().strokes; };
+        const Qt::MouseButtons tip = Qt::LeftButton, held = Qt::LeftButton | Qt::MiddleButton;
+        pen(QEvent::TabletPress, {200, 100}, tip);
+        line({200, 100}, {200, 500}, tip);
+        pen(QEvent::TabletRelease, {200, 500}, Qt::NoButton);
+        QCOMPARE(strokes().size(), 1);
+
+        pen(QEvent::TabletPress, {400, 300}, tip);
+        line({400, 300}, {330, 300}, tip); // escribe
+        line({330, 300}, {120, 300}, held); // borra la raya vertical
+        line({120, 300}, {120, 300}, tip);  // suelta el botón, quieto: no deja ningún punto
+        const auto erased = strokes();
+        QVERIFY(std::none_of(erased.cbegin(), erased.cend(), [](const Stroke& s) {
+            return std::any_of(s.points.cbegin(), s.points.cend(), [](const StrokePoint& p) {
+                return std::abs(p.x - 200) < 3 && std::abs(p.y - 300) < 4;
+            });
+        }));
+        line({120, 300}, {120, 420}, tip); // y sigue escribiendo
+        pen(QEvent::TabletRelease, {120, 420}, Qt::NoButton);
+        QCOMPARE(strokes().size(), erased.size() + 1);
+        QCOMPARE(c.tool(), ToolType::Pen);
+
+        const auto count = strokes().size(); // borrar y levantar sin más tampoco deja marcas
+        pen(QEvent::TabletPress, {700, 300}, held);
+        line({700, 300}, {760, 300}, held);
+        pen(QEvent::TabletRelease, {760, 300}, Qt::NoButton);
+        QCOMPARE(strokes().size(), count);
     }
 
     void straightHighlighterIsStraight() {
@@ -1187,6 +1284,82 @@ private slots:
         QVERIFY(elements->isVisible());
         QVERIFY(bar.handleEscape());
         QVERIFY(!elements->isVisible());
+    }
+
+    // La barra de abajo: tenue mientras no se la busca, entera al acercarse, y dibujar cerca no la despierta.
+    void bottomBarRestsUntilApproached() {
+        const ScopedTestPaths paths;
+        writeAppSetting(QStringLiteral("toolbar/optionsMode"), int(ToolbarDockMode::Float));
+        writeAppSetting(QStringLiteral("toolbar/dockMode"), int(ToolbarDockMode::Top));
+        QWidget window;
+        window.resize(1200, 800);
+        CanvasWidget c(&window);
+        c.resize(window.size());
+        FloatingToolbar toolbar(&c, &window);
+        toolbar.resize(window.size());
+        window.show();
+        c.setTool(ToolType::Pen);
+        auto* bar = toolbar.findChild<EditorBar*>(QStringLiteral("options"));
+        auto* tools = toolbar.findChild<EditorBar*>(QStringLiteral("tools"));
+        QVERIFY(bar && tools && bar->isVisible());
+        const auto look = [bar] { return bar->grab().toImage().pixelColor(bar->width() / 2, 4).alpha(); };
+        const int whole = look();
+        QTRY_VERIFY(bar->isResting());
+        QTRY_VERIFY(look() < whole * 2 / 3);
+        QVERIFY(!tools->isResting()); // la de arriba no tapa lo que se escribe
+        const QPointF near(bar->geometry().center().x(), bar->y() - 20);
+        mouse(c, QEvent::MouseButtonPress, near);
+        mouse(c, QEvent::MouseButtonRelease, near);
+        QVERIFY(bar->isResting());
+        const auto hover = [&c](QPointF at) {
+            QMouseEvent e(QEvent::MouseMove, at, c.mapToGlobal(at), Qt::NoButton, Qt::NoButton, {});
+            QApplication::sendEvent(&c, &e);
+        };
+        hover(near);
+        QVERIFY(!bar->isResting());
+        QTRY_COMPARE(look(), whole);
+        hover(QPointF(600, 300));
+        QTRY_VERIFY(bar->isResting());
+        removeAppSetting(QStringLiteral("toolbar/optionsMode"));
+        removeAppSetting(QStringLiteral("toolbar/dockMode"));
+    }
+
+    // Una figura usada una sola vez no saca a una habitual de la barra.
+    void quickFiguresAreTheMostUsed() {
+        const ScopedTestPaths paths;
+        removeAppSetting(QStringLiteral("shapes/quick"));
+        removeAppSetting(QStringLiteral("shapes/quickCount"));
+        CanvasWidget c;
+        const auto fresh = [&] { return std::make_unique<EditorShapesPanel>(&c); };
+        auto panel = fresh();
+        const QVector<int> usual = panel->quickFiguresWith(-1);
+        for (const int figure : usual)
+            for (int i = 0; i < 3; ++i)
+                panel->useFigure(figure);
+        int other = 0;
+        while (usual.contains(other))
+            ++other;
+        panel->useFigure(other);
+        QCOMPARE(panel->quickFiguresWith(-1), usual);
+        QVERIFY(panel->quickFiguresWith(other).contains(other)); // a la vista mientras se dibuja
+        QCOMPARE(panel->quickFiguresWith(other).size(), usual.size());
+        panel = fresh(); // la cuenta sigue al volver a abrir
+        for (int i = 0; i < 3; ++i)
+            panel->useFigure(other);
+        QVERIFY(panel->quickFiguresWith(-1).contains(other));
+        QCOMPARE(fresh()->quickFiguresWith(-1), panel->quickFiguresWith(-1));
+    }
+
+    void frequentMixesRecentAndMostUsed() {
+        const ScopedTestPaths paths;
+        const QString key = QStringLiteral("test/frequent");
+        removeAppSetting(key);
+        removeAppSetting(key + QStringLiteral("Count"));
+        for (int i = 0; i < 5; ++i)
+            recordUse(key, QStringLiteral("habitual"), 4);
+        for (const char* id : {"a", "b", "c", "d"})
+            recordUse(key, QString::fromLatin1(id), 4);
+        QCOMPARE(frequentItems(key, 4), (QStringList{QStringLiteral("d"), QStringLiteral("c"), QStringLiteral("habitual"), QStringLiteral("b")}));
     }
 
     // Escribir junto al borde: la hoja sube lo justo y el texto queda guardado donde se tocó.

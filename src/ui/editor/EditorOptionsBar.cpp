@@ -1,3 +1,4 @@
+#include "ui/ToolShortcuts.h"
 #include "ui/editor/EditorOptionsBar.h"
 
 #include "core/FontCatalog.h"
@@ -160,6 +161,10 @@ void EditorOptionsBar::syncFromCanvas(ToolbarDockMode side) {
     rebuild(side);
 }
 
+void EditorOptionsBar::showSliding() {
+    rebuild(side());
+}
+
 // ---------------- El estuche ----------------
 
 void EditorOptionsBar::loadCase() {
@@ -280,7 +285,8 @@ EditorOptionsBar::Items EditorOptionsBar::penItems(bool roomy) {
         it.length = roomy || pens.size() < 5 ? kPenLength : 28.0;
         it.look = Look::Bare;
         it.on = on;
-        it.tip = on ? penName(pen) : tr("%1 · clic derecho para quitarlo").arg(penName(pen));
+        it.tip = on ? penName(pen)
+                    : (shortcuts::kKeyboard ? tr("%1 · clic derecho para quitarlo") : tr("%1 · mantenlo apretado para quitarlo")).arg(penName(pen));
         const QColor ink = marker ? pen.color : resolveAdaptableInkColor(pen.color, m_canvas->isCurrentSheetDark());
         it.paint = [this, pen, ink, on, i](QPainter& p, const QRectF& r, bool hovered) {
             qreal lift = on ? 1.0 : 0.0;
@@ -310,7 +316,8 @@ EditorOptionsBar::Items EditorOptionsBar::penItems(bool roomy) {
     Item more = icon(QStringLiteral("newPen"), QStringLiteral("plus"), marker ? tr("Resaltador nuevo") : tr("Lápiz nuevo"), false, {});
     more.tap = [this, full = pens.size() >= kCaseMax](const QRect& anchor) {
         if (full)
-            emit message(tr("El estuche está lleno. Quita uno con clic derecho para poner otro."));
+            emit message(shortcuts::kKeyboard ? tr("El estuche está lleno. Quita uno con clic derecho para poner otro.")
+                                              : tr("El estuche está lleno. Mantén apretado uno para quitarlo."));
         else
             emit newPenRequested(anchor);
     };
@@ -618,10 +625,7 @@ EditorOptionsBar::Items EditorOptionsBar::shapeItems(bool roomy) {
     const SelectionStyle style = m_canvas->hasSelection() ? m_canvas->selectionStyle() : SelectionStyle{};
     const int now = EditorShapesPanel::figureOf(m_canvas);
     Items items, figures;
-    // La que se va a dibujar siempre está a la vista, aunque no sea de las últimas usadas.
-    QVector<int> quick = m_shapes->quickFigures();
-    if (now >= 0 && !quick.contains(now))
-        quick.last() = now;
+    QVector<int> quick = m_shapes->quickFiguresWith(now);
     if (!roomy && vertical() && height() < 700)
         quick = {now >= 0 ? now : quick.first()};
     for (const int figure : std::as_const(quick))

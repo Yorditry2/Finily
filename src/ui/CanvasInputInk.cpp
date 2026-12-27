@@ -35,66 +35,8 @@ namespace {
 constexpr std::array<double, 3> kSteadinessSigmaWorld = {0.55, 1.15, 2.25};
 constexpr std::array<double, 3> kMouseSteadinessSigmaPx = {2.4, 4.8, 8.0};
 constexpr double kMouseMinStepPx = 2.2;
-// Motor híbrido OpenBoard + Xournal++ (VelocityGaussian en pantalla + Midpoint Quadratic Bézier a escala cuaderno):
-constexpr std::array<double, 3> kBezierMouseMinDistPx = {1.8, 2.6, 3.8};
-constexpr std::array<double, 3> kBezierStylusMinDistPx = {0.5, 1.6, 2.8};
-constexpr std::array<double, 3> kVelocitySigmaMousePxMs = {0.28, 0.52, 0.85};
-constexpr std::array<double, 3> kVelocitySigmaStylusPxMs = {0.0, 0.32, 0.65};
-constexpr double kBezierMaxSubstepPx = 1.3;
 
 } // namespace
-
-void CanvasWidget::clearIncrementalLayer() {
-    if (!m_liveInkLayer.isNull() && !m_incrementalLayerDirty.isEmpty()) {
-        QPainter clr(&m_liveInkLayer);
-        clr.setCompositionMode(QPainter::CompositionMode_Clear);
-        clr.fillRect(m_incrementalLayerDirty, Qt::transparent);
-    }
-    m_incrementalLayerDirty = {};
-    m_lastTempTipDirty = {};
-}
-
-QRect CanvasWidget::paintIncrementalSegmentToLayer(const QVector<StrokePoint>& seg) {
-    if (seg.isEmpty())
-        return {};
-    const double dpr = devicePixelRatioF();
-    const QSize pixels(int(std::ceil(width() * dpr)), int(std::ceil(height() * dpr)));
-    if (pixels.isEmpty())
-        return {};
-    if (m_liveInkLayer.size() != pixels || m_liveInkLayer.devicePixelRatio() != dpr) {
-        m_liveInkLayer = QImage(pixels, QImage::Format_ARGB32_Premultiplied);
-        m_liveInkLayer.setDevicePixelRatio(dpr);
-        m_liveInkLayer.fill(Qt::transparent);
-        m_incrementalLayerDirty = {};
-    }
-    const Viewport& vp = m_doc.viewport();
-    {
-        QPainter lp(&m_liveInkLayer);
-        lp.translate(vp.x, vp.y);
-        lp.scale(vp.zoom, vp.zoom);
-        drawIncrementalStrokeSegment(lp, m_activeStroke, seg, vp.zoom);
-    }
-    double l = seg.front().x, r = l, t = seg.front().y, b = t;
-    for (qsizetype i = 1; i < seg.size(); ++i) {
-        l = std::min(l, seg[i].x);
-        r = std::max(r, seg[i].x);
-        t = std::min(t, seg[i].y);
-        b = std::max(b, seg[i].y);
-    }
-    const QPointF offset(vp.x, vp.y);
-    const double pad = m_activeStroke.size * vp.zoom * 1.4 + 8.0;
-    const QRect screenDirty =
-        QRectF(QPointF(l, t) * vp.zoom + offset, QPointF(r, b) * vp.zoom + offset)
-            .adjusted(-pad, -pad, pad, pad)
-            .toAlignedRect()
-            .intersected(rect());
-    if (!screenDirty.isEmpty()) {
-        m_incrementalLayerDirty = m_incrementalLayerDirty.isEmpty()
-            ? screenDirty
-            : m_incrementalLayerDirty.united(screenDirty);
-    }
-    return screenDirty;
-}
 
 void CanvasWidget::beginFreehandStroke(const QPointF& world,
                                        double pressure,
@@ -118,22 +60,16 @@ void CanvasWidget::beginFreehandStroke(const QPointF& world,
     m_stabilizerFilter->reset();
     m_stabilizerFilter->setStrength(m_stabilizer > 0.0 ? VelocityGaussianStabilizer::kNoiseOnlyStrength : 0.0);
     m_liveInk.reset(m_liveInkLayer);
-    clearIncrementalLayer();
-    m_bezierBuilder.reset();
-    m_lastLiveDirtyRect = {};
     const double zoom = m_doc.viewport().zoom;
     const int presetIdx = stabilizerPresetIndex(m_stabilizer);
-    m_useIncrementalBezier = false;
-    if (!m_useIncrementalBezier) {
-        const double sigmaScreen = hardware
-            ? kSteadinessSigmaWorld[size_t(presetIdx)]
-            : kMouseSteadinessSigmaPx[size_t(presetIdx)];
-        const double minStepPx = hardware ? InkSmoother::kMinStepPx : kMouseMinStepPx;
-        const int radius = hardware
-            ? std::min(InkSmoother::kMaxRadius, 2 + qRound(3.0 * m_stabilizer))
-            : std::min(InkSmoother::kMaxRadius, 4 + qRound(4.0 * m_stabilizer));
-        m_inkSmoother.reset(sigmaScreen / zoom, radius, minStepPx / zoom);
-    }
+    const double sigmaScreen = hardware
+        ? kSteadinessSigmaWorld[size_t(presetIdx)]
+        : kMouseSteadinessSigmaPx[size_t(presetIdx)];
+    const double minStepPx = hardware ? InkSmoother::kMinStepPx : kMouseMinStepPx;
+    const int radius = hardware
+        ? std::min(InkSmoother::kMaxRadius, 2 + qRound(3.0 * m_stabilizer))
+        : std::min(InkSmoother::kMaxRadius, 4 + qRound(4.0 * m_stabilizer));
+    m_inkSmoother.reset(sigmaScreen / zoom, radius, minStepPx / zoom);
     m_activeStroke = {};
     m_activeStroke.id = freshId();
     m_activeStroke.tool = m_tool;
@@ -156,23 +92,8 @@ void CanvasWidget::beginFreehandStroke(const QPointF& world,
     m_lastPointTimeMs = 0;
     m_rawStartPoint = makeInputPoint(world, pressure, tiltX, tiltY);
     const StrokePoint filteredStart = m_stabilizerFilter->filter(m_rawStartPoint);
-    if (m_useIncrementalBezier) {
-        const double safeZoom = std::max(zoom, 1e-4);
-        const double minDistPx = hardware
-            ? (0.5 + m_stabilizer * 2.3)
-            : kBezierMouseMinDistPx[size_t(presetIdx)];
-        const double velSigma = hardware
-            ? (m_stabilizer * 0.65)
-            : kVelocitySigmaMousePxMs[size_t(presetIdx)];
-        m_bezierBuilder.begin(m_activeStroke, filteredStart,
-                              minDistPx / safeZoom,
-                              kBezierMaxSubstepPx / safeZoom,
-                              safeZoom, velSigma);
-        paintIncrementalSegmentToLayer({filteredStart});
-    } else {
-        m_activeStroke.points.append(filteredStart);
-        m_inkSmoother.push(m_activeStroke);
-    }
+    m_activeStroke.points.append(filteredStart);
+    m_inkSmoother.push(m_activeStroke);
     m_liveStrokeBounds =
         QRectF(m_activeStroke.points.front().x, m_activeStroke.points.front().y, 0.0, 0.0);
     m_liveInkPending = false;
@@ -301,45 +222,10 @@ void CanvasWidget::moveFreehandStroke(const QPointF& world,
     Q_UNUSED(mods);
     StrokePoint point = m_stabilizerFilter->filter(makeInputPoint(world, pressure, tiltX, tiltY));
     if (m_holdSnappedToShape) {
-        if (m_useIncrementalBezier) {
-            m_useIncrementalBezier = false;
-            m_bezierBuilder.reset();
-            clearIncrementalLayer();
-        }
         m_liveInk.reset(m_liveInkLayer);
         m_liveInkPending = false;
         point = snappedPoint(m_rawStartPoint, point);
         m_activeStroke.points = {m_rawStartPoint, point};
-    } else if (m_useIncrementalBezier) {
-        QVector<StrokePoint> newSeg;
-        const bool emitted = m_bezierBuilder.move(m_activeStroke, point, &newSeg);
-        m_liveStrokeBounds.setCoords(std::min(m_liveStrokeBounds.left(), point.x),
-                                     std::min(m_liveStrokeBounds.top(), point.y),
-                                     std::max(m_liveStrokeBounds.right(), point.x),
-                                     std::max(m_liveStrokeBounds.bottom(), point.y));
-        QRect nextDirty;
-        if (emitted && !newSeg.isEmpty())
-            nextDirty = paintIncrementalSegmentToLayer(newSeg);
-
-        const StrokePoint& a = m_bezierBuilder.lastCommittedPoint();
-        const StrokePoint& b = m_bezierBuilder.liveTip();
-        const QPointF offset(vp.x, vp.y);
-        const double pad = m_activeStroke.size * vp.zoom * 1.4 + 8.0;
-        const QRect tempTipDirty =
-            QRectF(QPointF(std::min(a.x, b.x), std::min(a.y, b.y)) * vp.zoom + offset,
-                   QPointF(std::max(a.x, b.x), std::max(a.y, b.y)) * vp.zoom + offset)
-                .adjusted(-pad, -pad, pad, pad)
-                .toAlignedRect()
-                .intersected(rect());
-        QRect dirty = nextDirty.isEmpty() ? tempTipDirty : nextDirty.united(tempTipDirty);
-        if (!m_lastTempTipDirty.isEmpty())
-            dirty = dirty.isEmpty() ? m_lastTempTipDirty : dirty.united(m_lastTempTipDirty);
-        m_lastTempTipDirty = tempTipDirty;
-        if (m_inkTrace)
-            inkTraceEvent(point.timestampMs);
-        if (!dirty.isEmpty())
-            requestInkUpdate(dirty);
-        return;
     } else if (!m_activeStroke.points.isEmpty()) {
         const auto& last = m_activeStroke.points.back();
         if (pointDistance({point.x, point.y}, {last.x, last.y}) <= 0.001

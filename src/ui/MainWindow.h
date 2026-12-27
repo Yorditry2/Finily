@@ -16,6 +16,8 @@ class QTimer;
 
 namespace finily {
 
+class TouchInput;
+class WelcomeScreen;
 class CanvasWidget;
 class WacomPadListener;
 class FloatingToolbar;
@@ -51,6 +53,9 @@ public:
 
 protected:
     void closeEvent(QCloseEvent* event) override;
+#ifdef Q_OS_ANDROID
+    void showEvent(QShowEvent* event) override;
+#endif
     bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
@@ -59,6 +64,12 @@ private:
     void setupToolbarConnections();
     void setupUpdateCallbacks();
     QStringList saveAllDirtyTabsBeforeExit(); // nombres de los que no se pudieron guardar
+#ifdef Q_OS_ANDROID
+    void goBack();
+    void showWelcome();
+    QPointer<WelcomeScreen> m_welcome;
+    TouchInput* m_touchInput = nullptr;
+#endif
     bool readyToExit();
     ConfirmDialog* m_exitWarning = nullptr;
     bool m_closeWithoutSaving = false;
@@ -121,8 +132,10 @@ private:
     void layoutChildren();
     void updateWindowTitle();
     void showEditorPage();
+    void leaveEditor();
     void showHomePage();
     void startUpdateInstall();
+    bool launchInstaller(const QString& path);
     void syncActiveTabFromCanvas(bool leaving = false); // leaving: otro documento va a ocupar el lienzo
     void syncTabBarUi();
     void switchToTab(int index);
@@ -176,7 +189,7 @@ private:
     QShortcut* m_pagePrevAltShortcut = nullptr;
     QShortcut* m_pageNextAltShortcut = nullptr;
     std::array<TabletAction, 4> m_padActions{
-        TabletAction::Undo, TabletAction::Redo, TabletAction::Lasso, TabletAction::RadialMenu};
+        TabletAction::Undo, TabletAction::Redo, TabletAction::Lasso, TabletAction::LastWriteTool};
     WacomPadListener* m_padListener = nullptr;
 };
 

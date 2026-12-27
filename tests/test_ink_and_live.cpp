@@ -1429,63 +1429,6 @@ private slots:
         }
     }
 
-    void midpointBezierBuilderSmoothsCurvesAndPreservesCusps() {
-        Stroke s;
-        s.tool = ToolType::Pen;
-        s.tipStyle = int(PenTip::Fountain);
-        s.size = 3.0;
-        s.hasHardwarePressure = false;
-
-        MidpointBezierStrokeBuilder builder;
-        builder.begin(s, {0.0, 0.0, 0.5, 0, 0.0, 0.0}, 7.0, 2.0);
-        QVERIFY(builder.active());
-        QCOMPARE(s.points.size(), 1);
-
-        // 1. Append-only: puntos ya emitidos jamás cambian al llegar muestras nuevas.
-        QVector<StrokePoint> seg;
-        QVERIFY(!builder.move(s, {2.0, 0.0, 0.5, 4, 0.0, 0.0}, &seg));
-        QVERIFY(seg.isEmpty());
-        QVERIFY(builder.hasLiveTip());
-
-        QVERIFY(builder.move(s, {10.0, 0.0, 0.5, 10, 0.0, 0.0}, &seg));
-        QVERIFY(seg.size() >= 2);
-        const QVector<StrokePoint> frozenPrefix = s.points;
-
-        // 2. Giro suave de 90° (10,0) -> (10,10): curva Bézier cuadrática entre (5,0) y (10,5).
-        QVERIFY(builder.move(s, {10.0, 10.0, 0.5, 20, 0.0, 0.0}, &seg));
-        QVERIFY(seg.size() >= 4);
-        for (qsizetype i = 0; i < frozenPrefix.size(); ++i) {
-            QCOMPARE(s.points[i].x, frozenPrefix[i].x);
-            QCOMPARE(s.points[i].y, frozenPrefix[i].y);
-        }
-        // El punto medio de la Bézier (t=0.5) debe curvar hacia adentro respecto al vértice (10,0).
-        const StrokePoint midPt = seg[seg.size() / 2];
-        QVERIFY(midPt.x > 6.0 && midPt.x < 9.9);
-        QVERIFY(midPt.y > 0.1 && midPt.y < 4.9);
-
-        // 3. Cúspide aguda (> 90°): a solo 4.0 px (< minDist 7.0, pero >= 0.45*7 = 3.15) gira atrás -> se acepta.
-        QVERIFY(builder.move(s, {10.0, 6.0, 0.5, 28, 0.0, 0.0}, &seg));
-        QVERIFY(!seg.isEmpty());
-
-        // 4. finish() cierra suavemente hasta el punto final exacto.
-        builder.finish(s, {14.0, 2.0, 0.5, 36, 0.0, 0.0}, &seg);
-        QVERIFY(!builder.active());
-        QVERIFY(std::hypot(s.points.back().x - 14.0, s.points.back().y - 2.0) < 1e-6);
-
-        // 5. VelocityGaussian (Xournal++): a velocidad alta (3 px/ms) tiene cero retraso;
-        //    a velocidad lenta (0.05 px/ms) filtra temblor lateral y repara presión inicial.
-        Stroke s2;
-        s2.tool = ToolType::Pen;
-        s2.hasHardwarePressure = true;
-        builder.begin(s2, {0.0, 0.0, 0.02, 0, 0.0, 0.0}, 2.0, 1.3, 1.0, 0.35);
-        // Subida de presión dentro del radio inicial (THICKEN_FIRST_POINT_REQUEST):
-        QVERIFY(!builder.move(s2, {0.4, 0.0, 0.65, 4, 0.0, 0.0}, &seg));
-        QCOMPARE(s2.points[0].pressure, 0.65);
-        // Movimiento rápido (30 px en 8 ms = 3.75 px/ms >> 0.35): liveTip cae exacto en la muestra.
-        builder.move(s2, {30.0, 0.0, 0.65, 12, 0.0, 0.0}, &seg);
-        QVERIFY(std::abs(builder.liveTip().x - 30.0) < 0.05);
-    }
-
     void refineStrokePreservesCornersAndSmoothsJitter() {
         Stroke s;
         s.tool = ToolType::Pen;

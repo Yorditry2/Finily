@@ -423,6 +423,7 @@ void HomeScreen::buildLayout() {
     m_scroll = new QScrollArea(mainPane);
     m_scroll->verticalScrollBar()->setSingleStep(kScrollStep);
     m_scroll->setObjectName(QStringLiteral("finilyHomeScroll"));
+    m_scroll->installEventFilter(this);
     m_scroll->setWidgetResizable(true);
     m_scroll->setFrameShape(QFrame::NoFrame);
     m_scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
@@ -652,13 +653,6 @@ void HomeScreen::installShortcuts() {
         else if (auto* nc = qobject_cast<NotebookCard*>(card))
             moveToTrash(nc->filePath(), nc->title(), false);
     });
-    addShortcut(QKeySequence(Qt::Key_Escape), [this] {
-        if (m_internalDragging) {
-            finishInternalDrag(QCursor::pos(), true);
-            return;
-        }
-        setSelecting(false);
-    });
 }
 
 void HomeScreen::applyTheme() {
@@ -730,6 +724,16 @@ void HomeScreen::paintEvent(QPaintEvent*) {
     painter.fillRect(rect(), homePaletteFor(m_dark).bg);
 }
 
+// Escape, o Atrás en la tableta. No es un atajo: se lo quitaría a los menús y ventanas de encima.
+void HomeScreen::keyPressEvent(QKeyEvent* event) {
+    if (event->key() == Qt::Key_Escape && m_internalDragging)
+        finishInternalDrag(QCursor::pos(), true);
+    else if (event->key() == Qt::Key_Escape && (m_selecting || !m_selectedKeys.isEmpty()))
+        setSelecting(false);
+    else
+        QWidget::keyPressEvent(event);
+}
+
 void HomeScreen::resizeEvent(QResizeEvent* event) {
     QWidget::resizeEvent(event);
     for (auto* sheet : {static_cast<GlassSheet*>(m_folderSheet),
@@ -742,7 +746,6 @@ void HomeScreen::resizeEvent(QResizeEvent* event) {
     if (m_dropZone && m_dropZone->isVisible() && m_scroll)
         placeDropZone();
     syncToastArea();
-    QTimer::singleShot(0, this, &HomeScreen::relayoutGrid);
 }
 
 // Su marco rodea las tarjetas sin tocarlas.
@@ -1414,7 +1417,9 @@ void HomeScreen::configureEmptyState(int totalVisible) {
     } else if (m_viewMode == ViewMode::Favoritos) {
         m_emptyState->setContent(
             QStringLiteral("star"), QStringLiteral("Aún no tienes favoritos"),
-            QStringLiteral("Toca la estrella de una hoja, o pulsa <kbd>Ctrl B</kbd> sobre ella, para tenerla siempre aquí."));
+            shortcuts::kKeyboard
+                ? QStringLiteral("Toca la estrella de una hoja, o pulsa <kbd>Ctrl B</kbd> sobre ella, para tenerla siempre aquí.")
+                : QStringLiteral("Toca la estrella de una hoja para tenerla siempre aquí."));
     } else if (m_viewMode == ViewMode::Tag) {
         TagInfo current;
         for (const TagInfo& t : m_allTags) {
@@ -1443,8 +1448,10 @@ void HomeScreen::configureEmptyState(int totalVisible) {
             QStringLiteral("Crea una con <b>+</b>, junto a Carpetas, para ordenar tus pizarras y cuadernos."));
     } else if (firstRun) {
         m_emptyState->setContent(QStringLiteral("library"), QStringLiteral("Tu biblioteca está lista"),
-                                 QStringLiteral("Crea tu primera pizarra o cuaderno con <b>+&nbsp;Nuevo</b>, abre una nota "
-                                                "rápida con <kbd>Ctrl&nbsp;N</kbd> o suelta aquí un PDF."));
+                                 shortcuts::kKeyboard
+                                     ? QStringLiteral("Crea tu primera pizarra o cuaderno con <b>+&nbsp;Nuevo</b>, abre una nota "
+                                                      "rápida con <kbd>Ctrl&nbsp;N</kbd> o suelta aquí un PDF.")
+                                     : QStringLiteral("Crea tu primera pizarra o cuaderno con <b>+&nbsp;Nuevo</b>."));
     } else {
         m_emptyState->setContent(QStringLiteral("library"), QStringLiteral("No hay documentos aquí"),
                                  QStringLiteral("Lo que abras o crees con <b>+&nbsp;Nuevo</b> aparecerá en esta vista."));
@@ -1981,6 +1988,9 @@ bool HomeScreen::eventFilter(QObject* watched, QEvent* event) {
             return true;
         }
     }
+
+    if (watched == m_scroll && event->type() == QEvent::Resize)
+        relayoutGrid(); // enseguida: si no, el primer dibujo sale con el ancho anterior
 
     if (watched == m_gridContent && !m_internalDragging) {
         if (event->type() == QEvent::MouseButtonPress) {

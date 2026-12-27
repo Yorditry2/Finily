@@ -9,7 +9,12 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 
-option(FINILY_BUILD_TESTS "Build automated unit tests" ON)
+if(ANDROID)
+    set(FINILY_TESTS_DEFAULT OFF)
+else()
+    set(FINILY_TESTS_DEFAULT ON)
+endif()
+option(FINILY_BUILD_TESTS "Build automated unit tests" ${FINILY_TESTS_DEFAULT})
 option(FINILY_DEV_SNAPSHOTS "Enable developer FINILY_SNAPSHOT* capture hooks" OFF)
 
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Network Widgets Pdf Svg)
@@ -53,6 +58,8 @@ add_library(finily_engine STATIC
     src/engine/PdfEngine.cpp
     src/engine/PdfImport.h
     src/engine/PdfImport.cpp
+    src/engine/PdfKeeper.h
+    src/engine/PdfKeeper.cpp
     src/engine/PdfPageCache.h
     src/engine/PdfPageCache.cpp
     src/engine/StickerLibrary.h
@@ -84,6 +91,11 @@ add_library(finily_engine STATIC
     src/engine/SmartCalc.cpp
 )
 
+if(ANDROID)
+    find_package(Qt6 REQUIRED COMPONENTS GuiPrivate)
+    target_sources(finily_engine PRIVATE src/platform/AndroidPlatform.h src/platform/AndroidPlatform.cpp)
+    target_link_libraries(finily_engine PRIVATE Qt6::GuiPrivate)
+endif()
 target_include_directories(finily_engine PUBLIC src)
 target_link_libraries(finily_engine PUBLIC Qt6::Core Qt6::Gui Qt6::Network Qt6::Pdf Qt6::Svg)
 target_link_libraries(finily_engine PRIVATE finily_microtex)
@@ -116,6 +128,12 @@ set(FINILY_APP_SOURCES
     src/ui/Motion.cpp
     src/ui/Notices.h
     src/ui/Notices.cpp
+    src/ui/FileDialogs.h
+    src/ui/FileDialogs.cpp
+    src/ui/TouchInput.h
+    src/ui/TouchInput.cpp
+    src/ui/WelcomeScreen.h
+    src/ui/WelcomeScreen.cpp
     src/ui/ToolShortcuts.h
     src/ui/editor/EditorTheme.h
     src/ui/editor/EditorTheme.cpp
@@ -211,7 +229,11 @@ set(FINILY_APP_SOURCES
     src/ui/WacomPadListener.cpp
 )
 
-add_executable(finily ${FINILY_APP_SOURCES})
+if(ANDROID)
+    qt_add_executable(finily MANUAL_FINALIZATION ${FINILY_APP_SOURCES})
+else()
+    add_executable(finily ${FINILY_APP_SOURCES})
+endif()
 target_link_libraries(finily PRIVATE finily_engine Qt6::Widgets)
 # Lienzo GPU opcional (FINILY_GPU_CANVAS=1).
 find_package(Qt6 REQUIRED COMPONENTS OpenGL OpenGLWidgets)
@@ -253,6 +275,8 @@ if(WIN32)
     target_sources(finily PRIVATE windows/finily.rc)
     set_target_properties(finily PROPERTIES WIN32_EXECUTABLE TRUE)
     install(TARGETS finily RUNTIME DESTINATION .)
+elseif(ANDROID)
+    include(android/finily-android.cmake)
 elseif(UNIX AND NOT APPLE)
     include(GNUInstallDirs)
     install(TARGETS finily RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
@@ -308,8 +332,11 @@ if(FINILY_BUILD_TESTS)
     target_compile_definitions(test_gpu_canvas PRIVATE FINILY_HAS_GPU_CANVAS=1)
     set_target_properties(test_gpu_canvas PROPERTIES AUTOMOC ON)
     # El lienzo real, con los objetos ya compilados de la app (sin compilarlos otra vez).
-    finily_add_test(test_canvas_paint tests/test_canvas_paint.cpp)
-    target_sources(test_canvas_paint PRIVATE $<FILTER:$<TARGET_OBJECTS:finily>,EXCLUDE,/src/main\\.cpp|/src/dev/>)
     get_target_property(FINILY_APP_LIBS finily LINK_LIBRARIES)
-    target_link_libraries(test_canvas_paint PRIVATE ${FINILY_APP_LIBS})
+    foreach(name test_canvas_paint test_touch_input test_welcome)
+        finily_add_test(${name} tests/${name}.cpp)
+        target_sources(${name} PRIVATE $<FILTER:$<TARGET_OBJECTS:finily>,EXCLUDE,/src/main\\.cpp|/src/dev/>)
+        target_link_libraries(${name} PRIVATE ${FINILY_APP_LIBS})
+        set_target_properties(${name} PROPERTIES AUTOMOC ON)
+    endforeach()
 endif()

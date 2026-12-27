@@ -346,9 +346,4 @@ OrtMemoryInfo* OnnxRuntimeLoader::cpuMemoryInfo() const {
     return m_impl->cpuMemoryInfo.get();
 }
 
-QString OnnxRuntimeLoader::loadedLibraryPath() const {
-    QMutexLocker locker(&m_impl->mutex);
-    return m_impl->loadedPath;
-}
-
 } // namespace finily

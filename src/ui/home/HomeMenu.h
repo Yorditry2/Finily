@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ui/ToolShortcuts.h"
+
 #include "ui/home/HomeTheme.h"
 
 #include <QImage>
@@ -40,7 +42,8 @@ struct HomeMenuItem {
         i.icon = icon;
         i.label = label;
         i.action = std::move(fn);
-        i.shortcut = shortcut;
+        if (shortcuts::kKeyboard)
+            i.shortcut = shortcut;
         return i;
     }
     static HomeMenuItem check(const QString& label, bool checked, const QColor& dot,

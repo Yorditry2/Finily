@@ -114,9 +114,6 @@ void CanvasWidget::afterPageLoaded(bool structureChanged) {
     m_liveInkPending = false;
     m_liveInk.reset();
     m_liveInkLayer = QImage();
-    m_radialOpen = false;
-    m_radialHoveredColor = -1;
-    m_radialHoveredTool = -1;
     m_hasActiveShape = false;
     m_holdSnappedToShape = false;
     m_polylineActive = false;
@@ -503,8 +500,16 @@ bool CanvasWidget::saveInBackground() {
     return true;
 }
 
+int CanvasWidget::autosaveDelay() const {
+    constexpr qint64 kPauseMs = 3500;
+    constexpr qint64 kMaxWaitMs = 30000;
+    return int(std::clamp<qint64>(kMaxWaitMs - m_unsavedSince.elapsed(), 0, kPauseMs));
+}
+
 void CanvasWidget::saveAutosave() {
-    m_autosaveTimer->start(3500);
+    if (!m_autosaveTimer->isActive())
+        m_unsavedSince.start();
+    m_autosaveTimer->start(autosaveDelay());
 }
 
 void CanvasWidget::cancelPendingAutosave() {

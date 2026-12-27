@@ -3,9 +3,11 @@
 #include "ui/UiIcons.h"
 
 #include <QFontMetricsF>
+#include <QGraphicsOpacityEffect>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPixmap>
 #include <QTimer>
 #include <QVariantAnimation>
 
@@ -23,6 +25,8 @@ constexpr qreal kEnd = 10.0;    // antes de la curva del final
 constexpr qreal kButton = 42.0;
 constexpr qreal kButtonRadius = 14.0;
 constexpr qreal kKnob = 9.0;
+constexpr qreal kRestStrength = 0.5;
+constexpr int kRestDelay = 600;
 
 QColor blend(const QColor& a, const QColor& b, qreal t) {
     const auto mix = [t](int x, int y) { return int(std::lround(x + (y - x) * t)); };
@@ -54,7 +58,60 @@ EditorBar::EditorBar(QWidget* parent)
         m_knobColor = blend(m_knobColorFrom, m_knobColorTo, t);
         update();
     });
+    m_restTimer = new QTimer(this);
+    m_restTimer->setSingleShot(true);
+    m_restTimer->setInterval(kRestDelay);
+    connect(m_restTimer, &QTimer::timeout, this, [this] {
+        const bool busy = m_slide >= 0 || m_moving || (focusWidget() && focusWidget()->hasFocus())
+            || (m_staysAwake && m_staysAwake());
+        if (busy)
+            m_restTimer->start();
+        else
+            setResting(true);
+    });
+    m_strengthAnim = new QVariantAnimation(this);
+    m_strengthAnim->setEasingCurve(tokens::motion::easeOut());
+    connect(m_strengthAnim, &QVariantAnimation::valueChanged, this,
+            [this](const QVariant& v) { setStrength(v.toReal()); });
     hide();
+}
+
+void EditorBar::wake() {
+    m_restTimer->stop();
+    setResting(false);
+}
+
+void EditorBar::rest() {
+    setHover(-1); // el lápiz pasa a la hoja sin avisar de que salió de aquí
+    if (m_side == ToolbarDockMode::Float && !m_resting && !m_restTimer->isActive())
+        m_restTimer->start();
+}
+
+void EditorBar::setResting(bool resting) {
+    if (m_resting == resting)
+        return;
+    m_resting = resting;
+    m_strengthAnim->stop();
+    m_strengthAnim->setDuration(resting ? tokens::motion::Travel : tokens::motion::Close);
+    m_strengthAnim->setStartValue(m_strength);
+    m_strengthAnim->setEndValue(resting ? kRestStrength : 1.0);
+    m_strengthAnim->start();
+}
+
+void EditorBar::setStrength(qreal strength) {
+    m_strength = strength;
+    for (const Item& it : std::as_const(m_items)) {
+        if (!it.field)
+            continue;
+        auto* effect = qobject_cast<QGraphicsOpacityEffect*>(it.field->graphicsEffect());
+        if (!effect && strength < 1.0)
+            it.field->setGraphicsEffect(effect = new QGraphicsOpacityEffect(it.field));
+        if (effect) {
+            effect->setOpacity(strength);
+            effect->setEnabled(strength < 1.0);
+        }
+    }
+    update();
 }
 
 void EditorBar::moveKnob() {
@@ -138,7 +195,9 @@ void EditorBar::rebuild(ToolbarDockMode side) {
     if (size() != next)
         setFixedSize(next);
     moveKnob();
-    update();
+    setStrength(m_strength); // también en las casillas recién puestas
+    if (m_side != ToolbarDockMode::Float)
+        wake();
 }
 
 int EditorBar::indexOf(const QString& key) const {
@@ -212,10 +271,27 @@ EditorBar::Item EditorBar::label(const QString& text, qreal length, bool strong)
     return it;
 }
 
-void EditorBar::paintEvent(QPaintEvent* event) {
-    EditorGlassCard::paintEvent(event);
+void EditorBar::paintEvent(QPaintEvent*) {
+    if (m_strength >= 1.0) {
+        QPainter p(this);
+        paintBar(p);
+        return;
+    }
+    // De una pieza y luego tenue: si no, el fondo se vería a través de los lápices.
+    QPixmap whole(size() * devicePixelRatioF());
+    whole.setDevicePixelRatio(devicePixelRatioF());
+    whole.fill(Qt::transparent);
+    {
+        QPainter p(&whole);
+        paintBar(p);
+    }
     QPainter p(this);
-    p.setRenderHint(QPainter::Antialiasing, true);
+    p.setOpacity(m_strength);
+    p.drawPixmap(0, 0, whole);
+}
+
+void EditorBar::paintBar(QPainter& p) {
+    paintCard(p);
     p.setPen(Qt::NoPen);
     p.setBrush(m_gripped ? m_pal.text2 : m_pal.checkOff);
     const QPointF c = gripRect().center() + (vertical() ? QPointF(0.0, 3.0) : QPointF(3.0, 0.0));
@@ -274,13 +350,17 @@ void EditorBar::slideTo(const QPointF& pos, bool finished) {
     const qreal from = it.rect.left() + kKnob + 4.0, to = it.rect.right() - kKnob - 4.0;
     const double value = std::clamp((pos.x() - from) / std::max(1.0, to - from), 0.0, 1.0);
     m_items[m_slide].value = value;
-    if (finished)
-        m_slide = -1;
-    it.slide(value, finished);
     update();
+    if (finished) {
+        m_slide = -1;
+        m_live.finish([&] { it.slide(value, true); });
+    } else {
+        m_live.drag([set = it.slide, value] { set(value, false); });
+    }
 }
 
 void EditorBar::mousePressEvent(QMouseEvent* event) {
+    wake();
     emit tooltipRequested(QString(), QRect(), false, false);
     event->accept();
     if (event->button() != Qt::LeftButton)
@@ -292,6 +372,7 @@ void EditorBar::mousePressEvent(QMouseEvent* event) {
         update();
         return;
     }
+    setProperty("longPressMenu", bool(m_items.at(m_pressed).menu));
     if (m_items.at(m_pressed).slide) {
         m_slide = m_pressed;
         slideTo(m_pressPos, false);
@@ -317,6 +398,7 @@ void EditorBar::mouseMoveEvent(QMouseEvent* event) {
     }
     if (event->buttons() != Qt::NoButton)
         return;
+    wake();
     setHover(indexAt(event->position()));
     if (m_hover < 0)
         setCursor(gripRect().contains(event->position()) ? Qt::OpenHandCursor : Qt::ArrowCursor);
@@ -354,9 +436,20 @@ void EditorBar::mouseReleaseEvent(QMouseEvent* event) {
     it.tap(anchorOf(it));
 }
 
+void EditorBar::enterEvent(QEnterEvent* event) {
+    wake();
+    EditorGlassCard::enterEvent(event);
+}
+
 void EditorBar::leaveEvent(QEvent*) {
     if (m_slide < 0 && !m_moving)
-        setHover(-1);
+        rest();
+}
+
+void EditorBar::showEvent(QShowEvent* event) {
+    EditorGlassCard::showEvent(event);
+    wake(); // al aparecer se deja ver un momento
+    rest();
 }
 
 } // namespace finily

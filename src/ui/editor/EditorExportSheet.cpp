@@ -1,4 +1,5 @@
 #include "ui/editor/EditorExportSheet.h"
+#include "ui/FileDialogs.h"
 
 #include "core/Utils.h"
 #include "engine/PageTemplates.h"
@@ -8,7 +9,6 @@
 #include "ui/home/HomeTheme.h"
 
 #include <QDir>
-#include <QFileDialog>
 #include <QFileInfo>
 #include <QPainter>
 #include <QStandardPaths>
@@ -299,7 +299,7 @@ void EditorExportSheet::askWhere() {
     const QString pageName = QStringLiteral("%1-pag-%2").arg(baseName()).arg(pages.first() + 1);
     QString path;
     if (m_format == Image && !single) {
-        path = QFileDialog::getExistingDirectory(window(), tr("Carpeta para las %1 imágenes").arg(pages.size()), dir);
+        path = files::folder(window(), tr("Carpeta para las %1 imágenes").arg(pages.size()), dir);
     } else {
         const QString ext = m_format == Pdf ? QStringLiteral(".pdf")
                           : m_format == Image ? QStringLiteral(".png") : QStringLiteral(".finily");
@@ -307,7 +307,7 @@ void EditorExportSheet::askWhere() {
                              : m_format == Image ? tr("Imagen PNG (*.png)") : tr("Cuaderno Finily (*.finily)");
         const QString suggested = (m_range == Current || m_format == Image) ? pageName
                                 : m_format == Finily ? baseName() + QStringLiteral(" copia") : baseName();
-        path = QFileDialog::getSaveFileName(window(), tr("Exportar"), QDir(dir).filePath(suggested + ext), filter);
+        path = files::save(window(), tr("Exportar"), QDir(dir).filePath(suggested + ext), filter);
         if (!path.isEmpty() && !path.endsWith(ext, Qt::CaseInsensitive)) {
             path += ext;
             if (QFileInfo::exists(path)) { // el aviso de reemplazar fue para el nombre sin extensión
@@ -339,7 +339,7 @@ bool EditorExportSheet::exportTo(const QString& path) {
         job = [path, pages, look] {
             const ThemeConfig theme = effectiveThemeConfig(look.theme, look.customBackground);
             return exportPagesToPdf(path, pages, theme, look.tpl, look.format, look.templateScale)
-                ? tr("PDF guardado ✓") : tr("No se pudo guardar el PDF");
+                ? files::savedNotice(tr("PDF guardado ✓")) : tr("No se pudo guardar el PDF");
         };
     } else if (m_format == Image) {
         QVector<double> aspects;
@@ -359,7 +359,7 @@ bool EditorExportSheet::exportTo(const QString& path) {
                 if (!renderPageImage(pages.at(k), look, px).save(file, "PNG"))
                     return tr("No se pudo guardar la página %1").arg(numbers.at(k) + 1);
             }
-            return single ? tr("Imagen guardada ✓") : tr("%1 imágenes guardadas ✓").arg(pages.size());
+            return files::savedNotice(single ? tr("Imagen guardada ✓") : tr("%1 imágenes guardadas ✓").arg(pages.size()));
         };
     } else {
         NotebookSession session = m_canvas->exportSession();

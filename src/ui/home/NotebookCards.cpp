@@ -29,12 +29,6 @@ bool NotebookCard::matchesSearch(const QString& needle) const {
     return needle.isEmpty() || m_meta.title.contains(needle, Qt::CaseInsensitive);
 }
 
-bool NotebookCard::matchesFilter(int filter) const {
-    if (filter == 1)
-        return m_meta.modified.daysTo(QDateTime::currentDateTime()) <= 7;
-    return true;
-}
-
 QColor NotebookCard::tileColor() const {
     return isBoardDocument(m_meta) ? effectiveThemeConfig(m_meta.theme, m_meta.customBackground).background
                                    : ObjectCard::tileColor();

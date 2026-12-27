@@ -37,17 +37,13 @@ public:
     void setDropTarget(bool on);
     bool isDropTarget() const { return m_dropTarget; }
     void setDimmed(bool on);
-    bool isDimmed() const { return m_dimmed; }
     void setFavoriteBadge(bool on);
-    bool hasFavoriteBadge() const { return m_favoriteBadge; }
     void setFavoriteButton(bool on); // estrella al pasar el cursor (y siempre si ya es favorito)
     void setDots(const QVector<QColor>& dots); // etiquetas, delante de la fecha
     void setPicking(bool on); // modo «Seleccionar»: círculo para marcar; tocar elige
     bool isPicking() const { return m_picking; }
     void setShowDetail(bool show);
-    bool showDetail() const { return m_showDetail; }
     void setShowMoreButton(bool show);
-    bool showMoreButton() const { return m_showMoreButton; }
 
     QPixmap grabVisualPixmap() const;
     QRect visualRectInCard() const;

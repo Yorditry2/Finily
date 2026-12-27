@@ -99,7 +99,6 @@ public:
 
     void showToast(const QString& message, bool withUndo = false);
     // Etiqueta flotante propia para controles de otros widgets (anclaje en coords. del contenedor).
-    void showTooltipAt(const QString& text, const QRect& anchorInContainer, bool preferAbove = false);
     void setUpdateAvailable(const QString& version);
     void setSplitViewOpen(bool open);
     void setSplitBounds(int leftOffsetPx, int rightWidthPx);
@@ -145,6 +144,7 @@ protected:
     void resizeEvent(QResizeEvent* event) override;
     void showEvent(QShowEvent* event) override;
     void tabletEvent(QTabletEvent* event) override;
+    void followPointer(QEvent* event);
     bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:

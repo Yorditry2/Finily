@@ -19,6 +19,9 @@
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QStandardPaths>
+#ifdef Q_OS_ANDROID
+#include "platform/AndroidPlatform.h"
+#endif
 
 #include <algorithm>
 
@@ -237,7 +240,11 @@ QStringList LibraryStore::libraryDirectories() {
             return {QDir::cleanPath(fi.absoluteFilePath())};
     }
     QStringList directories;
+#ifdef Q_OS_ANDROID
+    const auto documents = android::publicDirectory("Documents"); // la de Qt se borra al desinstalar
+#else
     const auto documents = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+#endif
     if (!documents.isEmpty())
         directories.append(QDir(documents).filePath(QStringLiteral("Finily")));
 #ifdef Q_OS_WIN

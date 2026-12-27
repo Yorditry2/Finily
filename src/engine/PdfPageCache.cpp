@@ -133,7 +133,6 @@ void drawPdfPage(QPainter& p, const ImageItem& page, const Viewport& vp, double 
 namespace {
 
 constexpr qint64 kBudgetBytes = 128LL * 1024 * 1024;
-constexpr int kMaxThumbs = 96;
 
 qint64 totalMemoryBytes() {
 #if defined(Q_OS_WIN)
@@ -180,7 +179,6 @@ struct Job {
     int page = -1;
     QSize scaled;
     QRect clip;
-    bool isThumbnail = false;
 };
 
 QString tileKey(const QString& path, int page) {
@@ -230,15 +228,9 @@ struct PdfPageCache::Impl {
         QImage overview;
         quint64 used = 0;
     };
-    struct ThumbEntry {
-        QImage image;
-        quint64 used = 0;
-    };
-    QMutex mutex;                    // protege entries / pending / thumbs / bytes / tick
+    QMutex mutex;                    // protege entries / pending / bytes / tick
     QHash<QString, Entry> entries;   // último tile listo por página
     QHash<QString, Job> pending;     // tile encolado o en curso por página
-    QHash<QString, ThumbEntry> thumbs;
-    QSet<QString> thumbPending;
     quint64 tick = 0;
     qint64 bytes = 0;
     const PdfPageCache::Limits limits = PdfPageCache::limitsFor(totalMemoryBytes());
@@ -246,8 +238,7 @@ struct PdfPageCache::Impl {
     std::mutex qMutex;
     std::condition_variable qCv;
     std::condition_variable evictCv;
-    std::deque<Job> queue;           // prioridad alta: tiles del lienzo visible
-    std::deque<Job> thumbQueue;      // prioridad baja: miniaturas del panel lateral
+    std::deque<Job> queue;           // tiles del lienzo visible
     QSet<QString> evictPaths;
     bool stop = false;
     std::thread worker;
@@ -261,13 +252,6 @@ struct PdfPageCache::Impl {
             bytes -= victim->tile.image.sizeInBytes();
             bytes -= victim->overview.sizeInBytes();
             entries.erase(victim);
-        }
-        while (thumbs.size() > limits.thumbs) {
-            auto victim = thumbs.begin();
-            for (auto it = thumbs.begin(); it != thumbs.end(); ++it)
-                if (it->used < victim->used)
-                    victim = it;
-            thumbs.erase(victim);
         }
     }
 
@@ -296,8 +280,7 @@ PdfPageCache::PdfPageCache() : d(new Impl) {
             {
                 std::unique_lock<std::mutex> lock(d->qMutex);
                 d->qCv.wait(lock, [this] {
-                    return d->stop || !d->evictPaths.isEmpty()
-                        || !d->queue.empty() || !d->thumbQueue.empty();
+                    return d->stop || !d->evictPaths.isEmpty() || !d->queue.empty();
                 });
                 if (d->stop) {
                     d->evictPaths.clear();
@@ -307,12 +290,9 @@ PdfPageCache::PdfPageCache() : d(new Impl) {
                 if (!d->evictPaths.isEmpty()) {
                     toEvict = std::move(d->evictPaths);
                     d->evictPaths.clear();
-                } else if (!d->queue.empty()) {
+                } else {
                     job = d->queue.back(); // LIFO: lo último pedido en el lienzo
                     d->queue.pop_back();
-                } else {
-                    job = d->thumbQueue.back(); // LIFO: lo visible al hacer scroll en el panel
-                    d->thumbQueue.pop_back();
                 }
             }
             if (!toEvict.isEmpty()) {
@@ -355,52 +335,34 @@ PdfPageCache::PdfPageCache() : d(new Impl) {
             }
             const QImage image = doc ? renderOnWhite(*doc, job.page, job.scaled, job.clip) : QImage();
             const QString k = tileKey(job.path, job.page);
-            if (job.isThumbnail) {
-                {
-                    QMutexLocker lock(&d->mutex);
-                    d->thumbPending.remove(k);
-                    if (!image.isNull()) {
-                        auto& t = d->thumbs[k];
-                        t.image = image;
-                        t.used = ++d->tick;
-                        d->evict();
-                    }
-                }
+            {
+                QMutexLocker lock(&d->mutex);
+                const auto pend = d->pending.constFind(k);
+                if (pend != d->pending.constEnd() && pend->scaled == job.scaled && pend->clip == job.clip)
+                    d->pending.erase(pend);
                 if (!image.isNull()) {
-                    QMetaObject::invokeMethod(this, [this, p = job.path, pg = job.page] {
-                        emit thumbnailRendered(p, pg);
-                    }, Qt::QueuedConnection);
-                }
-            } else {
-                {
-                    QMutexLocker lock(&d->mutex);
-                    const auto pend = d->pending.constFind(k);
-                    if (pend != d->pending.constEnd() && pend->scaled == job.scaled && pend->clip == job.clip)
-                        d->pending.erase(pend);
-                    if (!image.isNull()) {
-                        auto& e = d->entries[k];
-                        d->bytes += image.sizeInBytes() - e.tile.image.sizeInBytes();
-                        e.tile = {image, job.clip, job.scaled};
-                        if (job.clip == QRect(QPoint(0, 0), job.scaled)) {
-                            const int maxDim = std::max(image.width(), image.height());
-                            const QImage nextOv = (maxDim > 1600)
-                                ? image.scaled(1600, 1600, Qt::KeepAspectRatio, Qt::SmoothTransformation)
-                                : image;
-                            if (!nextOv.isNull()
-                                && (e.overview.isNull() || nextOv.width() > e.overview.width())) {
-                                d->bytes += nextOv.sizeInBytes() - e.overview.sizeInBytes();
-                                e.overview = nextOv;
-                            }
+                    auto& e = d->entries[k];
+                    d->bytes += image.sizeInBytes() - e.tile.image.sizeInBytes();
+                    e.tile = {image, job.clip, job.scaled};
+                    if (job.clip == QRect(QPoint(0, 0), job.scaled)) {
+                        const int maxDim = std::max(image.width(), image.height());
+                        const QImage nextOv = (maxDim > 1600)
+                            ? image.scaled(1600, 1600, Qt::KeepAspectRatio, Qt::SmoothTransformation)
+                            : image;
+                        if (!nextOv.isNull()
+                            && (e.overview.isNull() || nextOv.width() > e.overview.width())) {
+                            d->bytes += nextOv.sizeInBytes() - e.overview.sizeInBytes();
+                            e.overview = nextOv;
                         }
-                        e.used = ++d->tick;
-                        d->evict();
                     }
+                    e.used = ++d->tick;
+                    d->evict();
                 }
-                if (!image.isNull()) {
-                    QMetaObject::invokeMethod(this, [this, p = job.path, pg = job.page] {
-                        emit pageRendered(p, pg);
-                    }, Qt::QueuedConnection);
-                }
+            }
+            if (!image.isNull()) {
+                QMetaObject::invokeMethod(this, [this, p = job.path, pg = job.page] {
+                    emit pageRendered(p, pg);
+                }, Qt::QueuedConnection);
             }
         }
     });
@@ -420,7 +382,7 @@ PdfPageCache::~PdfPageCache() {
 PdfPageCache::Limits PdfPageCache::limitsFor(qint64 totalMemoryBytes) {
     // Un equipo "de 4 GB" anuncia algo menos; 4,5 deja margen. 0 = no se sabe.
     const bool modest = totalMemoryBytes > 0 && totalMemoryBytes <= 4608LL * 1024 * 1024;
-    return modest ? Limits{kBudgetBytes / 2, kMaxThumbs / 2} : Limits{kBudgetBytes, kMaxThumbs};
+    return modest ? Limits{kBudgetBytes / 2} : Limits{kBudgetBytes};
 }
 
 PdfPageCache& PdfPageCache::instance() {
@@ -479,32 +441,6 @@ QImage PdfPageCache::cachedOverview(const QString& path, int page) const {
         return it->overview;
     if (!it->tile.image.isNull() && it->tile.clip == QRect(QPoint(0, 0), it->tile.scaled))
         return it->tile.image;
-    return {};
-}
-
-QImage PdfPageCache::requestThumbnail(const QString& path, int page, QSize size) {
-    if (path.isEmpty() || page < 0 || size.isEmpty())
-        return {};
-    const QString k = tileKey(path, page);
-    {
-        QMutexLocker lock(&d->mutex);
-        if (auto it = d->thumbs.find(k); it != d->thumbs.end()) {
-            it->used = ++d->tick;
-            return it->image;
-        }
-        if (d->thumbPending.contains(k))
-            return {};
-        d->thumbPending.insert(k);
-        std::lock_guard<std::mutex> qlock(d->qMutex);
-        // Cap pending thumbnail queue so fast scrolling keeps only the latest visible items.
-        if (d->thumbQueue.size() >= 24) {
-            const Job dropped = d->thumbQueue.front();
-            d->thumbQueue.pop_front();
-            d->thumbPending.remove(tileKey(dropped.path, dropped.page));
-        }
-        d->thumbQueue.push_back(Job{path, page, size, QRect(), true});
-    }
-    d->qCv.notify_one();
     return {};
 }
 
@@ -924,18 +860,6 @@ void PdfPageCache::evictPath(const QString& path) {
             else
                 ++it;
         }
-        for (auto it = d->thumbs.begin(); it != d->thumbs.end();) {
-            if (matchesPrefix(it.key()))
-                it = d->thumbs.erase(it);
-            else
-                ++it;
-        }
-        for (auto it = d->thumbPending.begin(); it != d->thumbPending.end();) {
-            if (matchesPrefix(*it))
-                it = d->thumbPending.erase(it);
-            else
-                ++it;
-        }
     }
 
     {
@@ -945,7 +869,6 @@ void PdfPageCache::evictPath(const QString& path) {
                     q.end());
         };
         pruneQueue(d->queue);
-        pruneQueue(d->thumbQueue);
         if (!d->stop) {
             d->evictPaths.insert(path);
             if (clean != path)

@@ -180,7 +180,7 @@ bool isNewerVersion(const QString& candidateVersion, const QString& currentVersi
     return false;
 }
 
-std::optional<UpdateInfo> parseUpdateManifest(const QByteArray& jsonBytes) {
+std::optional<UpdateInfo> parseUpdateManifest(const QByteArray& jsonBytes, const char* platform) {
     QJsonParseError err;
     const QJsonDocument doc = QJsonDocument::fromJson(jsonBytes, &err);
     if (err.error != QJsonParseError::NoError || !doc.isObject())
@@ -201,14 +201,13 @@ std::optional<UpdateInfo> parseUpdateManifest(const QByteArray& jsonBytes) {
     info.publishedAt = obj.value(QLatin1String("published_at")).toString().trimmed();
     info.releaseUrl = releaseUrl;
 
-    if (obj.contains(QLatin1String("windows"))) {
-        const QJsonValue winVal = obj.value(QLatin1String("windows"));
-        if (!winVal.isObject())
+    if (const QJsonValue entry = obj.value(QLatin1String(platform)); !entry.isUndefined()) {
+        if (!entry.isObject())
             return std::nullopt;
-        const QJsonObject winObj = winVal.toObject();
-        const QString asset = winObj.value(QLatin1String("asset")).toString().trimmed();
-        const QString url = winObj.value(QLatin1String("url")).toString().trimmed();
-        const QString sha = winObj.value(QLatin1String("sha256")).toString().trimmed().toLower();
+        const QJsonObject installer = entry.toObject();
+        const QString asset = installer.value(QLatin1String("asset")).toString().trimmed();
+        const QString url = installer.value(QLatin1String("url")).toString().trimmed();
+        const QString sha = installer.value(QLatin1String("sha256")).toString().trimmed().toLower();
 
         if (!isSafeInstallerAssetName(asset))
             return std::nullopt;
@@ -258,8 +257,12 @@ QString UpdateManager::defaultManifestUrl() {
 }
 
 QString UpdateManager::updatesCacheDir() {
-    const QString cache = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
-    return QDir(cache).filePath(QStringLiteral("updates"));
+#ifdef Q_OS_ANDROID // el instalador del sistema solo puede leer de aquí
+    const QString base = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+#else
+    const QString base = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+#endif
+    return QDir(base).filePath(QStringLiteral("updates"));
 }
 
 bool UpdateManager::autoCheckEnabled() const {
@@ -283,7 +286,7 @@ void UpdateManager::cleanupCachedInstallers() {
     if (!dir.exists())
         return;
     const QFileInfoList stale = dir.entryInfoList(
-        {QStringLiteral("*.exe"), QStringLiteral("*.part")}, QDir::Files);
+        {QStringLiteral("*.exe"), QStringLiteral("*.apk"), QStringLiteral("*.part")}, QDir::Files);
     for (const QFileInfo& entry : stale)
         QFile::remove(entry.absoluteFilePath());
 }
@@ -365,7 +368,12 @@ void UpdateManager::checkForUpdates(bool manual) {
         st->setValue(QStringLiteral("updates/lastCheckUtc"), QDateTime::currentSecsSinceEpoch());
 
         const QString currentVersion = QCoreApplication::applicationVersion();
-        if (isNewerVersion(parsed->version, currentVersion)) {
+#ifdef Q_OS_ANDROID // una versión que solo salió para PC no se anuncia en la tableta
+        const bool forThisDevice = !parsed->installerUrl.isEmpty();
+#else
+        constexpr bool forThisDevice = true;
+#endif
+        if (forThisDevice && isNewerVersion(parsed->version, currentVersion)) {
             const QString skipped =
                 st->value(QStringLiteral("updates/skippedVersion")).toString().trimmed();
             if (!manual && !skipped.isEmpty() && skipped == parsed->version)

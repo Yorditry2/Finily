@@ -278,4 +278,12 @@ private:
     double wrapStartWidth = 0.0;
 };
 
+// Los ángulos de una figura elegida se dibujan con ella, encima de la hoja guardada.
+inline bool isAngleAttachedTo(const ShapeItem& shape, const QSet<QString>& selectedIds) {
+    return (shape.kind == ShapeKind::AngleMarker || shape.kind == ShapeKind::RightAngle)
+        && !selectedIds.isEmpty()
+        && std::any_of(shape.attachments.cbegin(), shape.attachments.cend(),
+                       [&](const ShapeAttachment& att) { return selectedIds.contains(att.targetId); });
+}
+
 } // namespace finily

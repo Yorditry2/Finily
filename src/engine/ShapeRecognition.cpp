@@ -8,7 +8,6 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
-#include <numbers>
 
 namespace finily {
 using namespace geometry_detail;
@@ -73,6 +72,132 @@ QVector<QPointF> closedCorners(QVector<QPointF> points, double epsilon) {
     }
     return result;
 }
+
+// Camino con puntos a la misma distancia: ni las pausas ni la prisa de la mano pesan más en un lado.
+QVector<QPointF> evenlySpaced(const QVector<QPointF>& path, bool closed, int count) {
+    QVector<QPointF> ring = path;
+    if (closed)
+        ring.append(path.front());
+    double total = 0.0;
+    for (qsizetype i = 1; i < ring.size(); ++i)
+        total += length(ring[i] - ring[i - 1]);
+    QVector<QPointF> out;
+    out.reserve(count);
+    const double step = total / count;
+    double next = 0.0, walked = 0.0;
+    for (qsizetype i = 1; i < ring.size() && out.size() < count; ++i) {
+        const double seg = length(ring[i] - ring[i - 1]);
+        while (seg > 1e-9 && next <= walked + seg && out.size() < count) {
+            out.append(ring[i - 1] + (ring[i] - ring[i - 1]) * ((next - walked) / seg));
+            next += step;
+        }
+        walked += seg;
+    }
+    return out;
+}
+
+// Al cerrar a mano casi siempre sobra una colita: se corta por donde el principio y el final más se acercan.
+QVector<QPointF> withoutOvershoot(const QVector<QPointF>& path) {
+    const QVector<QPointF> even = evenlySpaced(path, false, 96);
+    if (even.size() < 96)
+        return path;
+    const double step = length(even[1] - even[0]);
+    qsizetype first = 0, last = even.size() - 1;
+    double best = length(even[last] - even[first]);
+    for (qsizetype i = 0; i < 18; ++i) {
+        for (qsizetype j = even.size() - 18; j < even.size(); ++j) {
+            const double cost = length(even[j] - even[i]) + 0.25 * step * double(i + even.size() - 1 - j);
+            if (cost < best) {
+                best = cost;
+                first = i;
+                last = j;
+            }
+        }
+    }
+    return even.mid(first, last - first + 1);
+}
+
+struct OvalFit {
+    QPointF center;
+    double major = 0.0, minor = 0.0; // semiejes
+    double tilt = 0.0;               // giro del eje mayor
+    double error = 1.0;              // desvío medio respecto del radio
+};
+
+// El óvalo con la misma área e inercia que el trazo cerrado: no depende de los picos del borde.
+OvalFit fitOval(const QVector<QPointF>& ring) {
+    OvalFit fit;
+    const qsizetype n = ring.size();
+    if (n < 8)
+        return fit;
+    const QPointF o = ring.front();
+    double area = 0, cx = 0, cy = 0, xx = 0, yy = 0, xy = 0;
+    for (qsizetype i = 0; i < n; ++i) {
+        const QPointF a = ring[i] - o, b = ring[(i + 1) % n] - o;
+        const double w = a.x() * b.y() - a.y() * b.x();
+        area += w / 2.0;
+        cx += w * (a.x() + b.x()) / 6.0;
+        cy += w * (a.y() + b.y()) / 6.0;
+        xx += w * (a.x() * a.x() + a.x() * b.x() + b.x() * b.x()) / 12.0;
+        yy += w * (a.y() * a.y() + a.y() * b.y() + b.y() * b.y()) / 12.0;
+        xy += w * (a.x() * b.y() + 2.0 * a.x() * a.y() + 2.0 * b.x() * b.y() + b.x() * a.y()) / 24.0;
+    }
+    if (std::abs(area) < 1.0)
+        return fit;
+    cx /= area;
+    cy /= area;
+    xx = xx / area - cx * cx;
+    yy = yy / area - cy * cy;
+    xy = xy / area - cx * cy;
+    const double half = std::hypot((xx - yy) / 2.0, xy), mid = (xx + yy) / 2.0;
+    if (mid - half <= 1e-6)
+        return fit;
+    fit.center = o + QPointF(cx, cy);
+    fit.major = 2.0 * std::sqrt(mid + half);
+    fit.minor = 2.0 * std::sqrt(mid - half);
+    fit.tilt = 0.5 * std::atan2(2.0 * xy, xx - yy);
+    const QPointF axis(std::cos(fit.tilt), std::sin(fit.tilt)), across(-axis.y(), axis.x());
+    double sum = 0.0;
+    for (const QPointF& p : ring) {
+        const QPointF d = p - fit.center;
+        const double e = std::hypot(dot(d, axis) / fit.major, dot(d, across) / fit.minor) - 1.0;
+        sum += e * e;
+    }
+    fit.error = std::sqrt(sum / double(n));
+    return fit;
+}
+
+// Desvío medio del trazo respecto de los lados rectos, en la misma medida que OvalFit::error.
+double cornersError(const QVector<QPointF>& ring, const QVector<QPointF>& corners, double radius) {
+    double sum = 0.0;
+    for (const QPointF& p : ring) {
+        double d = std::numeric_limits<double>::max();
+        for (qsizetype i = 0; i < corners.size(); ++i)
+            d = std::min(d, segmentDistance(p, corners[i], corners[(i + 1) % corners.size()]));
+        sum += d * d;
+    }
+    return std::sqrt(sum / double(ring.size())) / radius;
+}
+
+QVector<QPointF> withoutShallowCorners(QVector<QPointF> poly) {
+    bool changed = true;
+    while (changed && poly.size() > 3) {
+        changed = false;
+        for (qsizetype i = 0; i < poly.size(); ++i) {
+            const QPointF u = poly[i] - poly[(i + poly.size() - 1) % poly.size()];
+            const QPointF v = poly[(i + 1) % poly.size()] - poly[i];
+            const double lu = length(u), lv = length(v);
+            if (lu < 1e-4 || lv < 1e-4 || dot(u, v) / (lu * lv) > 0.88) { // giro < ~28 grados
+                poly.removeAt(i);
+                changed = true;
+                break;
+            }
+        }
+    }
+    return poly;
+}
+
+constexpr double kCornerSweep[] = {0.055, 0.075, 0.095, 0.12, 0.145};
 
 } // namespace
 
@@ -139,7 +264,7 @@ std::optional<ShapeItem> recognizeFreehandShape(const Stroke& stroke, const Auto
         }
     }
 
-    // 3. Closed Shapes: Triangle, Rectangle/Quad, Circle
+    // 3. Closed Shapes: Circle/Ellipse, Triangle, Rectangle/Quad
     // Require chord to be small relative to both diagonal and perimeter so small open
     // strokes (e.g. a tiny right-angle "L"/"┐" with chord <= 18) are never misclassified
     // as closed mini-triangles.
@@ -147,48 +272,38 @@ std::optional<ShapeItem> recognizeFreehandShape(const Stroke& stroke, const Auto
         && chord <= diagonal * 0.48
         && chord <= pathLength * 0.28;
     if (isClosed && diagonal > 14.0) {
-        // Compute circularity metrics first so we can distinguish a true circle from a rounded triangle/rect
-        const QPointF center = bounds.center();
-        double mean = 0;
-        for (auto point : p)
-            mean += length(point - center);
-        mean /= double(p.size());
-        double variance = 0, maxError = 0;
-        for (auto point : p) {
-            const double error = length(point - center) - mean;
-            variance += error * error;
-            maxError = std::max(maxError, std::abs(error));
+        // Redondo o con esquinas: gana lo que menos se aparta del trazo, el mejor óvalo o los mejores 3-4 lados.
+        const QVector<QPointF> loop = withoutOvershoot(p);
+        const QVector<QPointF> ring = evenlySpaced(loop, true, 96);
+        const OvalFit oval = fitOval(ring);
+        double straightError = 1.0;
+        if (oval.minor > 0.0) {
+            for (const double eps : kCornerSweep) {
+                const auto corners = withoutShallowCorners(closedCorners(loop, std::max(2.5, diagonal * eps)));
+                if (corners.size() == 3 || corners.size() == 4)
+                    straightError = std::min(straightError, cornersError(ring, corners, std::sqrt(oval.major * oval.minor)));
+            }
         }
-        const double rmsCircle = mean > 1e-4 ? std::sqrt(variance / double(p.size())) / mean : 1.0;
-        const double aspect = bounds.height() > 1e-4 ? bounds.width() / bounds.height() : 10.0;
-        const bool isVeryRound = (mean > 4 && aspect >= 0.78 && aspect <= 1.28 && rmsCircle < 0.105 && maxError / mean < 0.20);
-        if (isVeryRound && !opts.circle)
-            return std::nullopt;
+        if (oval.error < 0.17 && oval.error < straightError) {
+            if (!opts.circle || oval.minor < 3.0)
+                return std::nullopt;
+            if (oval.major <= oval.minor * 1.32) {
+                const double radius = std::sqrt(oval.major * oval.minor);
+                return finish(ShapeKind::Circle, {oval.center, oval.center + QPointF(radius, 0)}, true);
+            }
+            // Un óvalo echado o de pie se ajusta; uno inclinado se queda como lo dibujaron.
+            const double lean = std::abs(std::sin(2.0 * oval.tilt));
+            if (lean > 0.6)
+                return std::nullopt;
+            const bool lying = std::abs(std::cos(oval.tilt)) > std::abs(std::sin(oval.tilt));
+            const QPointF half = lying ? QPointF(oval.major, oval.minor) : QPointF(oval.minor, oval.major);
+            return finish(ShapeKind::Ellipse, {oval.center - half, oval.center + half}, true);
+        }
 
-        // Adaptive RDP sweep for Triangles (3 corners) and Rectangles/Quads (4 corners)
-        if (!isVeryRound && (opts.triangle || opts.rectangle || opts.quadrilateral || opts.polygon)) {
-            auto pruneShallowCorners = [](QVector<QPointF> poly) {
-                bool changed = true;
-                while (changed && poly.size() > 3) {
-                    changed = false;
-                    for (qsizetype i = 0; i < poly.size(); ++i) {
-                        const QPointF prev = poly[(i + poly.size() - 1) % poly.size()];
-                        const QPointF curr = poly[i];
-                        const QPointF next = poly[(i + 1) % poly.size()];
-                        const QPointF u = curr - prev, v = next - curr;
-                        const double lu = length(u), lv = length(v);
-                        if (lu < 1e-4 || lv < 1e-4 || dot(u, v) / (lu * lv) > 0.88) { // turning < ~28 deg
-                            poly.removeAt(i);
-                            changed = true;
-                            break;
-                        }
-                    }
-                }
-                return poly;
-            };
-
-            for (double epsFactor : {0.055, 0.075, 0.095, 0.12, 0.145}) {
-                auto corners = pruneShallowCorners(closedCorners(p, std::max(2.5, diagonal * epsFactor)));
+        // Triángulos (3 esquinas) y cuadriláteros (4 esquinas)
+        if (opts.triangle || opts.rectangle || opts.quadrilateral) {
+            for (const double epsFactor : kCornerSweep) {
+                const auto corners = withoutShallowCorners(closedCorners(loop, std::max(2.5, diagonal * epsFactor)));
                 if (opts.triangle && corners.size() == 3) {
                     const auto a = corners[1] - corners[0], b = corners[2] - corners[0];
                     if (std::abs(a.x() * b.y() - a.y() * b.x()) > bounds.width() * bounds.height() * 0.12) {
@@ -265,42 +380,7 @@ std::optional<ShapeItem> recognizeFreehandShape(const Stroke& stroke, const Auto
                         return finish(ShapeKind::Polyline, corners, true);
                     }
                 }
-                // 5-8 esquinas casi iguales (lados y giros parejos) -> polígono regular exacto.
-                if (opts.polygon && corners.size() >= 5 && corners.size() <= 8) {
-                    const int n = int(corners.size());
-                    QPointF centroid;
-                    for (const QPointF& c : corners) centroid += c;
-                    centroid /= double(n);
-                    double meanR = 0, meanSide = 0;
-                    for (int i = 0; i < n; ++i) {
-                        meanR += length(corners[i] - centroid);
-                        meanSide += length(corners[(i + 1) % n] - corners[i]);
-                    }
-                    meanR /= n;
-                    meanSide /= n;
-                    bool regular = meanR > 6.0;
-                    for (int i = 0; regular && i < n; ++i) {
-                        if (std::abs(length(corners[i] - centroid) - meanR) > meanR * 0.22
-                            || std::abs(length(corners[(i + 1) % n] - corners[i]) - meanSide) > meanSide * 0.28)
-                            regular = false;
-                    }
-                    if (regular) {
-                        const QPointF d0 = corners[0] - centroid;
-                        const double a0 = std::atan2(d0.y(), d0.x());
-                        QVector<QPointF> poly;
-                        for (int i = 0; i < n; ++i) {
-                            const double a = a0 + 2.0 * std::numbers::pi * i / n;
-                            poly.append(centroid + QPointF(std::cos(a), std::sin(a)) * meanR);
-                        }
-                        return finish(ShapeKind::Polyline, poly, true);
-                    }
-                }
             }
-        }
-
-        // Circle fallback
-        if (opts.circle && mean > 3 && aspect >= 0.70 && aspect <= 1.42 && rmsCircle < 0.16 && maxError / mean < 0.30) {
-            return finish(ShapeKind::Circle, {center, center + QPointF(mean, 0)}, true);
         }
     }
 

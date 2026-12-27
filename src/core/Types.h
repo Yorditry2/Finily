@@ -173,7 +173,6 @@ struct AutoShapeOptions {
     bool triangle = true;
     bool rectangle = true;
     bool quadrilateral = true;
-    bool polygon = true;
     bool radical = true;
     bool rightAngleL = true;
     bool operator==(const AutoShapeOptions&) const = default;
@@ -214,12 +213,12 @@ enum class TabletAction : int {
     Polyline,
     Hand,
     Laser,
-    RadialMenu = 15,
-    NextPage = 17, // el 16 fue «Esconder las barras»; el número se guarda en los ajustes
+    NextPage = 17, // el 15 y el 16 fueron acciones que ya no existen; el número se guarda en los ajustes
     PrevPage
 };
 inline bool isTabletAction(int raw) {
-    return raw >= int(TabletAction::None) && raw <= int(TabletAction::PrevPage) && raw != int(TabletAction::RadialMenu) + 1;
+    return raw >= int(TabletAction::None) && raw <= int(TabletAction::PrevPage)
+        && (raw <= int(TabletAction::Laser) || raw >= int(TabletAction::NextPage));
 }
 
 enum class ToolbarDockMode : int {

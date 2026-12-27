@@ -1,5 +1,6 @@
 // La barra larga cuando hay algo elegido: todo lo que se le puede cambiar a eso.
 
+#include "engine/MathOcrEngine.h"
 #include "engine/MathRenderEngine.h"
 #include "ui/UiIcons.h"
 #include "ui/editor/EditorOptionsBar.h"
@@ -67,7 +68,7 @@ EditorOptionsBar::Items EditorOptionsBar::selectionItems(bool roomy) {
             addGroup(items, formulaSelection(roomy));
         addGroup(items, textItems(roomy, formula));
     } else {
-        if (strokes && !c->hasAnySelectedShape())
+        if (strokes && !c->hasAnySelectedShape() && kMathOcrIncluded)
             addGroup(items, {chip(QStringLiteral("toFormula"), QStringLiteral("sigma"), tr("Pasar a fórmula"), false,
                                   [c] { c->convertSelectionToLatex(); })});
         if (style.width) {

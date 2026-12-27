@@ -50,7 +50,6 @@ QString tabletActionName(TabletAction act) {
     case TabletAction::Polyline: return QStringLiteral("Polilínea");
     case TabletAction::Hand: return QStringLiteral("Mover la hoja");
     case TabletAction::Laser: return QStringLiteral("Puntero láser");
-    case TabletAction::RadialMenu: return QStringLiteral("Rueda de colores");
     case TabletAction::NextPage: return QStringLiteral("Página siguiente");
     case TabletAction::PrevPage: return QStringLiteral("Página anterior");
     }
@@ -67,7 +66,7 @@ const ButtonSpec kPadButtons[4] = {
     {"pad0", "Botón 1", TabletAction::Undo},
     {"pad1", "Botón 2", TabletAction::Redo},
     {"pad2", "Botón 3", TabletAction::Lasso},
-    {"pad3", "Botón 4", TabletAction::RadialMenu},
+    {"pad3", "Botón 4", TabletAction::LastWriteTool},
 };
 
 // La calculadora necesita un componente aparte (ONNX Runtime): sin él, encenderla no haría nada.
@@ -289,13 +288,25 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
     if (m_section == QLatin1String("lapiz")) {
         title(QStringLiteral("Al dibujar"));
         toggle(QStringLiteral("hold"), QStringLiteral("Figura perfecta al mantener"), m_canvas && m_canvas->holdToShapeEnabled());
-        note(QStringLiteral("Deja quieto el lápiz al final y tu trazo se vuelve recta, círculo o polígono."));
+        note(QStringLiteral("Deja quieto el lápiz al final y tu trazo se vuelve recta, círculo, triángulo o cuadrado."));
         toggle(QStringLiteral("guides"), QStringLiteral("Líneas guía al mover"), m_canvas && m_canvas->smartGuidesEnabled());
         rows.append(Row{Row::Gap});
         segments(QStringLiteral("smooth"), QStringLiteral("Suavizado"), {QStringLiteral("Poco"), QStringLiteral("Normal"), QStringLiteral("Mucho")},
                  m_canvas ? stabilizerPresetIndex(m_canvas->stabilizer()) : 1);
         segments(QStringLiteral("pressure"), QStringLiteral("Presión de la pluma"), {QStringLiteral("Suave"), QStringLiteral("Normal"), QStringLiteral("Firme")},
                  m_canvas ? pressurePresetIndex(m_canvas->pressureSensitivity()) : 1);
+#ifdef Q_OS_ANDROID
+        rows.append(Row{Row::Gap});
+        rows.append({Row::Link, QStringLiteral("lower"), QStringLiteral("Botón del lápiz"), tabletActionName(buttonAction(QStringLiteral("lower")))});
+        toggle(QStringLiteral("palm"), QStringLiteral("Solo escribe el lápiz"), m_canvas && m_canvas->palmRejectionEnabled());
+        note(QStringLiteral("Con esto apagado también puedes dibujar con el dedo."));
+        title(QStringLiteral("Con los dedos"));
+        static constexpr const char* kGestures[][2] = {
+            {"Mover la hoja", "Un dedo"}, {"Acercar o alejar", "Pellizco"},
+            {"Deshacer", "Toque con dos dedos"}, {"Rehacer", "Toque con tres dedos"}, {"Abrir el menú", "Un dedo quieto"}};
+        for (const auto& gesture : kGestures)
+            rows.append({Row::Info, {}, QString::fromUtf8(gesture[0]), QString::fromUtf8(gesture[1])});
+#else
         title(QStringLiteral("Botones del lápiz"));
         rows.append({Row::Link, QStringLiteral("upper"), QStringLiteral("Botón de arriba"), tabletActionName(buttonAction(QStringLiteral("upper")))});
         rows.append({Row::Link, QStringLiteral("lower"), QStringLiteral("Botón de abajo"), tabletActionName(buttonAction(QStringLiteral("lower")))});
@@ -304,11 +315,11 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
         segments(QStringLiteral("cursor"), QStringLiteral("Puntero"), {QStringLiteral("Lápiz"), QStringLiteral("Aro"), QStringLiteral("Cruz")},
                  m_canvas ? m_canvas->cursorStyle() : 0);
         toggle(QStringLiteral("palm"), QStringLiteral("Ignorar la palma"), m_canvas && m_canvas->palmRejectionEnabled());
-        toggle(QStringLiteral("radial"), QStringLiteral("Rueda de colores"), m_canvas && m_canvas->radialMenuEnabled());
         title(QStringLiteral("Botones de la tableta"));
         for (const ButtonSpec& b : kPadButtons)
             rows.append({Row::Link, QString::fromLatin1(b.id), QString::fromUtf8(b.name),
                          tabletActionName(buttonAction(QString::fromLatin1(b.id)))});
+#endif
     } else if (m_section == QLatin1String("calculadora")) {
         title(QStringLiteral("Operaciones escritas a mano"));
         toggle(QStringLiteral("calc"), QStringLiteral("Resolver al escribir «=»"), m_canvas && m_canvas->smartCalcEnabled());
@@ -334,7 +345,7 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
         segments(QStringLiteral("openDocs"), QStringLiteral("Mostrar arriba"),
                  {QStringLiteral("Solo el actual"), QStringLiteral("Todos")},
                  std::clamp(readAppSetting(QStringLiteral("toolbar/openDocsMode"), 0).toInt(), 0, 1));
-        note(QStringLiteral("Con «Solo el actual», toca el nombre para cambiar de documento. Con doble clic le pones otro nombre."));
+        note(QStringLiteral("Con «Solo el actual», toca el nombre para cambiar de documento. Con dos toques le pones otro nombre."));
         title(QStringLiteral("Dónde va cada barra"));
         segments(QStringLiteral("dockPos"), QStringLiteral("Herramientas"), sides, dockToSeg(m_dockMode));
         segments(QStringLiteral("optsPos"), QStringLiteral("Lápices y opciones"), sides, dockToSeg(options));
@@ -363,12 +374,13 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
 void EditorSettingsModal::rebuild(bool keepScroll) {
     using Entry = SettingsNav::Entry;
     QVector<Entry> entries = {
-        {QStringLiteral("lapiz"), QStringLiteral("Lápiz y tableta"), QStringLiteral("pen"), QStringLiteral("ui")},
+        {QStringLiteral("lapiz"), shortcuts::kKeyboard ? QStringLiteral("Lápiz y tableta") : QStringLiteral("Lápiz y dedos"), QStringLiteral("pen"), QStringLiteral("ui")},
     };
     if (calculatorInstalled() || (m_canvas && m_canvas->smartCalcEnabled()))
         entries.append({QStringLiteral("calculadora"), QStringLiteral("Calculadora"), QStringLiteral("calc"), QStringLiteral("folder")});
     entries.append({QStringLiteral("barra"), QStringLiteral("Tema y barras"), QStringLiteral("side"), QStringLiteral("ui")});
-    entries.append({QStringLiteral("atajos"), QStringLiteral("Atajos"), QStringLiteral("bolt"), QStringLiteral("folder")});
+    if (shortcuts::kKeyboard)
+        entries.append({QStringLiteral("atajos"), QStringLiteral("Atajos"), QStringLiteral("bolt"), QStringLiteral("folder")});
     if (std::none_of(entries.cbegin(), entries.cend(), [this](const Entry& e) { return e.key == m_section; }))
         m_section = QStringLiteral("lapiz");
     m_nav->setEntries(entries, m_section, m_pal);
@@ -418,7 +430,6 @@ void EditorSettingsModal::onToggled(const QString& id, bool on) {
     else if (id == QLatin1String("guides")) m_canvas->setSmartGuidesEnabled(on);
     else if (id == QLatin1String("calc")) m_canvas->setSmartCalcEnabled(on);
     else if (id == QLatin1String("eraserTip")) m_canvas->setStylusEraserTipEnabled(on);
-    else if (id == QLatin1String("radial")) m_canvas->setRadialMenuEnabled(on);
     else if (id == QLatin1String("palm")) m_canvas->setPalmRejectionEnabled(on);
 }
 

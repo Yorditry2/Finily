@@ -24,7 +24,6 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
-#include <future>
 #include <memory>
 #include <optional>
 
@@ -107,7 +106,6 @@ public:
     void update(const QRegion& region);
     void update(int x, int y, int w, int h) { update(QRect(x, y, w, h)); }
     // "gpu" o "raster" (para trazas y pruebas).
-    bool gpuCanvasActive() const { return m_gpuSurface != nullptr; }
     QString renderBackendName() const;
 
     // State getters
@@ -125,7 +123,6 @@ public:
     void setQuadVariant(int variant) { m_quadVariant = std::clamp(variant, 0, 7); emit stateChanged(); }
     int solidKind() const { return m_solidKind; }
     void setSolidKind(int kind) { m_solidKind = std::clamp(kind, 0, kLastSolidKind); emit stateChanged(); }
-    QString congruenceMarkSpec() const { return m_congruenceMarkSpec; }
     void setCongruenceMarkSpec(const QString& spec) { m_congruenceMarkSpec = spec; emit stateChanged(); }
     bool isSelectionLocked() const;
     void toggleLockSelection();
@@ -187,16 +184,12 @@ public:
     QString currentFilePath() const { return m_doc.filePath(); }
     void setCurrentFilePath(const QString& path) { m_doc.setFilePath(path); emit stateChanged(); }
 
-    bool isRadialMenuOpen() const { return m_radialOpen; }
     bool isInlineTextEditing() const;
     void focusInlineTextEditor();
     QPointF lastHoverScreenPos() const {
         return m_hasHoverScreenPos ? m_lastHoverScreenPos : QPointF(rect().center());
     }
     ToolType lastWriteTool() const { return m_lastWriteTool; }
-    void openRadialMenu(const QPointF& centerScreen);
-    void closeRadialMenu();
-    void triggerPenOrRadialShortcut();
     bool eventFilter(QObject* watched, QEvent* event) override;
     QRectF selectionScreenRect() const;
     bool isActivelyDragging() const { return m_mode != InteractionMode::None; }
@@ -224,7 +217,7 @@ public:
     QVector<QColor> toolPalette(ToolType tool) const;
     int activeColorIndex(ToolType tool) const;
     void setToolColorIndex(ToolType tool, int idx);
-    void setCustomSwatchColor(ToolType tool, const QColor& color);
+    void setCustomSwatchColor(ToolType tool, const QColor& color, bool live = false);
     void setToolPalette(ToolType tool, const QVector<QColor>& palette);
 
     LaserMode laserMode() const { return m_laserMode; }
@@ -270,8 +263,6 @@ public:
     void setStylusUpperAction(TabletAction action);
     bool stylusEraserTipEnabled() const { return m_stylusEraserTipEnabled; }
     void setStylusEraserTipEnabled(bool enabled);
-    bool radialMenuEnabled() const { return m_radialMenuEnabled; }
-    void setRadialMenuEnabled(bool enabled);
 
     ShapeFamily selectedShapeFamily(int* outVariant = nullptr) const;
     bool selectedShapeIsDimension() const;
@@ -287,7 +278,6 @@ public:
     bool selectedImageIsAnimated() const;
     bool selectedImageAnimatedPaused() const;
     bool selectedImageIsFavoriteSticker() const;
-    bool selectedImageIsLocked() const;
     void toggleSelectedImageAnimatedPaused();
     bool selectedImageRounded() const;
     bool hasSelectedHighlighter() const;
@@ -299,7 +289,6 @@ public:
     bool isCroppingImage() const { return !m_cropImageId.isEmpty(); }
     InlineTextState inlineTextState() const;
     bool setInlineTextStyle(int familyIdx, double fontSize, bool bold, bool italic);
-    bool isSelectionBaseLayer() const;
     bool isPresentationDocument() const;
     bool isCurrentSheetDark() const;
     bool hasSelectedAxes() const;
@@ -352,7 +341,7 @@ public:
     InkPreset inkPreset(ToolType tool) const;
     QColor toolColor(ToolType tool) const; // con el que escribe en esta hoja
     QColor textColor() const;              // el del próximo texto
-    void setTextOrSelectionColor(const QColor& color);
+    void setTextOrSelectionColor(const QColor& color, bool live = false);
     void useInkPreset(const InkPreset& preset);
     void setHighlighterTip(int tip);
     void setSwapPenButtons(bool swapped);
@@ -413,8 +402,6 @@ public:
     void openContextMenu(const QPointF& screenPos);
     bool importImageFile(const QString& filePath);
     bool importPdfFile(const QString& filePath, bool newNotebook = false);
-    bool exportToPdf(const QString& filePath);
-    void exportToPdfAsync(const QString& filePath, std::function<void(bool)> done = {});
     QImage renderCurrentPageImage(const QSize& targetSize = {}) const;
     bool exportCurrentPageToPng(const QString& filePath, const QSize& targetSize = {}) const;
 
@@ -448,7 +435,6 @@ public:
     bool movePages(QVector<int> indices, int destination);
     void duplicatePages(QVector<int> indices);
     bool copyPages(QVector<int> indices);
-    bool hasCopiedPages() const { return !m_copiedPages.isEmpty(); }
     void deletePages(QVector<int> indices);
     void nextPage();
     void prevPage();
@@ -459,6 +445,7 @@ public:
     void redo();
     void clearBoard();
     void newDocument();
+    bool commitTextEditor(); // cierra el texto que se esté escribiendo, conservándolo; false si no había
     bool createNotebook(const QString& path, ThemeId theme, BackgroundTemplate background,
                         PageFormat format, double templateScale = 1.0, CoverStyle cover = {},
                         const QColor& customBackground = {});
@@ -495,6 +482,7 @@ public:
 
 signals:
     void stateChanged();
+    void styleSliding(); // a medio arrastrar un deslizador: solo cambia su barra
     void autosaveCompleted();
     void pageStructureChanged();
     void contextMenuRequested(const QPoint& globalPosition, const QPointF& world);
@@ -672,12 +660,9 @@ private:
     void updatePenCursor(const QPointF& world, bool visible);
     void clearEraserCursor();
     void updateEraserCursor(const QPointF& world, bool visible);
-    QRect radialMenuRect() const;
     QRect laserTrailScreenRect() const;
     void updateLaserDirtyRect();
     bool appendStrokeToStaticCache(const Stroke& stroke);
-    void updateRadialHover(const QPointF& screenPos);
-    void commitRadialSelection(bool quickTap);
     QRect shapePulseRect() const;
     void stopShapePulse();
     void switchTabletTool(ToolType tool);
@@ -709,21 +694,15 @@ private:
     mutable QVector<PdfLinkItem> m_cachedLinks;
     bool m_showPenCursor = false;
     QRect m_penCursorRect;
-    // Menú radial rápido (doble toque rápido de P o botón del lápiz al aire)
-    bool m_radialOpen = false;
-    QPointF m_radialCenter;
-    QPointF m_radialCursorPos;
-    qint64 m_lastPenTriggerMs = 0;
-    int m_radialHoveredColor = -1;
-    int m_radialHoveredTool = -1;
 
     // Document & history (single source of truth)
     NotebookDocument m_doc;
     QVector<PageData> m_copiedPages;
     QTimer* m_autosaveTimer = nullptr;
+    QElapsedTimer m_unsavedSince; // primer cambio que aún espera al autoguardado
+    int autosaveDelay() const;
     BackgroundSave m_backgroundSave;
     bool m_saveRequested = false; // Ctrl+S llegó con otro guardado en marcha: va justo después
-    std::future<void> m_pdfExportFuture;
     std::shared_ptr<std::atomic_bool> m_alive = std::make_shared<std::atomic_bool>(true);
     void syncAnimatedImagePlayers();
     QImage animatedFrameFor(const ImageItem& image) const;
@@ -821,10 +800,10 @@ private:
     TabletAction m_stylusLowerAction = TabletAction::LastWriteTool;
     TabletAction m_stylusUpperAction = TabletAction::Eraser;
     bool m_stylusEraserTipEnabled = true;
-    bool m_radialMenuEnabled = true;
     bool m_palmRejectionEnabled = true;
     int m_contactFilterLevel = 1;     // 0 suave, 1 normal, 2 estricto (toques fantasma del lápiz)
     bool m_stylusOnlyNavigation = false;
+    std::optional<QPointF> m_tabletResumeFrom; // punta apoyada tras cambiar entre escribir y borrar
     bool m_holdEraseUpper = false;
     bool m_holdEraseLower = false;
     QColor m_color = QColor("#18181B");
@@ -991,6 +970,7 @@ private:
     QPointF m_imageDragStartWorld;
     DocumentSnapshot m_snapshotBeforeImageEdit;
     void recordStyleStep(bool live);
+    void announceStyle(bool live);
     std::optional<DocumentSnapshot> m_styleBefore; // cómo estaba antes de arrastrar un deslizador
 
     // Text & temporary Laser pointer state
@@ -1034,13 +1014,9 @@ private:
     // (paintEvent) y el GPU (GpuCanvasSurface compone en su espejo CPU y sube el rect sucio).
     struct PaintTraceScope;
     void composeFrame(QPainter& p, const QRect& dirty);
-    bool fastViewportActive() const;
-    bool cacheHoldsSelection() const;
-    QColor canvasClearColor() const;
     void setupGpuCanvas();
     void fallbackToRaster(const QString& reason);
     GpuCanvasSurface* m_gpuSurface = nullptr; // null = raster
-    quint64 m_staticCacheGeneration = 0;      // cambia con el contenido de m_staticCache
 
     // Dual-layer backing cache for <0.5ms live drawing latency
     QImage m_staticCache;
@@ -1050,12 +1026,6 @@ private:
     QImage m_hlInk;
     LiveInkRenderer m_liveInk;
     InkSmoother m_inkSmoother;
-    MidpointBezierStrokeBuilder m_bezierBuilder;
-    bool m_useIncrementalBezier = false;
-    QRect m_incrementalLayerDirty;
-    QRect m_lastTempTipDirty;
-    void clearIncrementalLayer();
-    QRect paintIncrementalSegmentToLayer(const QVector<StrokePoint>& seg);
     QImage m_liveInkLayer;
     bool m_staticCacheDirty = true;
     // Al arrastrar una selección su tinta no cambia: se dibuja una vez en esta capa y luego

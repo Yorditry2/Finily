@@ -261,7 +261,6 @@ public:
     void setPageInfo(int current, int count, bool supportsPages = true, bool splitView = false);
     void setZoomPercent(int percent);
     void setReturnPage(int pageIndex);
-    bool hasReturnPage() const { return m_returnPage >= 0; }
     void applyEditorTheme(bool dark) override;
 
 signals:

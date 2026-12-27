@@ -1,6 +1,7 @@
 #include "ui/editor/EditorToolPanels.h"
 
 #include "core/ShapeProtocols.h"
+#include "core/UsageRank.h"
 #include "core/Utils.h"
 #include "ui/CanvasWidget.h"
 #include "ui/UiIcons.h"
@@ -163,7 +164,6 @@ EditorShapesPanel::EditorShapesPanel(CanvasWidget* canvas, QWidget* parent)
                 m_quick.append(i);
     if (m_quick.size() != kQuickCount)
         m_quick = {0, 1, 2, 4, 5, 24}; // línea, flecha, triángulo, rectángulo, círculo y cubo
-    m_lastUsed = m_quick;
     m_list->setQuick(m_quick);
     syncFromCanvas();
 }
@@ -182,8 +182,11 @@ void EditorShapesPanel::useFigure(int figure) {
 }
 
 void EditorShapesPanel::remember(int figure) {
-    if (!m_quick.contains(figure)) {
-        m_quick[m_quick.indexOf(m_lastUsed.takeLast())] = figure;
+    const QVariantMap counts = countUse(kQuickFiguresKey, figureIcon(figure));
+    const int least = leastUsed(counts);
+    if (!m_quick.contains(figure)
+        && useCount(counts, figureIcon(figure)) > useCount(counts, figureIcon(m_quick.at(least)))) {
+        m_quick[least] = figure;
         QStringList icons;
         for (int i : std::as_const(m_quick))
             icons << figureIcon(i);
@@ -191,8 +194,22 @@ void EditorShapesPanel::remember(int figure) {
         m_list->setQuick(m_quick);
         emit quickFiguresChanged();
     }
-    m_lastUsed.removeAll(figure);
-    m_lastUsed.prepend(figure);
+}
+
+// Sitio de la menos usada de la barra; si empatan, la de más a la derecha.
+int EditorShapesPanel::leastUsed(const QVariantMap& counts) const {
+    int least = int(m_quick.size()) - 1;
+    for (int i = least - 1; i >= 0; --i)
+        if (useCount(counts, figureIcon(m_quick.at(i))) < useCount(counts, figureIcon(m_quick.at(least))))
+            least = i;
+    return least;
+}
+
+QVector<int> EditorShapesPanel::quickFiguresWith(int figure) const {
+    QVector<int> quick = m_quick;
+    if (figure >= 0 && !quick.contains(figure))
+        quick[leastUsed(useCounts(kQuickFiguresKey))] = figure;
+    return quick;
 }
 
 int EditorShapesPanel::figureCount() {

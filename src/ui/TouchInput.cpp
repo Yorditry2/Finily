@@ -1,0 +1,449 @@
+#include "ui/TouchInput.h"
+
+#include "ui/CanvasWidget.h"
+
+#include <QAbstractScrollArea>
+#include <QContextMenuEvent>
+#include <QCoreApplication>
+#include <QMouseEvent>
+#include <QPointingDevice>
+#include <QScrollBar>
+#include <QTouchEvent>
+#include <QWheelEvent>
+#include <QWidget>
+#include <QWindow>
+
+#include <algorithm>
+#include <cmath>
+#include <utility>
+
+namespace finily {
+namespace {
+
+constexpr double kSlop = 9.0;      // hasta aquí sigue siendo un toque quieto
+constexpr int kPressMs = 110;      // quieto este tiempo, el botón ya se ve pulsado
+constexpr int kMenuMs = 550;       // quieto en la hoja, un lápiz, un elemento o una etiqueta: su menú
+constexpr int kAfterPenMs = 350;   // recién usado el lápiz, un toque en la hoja es la palma
+constexpr ulong kTapMs = 280;      // con dos o tres dedos, más largo ya no es un toque
+constexpr double kTapSlop = 14.0;
+constexpr double kDragSlop = 4.0;  // donde el dedo hace de ratón se arrastra casi enseguida
+constexpr int kPenNearMs = 500;    // con el lápiz encima, varios contactos son la mano
+constexpr int kFrameMs = 16;
+constexpr ulong kTrailMs = 80;     // la velocidad al soltar es la de este último tramo
+constexpr double kMaxSpeed = 3.0;  // px/ms
+constexpr QPointF kOutside{-10000.0, -10000.0}; // soltar aquí no activa ningún botón
+
+double length(const QPointF& p) { return std::hypot(p.x(), p.y()); }
+
+// El lápiz escribe con estas; el dedo mueve la hoja.
+bool fingerPans(const CanvasWidget& canvas) {
+    switch (canvas.tool()) {
+    case ToolType::Hand: return true;
+    case ToolType::Select:
+    case ToolType::Text:
+    case ToolType::Fill: return false;
+    default: return canvas.palmRejectionEnabled();
+    }
+}
+
+// Lo que con ratón se abre con clic derecho, con el dedo se abre dejándolo quieto.
+bool opensMenu(const QWidget* w) {
+    for (; w; w = w->isWindow() ? nullptr : w->parentWidget())
+        if (const QVariant menu = w->property("longPressMenu"); menu.isValid())
+            return menu.toBool();
+    return false;
+}
+
+QScrollBar* scrollBarFor(QWidget* w, bool horizontal) {
+    auto* area = qobject_cast<QAbstractScrollArea*>(w);
+    if (!area)
+        return nullptr;
+    // De lado solo se desplaza lo hecho para eso: unos píxeles de más no le quitan el gesto a un deslizador.
+    if (horizontal && area->horizontalScrollBarPolicy() == Qt::ScrollBarAlwaysOff)
+        return nullptr;
+    QScrollBar* bar = horizontal ? area->horizontalScrollBar() : area->verticalScrollBar();
+    return bar && bar->maximum() - bar->minimum() > (horizontal ? 24 : 0) ? bar : nullptr;
+}
+
+} // namespace
+
+TouchInput::TouchInput(QWidget* root)
+    : QObject(root)
+    , m_root(root)
+    , m_window(root->windowHandle()) {
+    Q_ASSERT(m_window);
+    m_window->installEventFilter(this);
+
+    m_holdTimer.setSingleShot(true);
+    m_holdTimer.setInterval(kPressMs);
+    connect(&m_holdTimer, &QTimer::timeout, this, [this] {
+        if (m_mode != Mode::Waiting || m_onCanvas)
+            return;
+        pressMouse(Qt::LeftButton);
+    });
+    m_menuTimer.setSingleShot(true);
+    m_menuTimer.setInterval(kMenuMs);
+    connect(&m_menuTimer, &QTimer::timeout, this, [this] {
+        if (m_mode == Mode::Mouse && !m_decided && opensMenu(m_target))
+            dropMouse(); // ya estaba pulsado: que al soltar no cuente como toque
+        else if (m_mode != Mode::Waiting || !m_onCanvas)
+            return;
+        m_mode = Mode::Ignored;
+        sendMouse(QEvent::MouseButtonPress, m_start, Qt::RightButton, Qt::RightButton);
+        sendMouse(QEvent::MouseButtonRelease, m_start, Qt::RightButton, Qt::NoButton);
+        if (!m_target || qobject_cast<CanvasWidget*>(m_target.data()))
+            return;
+        // Qt solo añade este aviso a los clics que llegan del sistema; carpetas y etiquetas esperan por él.
+        QContextMenuEvent e(QContextMenuEvent::Mouse, m_target->mapFrom(m_root, m_start.toPoint()),
+                            m_window->mapToGlobal(m_start.toPoint()));
+        QCoreApplication::sendEvent(m_target, &e);
+    });
+    m_coastTimer.setInterval(kFrameMs);
+    m_coastTimer.setTimerType(Qt::PreciseTimer);
+    connect(&m_coastTimer, &QTimer::timeout, this, &TouchInput::coast);
+}
+
+bool TouchInput::eventFilter(QObject* watched, QEvent* event) {
+    if (watched != m_window)
+        return false;
+    switch (event->type()) {
+    case QEvent::TabletPress:
+    case QEvent::TabletMove:
+    case QEvent::TabletRelease: {
+        const bool down = static_cast<QTabletEvent*>(event)->buttons().testFlag(Qt::LeftButton);
+        m_sincePenNear.start();
+        if (down && !m_penDown) { // empieza a escribir: lo que hubiera de dedos era la palma
+            m_coastTimer.stop();
+            cancel();
+        }
+        if (down || m_penDown)
+            m_sincePen.start();
+        m_penDown = down;
+        return false;
+    }
+    case QEvent::TouchBegin:
+    case QEvent::TouchUpdate:
+    case QEvent::TouchEnd:
+        event->accept();
+        handleTouch(static_cast<QTouchEvent*>(event));
+        return true;
+    case QEvent::TouchCancel:
+        event->accept();
+        cancel();
+        m_mode = Mode::Idle;
+        return true;
+    default:
+        return false;
+    }
+}
+
+void TouchInput::handleTouch(QTouchEvent* event) {
+    m_eventTime = event->timestamp();
+    watchTap(*event);
+    QVector<QPointF> down;
+    QPointF lifted = m_last;
+    for (const QEventPoint& p : event->points()) {
+        if (p.state() == QEventPoint::Released)
+            lifted = p.scenePosition();
+        else
+            down.append(p.scenePosition());
+    }
+    if (event->type() == QEvent::TouchBegin)
+        m_mode = Mode::Idle;
+    if (event->type() == QEvent::TouchEnd || down.isEmpty()) {
+        if (!finishTap())
+            finish(lifted);
+        m_mode = Mode::Idle;
+        return;
+    }
+    if (m_mode == Mode::Ignored)
+        return;
+    if (m_mode == Mode::Idle)
+        begin(down.first());
+    if (m_mode == Mode::Ignored)
+        return;
+    if (down.size() >= 2)
+        moveTwo(down.at(0), down.at(1));
+    else
+        moveOne(down.first());
+}
+
+void TouchInput::begin(const QPointF& pos) {
+    m_coastTimer.stop();
+    m_start = m_last = pos;
+    m_carry = m_speed = {};
+    m_trail.clear();
+    m_zoomCarry = 0.0;
+    m_decided = false;
+    m_clock.start();
+    m_target = m_root->childAt(pos.toPoint());
+    if (!m_target)
+        m_target = m_root;
+    auto* canvas = qobject_cast<CanvasWidget*>(m_target.data());
+    // La superficie GPU cubre el lienzo.
+    if (!canvas && m_target->parentWidget())
+        canvas = m_target->inherits("QOpenGLWidget") ? qobject_cast<CanvasWidget*>(m_target->parentWidget()) : nullptr;
+    if (canvas)
+        m_target = canvas;
+    m_onCanvas = canvas != nullptr;
+    if (m_penDown || (m_onCanvas && m_sincePen.isValid() && m_sincePen.elapsed() < kAfterPenMs)) {
+        m_mode = Mode::Ignored;
+        return;
+    }
+    m_mode = Mode::Waiting;
+    if (canvas)
+        m_tapView = canvas->viewport();
+    if (!m_onCanvas) {
+        m_holdTimer.start();
+        m_menuTimer.start();
+    } else if (fingerPans(*canvas)) {
+        if (onSheetTouched)
+            onSheetTouched();
+        m_menuTimer.start();
+    } else {
+        m_onCanvas = false; // aquí el dedo es como el ratón, salvo que enseguida llegue otro dedo
+        m_decided = true;
+        m_holdTimer.start();
+    }
+}
+
+void TouchInput::moveOne(const QPointF& pos) {
+    const QPointF delta = pos - m_last;
+    switch (m_mode) {
+    case Mode::Waiting:
+    case Mode::Mouse: {
+        const bool pressed = m_mode == Mode::Mouse;
+        const QPointF total = pos - m_start;
+        // Al pasar el margen se decide una sola vez: desplazar lo que haya debajo, o arrastrar.
+        if (!m_decided) {
+            if (length(total) <= kSlop)
+                return;
+            m_holdTimer.stop();
+            m_menuTimer.stop();
+            m_decided = true;
+            if (m_onCanvas || scroll(total, true)) {
+                if (pressed)
+                    dropMouse();
+                m_mode = Mode::Scroll;
+                m_last = pos;
+                m_clock.restart();
+                return;
+            }
+        }
+        if (m_mode == Mode::Waiting) {
+            if (length(total) <= kDragSlop)
+                return;
+            m_holdTimer.stop();
+            pressMouse(Qt::LeftButton);
+        }
+        if (delta.isNull())
+            return;
+        m_last = pos;
+        sendMouse(QEvent::MouseMove, pos, Qt::NoButton, Qt::LeftButton);
+        return;
+    }
+    case Mode::Scroll:
+        if (delta.isNull())
+            return;
+        m_last = pos;
+        m_clock.restart();
+        m_trail.append({m_eventTime, pos});
+        if (m_trail.size() > 64)
+            m_trail.removeFirst();
+        scroll(delta, false);
+        return;
+    case Mode::Pinch: // se levantó uno de los dos: sigue con el otro, sin salto
+        m_mode = Mode::Scroll;
+        m_last = pos;
+        m_trail.clear();
+        m_clock.restart();
+        return;
+    default:
+        return;
+    }
+}
+
+void TouchInput::moveTwo(const QPointF& a, const QPointF& b) {
+    const QPointF center = (a + b) / 2.0;
+    const double spread = std::max(24.0, length(a - b));
+    if (m_mode != Mode::Pinch) {
+        m_holdTimer.stop();
+        m_menuTimer.stop();
+        if (m_mode == Mode::Mouse) {
+            if (auto* canvas = qobject_cast<CanvasWidget*>(m_target.data())) {
+                canvas->cancelInteraction(); // el primer dedo no quería dibujar
+                sendMouse(QEvent::MouseButtonRelease, m_last, Qt::LeftButton, Qt::NoButton);
+                m_onCanvas = true;
+            } else {
+                dropMouse();
+            }
+        }
+        m_mode = Mode::Pinch;
+        m_last = center;
+        m_spread = spread;
+        m_trail.clear();
+        return;
+    }
+    const QPointF delta = center - m_last;
+    m_last = center;
+    scroll(delta, false);
+    m_zoomCarry += std::log(spread / m_spread) / 0.0015; // la escala de Ctrl+rueda del lienzo
+    m_spread = spread;
+    if (const int zoom = int(m_zoomCarry)) {
+        m_zoomCarry -= zoom;
+        if (m_onCanvas || (m_target && m_target->inherits("finily::SplitReferencePane")))
+            sendWheel({}, zoom, center);
+    }
+}
+
+// Dos o tres dedos que se posan y se levantan casi a la vez, sin moverse.
+void TouchInput::watchTap(const QTouchEvent& event) {
+    if (event.type() == QEvent::TouchBegin) {
+        m_tapSpots.clear();
+        m_tapStart = m_eventTime;
+        m_tapPossible = !m_penDown && !(m_sincePenNear.isValid() && m_sincePenNear.elapsed() < kPenNearMs);
+    }
+    for (const QEventPoint& p : event.points()) {
+        if (p.state() == QEventPoint::Pressed)
+            m_tapSpots.insert(p.id(), p.scenePosition());
+        else if (length(p.scenePosition() - m_tapSpots.value(p.id(), kOutside)) > kTapSlop)
+            m_tapPossible = false;
+    }
+}
+
+bool TouchInput::finishTap() {
+    auto* canvas = qobject_cast<CanvasWidget*>(m_target.data());
+    const int fingers = int(m_tapSpots.size());
+    if (!m_tapPossible || !canvas || !onFingersTap || m_mode == Mode::Ignored || m_mode == Mode::Idle
+        || m_eventTime - m_tapStart > kTapMs || fingers < 2 || fingers > 3)
+        return false;
+    m_tapPossible = false;
+    canvas->setViewport(m_tapView);
+    onFingersTap(fingers);
+    return true;
+}
+
+void TouchInput::finish(const QPointF& pos) {
+    m_holdTimer.stop();
+    m_menuTimer.stop();
+    switch (m_mode) {
+    case Mode::Waiting:
+        if (m_onCanvas) {
+            break; // un toque con el dedo no escribe
+        }
+        pressMouse(Qt::LeftButton);
+        [[fallthrough]];
+    case Mode::Mouse:
+        sendMouse(QEvent::MouseButtonRelease, pos, Qt::LeftButton, Qt::NoButton);
+        break;
+    case Mode::Scroll:
+        m_speed = m_clock.elapsed() < 60 ? releaseSpeed() : QPointF();
+        if (length(m_speed) > 0.15) {
+            m_clock.restart();
+            m_coastTimer.start();
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+void TouchInput::cancel() {
+    m_holdTimer.stop();
+    m_menuTimer.stop();
+    if (m_mode == Mode::Mouse) {
+        if (auto* canvas = qobject_cast<CanvasWidget*>(m_target.data()))
+            canvas->cancelInteraction();
+        dropMouse();
+    }
+    if (m_mode != Mode::Idle)
+        m_mode = Mode::Ignored;
+}
+
+void TouchInput::pressMouse(Qt::MouseButton button) {
+    m_mode = Mode::Mouse;
+    sendMouse(QEvent::MouseMove, m_start, Qt::NoButton, Qt::NoButton);
+    sendMouse(QEvent::MouseButtonPress, m_start, button, button);
+}
+
+void TouchInput::sendMouse(QEvent::Type type, const QPointF& pos, Qt::MouseButton button, Qt::MouseButtons buttons) {
+    // Por la ventana, como un ratón de verdad: Qt decide a quién le toca.
+    QMouseEvent e(type, pos, pos, m_window->mapToGlobal(pos), button, buttons, Qt::NoModifier,
+                  Qt::MouseEventNotSynthesized);
+    QCoreApplication::sendEvent(m_window, &e);
+}
+
+void TouchInput::dropMouse() {
+    sendMouse(QEvent::MouseButtonRelease, kOutside, Qt::LeftButton, Qt::NoButton);
+}
+
+// probe: ¿hay algo que desplazar aquí? Si lo hay, ya se mueve.
+bool TouchInput::scroll(const QPointF& delta, bool probe) {
+    if (!m_target)
+        return false;
+    const bool horizontal = std::abs(delta.x()) > std::abs(delta.y());
+    m_carry += delta;
+    const QPoint px(int(m_carry.x()), int(m_carry.y()));
+    if (px.isNull())
+        return false;
+    for (QWidget* w = m_target; w; w = w->isWindow() ? nullptr : w->parentWidget()) {
+        QScrollBar* const v = scrollBarFor(w, false);
+        QScrollBar* const h = scrollBarFor(w, true);
+        if ((probe && (horizontal ? h : v)) || (!probe && (h || v))) {
+            if (h)
+                h->setValue(h->value() - px.x());
+            if (v)
+                v->setValue(v->value() - px.y());
+            m_carry -= px;
+            return true;
+        }
+    }
+    // Deslizadores y colores se arrastran de lado: ahí manda el ratón, no la rueda.
+    if (probe && horizontal && !m_target->inherits("finily::SplitReferencePane"))
+        return false;
+    if (!sendWheel(px, 0, m_last))
+        return false;
+    m_carry -= px;
+    return true;
+}
+
+bool TouchInput::sendWheel(const QPoint& pixels, int zoom, const QPointF& pos) {
+    const QPointF global = m_window->mapToGlobal(pos);
+    const QPoint angle = zoom ? QPoint(0, zoom) : pixels;
+    for (QPointer<QWidget> w = m_target; w; w = w->isWindow() ? nullptr : w->parentWidget()) {
+        QWheelEvent e(w->mapFrom(m_root, pos), global, pixels, angle, Qt::NoButton,
+                      zoom ? Qt::ControlModifier : Qt::NoModifier, Qt::NoScrollPhase, false);
+        e.ignore();
+        QCoreApplication::sendEvent(w, &e);
+        if (e.isAccepted())
+            return true;
+        if (!w)
+            return false;
+    }
+    return false;
+}
+
+QPointF TouchInput::releaseSpeed() const {
+    const auto recent = std::find_if(m_trail.cbegin(), m_trail.cend(), [this](const auto& sample) {
+        return sample.first + kTrailMs >= m_eventTime;
+    });
+    if (recent == m_trail.cend())
+        return {};
+    const double ms = double(m_trail.last().first) - double(recent->first);
+    if (ms < 10.0)
+        return {};
+    const QPointF speed = (m_trail.last().second - recent->second) / ms;
+    return speed * std::min(1.0, kMaxSpeed / std::max(length(speed), 1e-6));
+}
+
+void TouchInput::coast() {
+    const double ms = std::clamp<double>(double(m_clock.restart()), 1.0, 50.0);
+    m_speed *= std::exp(-ms / 200.0);
+    if (!m_target || length(m_speed) < 0.03) {
+        m_coastTimer.stop();
+        return;
+    }
+    scroll(m_speed * ms, false);
+}
+
+} // namespace finily

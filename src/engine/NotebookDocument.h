@@ -118,7 +118,6 @@ public:
     void setPageFormat(PageFormat format);
 
     DocumentKind documentKind() const { return m_documentKind; }
-    void setDocumentKind(DocumentKind kind) { m_documentKind = kind; }
 
     double templateScale() const { return m_templateScale; }
     void setTemplateScale(double scale);
@@ -218,7 +217,8 @@ private:
         qint64 undoBytes = 0;
     };
 
-    static qint64 estimateEntryBytes(const HistoryEntry& entry);
+    qint64 entryBytes(const HistoryEntry& entry, const DocumentSnapshot* current) const;
+    void settleNewestUndo(const DocumentSnapshot* current = nullptr);
     void enforceUndoBudget();
     HistoryRestoreResult restoreHistoryEntry(QVector<HistoryEntry>& source,
                                              QVector<HistoryEntry>& destination);

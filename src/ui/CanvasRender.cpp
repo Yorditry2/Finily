@@ -78,13 +78,6 @@ void blitImageRegion(QPainter& p, const QImage& img, const QRect& dirty, double 
     p.restore();
 }
 
-bool isAngleAttachedTo(const ShapeItem& shape, const QSet<QString>& selectedIds) {
-    return (shape.kind == ShapeKind::AngleMarker || shape.kind == ShapeKind::RightAngle)
-        && !selectedIds.isEmpty()
-        && std::any_of(shape.attachments.cbegin(), shape.attachments.cend(),
-                       [&](const ShapeAttachment& att) { return selectedIds.contains(att.targetId); });
-}
-
 qint64 steadyUs() {
     using namespace std::chrono;
     return duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count();
@@ -237,7 +230,6 @@ void CanvasWidget::repaintStaleStaticRegion() {
     m_staticStaleRect = {};
     QPainter p(&m_staticCache);
     paintStaticCacheRegion(p, logical, m_cacheViewport, dpr);
-    ++m_staticCacheGeneration;
 }
 
 void CanvasWidget::paintStaticCacheRegion(QPainter& p,
@@ -438,7 +430,6 @@ bool CanvasWidget::scrollStaticCacheToViewport() {
                                   physStrip.height() / dpr);
         paintStaticCacheRegion(p, logicalStrip, shiftedVp, dpr);
     }
-    ++m_staticCacheGeneration;
     return true;
 }
 
@@ -512,7 +503,6 @@ void CanvasWidget::rebuildStaticCache() {
         m_hlInk = QImage();
         m_cacheViewport = vp;
         m_staticCacheDirty = false;
-        ++m_staticCacheGeneration;
         return;
     }
 
@@ -650,7 +640,6 @@ void CanvasWidget::rebuildStaticCache() {
     p.restore();
     m_cacheViewport = vp;
     m_staticCacheDirty = false;
-    ++m_staticCacheGeneration;
 }
 
 bool CanvasWidget::appendStrokeToStaticCache(const Stroke& stroke) {
@@ -697,7 +686,6 @@ bool CanvasWidget::appendStrokeToStaticCache(const Stroke& stroke) {
             p.setClipRect(sheet, Qt::IntersectClip);
         drawStroke(p, stroke, !theme.isDark || hasPdfPage || lightBackdrop);
     }
-    ++m_staticCacheGeneration;
 
     const QPointF offset(vp.x, vp.y);
     QRect dirty = QRectF(wb.topLeft() * vp.zoom + offset, wb.bottomRight() * vp.zoom + offset)
@@ -867,18 +855,6 @@ void CanvasWidget::setupGpuCanvas() {
             PaintTraceScope trace(this);
             composeFrame(p, dirty);
         },
-        [this](GpuCanvasSurface::FastView& view) {
-            if (!fastViewportActive())
-                return false;
-            const Viewport& vp = m_doc.viewport();
-            const double s = vp.zoom / m_cacheViewport.zoom;
-            view.image = &m_staticCache;
-            view.generation = m_staticCacheGeneration;
-            view.scale = s;
-            view.offset = QPointF(vp.x - m_cacheViewport.x * s, vp.y - m_cacheViewport.y * s);
-            view.clearColor = canvasClearColor();
-            return true;
-        },
         this);
     m_gpuSurface->setGeometry(rect());
     m_gpuSurface->lower(); // el editor de texto en línea y demás hijos quedan encima
@@ -912,27 +888,8 @@ void CanvasWidget::fallbackToRaster(const QString& reason) {
 #endif
 }
 
-QColor CanvasWidget::canvasClearColor() const {
-    const ThemeConfig theme = effectiveThemeConfig(m_doc.themeId(), m_doc.customBackground());
-    const bool hasPdfPage = hasPdfBackground(m_doc.images());
-    const QRectF& pageSheet = m_doc.currentPage().notesSheetRect;
-    const QRectF sheet = hasPdfPage ? QRectF()
-        : (!pageSheet.isEmpty() ? pageSheet : sheetRectForPageFormat(m_doc.pageFormat()));
-    const bool finiteSheet = hasPdfPage || !sheet.isEmpty();
-    const QColor deskColor = (m_uiDarkMode || theme.isDark) ? QColor("#0b0b0d") : QColor("#f2f2f6");
-    return finiteSheet ? deskColor : theme.background;
-}
-
 // Renderizar en vivo al hacer zoom evita recortes ("texturas cargando"), borrosidad
 // temporal y desapariciones de figuras seleccionadas; los PDF ya usan cachedOverview al vuelo.
-bool CanvasWidget::fastViewportActive() const {
-    return false;
-}
-
-bool CanvasWidget::cacheHoldsSelection() const {
-    return !hasSelection();
-}
-
 void CanvasWidget::paintEvent(QPaintEvent* event) {
 #if FINILY_HAS_GPU_CANVAS
     if (m_gpuSurface) {
@@ -942,67 +899,6 @@ void CanvasWidget::paintEvent(QPaintEvent* event) {
     }
 #endif
     PaintTraceScope paintTraceScope(this);
-    if (fastViewportActive()) {
-        const Viewport& vp = m_doc.viewport();
-        QPainter p(this);
-        const ThemeConfig theme = effectiveThemeConfig(m_doc.themeId(), m_doc.customBackground());
-        const bool hasPdfPage = hasPdfBackground(m_doc.images());
-        const QRectF& pageSheet = m_doc.currentPage().notesSheetRect;
-        const QRectF sheet = hasPdfPage ? QRectF()
-            : (!pageSheet.isEmpty() ? pageSheet : sheetRectForPageFormat(m_doc.pageFormat()));
-        const bool finiteSheet = hasPdfPage || !sheet.isEmpty();
-        const QColor deskColor = (m_uiDarkMode || theme.isDark) ? QColor("#0b0b0d") : QColor("#f2f2f6");
-        p.fillRect(rect(), finiteSheet ? deskColor : theme.background);
-        if (!finiteSheet && vp.zoom > 0.0) {
-            p.save();
-            p.translate(vp.x, vp.y);
-            p.scale(vp.zoom, vp.zoom);
-            const QRectF visible(-vp.x / vp.zoom, -vp.y / vp.zoom,
-                                 width() / vp.zoom, height() / vp.zoom);
-            drawBackgroundTemplate(p, backgroundTemplate(), theme, vp, visible, templateScale());
-            p.restore();
-        }
-        const double s = vp.zoom / m_cacheViewport.zoom;
-        if (s < 0.999 && vp.zoom > 0.0) {
-            if (hasPdfPage) {
-                p.save();
-                p.translate(vp.x, vp.y);
-                p.scale(vp.zoom, vp.zoom);
-                const QRectF visible(-vp.x / vp.zoom, -vp.y / vp.zoom,
-                                     width() / vp.zoom, height() / vp.zoom);
-                p.setRenderHint(QPainter::SmoothPixmapTransform, true);
-                for (const auto& img : m_doc.images()) {
-                    if (!img.isPdfPage || !img.rect.intersects(visible))
-                        continue;
-                    p.fillRect(img.rect, Qt::white);
-                    const QImage ov = PdfPageCache::instance().cachedOverview(img.pdfSourcePath, img.pdfPageIndex);
-                    const QImage& fallback = !ov.isNull() ? ov : img.image;
-                    if (!fallback.isNull())
-                        p.drawImage(img.rect, fallback);
-                }
-                p.restore();
-            } else if (!sheet.isEmpty()) {
-                p.save();
-                p.translate(vp.x, vp.y);
-                p.scale(vp.zoom, vp.zoom);
-                p.fillRect(sheet, theme.background);
-                if (const auto& backdrop = m_doc.currentPage().backdrop; backdrop && backdrop->isValid())
-                    drawPageBackdrop(p, sheet, *backdrop);
-                QPen border(theme.isDark ? QColor(255, 255, 255, 38) : QColor(15, 23, 42, 36));
-                border.setWidthF(1.2 / vp.zoom);
-                p.setPen(border);
-                p.setBrush(Qt::NoBrush);
-                p.drawRect(sheet);
-                p.restore();
-            }
-        }
-        p.translate(vp.x - m_cacheViewport.x * s, vp.y - m_cacheViewport.y * s);
-        p.scale(s, s);
-        p.setRenderHint(QPainter::SmoothPixmapTransform, std::abs(s - 1.0) > 1e-4);
-        p.drawImage(QPointF(0, 0), m_staticCache);
-        return;
-    }
-
     const QRect dirty = event->rect().intersected(rect());
     if (dirty.isEmpty())
         return;
@@ -1235,54 +1131,40 @@ void CanvasWidget::composeFrame(QPainter& p, const QRect& dirty) {
     }
 
     if (m_hasActiveStroke) {
-        if (m_useIncrementalBezier && !m_liveInkLayer.isNull()
-            && m_liveInkLayer.size() == pixels && m_liveInkLayer.devicePixelRatio() == dpr) {
+        if (m_liveInkPending) {
+            m_liveInk.advance(m_activeStroke, m_liveInkLayer, vp, pixels, dpr);
+            m_liveInkPending = false;
+        }
+        // La predicción son solo 0..2 puntos extra: no se copia el trazo (O(1) por cuadro).
+        const QVector<StrokePoint> predicted =
+            (m_tipPredictionEnabled && m_activeStroke.hasHardwarePressure)
+                ? predictedTipPoints(m_activeStroke, vp.zoom)
+                : QVector<StrokePoint>();
+        if (m_activeStroke.tool == ToolType::Highlighter
+            && (m_pdfHighlightLatched || !m_activePdfHighlightRects.isEmpty())) {
             p.save();
-            p.resetTransform();
-            blitImageRegion(p, m_liveInkLayer, dirty, dpr, /*opaque=*/false);
+            p.setRenderHint(QPainter::Antialiasing, true);
+            p.setCompositionMode(lightHlBg ? QPainter::CompositionMode_Multiply
+                                           : QPainter::CompositionMode_SourceOver);
+            const double baseOp = (m_activeStroke.opacity >= 0.99 ? 0.24 : 1.0);
+            p.setOpacity(std::clamp(m_activeStroke.opacity, 0.0, 1.0) * baseOp);
+            p.setPen(Qt::NoPen);
+            p.setBrush(m_activeStroke.color);
+            for (const QRectF& hr : m_activePdfHighlightRects) {
+                const double h = std::clamp(hr.height() * 1.08, 4.0, 120.0);
+                const QRectF bar(hr.left(), hr.center().y() - h * 0.5, hr.width(), h);
+                p.drawRect(bar);
+            }
             p.restore();
-            if (m_bezierBuilder.hasLiveTip()) {
-                drawIncrementalStrokeSegment(
-                    p, m_activeStroke,
-                    {m_bezierBuilder.lastCommittedPoint(), m_bezierBuilder.liveTip()},
-                    vp.zoom);
-            }
+        } else if (LiveInkRenderer::eligible(m_activeStroke) && m_liveInk.usable(vp, pixels, dpr)
+            && m_liveInkLayer.devicePixelRatio() == dpr) {
+            m_liveInk.drawLive(p, m_activeStroke, predicted, m_liveInkLayer, dirty, lightHlBg);
         } else {
-            if (m_liveInkPending) {
-                m_liveInk.advance(m_activeStroke, m_liveInkLayer, vp, pixels, dpr);
-                m_liveInkPending = false;
-            }
-            // La predicción son solo 0..2 puntos extra: no se copia el trazo (O(1) por cuadro).
-            const QVector<StrokePoint> predicted =
-                (m_tipPredictionEnabled && m_activeStroke.hasHardwarePressure)
-                    ? predictedTipPoints(m_activeStroke, vp.zoom)
-                    : QVector<StrokePoint>();
-            if (m_activeStroke.tool == ToolType::Highlighter
-                && (m_pdfHighlightLatched || !m_activePdfHighlightRects.isEmpty())) {
-                p.save();
-                p.setRenderHint(QPainter::Antialiasing, true);
-                p.setCompositionMode(lightHlBg ? QPainter::CompositionMode_Multiply
-                                               : QPainter::CompositionMode_SourceOver);
-                const double baseOp = (m_activeStroke.opacity >= 0.99 ? 0.24 : 1.0);
-                p.setOpacity(std::clamp(m_activeStroke.opacity, 0.0, 1.0) * baseOp);
-                p.setPen(Qt::NoPen);
-                p.setBrush(m_activeStroke.color);
-                for (const QRectF& hr : m_activePdfHighlightRects) {
-                    const double h = std::clamp(hr.height() * 1.08, 4.0, 120.0);
-                    const QRectF bar(hr.left(), hr.center().y() - h * 0.5, hr.width(), h);
-                    p.drawRect(bar);
-                }
-                p.restore();
-            } else if (LiveInkRenderer::eligible(m_activeStroke) && m_liveInk.usable(vp, pixels, dpr)
-                && m_liveInkLayer.devicePixelRatio() == dpr) {
-                m_liveInk.drawLive(p, m_activeStroke, predicted, m_liveInkLayer, dirty, lightHlBg);
-            } else {
-                // Camino lento (ya O(n)): se anexan los puntos extra al trazo y se quitan después.
-                const qsizetype realSize = m_activeStroke.points.size();
-                m_activeStroke.points += predicted;
-                drawStroke(p, m_activeStroke, lightHlBg);
-                m_activeStroke.points.resize(realSize);
-            }
+            // Camino lento (ya O(n)): se anexan los puntos extra al trazo y se quitan después.
+            const qsizetype realSize = m_activeStroke.points.size();
+            m_activeStroke.points += predicted;
+            drawStroke(p, m_activeStroke, lightHlBg);
+            m_activeStroke.points.resize(realSize);
         }
     }
 
@@ -1468,54 +1350,6 @@ void CanvasWidget::composeFrame(QPainter& p, const QRect& dirty) {
         p.restore();
     }
 
-    if (m_radialOpen) {
-        p.save();
-        p.resetTransform();
-        p.setRenderHint(QPainter::Antialiasing, true);
-        const QPointF c = m_radialCenter;
-        const EditorPalette pal = editorPaletteFor(m_uiDarkMode); // el mismo material que las barras
-        QPainterPath ring;
-        ring.setFillRule(Qt::OddEvenFill);
-        ring.addEllipse(c, 76.0, 76.0);
-        ring.addEllipse(c, 24.0, 24.0);
-        p.setPen(QPen(pal.border, 1.0));
-        p.setBrush(pal.panel);
-        p.drawPath(ring);
-
-        const ToolType targetPen = (m_lastWriteTool == ToolType::Ballpoint) ? ToolType::Ballpoint : ToolType::Pen;
-        QVector<QColor> rColors = toolPalette(targetPen);
-        if (rColors.size() > 10)
-            rColors.resize(10);
-        if (rColors.isEmpty())
-            rColors.append(m_color);
-        const bool darkSheet = isCurrentSheetDark();
-        for (QColor& col : rColors)
-            col = resolveAdaptableInkColor(col, darkSheet);
-
-        const int count = int(rColors.size());
-        const double step = (2.0 * kPi) / std::max(1, count);
-        for (int i = 0; i < count; ++i) {
-            const double ang = -kPi / 2.0 + i * step;
-            const QPointF pt = c + QPointF(std::cos(ang) * 51.0, std::sin(ang) * 51.0);
-            const bool hov = (m_radialHoveredColor == i);
-            if (hov) {
-                p.setPen(QPen(kMarkBlue, 2.0));
-                p.setBrush(Qt::NoBrush);
-                p.drawEllipse(pt, 14.5, 14.5);
-            }
-            p.setPen(QPen(pal.border, 1.0));
-            p.setBrush(rColors[i]);
-            p.drawEllipse(pt, hov ? 11.0 : 8.5, hov ? 11.0 : 8.5);
-        }
-
-        p.setPen(QPen(pal.border, 1.0));
-        p.setBrush((m_radialHoveredColor >= 0 && m_radialHoveredColor < count)
-                       ? rColors[m_radialHoveredColor]
-                       : m_color);
-        p.drawEllipse(c, 8.0, 8.0);
-        p.restore();
-    }
-
     if (m_textEditor && m_textEditor->isVisible()) {
         QString raw = m_textEditor->text().trimmed();
         bool showLatexPreview = m_textEditor->draft.isLatex;
@@ -1608,61 +1442,6 @@ void CanvasWidget::composeFrame(QPainter& p, const QRect& dirty) {
                    fm.elidedText(tip, Qt::ElideRight, int(tw - 12.0)));
         p.restore();
     }
-}
-
-void CanvasWidget::updateRadialHover(const QPointF& screenPos) {
-    m_radialCursorPos = screenPos;
-    const QPointF d = screenPos - m_radialCenter;
-    const double r = std::hypot(d.x(), d.y());
-    int newCol = -1;
-    if (r >= 20.0 && r <= 110.0) {
-        const ToolType targetPen = (m_lastWriteTool == ToolType::Ballpoint) ? ToolType::Ballpoint : ToolType::Pen;
-        const int count = std::clamp(int(toolPalette(targetPen).size()), 1, 10);
-        const double step = (2.0 * kPi) / count;
-        double ang = std::atan2(d.y(), d.x()) + kPi / 2.0 + step * 0.5;
-        while (ang < 0.0)
-            ang += 2.0 * kPi;
-        while (ang >= 2.0 * kPi)
-            ang -= 2.0 * kPi;
-        newCol = std::clamp(int(ang / step), 0, count - 1);
-    }
-    m_radialHoveredColor = newCol;
-    update(radialMenuRect());
-}
-
-void CanvasWidget::commitRadialSelection(bool quickTap) {
-    const QRect dirty = radialMenuRect();
-    const int colIdx = m_radialHoveredColor;
-    m_radialOpen = false;
-    m_radialHoveredColor = -1;
-    m_radialHoveredTool = -1;
-    const ToolType targetPen = (m_lastWriteTool == ToolType::Ballpoint) ? ToolType::Ballpoint : ToolType::Pen;
-    if (colIdx >= 0) {
-        QVector<QColor> rColors = toolPalette(targetPen);
-        if (rColors.size() > 10)
-            rColors.resize(10);
-        const bool darkSheet = isCurrentSheetDark();
-        if (colIdx < rColors.size()) {
-            // Primero volvemos al lápiz y limpiamos selección para no recolorear objetos por accidente.
-            if (m_tool != ToolType::Pen && m_tool != ToolType::Ballpoint)
-                setTool(targetPen);
-            if (hasSelection())
-                clearSelection();
-            setToolColorIndex(targetPen, colIdx);
-            setInkColor(resolveAdaptableInkColor(rColors[colIdx], darkSheet));
-        }
-    } else if (quickTap) {
-        setTool(targetPen);
-    }
-    updateCursorShape();
-    if (!dirty.isEmpty())
-        update(dirty);
-}
-
-QRect CanvasWidget::radialMenuRect() const {
-    return QRectF(m_radialCenter - QPointF(92.0, 92.0), QSizeF(184.0, 184.0))
-        .toAlignedRect()
-        .intersected(rect());
 }
 
 double CanvasWidget::laserScale() const {

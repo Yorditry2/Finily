@@ -78,16 +78,4 @@ void paintMiniTemplate(QPainter& painter, const QRectF& area, const ThemeConfig&
 QPointF wheelScroll(const QWheelEvent& event);
 constexpr int kScrollStep = 60; // para las listas de Qt, que avanzan tres de estos por paso
 
-class FinilyBadge : public QWidget {
-public:
-    explicit FinilyBadge(QWidget* parent = nullptr);
-    void setDark(bool dark);
-
-protected:
-    void paintEvent(QPaintEvent* event) override;
-
-private:
-    bool m_dark = false;
-};
-
 } // namespace finily

@@ -324,7 +324,11 @@ void ObjectCard::paintEvent(QPaintEvent*) {
         return;
     }
 
+#ifdef Q_OS_ANDROID
+    const qreal shown = 1.0; // con el dedo no hay «pasar por encima»
+#else
     const qreal shown = std::clamp((m_hover - 0.3) / 0.7, 0.0, 1.0);
+#endif
     const SheetColors sc = sheetColors(m_dark);
     painter.save();
     if (m_favoriteBadge || (m_favoriteButton && shown > 0.0)) {
