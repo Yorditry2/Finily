@@ -1,5 +1,7 @@
 #include "engine/PageTemplates.h"
 
+#include "engine/UserTemplates.h"
+
 #include <QGuiApplication>
 #include <QFont>
 #include <QPainter>
@@ -118,7 +120,7 @@ void flashcards(const Sheet& s) {
 } // namespace
 
 bool isPageTemplate(BackgroundTemplate tpl) {
-    return tpl >= BackgroundTemplate::Schedule && tpl <= kLastBackgroundTemplate;
+    return (tpl >= BackgroundTemplate::Schedule && tpl <= kLastBackgroundTemplate) || isUserTemplate(tpl);
 }
 
 void paintPageTemplate(QPainter& painter, BackgroundTemplate tpl, const QRectF& sheet, bool darkPaper) {
@@ -127,6 +129,17 @@ void paintPageTemplate(QPainter& painter, BackgroundTemplate tpl, const QRectF& 
     painter.save();
     painter.setClipRect(sheet, Qt::IntersectClip);
     painter.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing);
+    if (isUserTemplate(tpl)) {
+        // Entera y sin deformar, centrada en la hoja.
+        if (const QImage image = userTemplateImage(tpl); !image.isNull()) {
+            QRectF target(QPointF(), QSizeF(image.size()).scaled(sheet.size(), Qt::KeepAspectRatio));
+            target.moveCenter(sheet.center());
+            painter.setRenderHint(QPainter::SmoothPixmapTransform);
+            painter.drawImage(target, image);
+        }
+        painter.restore();
+        return;
+    }
     painter.translate(sheet.topLeft());
     const Sheet s(painter, sheet.size(), QColor(darkPaper ? "#F4F4F5" : "#3F3F46"));
     switch (tpl) {

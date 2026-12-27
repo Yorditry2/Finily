@@ -30,9 +30,9 @@ void FloatingToolbar::showToast(const QString& message, bool withUndo) {
     });
 }
 
-void FloatingToolbar::showNewTabMenu(const QRect& anchorRect) {
+void FloatingToolbar::showNewTabMenu(const QRect& anchorRect, bool canCreate) {
     openDocPicker(anchorRect, tr("Abrir otro"), {}, m_canvas ? m_canvas->currentFilePath() : QString(),
-                  [this](const QString& path) { emit openNotebookInNewTabRequested(path); });
+                  [this](const QString& path) { emit openNotebookInNewTabRequested(path); }, canCreate);
 }
 
 void FloatingToolbar::showTabMenu(int index, const QPoint& globalPos) {

@@ -1,4 +1,5 @@
 #include "engine/PageTemplates.h"
+#include "engine/UserTemplates.h"
 #include "engine/DocumentSerializer.h"
 
 #include "core/Utils.h"
@@ -448,6 +449,8 @@ bool serializePages(const QVector<PageData>& pages, SerializedPages& out) {
         if (out.count++ > 0)
             out.json += ',';
         out.json += QJsonDocument(object).toJson(QJsonDocument::Compact);
+        if (page.background && isUserTemplate(*page.background))
+            out.userTemplates.insert(int(*page.background));
         return true;
     };
     if (pages.isEmpty() && !append(PageData{}))
@@ -474,6 +477,18 @@ bool writeSerializedDocumentToFile(const QString& path, const SerializedPages& p
     const int clampedPage = std::clamp(currentPage, 0, pages.count - 1);
     root.remove("viewport");
     root.insert("version", 5);
+    // Las hojas propias viajan dentro. La clave ordena justo después de «pages»: así los demás datos
+    // siguen al principio o al final del archivo, que es lo único que lee readNotebookMetadata.
+    QSet<int> used = pages.userTemplates;
+    used.insert(root.value("template").toInt());
+    QJsonObject sheets;
+    for (const int id : std::as_const(used)) {
+        if (const QByteArray data = userTemplateData(BackgroundTemplate(id)); !data.isEmpty())
+            sheets.insert(QString::number(id), QString::fromLatin1(data.toBase64()));
+    }
+    root.remove("pagesSheets");
+    if (!sheets.isEmpty())
+        root.insert("pagesSheets", sheets);
     root.insert("pages", QString()); // hueco: aquí va el texto ya preparado de las páginas
     root.insert("currentPageIndex", clampedPage);
     const QByteArray frame = QJsonDocument(root).toJson(QJsonDocument::Compact);
@@ -570,6 +585,9 @@ QJsonObject loadDocumentFromFile(const QString& path, QString* outError) {
             }
         }
     }
+    const QJsonObject sheets = root.value("pagesSheets").toObject();
+    for (auto it = sheets.begin(); it != sheets.end(); ++it)
+        registerUserTemplate(it.key().toInt(), QByteArray::fromBase64(it.value().toString().toLatin1()));
     return root;
 }
 
@@ -942,8 +960,7 @@ PageData deserializePage(const QJsonObject& root,
         viewport = {x, y, std::clamp(zoom, 0.2, 20.0)};
     std::optional<BackgroundTemplate> background;
     const int storedBackground = root.value("pageBackground").toInt(-1);
-    if (storedBackground >= int(BackgroundTemplate::Blank)
-        && storedBackground <= int(kLastBackgroundTemplate)) {
+    if (isValidBackground(storedBackground)) {
         background = BackgroundTemplate(storedBackground);
     }
     std::optional<PageBackdrop> backdrop;
@@ -1296,8 +1313,8 @@ QImage renderCoverFromFile(const QString& notebookPath) {
     if (root.isEmpty())
         return {};
     const int themeInt = std::clamp(root.value("theme").toInt(0), 0, int(ThemeId::PaperCream));
-    const int tplInt = std::clamp(root.value("template").toInt(int(BackgroundTemplate::Dots)),
-                                  0, int(kLastBackgroundTemplate));
+    const int storedTpl = root.value("template").toInt(int(BackgroundTemplate::Dots));
+    const int tplInt = isValidBackground(storedTpl) ? storedTpl : int(BackgroundTemplate::Dots);
     const PageFormat pageFmt =
         pageFormatFromInt(root.value("pageFormat").toInt(int(PageFormat::Infinite)));
     const double tplScale = clampTemplateScale(root.value("templateScale").toDouble(1.0));
@@ -1417,7 +1434,7 @@ NotebookFileMeta readNotebookMetadata(const QString& path) {
     }
     if ((!tail.isEmpty() && lastMatchInt(tail, tplRe, val)) || lastMatchInt(head, tplRe, val)) {
         anyMatched = true;
-        if (val >= 0 && val <= int(kLastBackgroundTemplate))
+        if (isValidBackground(val))
             meta.tpl = static_cast<BackgroundTemplate>(val);
     }
     if ((!tail.isEmpty() && lastMatchDouble(tail, scaleRe, dval)) || lastMatchDouble(head, scaleRe, dval)) {

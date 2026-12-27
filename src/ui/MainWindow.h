@@ -21,6 +21,8 @@ class WacomPadListener;
 class FloatingToolbar;
 class HomeScreen;
 class ConfirmDialog;
+class NewBoardSheet;
+class NewNotebookSheet;
 class SplitDividerHandle;
 class SplitOverlay;
 class SplitMapPopover;
@@ -62,6 +64,8 @@ private:
     QStringList saveAllDirtyTabsBeforeExit(); // nombres de los que no se pudieron guardar
     bool readyToExit();
     ConfirmDialog* m_exitWarning = nullptr;
+    NewBoardSheet* m_boardSheet = nullptr; // las mismas del Inicio, encima de la clase
+    NewNotebookSheet* m_notebookSheet = nullptr;
     bool m_closeWithoutSaving = false;
     bool openInReusableOrNewTab(const std::function<bool()>& loader);
     void launchNewDocument(const NewDocumentSpec& spec);
@@ -122,6 +126,7 @@ private:
     void layoutChildren();
     void updateWindowTitle();
     void showEditorPage();
+    void createFromEditor(DocumentKind kind);
     void showHomePage();
     bool saveAndShowHome();
     void startUpdateInstall();

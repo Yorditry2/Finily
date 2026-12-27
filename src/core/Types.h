@@ -268,6 +268,12 @@ enum class BackgroundTemplate {
     Flashcards
 };
 inline constexpr BackgroundTemplate kLastBackgroundTemplate = BackgroundTemplate::Flashcards;
+// Desde aquí, plantillas del usuario: ver engine/UserTemplates.h.
+inline constexpr int kUserTemplateBase = 1 << 30;
+inline constexpr bool isUserTemplate(BackgroundTemplate tpl) { return int(tpl) >= kUserTemplateBase; }
+inline constexpr bool isValidBackground(int value) {
+    return (value >= 0 && value <= int(kLastBackgroundTemplate)) || value >= kUserTemplateBase;
+}
 
 enum class PageFormat {
     Infinite = 0,

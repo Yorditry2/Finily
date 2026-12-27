@@ -442,7 +442,7 @@ bool LibraryStore::setBoardStyle(const QString& path, ThemeId theme,
                                  const QColor& customBackground, BackgroundTemplate tpl,
                                  double templateScale) {
     const int themeClamped = std::clamp(int(theme), 0, int(ThemeId::PaperCream));
-    const int tplClamped = std::clamp(int(tpl), 0, int(kLastBackgroundTemplate));
+    const int tplClamped = isValidBackground(int(tpl)) ? int(tpl) : int(BackgroundTemplate::Dots);
     const double scaleClamped = clampTemplateScale(templateScale);
     const bool ok = updateNotebookRootJson(path, [&](QJsonObject& root) {
         root.insert(QStringLiteral("theme"), themeClamped);

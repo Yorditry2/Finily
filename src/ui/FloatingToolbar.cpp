@@ -176,7 +176,7 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
     connect(m_topBar, &EditorTopBar::tabSelected, this, &FloatingToolbar::switchTabRequested);
     connect(m_topBar, &EditorTopBar::closeTabRequested, this, &FloatingToolbar::closeTabRequested);
     connect(m_topBar, &EditorTopBar::renameStarted, this, &FloatingToolbar::closeTransientPopovers);
-    connect(m_topBar, &EditorTopBar::addTabRequested, this, &FloatingToolbar::showNewTabMenu);
+    connect(m_topBar, &EditorTopBar::addTabRequested, this, [this](const QRect& anchor) { showNewTabMenu(anchor); });
     connect(m_topBar, &EditorTopBar::tabRenamed, this, [this](int idx, const QString& title) {
         emit switchTabRequested(idx);
         emit renameRequested(title);
@@ -391,7 +391,12 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
         emit closeTabRequested(idx);
     });
     connect(m_docsPopover, &EditorDocsPopover::openAnotherRequested, this, [this] {
-        showNewTabMenu(m_topBar->titleButtonRect());
+        showNewTabMenu(m_topBar->titleButtonRect(), false); // crear ya estaba en el menú del que viene
+    });
+    connect(m_docsPopover, &EditorDocsPopover::createRequested, this, [this](DocumentKind kind) {
+        m_docPicked = {};
+        closeTransientPopovers();
+        emit newDocumentRequested(kind);
     });
     const auto picked = [this](const QString& path) {
         const auto cb = std::exchange(m_docPicked, {});
@@ -1702,7 +1707,8 @@ void FloatingToolbar::openCardAt(const QRect& anchor, EditorGlassCard* card) {
 }
 
 void FloatingToolbar::openDocPicker(const QRect& anchor, const QString& title, const QString& sameLabel,
-                                    const QString& exceptPath, std::function<void(const QString&)> picked) {
+                                    const QString& exceptPath, std::function<void(const QString&)> picked,
+                                    bool canCreate) {
     const bool wasOpen = isCardOpen(m_docsPopover) && m_docPicked;
     closeTransientPopovers();
     m_docPicked = {};
@@ -1724,7 +1730,7 @@ void FloatingToolbar::openDocPicker(const QRect& anchor, const QString& title, c
         items.append(item);
     }
     m_docPicked = std::move(picked);
-    m_docsPopover->configurePicker(title, sameLabel, items);
+    m_docsPopover->configurePicker(title, sameLabel, items, canCreate);
     showToolCard(m_docsPopover, anchor);
 }
 

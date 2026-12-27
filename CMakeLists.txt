@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(finily VERSION 0.6.0 LANGUAGES CXX)
+project(finily VERSION 0.6.1 LANGUAGES CXX)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type (Release, RelWithDebInfo, Debug)" FORCE)
@@ -35,6 +35,8 @@ add_library(finily_engine STATIC
     src/engine/InkEngine.cpp
     src/engine/PageTemplates.cpp
     src/engine/PageTemplates.h
+    src/engine/UserTemplates.cpp
+    src/engine/UserTemplates.h
     src/engine/LiveStroke.h
     src/engine/LiveStroke.cpp
     src/engine/GeometryEngine.h
@@ -340,6 +342,7 @@ if(FINILY_BUILD_TESTS)
     finily_add_test(test_smart_guides tests/test_smart_guides.cpp)
     finily_add_test(test_lasso tests/test_lasso.cpp)
     finily_add_test(test_document_and_pdf tests/test_document_and_pdf.cpp)
+    finily_add_test(test_user_templates tests/test_user_templates.cpp)
     finily_add_test(test_text_and_slides tests/test_text_and_slides.cpp)
     finily_add_test(test_math_render tests/test_math_render.cpp)
     finily_add_test(test_math_ocr tests/test_math_ocr.cpp)

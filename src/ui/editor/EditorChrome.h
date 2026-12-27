@@ -198,7 +198,7 @@ private:
     bool m_skipRelease = false;
 };
 
-// Menú desplegable del título del documento (documentos abiertos + abrir otro).
+// Menú desplegable del título del documento (documentos abiertos + crear o abrir otro).
 class EditorDocsPopover : public EditorGlassCard {
     Q_OBJECT
 
@@ -207,7 +207,8 @@ public:
 
     void configure(const QVector<EditorTabItem>& tabs);
     // Elegir un documento de la biblioteca. `sameLabel` vacío: sin la fila «otra parte de este mismo».
-    void configurePicker(const QString& title, const QString& sameLabel, const QVector<EditorTabItem>& docs);
+    void configurePicker(const QString& title, const QString& sameLabel, const QVector<EditorTabItem>& docs,
+                         bool canCreate = false);
     void applyEditorTheme(bool dark) override;
 
 signals:
@@ -216,6 +217,7 @@ signals:
     void tabSelected(int index);
     void closeTabRequested(int index);
     void openAnotherRequested();
+    void createRequested(finily::DocumentKind kind);
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -235,9 +237,11 @@ private:
     QRectF listClipRect() const;
     QRectF rowRect(int idx) const;
     QRectF closeRect(int idx) const;
-    QRectF openAnotherRect() const;
+    QRectF footerRect(int idx) const;
+    int footerAt(const QPointF& pos) const;
     void loadRows(const QVector<EditorTabItem>& items);
     QRectF sameRect() const;
+    qreal createTop() const;
     qreal listTop() const;
     bool rowsClose() const { return !m_picking && m_rows.size() > 1; }
 
@@ -247,7 +251,10 @@ private:
     QVector<DocRow> m_rows;
     qreal m_scroll = 0.0;
     qreal m_maxScroll = 0.0;
-    int m_hoverRow = -1; // -1 nada, 0..N-1 fila, -2 «Abrir otro», -3 «este mismo»
+    // Filas fijas: crear y abrir.
+    enum class Footer { Board, Notebook, OpenAnother };
+    QVector<Footer> m_footer;
+    int m_hoverRow = -1; // -1 nada, 0..N-1 fila, -3 «este mismo», -10-i fila fija
     int m_hoverClose = -1;
 };
 

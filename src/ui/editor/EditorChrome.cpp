@@ -820,7 +820,7 @@ void EditorTopBar::mouseMoveEvent(QMouseEvent* event) {
             case HitKind::TitleMenu: tip = QStringLiteral("%1 · Doble clic para cambiarle el nombre").arg(h.label); break;
             case HitKind::Tab: tip = h.label; break;
             case HitKind::TabClose: tip = QStringLiteral("Cerrar pestaña · Ctrl W"); break;
-            case HitKind::NewTab: tip = QStringLiteral("Abrir otro"); break;
+            case HitKind::NewTab: tip = QStringLiteral("Crear o abrir"); break;
             case HitKind::Undo: tip = QStringLiteral("Deshacer · Ctrl Z"); break;
             case HitKind::Redo: tip = QStringLiteral("Rehacer · Ctrl Y"); break;
             case HitKind::Paper: tip = QStringLiteral("Color y rayado de la hoja"); break;
@@ -1006,12 +1006,15 @@ void EditorDocsPopover::applyEditorTheme(bool dark) {
 
 void EditorDocsPopover::configure(const QVector<EditorTabItem>& tabs) {
     m_picking = false;
+    m_footer = {Footer::Board, Footer::Notebook, Footer::OpenAnother};
     loadRows(tabs);
     rebuildLayout();
 }
 
-void EditorDocsPopover::configurePicker(const QString& title, const QString& sameLabel, const QVector<EditorTabItem>& docs) {
+void EditorDocsPopover::configurePicker(const QString& title, const QString& sameLabel, const QVector<EditorTabItem>& docs,
+                                        bool canCreate) {
     m_picking = true;
+    m_footer = canCreate ? QVector<Footer>{Footer::Board, Footer::Notebook} : QVector<Footer>{};
     m_title = title;
     m_sameLabel = sameLabel;
     loadRows(docs);
@@ -1047,31 +1050,40 @@ void EditorDocsPopover::loadRows(const QVector<EditorTabItem>& items) {
     update();
 }
 
+// Al elegir, crear va encima del título de la lista; en el menú de abiertos, debajo.
+qreal EditorDocsPopover::createTop() const {
+    return m_picking ? m_footer.size() * 46.0 : 0.0;
+}
+
 qreal EditorDocsPopover::listTop() const {
-    return !m_picking ? 8.0 : (m_sameLabel.isEmpty() ? 42.0 : 102.0);
+    if (!m_picking)
+        return 8.0;
+    if (m_rows.isEmpty() && !m_footer.isEmpty())
+        return createTop() + 8.0; // sin nada que abrir sobra el título
+    return createTop() + (m_sameLabel.isEmpty() ? 42.0 : 102.0);
 }
 
 QRectF EditorDocsPopover::sameRect() const {
-    return m_picking && !m_sameLabel.isEmpty() ? QRectF(8.0, 42.0, width() - 16.0, 54.0) : QRectF();
+    return m_picking && !m_sameLabel.isEmpty() ? QRectF(8.0, createTop() + 42.0, width() - 16.0, 54.0) : QRectF();
 }
 
 void EditorDocsPopover::rebuildLayout() {
     const int kW = m_picking ? 330 : 320;
     constexpr int kPad = 8;
     constexpr int kRowH = 54;
-    const int kOpenH = m_picking ? -2 : 46;
+    const int footerH = m_picking ? -2 : int(m_footer.size()) * 46;
 
     const int rawListH = int(m_rows.size()) * kRowH;
     const int listH = int(listClipRect().height());
     m_maxScroll = std::max(0.0, qreal(rawListH - listH));
     m_scroll = std::clamp(m_scroll, 0.0, m_maxScroll);
 
-    const int totalH = int(listTop()) + listH + 2 + kOpenH + kPad;
+    const int totalH = int(listTop()) + listH + 2 + footerH + kPad;
     setFixedSize(kW, totalH);
 }
 
 QRectF EditorDocsPopover::listClipRect() const {
-    const int listH = std::min(int(m_rows.size()) * 54, m_picking ? 420 : 324);
+    const int listH = std::min(int(m_rows.size()) * 54, m_picking && m_footer.isEmpty() ? 420 : 324);
     return QRectF(8.0, listTop(), width() - 16.0, listH);
 }
 
@@ -1084,11 +1096,15 @@ QRectF EditorDocsPopover::closeRect(int idx) const {
     return QRectF(r.right() - 34.0, r.center().y() - 13.0, 26.0, 26.0);
 }
 
-QRectF EditorDocsPopover::openAnotherRect() const {
-    if (m_picking)
-        return {};
-    const QRectF clip = listClipRect();
-    return QRectF(8.0, clip.bottom() + 2.0, width() - 16.0, 46.0);
+QRectF EditorDocsPopover::footerRect(int idx) const {
+    return QRectF(8.0, (m_picking ? 8.0 : listClipRect().bottom() + 2.0) + idx * 46.0, width() - 16.0, 46.0);
+}
+
+int EditorDocsPopover::footerAt(const QPointF& pos) const {
+    for (int i = 0; i < m_footer.size(); ++i)
+        if (footerRect(i).contains(pos))
+            return i;
+    return -1;
 }
 
 void EditorDocsPopover::paintEvent(QPaintEvent* event) {
@@ -1103,7 +1119,8 @@ void EditorDocsPopover::paintEvent(QPaintEvent* event) {
     if (m_picking) {
         p.setFont(editorFont(14.0, QFont::DemiBold));
         p.setPen(m_pal.text);
-        p.drawText(QRectF(20.0, 8.0, width() - 40.0, 34.0), Qt::AlignLeft | Qt::AlignVCenter, m_title);
+        if (!m_rows.isEmpty() || m_footer.isEmpty())
+            p.drawText(QRectF(20.0, createTop() + 8.0, width() - 40.0, 34.0), Qt::AlignLeft | Qt::AlignVCenter, m_title);
         if (const QRectF same = sameRect(); !same.isEmpty()) {
             p.setPen(Qt::NoPen);
             p.setBrush(m_hoverRow == -3 ? onBg : m_pal.hover);
@@ -1186,28 +1203,32 @@ void EditorDocsPopover::paintEvent(QPaintEvent* event) {
     }
     p.restore();
 
-    if (m_picking)
-        return;
-    // Botón inferior «+ Abrir otro»
-    const QRectF openR = openAnotherRect();
-    if (m_hoverRow == -2) {
-        p.setPen(Qt::NoPen);
-        p.setBrush(m_pal.hover);
-        p.drawRoundedRect(openR, 14.0, 14.0);
-    }
-    paintUiIcon(&p, QRectF(openR.left() + 14.0, openR.center().y() - 9.0, 18.0, 18.0),
-                QStringLiteral("plus"), m_pal.text, QStringLiteral("ui"));
     p.setFont(editorFont(14.0, QFont::Medium));
-    p.setPen(m_pal.text);
-    p.drawText(openR.adjusted(44.0, 0.0, -14.0, 0.0), Qt::AlignLeft | Qt::AlignVCenter, tr("Abrir otro"));
+    for (int i = 0; i < m_footer.size(); ++i) {
+        const QRectF r = footerRect(i);
+        if (m_hoverRow == -10 - i) {
+            p.setPen(Qt::NoPen);
+            p.setBrush(m_pal.hover);
+            p.drawRoundedRect(r, 14.0, 14.0);
+        }
+        const Footer kind = m_footer.at(i);
+        paintUiIcon(&p, QRectF(r.left() + 14.0, r.center().y() - 9.0, 18.0, 18.0),
+                    kind == Footer::Board ? QStringLiteral("board")
+                    : kind == Footer::Notebook ? QStringLiteral("book") : QStringLiteral("folder"),
+                    m_pal.text, QStringLiteral("ui"));
+        p.setPen(m_pal.text);
+        p.drawText(r.adjusted(44.0, 0.0, -14.0, 0.0), Qt::AlignLeft | Qt::AlignVCenter,
+                   kind == Footer::Board ? tr("Nueva pizarra")
+                   : kind == Footer::Notebook ? tr("Nuevo cuaderno") : tr("Abrir otro"));
+    }
 }
 
 void EditorDocsPopover::mouseMoveEvent(QMouseEvent* event) {
     const QPointF pos = event->position();
     int nextRow = -1;
     int nextClose = -1;
-    if (openAnotherRect().contains(pos)) {
-        nextRow = -2;
+    if (const int f = footerAt(pos); f >= 0) {
+        nextRow = -10 - f;
     } else if (sameRect().contains(pos)) {
         nextRow = -3;
     } else if (listClipRect().contains(pos)) {
@@ -1252,8 +1273,12 @@ void EditorDocsPopover::mouseReleaseEvent(QMouseEvent* event) {
         emit samePicked();
         return;
     }
-    if (openAnotherRect().contains(pos)) {
-        emit openAnotherRequested();
+    if (const int f = footerAt(pos); f >= 0) {
+        const Footer kind = m_footer.at(f);
+        if (kind == Footer::OpenAnother)
+            emit openAnotherRequested();
+        else
+            emit createRequested(kind == Footer::Board ? DocumentKind::Board : DocumentKind::Notebook);
         return;
     }
     if (listClipRect().contains(pos)) {

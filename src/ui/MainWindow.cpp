@@ -10,6 +10,8 @@
 #include "ui/HomeScreen.h"
 #include "ui/home/HomeTheme.h"
 #include "ui/home/HomeMotion.h"
+#include "ui/home/NewBoardSheet.h"
+#include "ui/home/NewNotebookSheet.h"
 #include "ui/SplitReferencePane.h"
 #include "ui/WacomPadListener.h"
 #include "ui/welcome/WelcomeWidget.h"
@@ -267,6 +269,7 @@ void MainWindow::setupToolbarConnections() {
         if (!openNotebookInTab(path, true) && m_toolbar)
             m_toolbar->showToast(tr("No se pudo abrir el cuaderno"));
     });
+    connect(m_toolbar, &FloatingToolbar::newDocumentRequested, this, &MainWindow::createFromEditor);
     connect(m_toolbar, &FloatingToolbar::switchTabRequested, this, &MainWindow::switchToTab);
     connect(m_toolbar, &FloatingToolbar::closeTabRequested, this, &MainWindow::closeTab);
     connect(m_toolbar, &FloatingToolbar::splitViewToggled, this, &MainWindow::toggleSplitView);
@@ -643,6 +646,43 @@ bool MainWindow::openInReusableOrNewTab(const std::function<bool()>& loader) {
     if (m_splitActive)
         refreshSplit();
     return true;
+}
+
+void MainWindow::createFromEditor(DocumentKind kind) {
+    // Hijas de la ventana, no del editor: así sus atajos (P, Supr, Ctrl+Z…) no llegan a la clase de debajo.
+    const auto prepare = [this](auto* sheet) {
+        connect(sheet, &GlassSheet::closed, this, [this] {
+            if (m_stack->currentWidget() == m_container)
+                m_canvas->setFocus();
+        });
+        using Sheet = std::remove_pointer_t<decltype(sheet)>;
+        connect(sheet, &Sheet::tagCreateRequested, this, [sheet](const QString& name) {
+            if (!LibraryStore::createTag(name).id.isEmpty())
+                sheet->setTags(LibraryStore::listTags());
+        });
+    };
+    const auto open = [](auto* sheet) {
+        const bool dark = savedThemeMode() == ThemeDark;
+        sheet->setFolders(LibraryStore::listAllFoldersTree());
+        sheet->setTags(LibraryStore::listTags());
+        sheet->openCreate({}, homePaletteFor(dark), dark);
+        sheet->setFocus();
+    };
+    if (kind == DocumentKind::Board) {
+        if (!m_boardSheet) {
+            m_boardSheet = new NewBoardSheet(this);
+            prepare(m_boardSheet);
+            connect(m_boardSheet, &NewBoardSheet::boardSubmitted, this, &MainWindow::launchNewDocument);
+        }
+        open(m_boardSheet);
+        return;
+    }
+    if (!m_notebookSheet) {
+        m_notebookSheet = new NewNotebookSheet(this);
+        prepare(m_notebookSheet);
+        connect(m_notebookSheet, &NewNotebookSheet::notebookSubmitted, this, &MainWindow::launchNewDocument);
+    }
+    open(m_notebookSheet);
 }
 
 void MainWindow::launchNewDocument(const NewDocumentSpec& spec) {
@@ -1221,8 +1261,12 @@ void MainWindow::closeEvent(QCloseEvent* event) {
 }
 
 bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
-    if (watched == m_container && (event->type() == QEvent::Resize || event->type() == QEvent::Show))
+    if (watched == m_container && (event->type() == QEvent::Resize || event->type() == QEvent::Show)) {
         layoutChildren();
+        for (GlassSheet* sheet : {static_cast<GlassSheet*>(m_boardSheet), static_cast<GlassSheet*>(m_notebookSheet)})
+            if (sheet)
+                sheet->repositionOnResize();
+    }
     if (watched == m_canvas && m_splitSync && m_splitActive && !m_splitMirrorQueued
         && (event->type() == QEvent::Wheel || event->type() == QEvent::MouseMove || event->type() == QEvent::TabletMove)) {
         m_splitMirrorQueued = true;

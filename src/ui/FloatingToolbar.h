@@ -115,7 +115,7 @@ public:
     void openPagesViewer(); // todas las páginas a pantalla completa
     // Elegir un documento de la biblioteca; recibe su ruta, o vacío si se eligió «este mismo».
     void openDocPicker(const QRect& anchor, const QString& title, const QString& sameLabel,
-                       const QString& exceptPath, std::function<void(const QString&)> picked);
+                       const QString& exceptPath, std::function<void(const QString&)> picked, bool canCreate = false);
     QRect splitButtonRect() const;
     // Hasta dónde pueden bajar las cápsulas de los dos lados sin tocar una pieza de abajo, y desde dónde estorba el zoom.
     int bottomFreeY() const;
@@ -132,6 +132,7 @@ signals:
     void welcomeRequested();
     void renameRequested(const QString& newName);
     void openNotebookInNewTabRequested(const QString& filePath);
+    void newDocumentRequested(finily::DocumentKind kind);
     void switchTabRequested(int index);
     void closeTabRequested(int index);
     void splitViewToggled();
@@ -169,7 +170,7 @@ private:
     void openPenEditor(const QRect& anchorRect);
     void pickFromSheet(std::function<void(const QColor&)> picked); // gotero: el próximo toque en la hoja
     void openDropdown(QWidget* anchor, const QVector<EditorDropdownItem>& items, std::function<void(int)> cb);
-    void showNewTabMenu(const QRect& anchorRect);
+    void showNewTabMenu(const QRect& anchorRect, bool canCreate = true);
     void showTabMenu(int index, const QPoint& globalPos);
     void showEdgeMarkCapsule(const QPointF& screenPos, const QPointF& worldPos);
 
