@@ -32,6 +32,7 @@ class EditorEdgeMarkCapsule;
 class EditorElementsPanel;
 class EditorExportSheet;
 class EditorPackSheet;
+class EditorPaperSheet;
 class EditorSheet;
 class EditorEraserPanel;
 class EditorHandwritingPanel;
@@ -254,7 +255,8 @@ private:
     EditorSettingsModal* m_settingsModal = nullptr;
     EditorExportSheet* m_exportSheet = nullptr;
     EditorPackSheet* m_packSheet = nullptr;
-    std::array<EditorSheet*, 3> sheets() const;
+    EditorPaperSheet* m_paperSheet = nullptr;
+    std::array<EditorSheet*, 4> sheets() const;
     bool sheetOpen() const;
 
     QWidget* m_openPopover = nullptr;

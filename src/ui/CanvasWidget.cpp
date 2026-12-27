@@ -825,6 +825,8 @@ void CanvasWidget::setHighlighterOpacity(double opacity) {
 }
 
 bool CanvasWidget::isCurrentSheetDark() const {
+    if (const auto& b = m_doc.currentPage().backdrop; b && b->isValid())
+        return (0.299 * b->solidColor.red() + 0.587 * b->solidColor.green() + 0.114 * b->solidColor.blue()) < 140.0;
     return effectiveThemeConfig(m_doc.themeId(), m_doc.customBackground()).isDark;
 }
 
@@ -1677,6 +1679,43 @@ void CanvasWidget::clampFiniteViewport() {
         const double minY = (height() - marginBottom) - sheet.bottom() * vp.zoom;
         vp.y = std::clamp(vp.y, std::min(minY, maxY), std::max(minY, maxY));
     }
+}
+
+void CanvasWidget::applyPaperStyle(const QColor& color, BackgroundTemplate tpl, double templateScale,
+                                   PageFormat format, bool currentPageOnly) {
+    if (!preparePageChange())
+        return;
+    clearPenCursor();
+    if (currentPageOnly) {
+        m_doc.setCurrentPageStyle(color.isValid() ? color : effectiveThemeConfig(m_doc.themeId(), m_doc.customBackground()).background, tpl);
+    } else {
+        m_doc.clearPageStyleOverrides();
+        if (color.isValid())
+            m_doc.setCustomBackground(color);
+        m_doc.setBackgroundTemplate(tpl);
+    }
+    const double clampedScale = clampTemplateScale(templateScale);
+    if (std::abs(m_doc.templateScale() - clampedScale) >= 1e-4) {
+        m_doc.setTemplateScale(clampedScale);
+        writeAppSetting(QStringLiteral("ink/templateScale"), clampedScale);
+    }
+    bool formatChanged = false;
+    if (isValidPageFormat(int(format)) && m_doc.pageFormat() != format) {
+        m_doc.setPageFormat(format);
+        formatChanged = true;
+        m_zoomAnimation->stop();
+        if (format != PageFormat::Infinite) {
+            m_doc.viewport() = fittedSheetViewport(format, size());
+            clampFiniteViewport();
+        }
+    }
+    refreshActiveColorFromTheme();
+    invalidateStaticCache();
+    saveAutosave();
+    emit pageStructureChanged();
+    emit stateChanged();
+    if (formatChanged)
+        emit viewportChanged(m_doc.viewport().zoom);
 }
 
 void CanvasWidget::setPageFormat(PageFormat format) {

@@ -17,6 +17,7 @@
 #include "ui/editor/EditorExportSheet.h"
 #include "ui/editor/EditorHandwritingPanel.h"
 #include "ui/editor/EditorPackSheet.h"
+#include "ui/editor/EditorPaperSheet.h"
 #include "ui/editor/EditorModals.h"
 #include "ui/editor/EditorOptionsBar.h"
 #include "ui/editor/EditorPagesPopover.h"
@@ -513,6 +514,8 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
 
     m_exportSheet = new EditorExportSheet(m_canvas, this);
     connect(m_exportSheet, &EditorExportSheet::message, this, [this](const QString& text) { showToast(text); });
+    m_paperSheet = new EditorPaperSheet(m_canvas, this);
+    connect(m_paperSheet, &EditorPaperSheet::applied, this, [this] { refreshFromCanvas(); });
     m_packSheet = new EditorPackSheet(this);
     connect(m_packSheet, &EditorPackSheet::message, this, [this](const QString& text) { showToast(text); });
     connect(m_packSheet, &EditorPackSheet::saved, m_elementsPanel, &EditorElementsPanel::showPack);
@@ -649,8 +652,8 @@ void FloatingToolbar::setOptionsMode(ToolbarDockMode mode) {
     refreshFromCanvas();
 }
 
-std::array<EditorSheet*, 3> FloatingToolbar::sheets() const {
-    return {m_settingsModal, m_exportSheet, m_packSheet};
+std::array<EditorSheet*, 4> FloatingToolbar::sheets() const {
+    return {m_settingsModal, m_exportSheet, m_packSheet, m_paperSheet};
 }
 
 bool FloatingToolbar::sheetOpen() const {
@@ -786,6 +789,11 @@ void FloatingToolbar::closeOpenModal() {
     if (m_settingsModal && m_settingsModal->isVisible()) {
         if (!m_settingsModal->goBack())
             m_settingsModal->closeSheet();
+        return;
+    }
+    if (m_paperSheet && m_paperSheet->isVisible()) {
+        if (!m_paperSheet->goBack())
+            m_paperSheet->closeSheet();
         return;
     }
     for (EditorSheet* sheet : sheets())
@@ -962,6 +970,13 @@ void FloatingToolbar::openToolPanel(ToolType tool, const QRect& anchorRect) {
 }
 
 void FloatingToolbar::openPaperPanel(const QRect& anchorRect) {
+    if (tabletUi() && m_paperSheet) {
+        closeTransientPopovers();
+        m_paperSheet->setGeometry(rect());
+        m_paperSheet->openPaper();
+        updateOverlayMask();
+        return;
+    }
     const bool wasOpen = isCardOpen(m_paperPanel);
     closeTransientPopovers();
     if (wasOpen)

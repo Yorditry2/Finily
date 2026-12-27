@@ -219,6 +219,8 @@ set(FINILY_APP_SOURCES
     src/ui/editor/EditorPackSheet.cpp
     src/ui/editor/EditorExportSheet.h
     src/ui/editor/EditorExportSheet.cpp
+    src/ui/editor/EditorPaperSheet.h
+    src/ui/editor/EditorPaperSheet.cpp
     src/ui/editor/EditorModals.h
     src/ui/editor/EditorModals.cpp
     src/ui/UiIcons.h

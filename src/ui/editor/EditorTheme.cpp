@@ -1133,6 +1133,12 @@ void EditorScrollView::leaveEvent(QEvent*) {
     }
 }
 
+void EditorScrollView::cancelScrollDrag() {
+    m_pressed = false;
+    m_dragging = false;
+    m_velocity = 0.0;
+}
+
 void EditorScrollView::tabletEvent(QTabletEvent* e) {
     e->ignore();
 }

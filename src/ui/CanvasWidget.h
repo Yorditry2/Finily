@@ -337,7 +337,15 @@ public:
     PressureCurve pressureCurve() const { return m_pressureCurve; }
     ThemeId themeId() const { return m_doc.themeId(); }
     QColor customBackground() const { return m_doc.customBackground(); }
-    QColor paperColor() const { return effectiveThemeConfig(themeId(), customBackground()).background; }
+    QColor paperColor() const {
+        if (const auto& b = m_doc.currentPage().backdrop; b && b->isValid())
+            return b->solidColor;
+        return effectiveThemeConfig(themeId(), customBackground()).background;
+    }
+    bool currentPageHasCustomStyle() const {
+        const auto& page = m_doc.currentPage();
+        return (page.backdrop && page.backdrop->isValid()) || page.background.has_value();
+    }
     BackgroundTemplate backgroundTemplate() const { return m_doc.currentTemplate(); }
     BackgroundTemplate defaultBackgroundTemplate() const { return m_doc.defaultTemplate(); }
     double templateScale() const { return m_doc.templateScale(); }
@@ -394,6 +402,8 @@ public:
     void setBackgroundTemplate(BackgroundTemplate tpl);
     void setTemplateScale(double scale);
     void setPageFormat(PageFormat format);
+    void applyPaperStyle(const QColor& color, BackgroundTemplate tpl, double templateScale,
+                         PageFormat format, bool currentPageOnly);
 
     // Shape, polyline, lasso, image & PDF actions
     void stampCongruenceMarkAt(const QPointF& worldPos, const QString& markSpec);

@@ -1155,8 +1155,10 @@ QImage renderPageThumbnail(const PageData& page, ThemeId themeId,
                               bounds.center().y() - size.height() / (2.0 * zoom),
                               size.width() / zoom, size.height() / zoom);
     const QRectF sheet = sheetRectForPageFormat(pageFormat);
-    const bool lightHlBg = !theme.isDark || hasPdfPage;
-    if (page.backdrop && page.backdrop->isValid()) {
+    const bool hasBackdrop = page.backdrop && page.backdrop->isValid();
+    const ThemeConfig pageTheme = hasBackdrop ? effectiveThemeConfig(themeId, page.backdrop->solidColor) : theme;
+    const bool lightHlBg = !pageTheme.isDark || hasPdfPage;
+    if (hasBackdrop) {
         painter.save();
         painter.setClipRect(sheet.isEmpty() ? visibleWorld : sheet, Qt::IntersectClip);
         drawPageBackdrop(painter, sheet.isEmpty() ? visibleWorld : sheet, *page.backdrop);
@@ -1166,7 +1168,7 @@ QImage renderPageThumbnail(const PageData& page, ThemeId themeId,
     // En pequeño la trama se ve más cerrada y se atenúa; a tamaño real, o si es una lámina, va entera.
     const BackgroundTemplate tpl = page.background.value_or(fallbackTpl);
     painter.setOpacity(zoom >= 0.5 || isPageTemplate(tpl) ? 1.0 : 0.42);
-    drawBackgroundTemplate(painter, tpl, theme,
+    drawBackgroundTemplate(painter, tpl, pageTheme,
                            Viewport{0, 0, zoom}, visibleWorld, templateScale, sheet);
     painter.restore();
     for (bool pdf : {true, false}) {

@@ -36,6 +36,7 @@ signals:
     void picked(int page);
     void addRequested(int count); // hojas en blanco después de la actual
     void deleteRequested(const QVector<int>& pages); // en orden
+    void moveRequested(int fromPage, int insertBefore);
     void menuRequested(int page, const QPoint& globalPos);
     void expandRequested();
     void otherDocumentRequested();

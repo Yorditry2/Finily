@@ -398,6 +398,7 @@ protected:
     virtual int itemAt(const QPointF& pos) const = 0;
     virtual void itemTapped(int index) = 0;
     virtual void itemMenu(int index) { Q_UNUSED(index); }
+    void cancelScrollDrag();
 
     void paintEvent(QPaintEvent*) override;
     void resizeEvent(QResizeEvent*) override;

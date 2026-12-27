@@ -641,6 +641,14 @@ void MainWindow::openSplitPages(int side, const QRect& anchor) {
             m_toolbar->showToast(count == 1 ? tr("Página agregada") : tr("%1 páginas agregadas").arg(count), true);
         });
         connect(m_pagesPopover, &EditorPagesPopover::deleteRequested, this, &MainWindow::deletePagesFromPopover);
+        connect(m_pagesPopover, &EditorPagesPopover::moveRequested, this, [this](int from, int before) {
+            if (!isCanvasSide(m_pagesSide) || from < 0 || from >= m_canvas->pageCount())
+                return;
+            if (m_canvas->movePages({from}, before)) {
+                loadPagesPopover(true);
+                m_toolbar->showToast(tr("Página movida"), true);
+            }
+        });
         connect(m_pagesPopover, &EditorPagesPopover::menuRequested, this, &MainWindow::openPopoverPageMenu);
         // Eliminar, duplicar o deshacer con el panel abierto: se pone al día sin moverse de donde estabas.
         connect(m_canvas, &CanvasWidget::pageStructureChanged, m_pagesPopover, [this] {

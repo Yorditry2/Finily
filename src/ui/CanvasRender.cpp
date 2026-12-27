@@ -274,20 +274,21 @@ void CanvasWidget::paintStaticCacheRegion(QPainter& p,
     if (hasPdfPage) {
         // Modo presentación / PDF: fondo de escritorio limpio SIN cuadrícula de pizarra detrás.
     } else if (sheet.isEmpty()) {
-        drawBackgroundTemplate(p, backgroundTemplate(), theme, vp, cullVisible, templateScale());
+        const auto& backdrop = m_doc.currentPage().backdrop;
+        const bool hasBackdrop = backdrop && backdrop->isValid();
+        const ThemeConfig pageTheme = hasBackdrop ? effectiveThemeConfig(theme.id, backdrop->solidColor) : theme;
+        if (hasBackdrop)
+            drawPageBackdrop(p, cullVisible, *backdrop);
+        drawBackgroundTemplate(p, backgroundTemplate(), pageTheme, vp, cullVisible, templateScale());
     } else {
         p.save();
         p.setRenderHint(QPainter::Antialiasing, true);
         p.fillRect(sheet, theme.background);
-        if (const auto& backdrop = m_doc.currentPage().backdrop;
-            backdrop && backdrop->isValid())
+        const auto& backdrop = m_doc.currentPage().backdrop;
+        const bool hasBackdrop = backdrop && backdrop->isValid();
+        if (hasBackdrop)
             drawPageBackdrop(p, sheet, *backdrop);
-        const bool lightSheetBg = m_doc.currentPage().backdrop
-            && m_doc.currentPage().backdrop->isValid()
-            && m_doc.currentPage().backdrop->solidColor.lightness() > 140;
-        const ThemeConfig& gridTheme = (lightSheetBg && theme.isDark)
-            ? getThemeConfig(ThemeId::PaperLight)
-            : theme;
+        const ThemeConfig gridTheme = hasBackdrop ? effectiveThemeConfig(theme.id, backdrop->solidColor) : theme;
         p.save();
         p.setClipRect(sheet, Qt::IntersectClip);
         drawBackgroundTemplate(p, backgroundTemplate(), gridTheme, vp,
@@ -574,20 +575,21 @@ void CanvasWidget::rebuildStaticCache() {
     if (hasPdfPage) {
         // Modo presentación / PDF: fondo de escritorio limpio SIN cuadrícula de pizarra detrás.
     } else if (sheet.isEmpty()) {
-        drawBackgroundTemplate(p, backgroundTemplate(), theme, vp, visible, templateScale());
+        const auto& backdrop = m_doc.currentPage().backdrop;
+        const bool hasBackdrop = backdrop && backdrop->isValid();
+        const ThemeConfig pageTheme = hasBackdrop ? effectiveThemeConfig(theme.id, backdrop->solidColor) : theme;
+        if (hasBackdrop)
+            drawPageBackdrop(p, visible, *backdrop);
+        drawBackgroundTemplate(p, backgroundTemplate(), pageTheme, vp, visible, templateScale());
     } else {
         p.save();
         p.setRenderHint(QPainter::Antialiasing, true);
         p.fillRect(sheet, theme.background);
-        if (const auto& backdrop = m_doc.currentPage().backdrop;
-            backdrop && backdrop->isValid())
+        const auto& backdrop = m_doc.currentPage().backdrop;
+        const bool hasBackdrop = backdrop && backdrop->isValid();
+        if (hasBackdrop)
             drawPageBackdrop(p, sheet, *backdrop);
-        const bool lightSheetBg = m_doc.currentPage().backdrop
-            && m_doc.currentPage().backdrop->isValid()
-            && m_doc.currentPage().backdrop->solidColor.lightness() > 140;
-        const ThemeConfig& gridTheme = (lightSheetBg && theme.isDark)
-            ? getThemeConfig(ThemeId::PaperLight)
-            : theme;
+        const ThemeConfig gridTheme = hasBackdrop ? effectiveThemeConfig(theme.id, backdrop->solidColor) : theme;
         p.save();
         p.setClipRect(sheet, Qt::IntersectClip);
         drawBackgroundTemplate(p, backgroundTemplate(), gridTheme, vp, sheet.intersected(visible),

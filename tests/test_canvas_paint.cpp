@@ -22,6 +22,7 @@
 #include "ui/editor/EditorEdgeMarkCapsule.h"
 #include "ui/editor/EditorExportSheet.h"
 #include "ui/editor/EditorPagesPopover.h"
+#include "ui/editor/EditorPaperSheet.h"
 #include "ui/editor/EditorLibraryPage.h"
 #include "ui/Notices.h"
 #include "ui/editor/EditorModals.h"
@@ -38,6 +39,7 @@
 #include <QSignalSpy>
 #include <QDir>
 #include <QImage>
+#include <QIntValidator>
 #include <QLineEdit>
 #include <QScopeGuard>
 #include <QScrollArea>
@@ -2727,6 +2729,109 @@ private slots:
         QVERIFY(c.canUngroupSelection());
         c.toggleLockSelection();
         QVERIFY(c.isSelectionLocked());
+    }
+
+    void pagesPopoverStripHasIndexAddMultipleAndDragReorder() {
+        const bool hadTablet = qEnvironmentVariableIsSet("FINILY_TABLET");
+        const QByteArray prevTablet = qgetenv("FINILY_TABLET");
+        qputenv("FINILY_TABLET", "1");
+        const auto restoreTablet = qScopeGuard([hadTablet, prevTablet] {
+            if (hadTablet) qputenv("FINILY_TABLET", prevTablet);
+            else qunsetenv("FINILY_TABLET");
+        });
+        EditorPagesPopover pop;
+        QVector<PageData> pages(3);
+        pages[0].title = QStringLiteral("Intro");
+        pages[1].title = QStringLiteral("Tema 1");
+        pages[1].marked = true;
+        pages[2].title = QStringLiteral("Resumen");
+
+        EditorPagesPopover::Source src;
+        src.count = pages.size();
+        src.current = 0;
+        src.canExpand = true;
+        src.canAdd = true;
+        src.page = [&pages](int i) { return (i >= 0 && i < pages.size()) ? &pages[i] : nullptr; };
+        pop.load(src, 700, false);
+        QVERIFY(pop.width() >= 250);
+
+        auto* seg = pop.findChild<EditorSegControl*>();
+        QVERIFY(seg);
+        QVERIFY(seg->isVisibleTo(&pop));
+        EditorLineEdit* number = nullptr;
+        for (EditorLineEdit* le : pop.findChildren<EditorLineEdit*>()) {
+            if (const auto* v = qobject_cast<const QIntValidator*>(le->validator()); v && v->top() == 100) {
+                number = le;
+                break;
+            }
+        }
+        QVERIFY(number);
+
+        QSignalSpy addSpy(&pop, &EditorPagesPopover::addRequested);
+        EditorIconButton* addBtnIcon = nullptr;
+        for (EditorIconButton* btn : pop.findChildren<EditorIconButton*>()) {
+            if (btn->toolTip().contains(QStringLiteral("Agregar"))) {
+                addBtnIcon = btn;
+                break;
+            }
+        }
+        QVERIFY(addBtnIcon);
+        emit addBtnIcon->clicked();
+        QVERIFY(number->isVisibleTo(&pop));
+        number->setText(QStringLiteral("10"));
+        emit number->returnPressed();
+        QCOMPARE(addSpy.count(), 1);
+        QCOMPARE(addSpy.first().first().toInt(), 10);
+
+        QSignalSpy moveSpy(&pop, &EditorPagesPopover::moveRequested);
+        emit pop.moveRequested(0, 3);
+        QCOMPARE(moveSpy.count(), 1);
+        QCOMPARE(moveSpy.first().at(0).toInt(), 0);
+        QCOMPARE(moveSpy.first().at(1).toInt(), 3);
+    }
+
+    void paperStyleSinglePageVsWholeNotebook() {
+        const ScopedTestPaths paths;
+        CanvasWidget c;
+        c.resize(900, 600);
+        c.setThemeId(ThemeId::PaperLight);
+        c.insertBlankPages(1, 1);
+        c.goToPage(0);
+        QVERIFY(!c.isCurrentSheetDark());
+
+        c.applyPaperStyle(QColor(QStringLiteral("#1A1B22")), BackgroundTemplate::Dots, 1.25, PageFormat::A4Landscape, true);
+        QVERIFY(c.currentPageHasCustomStyle());
+        QVERIFY(c.isCurrentSheetDark());
+        QCOMPARE(c.paperColor(), QColor(QStringLiteral("#1A1B22")));
+        QCOMPARE(c.backgroundTemplate(), BackgroundTemplate::Dots);
+        QCOMPARE(c.pageFormat(), PageFormat::A4Landscape);
+        QCOMPARE(c.templateScale(), 1.25);
+
+        c.goToPage(1);
+        QVERIFY(!c.currentPageHasCustomStyle());
+        QVERIFY(!c.isCurrentSheetDark());
+        QCOMPARE(c.paperColor(), QColor(QStringLiteral("#FFFFFF")));
+
+        c.goToPage(0);
+        c.undo();
+        QVERIFY(!c.isCurrentSheetDark());
+
+        c.applyPaperStyle(QColor(QStringLiteral("#F8F4E8")), BackgroundTemplate::Ruled, 1.0, PageFormat::A4, true);
+        c.applyPaperStyle(QColor(QStringLiteral("#16302A")), BackgroundTemplate::Grid, 1.4, PageFormat::A4, false);
+        QVERIFY(c.isCurrentSheetDark());
+        QVERIFY(!c.currentPageHasCustomStyle());
+        QCOMPARE(c.backgroundTemplate(), BackgroundTemplate::Grid);
+        c.goToPage(1);
+        QVERIFY(c.isCurrentSheetDark());
+        QCOMPARE(c.paperColor(), QColor(QStringLiteral("#16302A")));
+        QCOMPARE(c.backgroundTemplate(), BackgroundTemplate::Grid);
+
+        EditorPaperSheet paperSheet(&c);
+        paperSheet.resize(960, 680);
+        paperSheet.openPaper();
+        QVERIFY(paperSheet.isVisible());
+        paperSheet.closeSheet();
+        QVERIFY(!paperSheet.isVisible());
     }
 };
 

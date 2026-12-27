@@ -609,29 +609,26 @@ bool exportPagesToPdf(const QString& path, const QVector<PageData>& notebook,
             const bool imported = std::any_of(images.cbegin(), images.cend(), [](const ImageItem& image) {
                 return image.isPdfPage && isValidRect(image.rect);
             });
-            const bool lightBackdrop = document.backdrop && document.backdrop->isValid()
-                && document.backdrop->solidColor.lightness() > 140;
-            const bool lightHlBg = !theme.isDark || imported || lightBackdrop;
+            const bool hasBackdrop = document.backdrop && document.backdrop->isValid();
+            const ThemeConfig pageTheme = hasBackdrop ? effectiveThemeConfig(theme.id, document.backdrop->solidColor) : theme;
+            const bool lightHlBg = !pageTheme.isDark || imported;
             const auto sheet = imported ? QRectF()
                 : (isValidRect(document.notesSheetRect) ? document.notesSheetRect
                                                         : sheetRectForPageFormat(pageFormat));
             const double tplScale = clampTemplateScale(templateScale);
             if (sheet.isEmpty()) {
                 painter.fillRect(rect, theme.background);
-                if (document.backdrop && document.backdrop->isValid())
+                if (hasBackdrop)
                     drawPageBackdrop(painter, rect, *document.backdrop);
-                drawBackgroundTemplate(painter, pageTemplate, theme, Viewport{}, rect, tplScale);
+                drawBackgroundTemplate(painter, pageTemplate, pageTheme, Viewport{}, rect, tplScale);
             } else {
                 painter.fillRect(rect, theme.isDark ? QColor("#0c0e13") : QColor("#e6e7ec"));
                 painter.save();
                 painter.setClipRect(sheet, Qt::IntersectClip);
                 painter.fillRect(sheet, theme.background);
-                if (document.backdrop && document.backdrop->isValid())
+                if (hasBackdrop)
                     drawPageBackdrop(painter, sheet, *document.backdrop);
-                const ThemeConfig& gridTheme = (lightBackdrop && theme.isDark)
-                    ? getThemeConfig(ThemeId::PaperLight)
-                    : theme;
-                drawBackgroundTemplate(painter, pageTemplate, gridTheme, Viewport{}, sheet, tplScale, sheet);
+                drawBackgroundTemplate(painter, pageTemplate, pageTheme, Viewport{}, sheet, tplScale, sheet);
                 painter.restore();
             }
             for (int pass = 0; pass < 2; ++pass) {

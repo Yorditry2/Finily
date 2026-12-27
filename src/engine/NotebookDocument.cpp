@@ -130,6 +130,15 @@ void NotebookDocument::setThemeId(ThemeId themeId) {
     m_coverThumbDirty = true;
 }
 
+void NotebookDocument::setCustomBackground(const QColor& color) {
+    const QColor normalized = color.isValid() ? color : QColor();
+    if (m_customBackground == normalized)
+        return;
+    m_customBackground = normalized;
+    ++m_revision;
+    m_coverThumbDirty = true;
+}
+
 BackgroundTemplate NotebookDocument::pageTemplate(int index) const {
     if (index < 0 || index >= m_pages.size())
         return m_defaultTemplate;
@@ -152,6 +161,44 @@ bool NotebookDocument::setBackgroundTemplate(BackgroundTemplate tpl) {
     }
     m_coverThumbDirty = true;
     return true;
+}
+
+bool NotebookDocument::setCurrentPageStyle(const QColor& color, BackgroundTemplate tpl) {
+    PageData& page = currentPage();
+    const std::optional<PageBackdrop> nextBackdrop = color.isValid()
+        ? std::optional<PageBackdrop>(PageBackdrop{color, {}, 135.0})
+        : std::nullopt;
+    if (page.backdrop == nextBackdrop && page.background == tpl)
+        return false;
+    pushPageHistory();
+    currentPage().backdrop = nextBackdrop;
+    currentPage().background = tpl;
+    m_coverThumbDirty = true;
+    return true;
+}
+
+void NotebookDocument::clearPageStyleOverrides() {
+    bool any = false;
+    for (const PageData& page : std::as_const(m_pages)) {
+        const bool isPdf = std::any_of(page.images.cbegin(), page.images.cend(),
+                                       [](const ImageItem& item) { return item.isPdfPage; });
+        if (!isPdf && (page.backdrop.has_value() || page.background.has_value())) {
+            any = true;
+            break;
+        }
+    }
+    if (!any)
+        return;
+    pushPageHistory();
+    for (PageData& page : m_pages) {
+        const bool isPdf = std::any_of(page.images.cbegin(), page.images.cend(),
+                                       [](const ImageItem& item) { return item.isPdfPage; });
+        if (!isPdf) {
+            page.backdrop.reset();
+            page.background.reset();
+        }
+    }
+    m_coverThumbDirty = true;
 }
 
 void NotebookDocument::setPageFormat(PageFormat format) {
