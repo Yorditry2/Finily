@@ -130,7 +130,7 @@ EditorOptionsBar::EditorOptionsBar(CanvasWidget* canvas, EditorShapesPanel* shap
         m_liftAnim[size_t(i)] = new QVariantAnimation(this);
         m_liftAnim[size_t(i)]->setDuration(tokens::motion::Slide);
         m_liftAnim[size_t(i)]->setEasingCurve(tokens::motion::easeOut());
-        connect(m_liftAnim[size_t(i)], &QVariantAnimation::valueChanged, this, qOverload<>(&QWidget::update));
+        connect(m_liftAnim[size_t(i)], &QVariantAnimation::valueChanged, this, [this] { update(); });
     }
     m_saveCase = new QTimer(this);
     m_saveCase->setSingleShot(true);
@@ -296,7 +296,8 @@ EditorOptionsBar::Items EditorOptionsBar::penItems(bool roomy) {
                     lift = m_liftAnim[k]->currentValue().toReal();
             const qreal top = kPenLow + (kPenHigh - kPenLow) * lift - (hovered && !on ? 3.0 : 0.0);
             QPainterPath card;
-            card.addRoundedRect(QRectF(rect()).adjusted(1.0, 1.0, -1.0, -1.0), cornerRadius() - 1.0, cornerRadius() - 1.0);
+            const qreal round = cornerRadius() / scale() - 1.0; // se pinta a escala
+            card.addRoundedRect(QRectF(QPointF(), QSizeF(size()) / scale()).adjusted(1.0, 1.0, -1.0, -1.0), round, round);
             p.setClipPath(card);
             // La punta mira a la hoja: hacia arriba o, con la barra de pie, hacia dentro.
             p.translate(r.center());

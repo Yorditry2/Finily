@@ -1,18 +1,30 @@
 package app.finily;
 
 import android.content.ActivityNotFoundException;
+import android.content.ContentResolver;
 import android.content.Intent;
+import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.ParcelFileDescriptor;
+import android.provider.DocumentsContract;
+import android.provider.DocumentsContract.Document;
+import android.view.Display;
 import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.WindowManager;
 
 import androidx.core.content.FileProvider;
 
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
 
 import org.qtproject.qt.android.bindings.QtActivity;
 
@@ -29,20 +41,43 @@ public class FinilyActivity extends QtActivity {
 
     private static final int LOWER = 1, UPPER = 2;
 
+    private static final int PICK_LIBRARY = 0xF1;
+    private static final int RECOVERY_STARTED = 0, RECOVERY_WRONG_FOLDER = 1, RECOVERY_DONE = 2;
+    private static final String STORAGE = "com.android.externalstorage.documents";
+    private static final String LIBRARY_ID = "primary:Documents/Finily";
+
     private final Handler m_handler = new Handler(Looper.getMainLooper());
     private final int[] m_origin = new int[2];
     private boolean m_penDown = false;
+    private boolean m_recovering = false;
+    private File m_library;
     // Al apoyar la punta, Android avisa antes de que «salió» del aire: se espera un poco.
     private final Runnable m_away = () -> send(PEN_AWAY, false, 0, 0, 0f, 0f, 0f, 0f, 0f);
 
     static native boolean penReady();
     static native void penEvent(int phase, boolean eraser, int buttons, long time,
                                 float x, float y, float pressure, float tilt, float orientation);
+    static native void recovery(int phase, int notebooks, int failed);
 
     @Override
     public void onCreate(Bundle state) {
         // Qt no puede recuperar una actividad destruida: se abre de cero y Finily carga lo guardado.
         super.onCreate(null);
+        useFastestScreen();
+    }
+
+    // Muchas tabletas (Xiaomi, Samsung) dejan las apps a 60 Hz si no piden más: mover la hoja se vería a saltos.
+    private void useFastestScreen() {
+        final Display display = getWindowManager().getDefaultDisplay();
+        final Display.Mode now = display.getMode();
+        Display.Mode best = now;
+        for (Display.Mode mode : display.getSupportedModes())
+            if (mode.getPhysicalWidth() == now.getPhysicalWidth() && mode.getPhysicalHeight() == now.getPhysicalHeight()
+                    && mode.getRefreshRate() > best.getRefreshRate())
+                best = mode;
+        final WindowManager.LayoutParams params = getWindow().getAttributes();
+        params.preferredDisplayModeId = best.getModeId();
+        getWindow().setAttributes(params);
     }
 
     @Override
@@ -160,6 +195,124 @@ public class FinilyActivity extends QtActivity {
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
             return true;
         } catch (ActivityNotFoundException | IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    // Tras reinstalar, Android ya no deja que la app lea sus archivos de antes: con el permiso sobre la carpeta
+    // se rehace cada uno, que así vuelve a ser suyo.
+    public void recoverLibrary(String library) {
+        if (m_recovering)
+            return;
+        m_library = new File(library);
+        final Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                .putExtra(DocumentsContract.EXTRA_INITIAL_URI, DocumentsContract.buildDocumentUri(STORAGE, LIBRARY_ID));
+        try {
+            startActivityForResult(pick, PICK_LIBRARY);
+        } catch (ActivityNotFoundException e) {
+            recovery(RECOVERY_WRONG_FOLDER, 0, 0);
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        if (request != PICK_LIBRARY) {
+            super.onActivityResult(request, result, data);
+            return;
+        }
+        if (result != RESULT_OK || data == null || data.getData() == null || m_library == null)
+            return;
+        final Uri tree = data.getData();
+        final String picked = DocumentsContract.getTreeDocumentId(tree);
+        if (!STORAGE.equals(tree.getAuthority())
+                || !(LIBRARY_ID.equals(picked) || LIBRARY_ID.startsWith(picked + "/"))) {
+            recovery(RECOVERY_WRONG_FOLDER, 0, 0);
+            return;
+        }
+        m_recovering = true;
+        recovery(RECOVERY_STARTED, 0, 0);
+        new Thread(() -> {
+            final int[] counts = new int[2];
+            recoverFolder(tree, LIBRARY_ID, m_library, true, counts);
+            m_handler.post(() -> {
+                m_recovering = false;
+                recovery(RECOVERY_DONE, counts[0], counts[1]);
+            });
+        }).start();
+    }
+
+    private static final class Item {
+        String id, name;
+        boolean folder;
+        long modified;
+    }
+
+    private void recoverFolder(Uri tree, String id, File dir, boolean count, int[] result) {
+        final List<Item> items = new ArrayList<>();
+        final String[] columns = {Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME,
+                                  Document.COLUMN_MIME_TYPE, Document.COLUMN_LAST_MODIFIED};
+        try (Cursor c = getContentResolver().query(
+                DocumentsContract.buildChildDocumentsUriUsingTree(tree, id), columns, null, null, null)) {
+            while (c != null && c.moveToNext()) {
+                final Item item = new Item();
+                item.id = c.getString(0);
+                item.name = c.getString(1);
+                item.folder = Document.MIME_TYPE_DIR.equals(c.getString(2));
+                item.modified = c.getLong(3);
+                items.add(item);
+            }
+        } catch (RuntimeException e) {
+            result[1]++;
+            return;
+        }
+        for (Item item : items) {
+            final File target = new File(dir, item.name);
+            if (item.folder) {
+                target.mkdirs();
+                recoverFolder(tree, item.id, target, count && !item.name.startsWith("."), result);
+            } else if ((item.name.endsWith(".finily") || item.name.startsWith(".finily-")) && !readable(target)) {
+                if (!recoverFile(DocumentsContract.buildDocumentUriUsingTree(tree, item.id), target, item.modified))
+                    result[1]++;
+                else if (count && !item.name.startsWith("."))
+                    result[0]++;
+            }
+        }
+    }
+
+    // El original solo se borra con la copia ya completa en el disco; si algo se corta después, la copia queda a la vista.
+    private boolean recoverFile(Uri source, File target, long modified) {
+        final ContentResolver resolver = getContentResolver();
+        final String name = target.getName();
+        final String base = name.endsWith(".finily") ? name.substring(0, name.length() - 7) : name;
+        File copy = new File(target.getParentFile(), base + " (recuperado).finily");
+        for (int n = 2; copy.exists(); ++n)
+            copy = new File(target.getParentFile(), base + " (recuperado " + n + ").finily");
+        try (ParcelFileDescriptor from = resolver.openFileDescriptor(source, "r");
+             FileInputStream in = new FileInputStream(from.getFileDescriptor());
+             FileOutputStream out = new FileOutputStream(copy)) {
+            final byte[] block = new byte[1 << 16];
+            long total = 0;
+            for (int n; (n = in.read(block)) > 0; total += n)
+                out.write(block, 0, n);
+            out.getFD().sync();
+            if (total != from.getStatSize())
+                throw new IOException("copia incompleta");
+        } catch (IOException | RuntimeException e) {
+            copy.delete();
+            return false;
+        }
+        copy.setLastModified(modified);
+        try {
+            return DocumentsContract.deleteDocument(resolver, source) && copy.renameTo(target);
+        } catch (IOException | RuntimeException e) {
+            return false;
+        }
+    }
+
+    private static boolean readable(File file) {
+        try (FileInputStream in = new FileInputStream(file)) {
+            return true;
+        } catch (IOException e) {
             return false;
         }
     }

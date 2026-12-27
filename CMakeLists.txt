@@ -1,5 +1,11 @@
 cmake_minimum_required(VERSION 3.20)
-project(finily VERSION 0.6.2 LANGUAGES CXX)
+project(finily VERSION 0.6.3 LANGUAGES CXX)
+# «prueba4» da 0.6.3-prueba4: quien la tenga recibirá el aviso cuando salga la 0.6.3.
+set(FINILY_PRERELEASE "" CACHE STRING "Nombre de la versión de prueba; vacío en las publicadas")
+set(FINILY_FULL_VERSION "${PROJECT_VERSION}")
+if(FINILY_PRERELEASE)
+    string(APPEND FINILY_FULL_VERSION "-${FINILY_PRERELEASE}")
+endif()
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type (Release, RelWithDebInfo, Debug)" FORCE)
@@ -273,7 +279,7 @@ target_link_libraries(finily PRIVATE finily_engine Qt6::Widgets)
 find_package(Qt6 REQUIRED COMPONENTS OpenGL OpenGLWidgets)
 target_link_libraries(finily PRIVATE Qt6::OpenGL Qt6::OpenGLWidgets)
 target_compile_definitions(finily PRIVATE FINILY_HAS_GPU_CANVAS=1)
-target_compile_definitions(finily PRIVATE FINILY_VERSION="${PROJECT_VERSION}")
+target_compile_definitions(finily PRIVATE FINILY_VERSION="${FINILY_FULL_VERSION}")
 
 # Las fuentes viven en finily_engine para que tanto la app como las suites de
 # ctest (QT_QPA_PLATFORM=offscreen) encuentren :/resources/fonts/*.ttf.

@@ -131,6 +131,7 @@ signals:
     void selectionToOtherSideRequested();
     void homeRequested();
     void welcomeRequested();
+    void recoverRequested();
     void renameRequested(const QString& newName);
     void openNotebookInNewTabRequested(const QString& filePath);
     void newDocumentRequested(finily::DocumentKind kind);

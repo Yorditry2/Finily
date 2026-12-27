@@ -9,11 +9,14 @@
 #include <QPointF>
 #include <QPointer>
 #include <QTimer>
+#include <QVariantAnimation>
 #include <QVector>
 
 #include <functional>
 #include <utility>
 
+class QScrollArea;
+class QScrollBar;
 class QTouchEvent;
 class QWidget;
 class QWindow;
@@ -51,6 +54,10 @@ private:
     bool sendWheel(const QPoint& pixels, int zoom, const QPointF& pos);
     QPointF releaseSpeed() const;
     void coast();
+    void scrollList(QScrollArea* area, QScrollBar* bar, int dy);
+    void showListPull();
+    bool isPulled() const;
+    void releasePull();
 
     QWidget* m_root;
     QWindow* m_window;
@@ -71,6 +78,9 @@ private:
     ulong m_tapStart = 0;
     Viewport m_tapView;             // la hoja antes del toque: los dedos siempre resbalan un poco
     QElapsedTimer m_clock, m_sincePen, m_sincePenNear;
+    QPointer<QScrollArea> m_list; // la lista de la que se tira más allá del tope
+    double m_listPull = 0.0;
+    QVariantAnimation m_listBack;
     QTimer m_holdTimer, m_menuTimer, m_coastTimer;
 };
 

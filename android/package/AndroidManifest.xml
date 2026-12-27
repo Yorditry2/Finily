@@ -25,7 +25,7 @@
             android:label="Finily"
             android:theme="@style/Finily"
             android:launchMode="singleTop"
-            android:screenOrientation="sensorLandscape"
+            android:screenOrientation="fullUser"
             android:resizeableActivity="true"
             android:windowSoftInputMode="adjustPan"
             android:exported="true">

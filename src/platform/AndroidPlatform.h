@@ -2,6 +2,8 @@
 
 #include <QString>
 
+#include <functional>
+
 class QWindow;
 
 namespace finily::android {
@@ -14,5 +16,15 @@ QString publicDirectory(const char* type);
 void moveToBack();
 // Abre el instalador del sistema con una versión nueva ya descargada.
 bool installPackage(const QString& path);
+
+struct Recovery {
+    enum Phase { Started, WrongFolder, Done }; // los mismos valores que FinilyActivity
+    Phase phase = Started;
+    int notebooks = 0;
+    int failed = 0;
+};
+// Pide la carpeta de la biblioteca y devuelve a la app los cuadernos de una instalación anterior.
+// `progress` corre en el hilo de la interfaz; no se llama si se cierra sin elegir.
+void recoverLibrary(const QString& library, std::function<void(const Recovery&)> progress);
 
 } // namespace finily::android

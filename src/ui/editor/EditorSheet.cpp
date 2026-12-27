@@ -1,5 +1,6 @@
 #include "ui/editor/EditorSheet.h"
 
+#include "core/Utils.h"
 #include "ui/Motion.h"
 #include "ui/UiIcons.h"
 #include "ui/home/HomeTheme.h"
@@ -553,6 +554,17 @@ void EditorSheet::applyEditorTheme(bool dark) {
 }
 
 void EditorSheet::layoutCard() {
+    if (tabletUi() && m_size.width() >= 800) { // en la tableta, a pantalla completa
+        m_card->setCornerRadius(0.0);
+        m_card->setFixedSize(size());
+        m_card->move(0, 0);
+        const int w = std::min(1000, width()), left = (width() - w) / 2;
+        if (m_cancelBtn)
+            m_cancelBtn->move(18, 12);
+        m_actionBtn->move(width() - 18 - m_actionBtn->width(), 12);
+        layoutBody(QRect(left, kHeader, w, height() - kHeader));
+        return;
+    }
     const QSize s(std::min(m_size.width(), std::max(320, width() - 24)),
                   std::min(m_size.height(), std::max(300, height() - 110)));
     m_card->setFixedSize(s);

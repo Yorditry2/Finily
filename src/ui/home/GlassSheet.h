@@ -2,6 +2,7 @@
 
 #include "ui/home/HomeTheme.h"
 
+#include <QMargins>
 #include <QRect>
 #include <QWidget>
 
@@ -56,6 +57,8 @@ protected:
 
 private:
     void updateCardGeometry();
+    bool coversScreen() const;
+    QMargins m_margins{22, 4, 22, 20};
     QString sheetStylesheet() const;
 
     HomePalette m_pal = homePaletteFor(false);

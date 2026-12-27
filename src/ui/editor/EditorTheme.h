@@ -8,6 +8,8 @@
 #include <QFont>
 #include <QImage>
 #include <QLineEdit>
+#include <QPainter>
+#include <QPixmap>
 #include <QPoint>
 #include <QRectF>
 #include <QString>
@@ -110,7 +112,31 @@ public:
 
     virtual void applyEditorTheme(bool dark);
 
+    // Oculta (no virtual) la de QWidget: algo cambió y lo guardado por paintKept ya no vale.
+    void update() {
+        m_face = {};
+        QWidget::update();
+    }
+
 protected:
+    // Para lo que flota sobre la hoja: al moverse la hoja se repinta con ella, pero casi nunca cambia.
+    // Todo lo que se dibuje aquí tiene que avisar con update().
+    template <typename Paint>
+    void paintKept(qreal opacity, Paint paint) {
+        const qreal dpr = devicePixelRatioF();
+        const QSize pixels = (QSizeF(size()) * dpr).toSize();
+        if (m_face.size() != pixels || m_face.devicePixelRatio() != dpr) {
+            m_face = QPixmap(pixels);
+            m_face.setDevicePixelRatio(dpr);
+            m_face.fill(Qt::transparent);
+            QPainter p(&m_face);
+            paint(p);
+        }
+        QPainter p(this);
+        p.setOpacity(opacity);
+        p.drawPixmap(0, 0, m_face);
+    }
+
     void paintEvent(QPaintEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
     void tabletEvent(QTabletEvent* event) override;
@@ -120,6 +146,9 @@ protected:
     bool m_dark = false;
     qreal m_radius = tokens::radius::Panel;
     bool m_grouped = false;
+
+private:
+    QPixmap m_face;
 };
 
 // QLineEdit que consume atajos de una sola tecla mientras tiene el foco.

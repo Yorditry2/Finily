@@ -1,5 +1,6 @@
 #include "ui/home/GlassSheet.h"
 
+#include "core/Utils.h"
 #include "ui/Motion.h"
 #include "ui/DesignTokens.h"
 #include "ui/home/SheetWidgets.h"
@@ -118,7 +119,8 @@ void GlassSheet::setCardWidth(int width) {
 }
 
 void GlassSheet::setBodyMargins(int l, int t, int r, int b) {
-    m_bodyLayout->setContentsMargins(l, t, r, b);
+    m_margins = QMargins(l, t, r, b);
+    m_bodyLayout->setContentsMargins(m_margins);
 }
 
 void GlassSheet::setProgress(qreal p) {
@@ -165,10 +167,24 @@ void GlassSheet::repositionOnResize() {
     setProgress(m_progress);
 }
 
+// En la tableta las ventanas grandes ocupan todo: nada queda cortado ni apretado.
+bool GlassSheet::coversScreen() const {
+    return tabletUi() && m_cardWidth >= 800;
+}
+
 void GlassSheet::updateCardGeometry() {
     if (!parentWidget())
         return;
     setGeometry(parentWidget()->rect());
+    if (coversScreen()) {
+        const int side = std::max(0, (width() - m_cardWidth) / 2);
+        const int spare = std::max(0, height() - std::max(800, m_cardHeight)); // de pie sobra alto: todo arriba
+        m_bodyLayout->setContentsMargins(m_margins + QMargins(side, 0, side, spare));
+        m_cardRect = rect();
+        m_cardWidget->setFixedWidth(width());
+        m_cardWidget->setGeometry(m_cardRect);
+        return;
+    }
     const int cardW = std::min(m_cardWidth, width() - 24);
     m_cardWidget->setFixedWidth(cardW);
     if (!m_cardHeight)
@@ -184,7 +200,7 @@ QString GlassSheet::sheetStylesheet() const {
     const SheetColors c = sheetColors(m_dark);
     const auto rgba = [](const QColor& k) { return k.name(QColor::HexArgb); };
     const QColor cancelHover = m_dark ? QColor(0x36, 0x36, 0x3B) : QColor(0xE8, 0xE8, 0xED);
-    const QColor confirmHover = m_dark ? QColor(Qt::white) : QColor(0x2C, 0x2C, 0x2E);
+    const QColor confirmHover = m_dark ? c.accent.lighter(112) : c.accent.darker(110);
     return QStringLiteral(R"(
 QToolButton { font-size: 16px; font-weight: 600; }
 QLabel#finilySheetTitle { color: %1; background: transparent; }
@@ -193,13 +209,13 @@ QToolButton#finilySheetCancel {
 }
 QToolButton#finilySheetCancel:hover { background: %3; }
 QToolButton#finilySheetConfirm {
-    background: %1; color: %4; border: none; border-radius: 20px; padding: 0px 18px;
+    background: %8; color: %4; border: none; border-radius: 20px; padding: 0px 18px;
 }
 QToolButton#finilySheetConfirm:hover { background: %5; }
 QToolButton#finilySheetConfirm:disabled { background: %6; color: %7; }
 )")
         .arg(rgba(c.text), rgba(c.group), rgba(cancelHover),
-             rgba(c.menu), rgba(confirmHover), rgba(c.fill2), rgba(c.text2));
+             rgba(c.accentFg), rgba(confirmHover), rgba(c.fill2), rgba(c.text2), rgba(c.accent));
 }
 
 void GlassSheet::paintEvent(QPaintEvent*) {
@@ -211,7 +227,7 @@ void GlassSheet::paintEvent(QPaintEvent*) {
     painter.fillRect(rect(), c.scrim);
     painter.setOpacity(1.0);
     tokens::motion::applyEntry(painter, m_progress, QRectF(m_cardRect).center());
-    paintSheetPanel(painter, QRectF(m_cardRect), tokens::radius::Window, c.menu, m_dark);
+    paintSheetPanel(painter, QRectF(m_cardRect), coversScreen() ? 0.0 : tokens::radius::Window, c.menu, m_dark);
 }
 
 void GlassSheet::mousePressEvent(QMouseEvent* event) {

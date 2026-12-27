@@ -683,7 +683,7 @@ bool NotebookDocument::loadFromFile(const QString& path, DocumentToolSettings* o
         }
     }
 
-    m_pageFormat = pageFormatFromInt(root.value("pageFormat").toInt(int(PageFormat::Infinite)));
+    m_pageFormat = storedPageFormat(root);
     const int docKind = root.value("docKind").toInt(int(DocumentKind::Notebook));
     m_documentKind = (docKind >= int(DocumentKind::Notebook)
                       && docKind <= int(DocumentKind::Presentation))

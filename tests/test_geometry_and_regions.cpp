@@ -1,3 +1,4 @@
+#include "engine/LassoEngine.h"
 #include "TestHelpers.h"
 #include "core/ShapeProtocols.h"
 #include "core/Types.h"
@@ -19,6 +20,50 @@ class TestGeometryAndRegions : public QObject {
     Q_OBJECT
 
 private slots:
+    // Un bloque cerca de la hipotenusa toma su inclinación y queda tocándola; lejos, ni se entera.
+    void shapesRestOnTheSidesOfOthers() {
+        ShapeItem ramp;
+        ramp.id = "rampa";
+        ramp.kind = ShapeKind::Triangle;
+        ramp.vertices = {QPointF(0, 0), QPointF(400, 300), QPointF(0, 300)};
+        const QPointF n(0.6, -0.8); // hacia fuera de la hipotenusa
+        const auto check = [&](ShapeItem item, bool turns) {
+            const QPointF at = QPointF(200, 150) + n * 48.0;
+            translateShape(item, at - shapeGeometryBounds(item).center());
+            const auto rest = restOnShapes(item, {ramp, item}, 1.0, 1);
+            QVERIFY(rest.has_value());
+            QCOMPARE(std::abs(rest->angle) > 0.1, turns);
+            const QPointF center = shapeGeometryBounds(item).center();
+            QVector<ShapeItem> all{item};
+            QVector<Stroke> none;
+            if (turns)
+                rotateSelection(none, all, {}, {item.id}, center, rest->angle);
+            translateShape(all[0], rest->delta);
+            // Ya apoyada: no pide girar ni moverse más.
+            const auto again = restOnShapes(all[0], {ramp, all[0]}, 1.0, 1);
+            QVERIFY(again.has_value());
+            QVERIFY(std::abs(again->angle) < 1e-3);
+            QVERIFY(std::abs(QPointF::dotProduct(again->delta, n)) < 0.2);
+            translateShape(item, n * 200.0);
+            QVERIFY(!restOnShapes(item, {ramp, item}, 1.0, 2).has_value());
+        };
+        ShapeItem block;
+        block.id = "bloque";
+        block.kind = ShapeKind::Rectangle;
+        block.vertices = {QPointF(0, 0), QPointF(100, 80)};
+        check(block, true);
+        ShapeItem ball;
+        ball.id = "bola";
+        ball.kind = ShapeKind::Circle;
+        ball.vertices = {QPointF(0, 0), QPointF(40, 0)};
+        check(ball, false);
+        ShapeItem wedge;
+        wedge.id = "cuña";
+        wedge.kind = ShapeKind::Triangle;
+        wedge.vertices = {QPointF(0, 0), QPointF(90, 0), QPointF(45, 80)};
+        check(wedge, true);
+    }
+
     void eraseShapePartiallyFreeCut() {
         ShapeItem line;
         line.id = "l1";

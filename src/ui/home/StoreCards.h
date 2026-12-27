@@ -8,10 +8,18 @@ namespace finily {
 struct StoreTemplate {
     using Paint = void (*)(class StorePen&);
 
+    // Cómo pasa el dibujo, pensado de pie, a una hoja acostada.
+    enum class Wide {
+        Spread, // las columnas se ensanchan
+        Crop,   // cuadrículas: mismo dibujo, más cerca
+        Whole,  // lo redondo: entero y centrado
+    };
+
     int category = 0;
     QString name;
     Paint paint = nullptr;
     bool included = false;
+    Wide wide = Wide::Spread;
 };
 
 const QStringList& storeCategories();

@@ -7,7 +7,9 @@
 #include <QCoreApplication>
 #include <QMouseEvent>
 #include <QPointingDevice>
+#include <QScrollArea>
 #include <QScrollBar>
+#include <QScreen>
 #include <QTouchEvent>
 #include <QWheelEvent>
 #include <QWidget>
@@ -28,7 +30,6 @@ constexpr ulong kTapMs = 280;      // con dos o tres dedos, más largo ya no es 
 constexpr double kTapSlop = 14.0;
 constexpr double kDragSlop = 4.0;  // donde el dedo hace de ratón se arrastra casi enseguida
 constexpr int kPenNearMs = 500;    // con el lápiz encima, varios contactos son la mano
-constexpr int kFrameMs = 16;
 constexpr ulong kTrailMs = 80;     // la velocidad al soltar es la de este último tramo
 constexpr double kMaxSpeed = 3.0;  // px/ms
 constexpr QPointF kOutside{-10000.0, -10000.0}; // soltar aquí no activa ningún botón
@@ -100,9 +101,14 @@ TouchInput::TouchInput(QWidget* root)
         QCoreApplication::sendEvent(m_target, &e);
 #endif
     });
-    m_coastTimer.setInterval(kFrameMs);
     m_coastTimer.setTimerType(Qt::PreciseTimer);
     connect(&m_coastTimer, &QTimer::timeout, this, &TouchInput::coast);
+    m_listBack.setDuration(420);
+    m_listBack.setEasingCurve(QEasingCurve::OutCubic);
+    connect(&m_listBack, &QVariantAnimation::valueChanged, this, [this](const QVariant& v) {
+        m_listPull = v.toDouble();
+        showListPull();
+    });
 }
 
 bool TouchInput::eventFilter(QObject* watched, QEvent* event) {
@@ -339,11 +345,18 @@ void TouchInput::finish(const QPointF& pos) {
         sendMouse(QEvent::MouseButtonRelease, pos, Qt::LeftButton, Qt::NoButton);
         break;
     case Mode::Scroll:
-        m_speed = m_clock.elapsed() < 60 ? releaseSpeed() : QPointF();
+        m_speed = m_clock.elapsed() < 60 && !isPulled() ? releaseSpeed() : QPointF();
         if (length(m_speed) > 0.15) {
             m_clock.restart();
-            m_coastTimer.start();
+            // Al ritmo de la pantalla: a 90, 120 o 144 Hz, 60 pasos por segundo se ven a saltos.
+            const double hz = m_window->screen() ? m_window->screen()->refreshRate() : 60.0;
+            m_coastTimer.start(std::clamp(int(1000.0 / std::max(hz, 30.0)), 5, 16));
+        } else {
+            releasePull();
         }
+        break;
+    case Mode::Pinch:
+        releasePull();
         break;
     default:
         break;
@@ -353,6 +366,7 @@ void TouchInput::finish(const QPointF& pos) {
 void TouchInput::cancel() {
     m_holdTimer.stop();
     m_menuTimer.stop();
+    releasePull();
     if (m_mode == Mode::Mouse) {
         if (auto* canvas = qobject_cast<CanvasWidget*>(m_target.data()))
             canvas->cancelInteraction();
@@ -388,6 +402,11 @@ bool TouchInput::scroll(const QPointF& delta, bool probe) {
     const QPoint px(int(m_carry.x()), int(m_carry.y()));
     if (px.isNull())
         return false;
+    if (auto* canvas = m_onCanvas ? qobject_cast<CanvasWidget*>(m_target.data()) : nullptr) {
+        canvas->touchScroll(px);
+        m_carry -= px;
+        return true;
+    }
     for (QWidget* w = m_target; w; w = w->isWindow() ? nullptr : w->parentWidget()) {
         QScrollBar* const v = scrollBarFor(w, false);
         QScrollBar* const h = scrollBarFor(w, true);
@@ -395,7 +414,7 @@ bool TouchInput::scroll(const QPointF& delta, bool probe) {
             if (h)
                 h->setValue(h->value() - px.x());
             if (v)
-                v->setValue(v->value() - px.y());
+                scrollList(qobject_cast<QScrollArea*>(w), v, px.y());
             m_carry -= px;
             return true;
         }
@@ -407,6 +426,44 @@ bool TouchInput::scroll(const QPointF& delta, bool probe) {
         return false;
     m_carry -= px;
     return true;
+}
+
+// Las listas también ceden un poco al llegar al final.
+void TouchInput::scrollList(QScrollArea* area, QScrollBar* bar, int dy) {
+    m_listBack.stop();
+    if (m_list != area) {
+        m_listPull = 0.0;
+        m_list = area;
+    }
+    const double wanted = m_listPull + dy;
+    const int before = bar->value();
+    bar->setValue(before - int(wanted));
+    m_listPull = area ? wanted - (before - bar->value()) : 0.0;
+    showListPull();
+}
+
+void TouchInput::showListPull() {
+    if (!m_list || !m_list->widget())
+        return;
+    const double size = std::max(1, m_list->viewport()->height());
+    const double give = (1.0 - 1.0 / (std::abs(m_listPull) * 0.55 / size + 1.0)) * size;
+    m_list->widget()->move(m_list->widget()->x(),
+                           -m_list->verticalScrollBar()->value() + int(std::copysign(give, m_listPull)));
+}
+
+bool TouchInput::isPulled() const {
+    const auto* canvas = m_onCanvas ? qobject_cast<const CanvasWidget*>(m_target.data()) : nullptr;
+    return canvas ? canvas->isPulled() : std::abs(m_listPull) >= 1.0;
+}
+
+void TouchInput::releasePull() {
+    if (auto* canvas = m_onCanvas ? qobject_cast<CanvasWidget*>(m_target.data()) : nullptr)
+        canvas->releasePull();
+    if (std::abs(m_listPull) < 1.0 || m_listBack.state() == QAbstractAnimation::Running)
+        return;
+    m_listBack.setStartValue(m_listPull);
+    m_listBack.setEndValue(0.0);
+    m_listBack.start();
 }
 
 bool TouchInput::sendWheel(const QPoint& pixels, int zoom, const QPointF& pos) {
@@ -440,9 +497,10 @@ QPointF TouchInput::releaseSpeed() const {
 
 void TouchInput::coast() {
     const double ms = std::clamp<double>(double(m_clock.restart()), 1.0, 50.0);
-    m_speed *= std::exp(-ms / 200.0);
+    m_speed *= std::exp(-ms / (isPulled() ? 30.0 : 325.0)); // pasado el tope se frena enseguida
     if (!m_target || length(m_speed) < 0.03) {
         m_coastTimer.stop();
+        releasePull();
         return;
     }
     scroll(m_speed * ms, false);

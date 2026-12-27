@@ -703,9 +703,9 @@ void SplitReferencePane::clampView() {
     }
     if (sheet.isEmpty())
         return;
-    constexpr double side = 72.0, top = 108.0, bottom = 72.0;
+    const auto [side, top, bottom] = sheetMargins();
     const double z = m_vp.zoom;
-    if (sheet.width() * z <= width() - side * 2.0) {
+    if (sheet.width() * z <= width() - side * 2.0 + 0.5) {
         m_vp.x = width() / 2.0 - sheet.center().x() * z;
     } else {
         const double a = side - sheet.left() * z, b = width() - side - sheet.right() * z;

@@ -20,7 +20,16 @@ class EditorBar : public EditorGlassCard {
     Q_OBJECT
 
 public:
-    static constexpr int kThick = 60;
+    static constexpr int kThick = 60; // por dentro siempre mide esto; se pinta y se toca a escala
+
+    static int sizeIndex(); // 0 pequeña, 1 normal, 2 grande
+    static void setSizeIndex(int index);
+    static qreal scale();
+    static int thick(); // en pantalla
+    static bool isLocked(); // sin asa: no se arrastra
+    static void setLocked(bool locked);
+    static bool isLeftHanded();
+    void refreshLook(); // cambió el tamaño o si está fija
 
     explicit EditorBar(QWidget* parent = nullptr);
 
@@ -92,6 +101,7 @@ private:
     int indexAt(const QPointF& pos) const;
     QRect anchorOf(const Item& item) const;
     QRectF gripRect() const;
+    qreal gripLength() const;
     void slideTo(const QPointF& pos, bool finished);
     void setHover(int index);
     qreal lengthOf(const QVector<Item>& items) const;

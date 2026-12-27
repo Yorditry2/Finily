@@ -286,7 +286,7 @@ CanvasWidget::CanvasWidget(QWidget* parent)
             m_zoomStart.zoom + (m_zoomTarget.zoom - m_zoomStart.zoom) * t
         };
         emit viewportChanged(m_doc.viewport().zoom);
-        invalidateStaticCache();
+        showZoomed();
     });
     connect(m_zoomAnimation, &QVariantAnimation::finished, this, &CanvasWidget::invalidateStaticCache);
 
@@ -1026,6 +1026,8 @@ void CanvasWidget::loadToolBanksAndSettings() {
     m_smartGuideOptions.snapKeyPoints = settings->value(QStringLiteral("smartGuide/snapKeyPoints"), true).toBool();
     m_smartGuideOptions.orthoPerpGuides = settings->value(QStringLiteral("smartGuide/orthoPerpGuides"), true).toBool();
     m_smartGuideOptions.alignXY = settings->value(QStringLiteral("smartGuide/alignXY"), true).toBool();
+    m_smartGuideOptions.restOnShapes = settings->value(QStringLiteral("smartGuide/restOnShapes"), false).toBool();
+    m_smartGuideOptions.restStrength = std::clamp(settings->value(QStringLiteral("smartGuide/restStrength"), 1).toInt(), 0, 2);
     m_smartGuidesEnabled = m_smartGuideOptions.enabled;
 
     auto readTabletAction = [&](const QString& key, TabletAction def) {
@@ -1259,6 +1261,8 @@ void CanvasWidget::setSmartGuideOptions(const SmartGuideOptions& opts) {
     settings->setValue(QStringLiteral("smartGuide/snapKeyPoints"), opts.snapKeyPoints);
     settings->setValue(QStringLiteral("smartGuide/orthoPerpGuides"), opts.orthoPerpGuides);
     settings->setValue(QStringLiteral("smartGuide/alignXY"), opts.alignXY);
+    settings->setValue(QStringLiteral("smartGuide/restOnShapes"), opts.restOnShapes);
+    settings->setValue(QStringLiteral("smartGuide/restStrength"), opts.restStrength);
     if (!opts.enabled)
         m_activeGuides.clear();
     update();
@@ -1479,21 +1483,15 @@ void CanvasWidget::clampFiniteViewport() {
         return;
 
     Viewport& vp = m_doc.viewport();
-    constexpr double marginX = 72.0;
-    constexpr double marginTop = 108.0;    // Deja el borde superior libre bajo la barra (84 px)
-    constexpr double marginBottom = 72.0;
+    const auto [marginX, marginTop, marginBottom] = sheetMargins();
     constexpr double centerShiftY = kEditorCenterShiftY;
-    const double availW = std::max(240.0, width() - marginX * 2.0 - 12.0);
-    const double availH = std::max(200.0, height() - (marginTop + marginBottom));
-    Q_UNUSED(availW);
-    Q_UNUSED(availH);
     // Se puede alejar libremente (la hoja queda centrada); antes el mínimo era "ajustar a pantalla".
     vp.zoom = std::clamp(vp.zoom, 0.2, 20.0);
 
     const double sheetW = sheet.width() * vp.zoom;
     const double sheetH = sheet.height() * vp.zoom;
 
-    if (sheetW <= width() - marginX * 2.0) {
+    if (sheetW <= width() - marginX * 2.0 + 0.5) {
         vp.x = width() / 2.0 - sheet.center().x() * vp.zoom;
     } else {
         const double maxX = marginX - sheet.left() * vp.zoom;
@@ -1545,10 +1543,14 @@ void CanvasWidget::zoomByFactor(double factor, const QPointF& anchor) {
     vp.x = anchor.x() - world.x() * vp.zoom;
     vp.y = anchor.y() - world.y() * vp.zoom;
     clampFiniteViewport();
-    if (m_viewportSettleTimer)
-        m_viewportSettleTimer->stop();
-    invalidateStaticCache();
+    showZoomed();
     emit viewportChanged(vp.zoom);
+}
+
+void CanvasWidget::showZoomed() {
+    m_zooming = true;
+    m_viewportSettleTimer->start(90);
+    update();
 }
 
 void CanvasWidget::animateViewport(const Viewport& target) {
@@ -2232,7 +2234,6 @@ void CanvasWidget::wheelEvent(QWheelEvent* event) {
         zoomByFactor(std::exp(delta * 0.0015), event->position());
         return;
     }
-    clearPenCursor();
     QPointF scrollDelta;
     if (!event->pixelDelta().isNull()) {
         scrollDelta = QPointF(event->pixelDelta());
@@ -2243,12 +2244,80 @@ void CanvasWidget::wheelEvent(QWheelEvent* event) {
         else
             scrollDelta = QPointF(angle.x() * 1.2, angle.y() * 1.2);
     }
-    if (scrollDelta.isNull())
+    scrollBy(scrollDelta, false);
+}
+
+void CanvasWidget::scrollBy(const QPointF& delta, bool elastic) {
+    if (delta.isNull() || m_mode != InteractionMode::None)
         return;
+    if (m_textEditor)
+        finishTextEditor(true);
+    if (m_zoomAnimation->state() == QAbstractAnimation::Running) {
+        m_zoomAnimation->stop();
+        invalidateStaticCache();
+    }
+    if (m_pullBack)
+        m_pullBack->stop();
+    clearPenCursor();
     Viewport& vp = m_doc.viewport();
-    vp.x += scrollDelta.x();
-    vp.y += scrollDelta.y();
+    if (vp != m_pullView)
+        m_pull = m_pullShown = {};
+    // Dónde estaría la hoja sin tope, y cuánto se pasa.
+    const QPointF free = QPointF(vp.x, vp.y) - m_pullShown + m_pull + delta;
+    vp.x = free.x();
+    vp.y = free.y();
     clampFiniteViewport();
+    m_pullShown = {};
+    m_pull = elastic ? free - QPointF(vp.x, vp.y) : QPointF();
+    if (activeFiniteSheetRect().width() * vp.zoom <= width() - sheetMargins().side * 2.0 + 0.5)
+        m_pull.setX(0.0); // si cabe de ancho, no baila de lado
+    showPull();
+    showScrolled();
+}
+
+void CanvasWidget::showPull() {
+    // Cuanto más se tira, menos cede: nunca pasa de la mitad de la pantalla.
+    const auto give = [](double pull, double size) {
+        const double soft = (1.0 - 1.0 / (std::abs(pull) * 0.55 / std::max(1.0, size) + 1.0)) * size;
+        return std::round(std::copysign(soft, pull)); // píxeles enteros: la caché se desplaza sin redibujar
+    };
+    const QPointF next(give(m_pull.x(), width()), give(m_pull.y(), height()));
+    Viewport& vp = m_doc.viewport();
+    vp.x += next.x() - m_pullShown.x();
+    vp.y += next.y() - m_pullShown.y();
+    m_pullShown = next;
+    m_pullView = vp;
+}
+
+void CanvasWidget::releasePull() {
+    if (m_pullShown.isNull() || (m_pullBack && m_pullBack->state() == QAbstractAnimation::Running))
+        return;
+    if (!m_pullBack) {
+        m_pullBack = new QVariantAnimation(this);
+        m_pullBack->setDuration(420);
+        m_pullBack->setEasingCurve(QEasingCurve::OutCubic);
+        connect(m_pullBack, &QVariantAnimation::valueChanged, this, [this](const QVariant& v) {
+            if (m_doc.viewport() != m_pullView) { // otro mandó en la vista: no estorbar
+                m_pull = m_pullShown = {};
+                m_pullBack->stop();
+                return;
+            }
+            m_pull = v.toPointF();
+            showPull();
+            showScrolled();
+        });
+    }
+    m_pullBack->setStartValue(m_pull);
+    m_pullBack->setEndValue(QPointF());
+    m_pullBack->start();
+}
+
+void CanvasWidget::showScrolled() {
+    if (m_zooming) { // al pellizcar también se arrastra
+        showZoomed();
+        return;
+    }
+    const Viewport& vp = m_doc.viewport();
     if (scrollStaticCacheToViewport()) {
         if (m_viewportSettleTimer) {
             const bool hasFractionalRemainder =

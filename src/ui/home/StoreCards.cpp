@@ -1,36 +1,47 @@
 #include "ui/home/StoreCards.h"
 
+#include "core/Utils.h"
+
 #include <QPainter>
 #include <QPainterPath>
 
+#include <algorithm>
 #include <cmath>
 #include <numbers>
 
 namespace finily {
 
-// Lápiz de las miniaturas: la hoja mide 100 × 130 y su origen está en la esquina.
+namespace {
+
+constexpr QSizeF kDrawn(100.0, 130.0); // la hoja en la que están pensados los dibujos
+constexpr QSizeF kWidePage(160.0, 100.0);
+
+} // namespace
+
+// Lápiz de las miniaturas. Las medidas de cada dibujo son las de una hoja de 100 × 130; el lápiz las
+// lleva a la hoja que toque sin deformar círculos, puntas ni líneas.
 class StorePen {
 public:
-    StorePen(QPainter& p, const QColor& line, const QColor& ink, const QColor& tint)
-        : m_p(p), m_line(line), m_ink(ink), m_tint(tint) {
+    StorePen(QPainter& p, const QTransform& place, const QColor& line, const QColor& ink, const QColor& tint)
+        : m_p(p), m_place(place), m_round(std::sqrt(place.m11() * place.m22())), m_line(line), m_ink(ink), m_tint(tint) {
         m_p.setBrush(Qt::NoBrush);
         thin();
     }
 
     void thin() { m_p.setPen(QPen(m_line, 0.9, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin)); }
     void strong() { m_p.setPen(QPen(m_ink, 1.3, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin)); }
-    void line(qreal x1, qreal y1, qreal x2, qreal y2) { m_p.drawLine(QPointF(x1, y1), QPointF(x2, y2)); }
-    void box(qreal x, qreal y, qreal w, qreal h, qreal r = 2) { m_p.drawRoundedRect(QRectF(x, y, w, h), r, r); }
-    void circle(qreal x, qreal y, qreal r) { m_p.drawEllipse(QPointF(x, y), r, r); }
-    void path(const QPainterPath& path) { m_p.drawPath(path); }
-    void tint(qreal x, qreal y, qreal w, qreal h, qreal r = 2) {
-        m_p.save();
-        m_p.setPen(Qt::NoPen);
-        m_p.setBrush(m_tint);
-        box(x, y, w, h, r);
-        m_p.restore();
+    void line(qreal x1, qreal y1, qreal x2, qreal y2) { m_p.drawLine(at(x1, y1), at(x2, y2)); }
+    void box(qreal x, qreal y, qreal w, qreal h, qreal r = 2) {
+        m_p.drawRoundedRect(m_place.mapRect(QRectF(x, y, w, h)), r, r);
     }
-    void dot(qreal x, qreal y, qreal r) { tint(x - r, y - r, 2 * r, 2 * r, r); }
+    void circle(qreal x, qreal y, qreal r) { m_p.drawEllipse(at(x, y), r * m_round, r * m_round); }
+    void path(const QPainterPath& path) { m_p.drawPath(m_place.map(path)); }
+    void tint(qreal x, qreal y, qreal w, qreal h, qreal r = 2) {
+        filled([&] { box(x, y, w, h, r); });
+    }
+    void dot(qreal x, qreal y, qreal r) {
+        filled([&] { circle(x, y, r); });
+    }
     // Título de la hoja: una barra de color, sin letras diminutas que no se leerían.
     void title(qreal w = 38) { tint(10, 9, w, 6, 3); }
     void lines(qreal x, qreal y, qreal w, int n, qreal step) {
@@ -48,13 +59,26 @@ public:
     }
     void arrow(qreal x1, qreal y1, qreal x2, qreal y2) {
         line(x1, y1, x2, y2);
-        const qreal a = std::atan2(y2 - y1, x2 - x1);
+        const QPointF from = at(x1, y1), tip = at(x2, y2);
+        const qreal a = std::atan2(tip.y() - from.y(), tip.x() - from.x());
         for (const qreal d : {2.6, -2.6})
-            line(x2, y2, x2 + 4 * std::cos(a + d), y2 + 4 * std::sin(a + d));
+            m_p.drawLine(tip, tip + 4.0 * QPointF(std::cos(a + d), std::sin(a + d)));
     }
 
 private:
+    QPointF at(qreal x, qreal y) const { return m_place.map(QPointF(x, y)); }
+    template <typename Draw>
+    void filled(Draw draw) {
+        m_p.save();
+        m_p.setPen(Qt::NoPen);
+        m_p.setBrush(m_tint);
+        draw();
+        m_p.restore();
+    }
+
     QPainter& m_p;
+    QTransform m_place;
+    qreal m_round;
     QColor m_line, m_ink, m_tint;
 };
 
@@ -351,6 +375,7 @@ const QStringList& storeCategories() {
 }
 
 const QVector<StoreTemplate>& storeTemplates() {
+    using Wide = StoreTemplate::Wide;
     static const QVector<StoreTemplate> items = {
         {0, QStringLiteral("Horario"), schedule, true},
         {0, QStringLiteral("Plan de la semana"), week, true},
@@ -364,7 +389,7 @@ const QVector<StoreTemplate>& storeTemplates() {
 
         {1, QStringLiteral("Apuntes Cornell"), cornell, true},
         {1, QStringLiteral("Fichas de repaso"), cards, true},
-        {1, QStringLiteral("Dos columnas"), twoColumns, true},
+        {1, QStringLiteral("Dos columnas"), twoColumns, true, Wide::Crop},
         {1, QStringLiteral("Escolar"), school, true},
         {1, QStringLiteral("Mapa mental"), mindMap},
         {1, QStringLiteral("Línea de tiempo"), timeline},
@@ -373,17 +398,17 @@ const QVector<StoreTemplate>& storeTemplates() {
         {1, QStringLiteral("Cuadro de llaves"), braces},
         {1, QStringLiteral("Glosario"), glossary},
 
-        {2, QStringLiteral("Milimetrado"), graphPaper, true},
-        {2, QStringLiteral("Isométrica"), isometric, true},
-        {2, QStringLiteral("Plano cartesiano"), axes},
+        {2, QStringLiteral("Milimetrado"), graphPaper, true, Wide::Crop},
+        {2, QStringLiteral("Isométrica"), isometric, true, Wide::Crop},
+        {2, QStringLiteral("Plano cartesiano"), axes, false, Wide::Whole},
         {2, QStringLiteral("Cuatro planos"), fourAxes},
         {2, QStringLiteral("Recta numérica"), numberLine},
-        {2, QStringLiteral("Papel polar"), polar},
+        {2, QStringLiteral("Papel polar"), polar, false, Wide::Whole},
         {2, QStringLiteral("Conjuntos"), venn},
         {2, QStringLiteral("Problema resuelto"), solved},
         {2, QStringLiteral("Diagrama de fuerzas"), freeBody},
         {2, QStringLiteral("Informe de laboratorio"), lab},
-        {2, QStringLiteral("Química orgánica"), hexagons},
+        {2, QStringLiteral("Química orgánica"), hexagons, false, Wide::Crop},
 
         {3, QStringLiteral("Pizarra del profe"), classBoard, true},
         {3, QStringLiteral("Plan de clase"), lesson},
@@ -412,6 +437,15 @@ const QVector<StoreTemplate>& storeTemplates() {
     return items;
 }
 
+// Lleva el dibujo de 100 × 130 a la hoja acostada.
+static QTransform placeOnWidePage(StoreTemplate::Wide wide) {
+    if (wide == StoreTemplate::Wide::Spread)
+        return QTransform::fromScale(kWidePage.width() / kDrawn.width(), kWidePage.height() / kDrawn.height());
+    const qreal k = wide == StoreTemplate::Wide::Crop ? kWidePage.width() / kDrawn.width() : 0.95;
+    return QTransform::fromTranslate((kWidePage.width() - k * kDrawn.width()) / 2.0, (kWidePage.height() - k * kDrawn.height()) / 2.0)
+               .scale(k, k);
+}
+
 StoreCard::StoreCard(const StoreTemplate& item, QWidget* parent)
     : ObjectCard(parent), m_item(item) {
     setShowMoreButton(false);
@@ -423,7 +457,10 @@ QString StoreCard::detailText() const {
 
 void StoreCard::paintTile(QPainter& painter, const QRectF& tile) {
     // La hoja asoma desde abajo, centrada, y sube un poco al pasar el cursor.
-    const qreal h = tile.height() * 0.86, w = h * 100.0 / 130.0;
+    const bool lying = tabletUi(); // en la tableta las hojas son acostadas, como la pantalla
+    const QSizeF sheet = lying ? kWidePage : kDrawn;
+    const qreal scale = std::min(tile.height() * 0.86 / sheet.height(), tile.width() * 0.84 / sheet.width());
+    const qreal w = sheet.width() * scale, h = sheet.height() * scale;
     const QRectF page(tile.center().x() - w / 2, tile.center().y() - h / 2 - 2.0 * hoverProgress(), w, h);
     const QColor paper = m_dark ? QColor(0x1C, 0x1C, 0x1F) : QColor(Qt::white);
     painter.setPen(QPen(sheetColors(m_dark).edge, 1.0));
@@ -437,8 +474,9 @@ void StoreCard::paintTile(QPainter& painter, const QRectF& tile) {
     const QColor line = m_dark ? QColor(255, 255, 255, 84) : QColor(30, 34, 48, 84);
     const QColor ink = m_dark ? QColor(255, 255, 255, 190) : QColor(30, 34, 48, 190);
     painter.translate(page.topLeft());
-    painter.scale(w / 100.0, h / 130.0);
-    StorePen pen(painter, line, ink, tint);
+    painter.scale(scale, scale);
+    painter.setClipRect(QRectF(QPointF(), sheet), Qt::IntersectClip);
+    StorePen pen(painter, lying ? placeOnWidePage(m_item.wide) : QTransform(), line, ink, tint);
     m_item.paint(pen);
     painter.restore();
 }

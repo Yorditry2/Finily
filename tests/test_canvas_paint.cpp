@@ -9,6 +9,7 @@
 #include "engine/FormulaCatalog.h"
 #include "ui/HomeScreen.h"
 #include "ui/PointerLibrary.h"
+#include "ui/home/HomeHeader.h"
 #include "ui/home/HomeMenu.h"
 #include "ui/home/LibraryViews.h"
 #include "ui/home/NewBoardSheet.h"
@@ -39,7 +40,9 @@
 #include <QImage>
 #include <QLineEdit>
 #include <QScopeGuard>
+#include <QScrollArea>
 #include <QMouseEvent>
+#include <QWheelEvent>
 #include <QPlainTextEdit>
 #include <QScrollBar>
 #include <QtTest>
@@ -125,6 +128,52 @@ class TestCanvasPaint : public QObject {
     }
 
 private slots:
+    // Con el dedo la hoja cede al pasar del final y vuelve sola; con la rueda se queda en el tope.
+    void theSheetGivesAndComesBack() {
+        const ScopedTestPaths paths;
+        CanvasWidget c;
+        c.resize(1280, 800);
+        c.show();
+        c.setPageFormat(PageFormat::A4);
+        for (int i = 0; i < 60; ++i)
+            c.touchScroll({0.0, 100.0});
+        c.releasePull();
+        QTRY_VERIFY_WITH_TIMEOUT(!c.isPulled(), 1500);
+        const Viewport top = c.currentViewport();
+        double last = 0.0, step = 1e9;
+        for (int i = 0; i < 5; ++i) {
+            c.touchScroll({0.0, 100.0});
+            const double given = c.currentViewport().y - top.y;
+            QVERIFY(given > last && given - last < step); // cada vez cede menos
+            step = given - last;
+            last = given;
+        }
+        QVERIFY(c.isPulled() && last < 250.0);
+        QCOMPARE(c.currentViewport().x, top.x);
+        c.releasePull();
+        QTRY_VERIFY_WITH_TIMEOUT(!c.isPulled(), 1500);
+        QCOMPARE(c.currentViewport().y, top.y);
+        // Escribir mientras vuelve: la hoja llega de golpe a su sitio y no se mueve bajo el lápiz.
+        c.touchScroll({0.0, 300.0});
+        c.releasePull();
+        c.setTool(ToolType::Pen);
+        mouse(c, QEvent::MouseButtonPress, {600, 400});
+        QCOMPARE(c.currentViewport().y, top.y);
+        QTest::qWait(60);
+        QCOMPARE(c.currentViewport().y, top.y);
+        mouse(c, QEvent::MouseButtonRelease, {600, 400});
+        // Volver con el dedo sin soltar deshace el tirón, no salta.
+        c.touchScroll({0.0, 100.0});
+        c.touchScroll({0.0, -100.0});
+        QCOMPARE(c.currentViewport().y, top.y);
+        // Una pizarra sin fin no tiene tope.
+        c.setPageFormat(PageFormat::Infinite);
+        const Viewport free = c.currentViewport();
+        c.touchScroll({30.0, 40.0});
+        QCOMPARE(c.currentViewport().x, free.x + 30.0);
+        QVERIFY(!c.isPulled());
+    }
+
     // Cada apunte estrena hoja salvo que quepa holgado, y desde la hoja siempre se vuelve a su página.
     void notesGetTheirOwnSheetAndTheWayBack() {
         const ScopedTestPaths paths;
@@ -464,6 +513,164 @@ private slots:
         QCOMPARE(restored.findChild<EditorOptionsBar*>()->geometry(),optionsSaved);
     }
 
+    // Las barras guardan su dibujo: pase lo que pase, tiene que ser el mismo que recién hecho.
+    void keptBarsNeverGoStale() {
+        const ScopedTestPaths paths;
+        factoryPenCase();
+        QWidget window;
+        window.resize(1280, 800);
+        CanvasWidget c(&window);
+        c.resize(window.size());
+        FloatingToolbar bar(&c, &window);
+        bar.resize(window.size());
+        window.show();
+        auto* tools = bar.findChild<EditorToolsBar*>();
+        auto* options = bar.findChild<EditorOptionsBar*>();
+        auto* top = bar.findChild<EditorTopBar*>();
+        const auto fresh = [&](const char* after) {
+            QTest::qWait(260); // que terminen de moverse
+            const auto shot = [](QWidget* w) { return w->grab().toImage(); };
+            const QImage kept[] = {shot(tools), shot(options), shot(top)};
+            tools->update();
+            options->update();
+            top->update();
+            QVERIFY2(kept[0] == shot(tools) && kept[1] == shot(options) && kept[2] == shot(top), after);
+        };
+        bar.setNotebookTabs({{"Uno", false, true, false, false, {}}});
+        fresh("abrir");
+        for (const ToolType tool : {ToolType::Pen, ToolType::Highlighter, ToolType::Eraser, ToolType::Fill, ToolType::Text,
+                                    ToolType::Select, ToolType::Laser, ToolType::Pen}) {
+            bar.selectTool(tool);
+            fresh("herramienta");
+        }
+        c.setToolColorIndex(ToolType::Pen, 2);
+        c.setToolWidthSlot(ToolType::Pen, 0);
+        fresh("color y grosor");
+        c.setTool(ToolType::Pen);
+        mouse(c, QEvent::MouseButtonPress, {300, 300});
+        mouse(c, QEvent::MouseMove, {420, 330});
+        mouse(c, QEvent::MouseButtonRelease, {420, 330});
+        fresh("escribir"); // se enciende Deshacer
+        c.undo();
+        fresh("deshacer");
+        bar.setNotebookTabs({{"Uno", true, true, false, false, {}}, {"Dos", false, false, false, false, {}}});
+        fresh("documentos");
+        EditorBar::setSizeIndex(2);
+        const auto restore = qScopeGuard([] { EditorBar::setSizeIndex(1); });
+        emit bar.findChild<EditorSettingsModal*>()->barsChanged();
+        fresh("tamaño");
+    }
+
+    // Pellizcar una página cargada no la redibuja en cada cuadro, y al parar queda exacta.
+    void zoomingAHeavyPageStretchesWhatWasDrawn() {
+        const ScopedTestPaths paths;
+        NotebookDocument doc;
+        doc.resetNew();
+        for (int i = 0; i < 6000; ++i)
+            doc.strokes().append(makeLineStroke(QPointF((i % 60) * 18, (i / 60) * 7), QPointF((i % 60) * 18 + 90, (i / 60) * 7 + 5), 40));
+        const QString path = paths.path(QStringLiteral("cargada.finily"));
+        QVERIFY(doc.saveToFile(path, {}));
+        CanvasWidget c;
+        c.resize(1100, 700);
+        c.show();
+        QVERIFY(c.loadFromFile(path));
+        c.setViewport({0, 0, 1});
+        frame(c);
+        const quint64 before = c.staticCacheRebuilds();
+        for (int i = 0; i < 20; ++i) {
+            QWheelEvent wheel({400, 300}, c.mapToGlobal(QPointF(400, 300)), {}, {0, 14}, Qt::NoButton, Qt::ControlModifier,
+                              Qt::NoScrollPhase, false);
+            QApplication::sendEvent(&c, &wheel);
+            frame(c);
+        }
+        QCOMPARE_LE(c.staticCacheRebuilds() - before, quint64(5));
+        QTest::qWait(150);
+        frame(c);
+        QCOMPARE_LE(maxDifference(frame(c), fullFrame(c)), 2);
+        // Hacia fuera, lo que asoma por los bordes también se dibuja: nada en blanco.
+        for (int i = 0; i < 4; ++i)
+            c.zoomByFactor(0.98, {550, 350});
+        const QImage moving = frame(c);
+        const QImage still = fullFrame(c);
+        const QRect edge(moving.width() - 6, moving.height() / 4, 6, 40);
+        QCOMPARE_LE(maxDifference(moving.copy(edge), still.copy(edge)), 40);
+    }
+
+    // Al abrir y al girar la tableta, el dibujo queda centrado y la flecha junto a «Nuevo».
+    void emptyLibraryFollowsTheScreen() {
+        const ScopedTestPaths paths;
+        const QString libDir = paths.path(QStringLiteral("library"));
+        QVERIFY(QDir().mkpath(libDir));
+        const auto old = qgetenv("FINILY_LIBRARY_DIR");
+        auto restore = qScopeGuard([&] {
+            if (old.isNull()) qunsetenv("FINILY_LIBRARY_DIR");
+            else qputenv("FINILY_LIBRARY_DIR", old);
+        });
+        qputenv("FINILY_LIBRARY_DIR", libDir.toUtf8());
+        HomeScreen home;
+        home.refreshLibrary();
+        home.resize(1280, 800);
+        home.show();
+        auto* empty = home.findChild<EmptyStateView*>();
+        auto* list = home.findChild<QScrollArea*>(QStringLiteral("finilyHomeScroll"));
+        QWidget* hint = nullptr;
+        for (auto* child : home.findChildren<QWidget*>(Qt::FindDirectChildrenOnly)) {
+            if (dynamic_cast<FirstRunHint*>(child))
+                hint = child;
+        }
+        QVERIFY(empty && list && hint);
+        for (const QSize size : {QSize(1280, 800), QSize(800, 1280), QSize(1280, 800)}) {
+            home.resize(size);
+            QCoreApplication::processEvents();
+            QVERIFY(empty->isVisible() && hint->isVisible());
+            QVERIFY(std::abs(empty->geometry().center().y() - list->height() / 2) <= 2);
+            const QWidget* add = home.findChild<HomeHeader*>()->newButton();
+            const QRect button(add->mapTo(&home, QPoint(0, 0)), add->size());
+            QCOMPARE(hint->geometry().right(), button.center().x() + 3);
+            QVERIFY(hint->y() > button.bottom());
+        }
+    }
+
+    // Tamaño, fijar y zurdo se notan al momento y las barras siguen enteras dentro de la ventana.
+    void barsChangeSizeSideAndLock() {
+        const ScopedTestPaths paths;
+        factoryPenCase();
+        QWidget window;
+        window.resize(1280, 800);
+        CanvasWidget c(&window);
+        c.resize(window.size());
+        FloatingToolbar bar(&c, &window);
+        bar.resize(window.size());
+        window.show();
+        auto* tools = bar.findChild<EditorToolsBar*>();
+        auto* options = bar.findChild<EditorOptionsBar*>();
+        auto* settings = bar.findChild<EditorSettingsModal*>();
+        QVERIFY(tools && options && settings);
+        const auto restore = qScopeGuard([] {
+            EditorBar::setSizeIndex(1);
+            EditorBar::setLocked(false);
+        });
+        int last = 0;
+        for (int i = 0; i < 3; ++i) {
+            EditorBar::setSizeIndex(i);
+            emit settings->barsChanged();
+            QTRY_COMPARE(tools->width(), EditorBar::thick());
+            QCOMPARE(options->height(), EditorBar::thick());
+            QVERIFY(tools->width() > last);
+            last = tools->width();
+            QTRY_VERIFY(window.rect().contains(tools->geometry()) && window.rect().contains(options->geometry()));
+        }
+        const int free = tools->height();
+        EditorBar::setLocked(true);
+        emit settings->barsChanged();
+        QVERIFY(tools->height() < free); // sin asa
+        emit settings->leftHandedChanged(true);
+        QTRY_VERIFY(tools->x() > window.width() / 2);
+        QVERIFY(EditorBar::isLeftHanded());
+        emit settings->leftHandedChanged(false);
+        QTRY_VERIFY(tools->x() < window.width() / 2);
+    }
+
     void floatingMarginsAndOpacity() {
         const ScopedTestPaths paths;
         factoryPenCase();
@@ -616,12 +823,12 @@ private slots:
         bar.usePen(0);
         QCOMPARE(c.activeColorIndex(ToolType::Pen), 1);
         QCOMPARE(c.activeWidthSlot(ToolType::Pen), 2);
-        bar.openSettingsModal(QStringLiteral("apariencia")); // tema y documentos
+        bar.openSettingsModal(QStringLiteral("apariencia")); // tema, tamaño de las barras y documentos
         QList<EditorSegControl*> visibleSegs;
         for (EditorSegControl* s : settings->findChildren<EditorSegControl*>())
             if (s->isVisible())
                 visibleSegs.append(s);
-        QCOMPARE(visibleSegs.size(), 2);
+        QCOMPARE(visibleSegs.size(), 3);
         bar.closeOpenModal();
 
         // Elementos se abre y se cierra con su botón, y elegir una herramienta también lo cierra.
@@ -955,6 +1162,50 @@ private slots:
         }
         QCOMPARE(c.staticCacheRebuilds(), before);
         QCOMPARE_LE(maxDifference(frame(c), fullFrame(c)), 2);
+    }
+
+    // El imán entre figuras solo actúa si se pide; al alejar el bloque recupera su forma, y se deshace de una vez.
+    void draggedBlockRestsOnARampOnlyWhenAsked() {
+        const ScopedTestPaths paths;
+        NotebookDocument doc;
+        doc.resetNew();
+        ShapeItem ramp = makeShape(ShapeKind::Triangle, {{200, 200}, {600, 500}, {200, 500}});
+        ramp.id = "rampa";
+        ShapeItem block = makeShape(ShapeKind::Rectangle, {{700, 100}, {800, 180}});
+        block.id = "bloque";
+        doc.shapes() = {ramp, block};
+        const QString path = paths.path(QStringLiteral("rampa.finily"));
+        QVERIFY(doc.saveToFile(path, {}));
+        CanvasWidget c;
+        c.resize(1000, 700);
+        c.show();
+        QVERIFY(c.loadFromFile(path));
+        c.setViewport({0, 0, 1});
+        c.setTool(ToolType::Select);
+        mouse(c, QEvent::MouseButtonPress, {700, 140});
+        mouse(c, QEvent::MouseButtonRelease, {700, 140});
+        QVERIFY(c.hasSelectedShape());
+        const auto shape = [&] { return c.pageDataAt(0)->shapes.last(); };
+        const SmartGuideOptions before = c.smartGuideOptions();
+        const auto restore = qScopeGuard([&] { c.setSmartGuideOptions(before); });
+        const QPointF from(700, 140), near(385, 310); // junto a la hipotenusa
+        for (const bool on : {false, true}) {
+            SmartGuideOptions options = before;
+            options.enabled = !on; // no depende de las líneas guía
+            options.restOnShapes = on;
+            c.setSmartGuideOptions(options);
+            mouse(c, QEvent::MouseButtonPress, from);
+            mouse(c, QEvent::MouseMove, from + QPointF(-60, 30));
+            mouse(c, QEvent::MouseMove, near);
+            QCOMPARE(shape().kind == ShapeKind::Rectangle, !on); // girado ya no es un rectángulo recto
+            mouse(c, QEvent::MouseMove, QPointF(850, 250));
+            QCOMPARE(shape().kind, ShapeKind::Rectangle);
+            mouse(c, QEvent::MouseMove, near);
+            mouse(c, QEvent::MouseButtonRelease, near);
+            QCOMPARE(shape().kind == ShapeKind::Rectangle, !on);
+            c.undo();
+            QCOMPARE(shape().vertices, block.vertices);
+        }
     }
 
     // Arrastrar el grosor de una figura no redibuja la hoja en cada paso, y se deshace de una vez.
@@ -1512,6 +1763,7 @@ private slots:
 
     // Doble clic en un texto de varios renglones: se ven todos, sin desplazarse ni quedar seleccionado.
     void editingKeepsEveryLineVisible() {
+        const ScopedTestPaths paths;
         CanvasWidget c;
         c.resize(1000, 700);
         c.show();

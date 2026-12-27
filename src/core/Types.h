@@ -194,6 +194,8 @@ struct SmartGuideOptions {
     bool snapKeyPoints = true;
     bool orthoPerpGuides = true;
     bool alignXY = true;
+    bool restOnShapes = false; // una figura se apoya en los lados de otra y toma su inclinación
+    int restStrength = 1;      // 0 suave, 1 normal, 2 fuerte
     bool operator==(const SmartGuideOptions&) const = default;
 };
 
@@ -285,7 +287,9 @@ enum class PageFormat {
     LetterLandscape = 7,
     Legal = 8,
     LegalLandscape = 9,
-    Square = 10
+    Square = 10,
+    Tablet = 11, // llena una tableta 16:10
+    TabletPortrait = 12
 };
 
 enum class ThemeId {
@@ -528,6 +532,7 @@ struct Viewport {
     double x = 0.0;     // Screen X offset: screenX = worldX * zoom + x
     double y = 0.0;     // Screen Y offset: screenY = worldY * zoom + y
     double zoom = 1.0;  // [0.2, 20.0]
+    bool operator==(const Viewport&) const = default;
 };
 
 struct PageData {

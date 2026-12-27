@@ -62,6 +62,28 @@ class TestDocumentAndPdf : public QObject {
     Q_OBJECT
 
 private slots:
+    // Un Finily anterior ve la hoja de tableta como una Legal donde cabe todo, no como pizarra sin fin.
+    void tabletSheetsOpenInOlderVersions() {
+        const ScopedTestPaths paths;
+        for (const auto& [format, older] : {std::pair{PageFormat::Tablet, PageFormat::LegalLandscape},
+                                            std::pair{PageFormat::TabletPortrait, PageFormat::Legal},
+                                            std::pair{PageFormat::A4, PageFormat::A4}}) {
+            const QString path = paths.path(QStringLiteral("hoja%1.finily").arg(int(format)));
+            NotebookDocument doc;
+            doc.resetNew();
+            doc.setPageFormat(format);
+            QVERIFY(doc.saveToFile(path, {}));
+            const QJsonObject root = loadDocumentFromFile(path);
+            QCOMPARE(root.value("pageFormat").toInt(), int(older));
+            QVERIFY(sheetRectForPageFormat(older).contains(sheetRectForPageFormat(format)));
+            NotebookDocument again;
+            QVERIFY(again.loadFromFile(path));
+            QCOMPARE(again.pageFormat(), format);
+            QCOMPARE(storedPageFormat(QJsonObject{{"pageFormat", int(format)}}), format); // los de la prueba 3
+            QCOMPARE(storedPageFormat(QJsonObject{{"pageFormat", int(older)}, {"pageFormatExact", 99}}), older); // de uno más nuevo
+        }
+    }
+
     // Vista dividida: el lienzo va de un documento a otro y cada uno conserva lo suyo, también Deshacer.
     void historyTravelsWithItsOwnDocument() {
         QTemporaryDir dir;

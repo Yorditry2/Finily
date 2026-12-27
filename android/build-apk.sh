@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Compila el APK de Finily. Uso: android/build-apk.sh [arm64_v8a|x86_64]
+# Para repartir una prueba: FINILY_PRERELEASE=prueba4 android/build-apk.sh
 # La firma se guarda fuera del proyecto. Si se pierde, las tabletas no aceptan actualizaciones
 # sin desinstalar antes: conviene tener una copia.
 set -euo pipefail
@@ -44,6 +45,7 @@ export QT_ANDROID_KEYSTORE_PATH="$keys/finily.keystore" QT_ANDROID_KEYSTORE_ALIA
 
 "$qt/android_$abi/bin/qt-cmake" -S "$root" -B "$build" -G Ninja \
     -DANDROID_SDK_ROOT="$sdk" -DANDROID_NDK_ROOT="$ndk" -DQT_HOST_PATH="$qt/gcc_64" \
-    -DCMAKE_BUILD_TYPE=Release -DQT_ANDROID_SIGN_APK=ON -DFINILY_OPENSSL_DIR="$ssl" ${FINILY_CMAKE_ARGS:-}
+    -DCMAKE_BUILD_TYPE=Release -DQT_ANDROID_SIGN_APK=ON -DFINILY_OPENSSL_DIR="$ssl" \
+    -DFINILY_PRERELEASE="${FINILY_PRERELEASE:-}" ${FINILY_CMAKE_ARGS:-}
 nice cmake --build "$build" --target apk -j"${JOBS:-2}"
 find "$build/android-build" -name '*.apk' -newer "$build/CMakeCache.txt" -exec ls -la {} +

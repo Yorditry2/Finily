@@ -1,5 +1,7 @@
 #pragma once
 
+#include <QtGlobal>
+
 #include "core/Types.h"
 #include "core/FontCatalog.h"
 #include "engine/TextEngine.h"
@@ -118,7 +120,7 @@ inline void drawTextItem(QPainter& painter, const TextItem& item) {
 }
 
 inline bool isValidPageFormat(int value) {
-    return value >= int(PageFormat::Infinite) && value <= int(PageFormat::Square);
+    return value >= int(PageFormat::Infinite) && value <= int(PageFormat::TabletPortrait);
 }
 
 inline PageFormat pageFormatFromInt(int value, PageFormat fallback = PageFormat::Infinite) {
@@ -152,6 +154,10 @@ inline QRectF sheetRectForPageFormat(PageFormat format) {
         return QRectF(-672.0, -408.0, 1344.0, 816.0);
     case PageFormat::Square:
         return QRectF(-450.0, -450.0, 900.0, 900.0);
+    case PageFormat::Tablet:
+        return QRectF(-640.0, -400.0, 1280.0, 800.0);
+    case PageFormat::TabletPortrait:
+        return QRectF(-400.0, -640.0, 800.0, 1280.0);
     case PageFormat::Infinite:
         return {};
     }
@@ -162,11 +168,34 @@ inline QRectF sheetRectForPageFormat(PageFormat format) {
 // que el centro de la ventana ((108 - 72) / 2, igual que los márgenes de clampFiniteViewport).
 constexpr double kEditorCenterShiftY = 18.0;
 
+// Pensado para dedos y pantallas de 10 a 13 pulgadas. En el PC, FINILY_TABLET=1 lo muestra igual para probarlo.
+inline bool tabletUi() {
+#ifdef Q_OS_ANDROID
+    return true;
+#else
+    static const bool on = qEnvironmentVariableIsSet("FINILY_TABLET");
+    return on;
+#endif
+}
+
+// Cuánto se puede separar la hoja de los bordes. En la tableta llega de lado a lado, bajo las barras.
+struct SheetMargins {
+    double side, top, bottom;
+};
+inline SheetMargins sheetMargins() {
+    return tabletUi() ? SheetMargins{0.0, 78.0, 84.0} : SheetMargins{72.0, 108.0, 72.0};
+}
+
 inline Viewport fittedSheetViewport(PageFormat format, const QSize& size) {
     const auto sheet = sheetRectForPageFormat(format);
     if (sheet.isEmpty() || size.width() <= 0 || size.height() <= 0)
         return {};
     constexpr double topClearance = 104.0;
+    if (tabletUi() && (sheet.width() > sheet.height() || size.height() > size.width())) {
+        // De lado a lado; lo que no cabe de alto se desliza.
+        const double zoom = std::clamp(size.width() / sheet.width(), 0.3, 2.0);
+        return {size.width() / 2.0 - sheet.center().x() * zoom, sheetMargins().top - sheet.top() * zoom, zoom};
+    }
     if (sheet.width() > sheet.height()) {
         // Formatos apaisados: centrados y dejando >= 94 px arriba para librar la barra (84 px)
         const double availW = std::max(320.0, size.width() - 156.0);

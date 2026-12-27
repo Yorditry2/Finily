@@ -176,6 +176,82 @@ QVector<StraightEdge> collectStraightEdges(const QVector<ShapeItem>& shapes, con
 
 } // namespace
 
+std::optional<ShapeRest> restOnShapes(const ShapeItem& shape, const QVector<ShapeItem>& shapes, double zoom, int strength) {
+    if (isEdgeMark(shape) || isHighlightOverlay(shape) || isPhysicsSpring(shape) || shape.kind == ShapeKind::Line
+        || (shape.kind == ShapeKind::Polyline && !shape.closed))
+        return std::nullopt;
+    static constexpr double kReach[] = {14.0, 26.0, 48.0}; // píxeles de pantalla
+    const double reach = kReach[std::clamp(strength, 0, 2)] / std::max(0.01, zoom);
+    const QPointF center = shapeGeometryBounds(shape).center();
+    const auto own = collectStraightEdges({shape}, {});
+    QVector<QPointF> outline;
+    for (const auto& e : own)
+        outline << e.a << e.b;
+    if (outline.isEmpty()) { // redondas: se apoyan sin girar
+        const QRectF box = shapeGeometryBounds(shape);
+        for (int i = 0; i < 72; ++i) {
+            const double t = i * std::numbers::pi / 36.0;
+            outline.append(center + QPointF(std::cos(t) * box.width(), std::sin(t) * box.height()) * 0.5);
+        }
+    }
+    std::optional<ShapeRest> best;
+    double bestGap = reach;
+    for (const auto& edge : collectStraightEdges(shapes, shape.id)) {
+        const QPointF u = (edge.b - edge.a) / edge.len;
+        QPointF n(-u.y(), u.x());
+        if (QPointF::dotProduct(center - edge.a, n) < 0.0)
+            n = -n; // del lado donde está la figura
+        const double along = QPointF::dotProduct(center - edge.a, u);
+        if (along < 0.0 || along > edge.len)
+            continue;
+        // El lado propio que mira hacia ese apoyo y menos obliga a girar.
+        double turn = 0.0;
+        if (!own.isEmpty() && canTurnShape(shape)) {
+            double least = std::numbers::pi;
+            for (const auto& side : own) {
+                QPointF out((side.b - side.a).y(), -(side.b - side.a).x());
+                if (QPointF::dotProduct((side.a + side.b) * 0.5 - center, out) < 0.0)
+                    out = -out;
+                const double t = std::remainder(std::atan2(-n.y(), -n.x()) - std::atan2(out.y(), out.x()), 2.0 * std::numbers::pi);
+                if (std::abs(t) < std::abs(least))
+                    least = t;
+            }
+            if (std::abs(least) < std::numbers::pi)
+                turn = least;
+        }
+        const double c = std::cos(turn), s = std::sin(turn);
+        double gap = std::numeric_limits<double>::max(), from = gap, to = -gap;
+        double touching = gap; // lo que falta para tocar tal como viene, sin girar
+        QVector<QPointF> turned;
+        for (const QPointF& p : std::as_const(outline)) {
+            const QPointF d = p - center;
+            turned.append(center + QPointF(d.x() * c - d.y() * s, d.x() * s + d.y() * c));
+            gap = std::min(gap, QPointF::dotProduct(turned.last() - edge.a, n));
+            touching = std::min(touching, QPointF::dotProduct(p - edge.a, n));
+        }
+        const double near = std::min(std::abs(gap), std::abs(touching));
+        if (near >= bestGap)
+            continue;
+        ShapeRest rest{turn, -n * gap, edge.a, edge.b};
+        if (!own.isEmpty()) { // una esquina cerca de la punta encaja justo en ella
+            for (const QPointF& p : std::as_const(turned)) {
+                if (QPointF::dotProduct(p - edge.a, n) - gap > 0.5 / zoom)
+                    continue;
+                from = std::min(from, QPointF::dotProduct(p - edge.a, u));
+                to = std::max(to, QPointF::dotProduct(p - edge.a, u));
+            }
+            const double corner = reach * 0.4;
+            if (std::abs(from) < corner)
+                rest.delta -= u * from;
+            else if (std::abs(to - edge.len) < corner)
+                rest.delta += u * (edge.len - to);
+        }
+        bestGap = near;
+        best = rest;
+    }
+    return best;
+}
+
 SnapResult snapShapeVertex(const ShapeItem& shape, int index, const SnapResult& external,
                            QPointF raw, double zoom, const SmartGuideOptions& guideOpts) {
     if (!guideOpts.enabled || !guideOpts.alignXY || external.contact)

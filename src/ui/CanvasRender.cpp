@@ -12,6 +12,7 @@
 #include "engine/PageBackdrop.h"
 #include "engine/TextEngine.h"
 
+#include <QScopeGuard>
 #include <QBuffer>
 #include <QElapsedTimer>
 #include <QMovie>
@@ -186,6 +187,7 @@ QImage CanvasWidget::animatedFrameFor(const ImageItem& image) const {
 }
 
 void CanvasWidget::invalidateStaticCache() {
+    m_zooming = false;
     m_staticCacheDirty = true;
     update();
 }
@@ -374,6 +376,46 @@ void CanvasWidget::paintStaticCacheRegion(QPainter& p,
     p.restore();
 }
 
+// Al cambiar el zoom todos los trazos necesitan contorno nuevo. Si eso no cabe en un cuadro, mientras
+// se mueven los dedos se estira lo que ya estaba dibujado, y al parar se dibuja nítido.
+bool CanvasWidget::canStretchCache() const {
+    constexpr double kFrameBudgetMs = 6.0;
+    if (!m_zooming || m_staticRebuildMs < kFrameBudgetMs || m_staticCacheDirty || m_staticCache.isNull()
+        || !m_hlBackground.isNull() || m_cacheViewport.zoom <= 0.0
+        || m_staticCache.size() != QSize(qCeil(width() * devicePixelRatioF()), qCeil(height() * devicePixelRatioF())))
+        return false;
+    const double stretch = m_doc.viewport().zoom / m_cacheViewport.zoom;
+    if (stretch < 0.8 || stretch > 1.5)
+        return false;
+    // Si ya falta mucho por los lados, sale a cuenta dibujarlo entero.
+    const QRectF seen = stretchedCacheRect().intersected(QRectF(rect()));
+    return seen.width() * seen.height() > 0.6 * width() * height();
+}
+
+QRectF CanvasWidget::stretchedCacheRect() const {
+    const Viewport& vp = m_doc.viewport();
+    const double stretch = vp.zoom / m_cacheViewport.zoom;
+    return {vp.x - m_cacheViewport.x * stretch, vp.y - m_cacheViewport.y * stretch,
+            m_staticCache.width() / m_staticCache.devicePixelRatio() * stretch,
+            m_staticCache.height() / m_staticCache.devicePixelRatio() * stretch};
+}
+
+void CanvasWidget::paintStretchedCache(QPainter& p) {
+    const QRectF target = stretchedCacheRect();
+    // Hasta el último píxel entero; lo que asoma alrededor se dibuja de verdad.
+    const QRect covered = QRect(QPoint(qCeil(target.left()), qCeil(target.top())),
+                                QPoint(qFloor(target.right()) - 1, qFloor(target.bottom()) - 1))
+                              .intersected(rect());
+    p.save();
+    p.setClipRect(covered);
+    p.setCompositionMode(QPainter::CompositionMode_Source);
+    p.setRenderHint(QPainter::SmoothPixmapTransform);
+    p.drawImage(target, m_staticCache, QRectF(m_staticCache.rect()));
+    p.restore();
+    for (const QRect& strip : QRegion(rect()) - covered)
+        paintStaticCacheRegion(p, strip, m_doc.viewport(), devicePixelRatioF());
+}
+
 bool CanvasWidget::scrollStaticCacheToViewport() {
     const double dpr = devicePixelRatioF();
     const QSize pixels(qCeil(width() * dpr), qCeil(height() * dpr));
@@ -477,6 +519,9 @@ void CanvasWidget::rebuildStaticCache() {
         return;
     m_staticStaleRect = {};
     ++m_staticRebuilds;
+    QElapsedTimer clock;
+    clock.start();
+    const auto timed = qScopeGuard([&] { m_staticRebuildMs = double(clock.nsecsElapsed()) / 1e6; });
     prepareVisibleInk();
     m_idleMemoryTimer->start();
     if (m_staticCache.size() != pixels || m_staticCache.devicePixelRatio() != dpr) {
@@ -1023,7 +1068,9 @@ void CanvasWidget::composeFrame(QPainter& p, const QRect& dirty) {
     const QSize pixels(qCeil(width() * dpr), qCeil(height() * dpr));
     const Viewport& vp = m_doc.viewport();
 
-    if (m_staticCacheDirty || m_staticCache.size() != pixels || m_staticCache.devicePixelRatio() != dpr)
+    const bool stretched = canStretchCache();
+    if (m_staticCacheDirty || m_staticCache.size() != pixels || m_staticCache.devicePixelRatio() != dpr
+        || (m_zooming && !stretched && !staticCacheCurrent()))
         rebuildStaticCache();
     else
         repaintStaleStaticRegion();
@@ -1041,7 +1088,10 @@ void CanvasWidget::composeFrame(QPainter& p, const QRect& dirty) {
 
     const QImage& baseCache =
         (liveHighlight && !m_hlBackground.isNull()) ? m_hlBackground : m_staticCache;
-    blitImageRegion(p, baseCache, dirty, dpr);
+    if (stretched)
+        paintStretchedCache(p);
+    else
+        blitImageRegion(p, baseCache, dirty, dpr);
     p.translate(vp.x, vp.y);
     p.scale(vp.zoom, vp.zoom);
 

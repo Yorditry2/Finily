@@ -130,6 +130,10 @@ QString relativeDateLabel(const QDateTime& when) {
 }
 
 void paintSheetPanel(QPainter& painter, const QRectF& rect, qreal radius, const QColor& fill, bool dark) {
+    if (radius <= 0.0) { // a pantalla completa no hay borde que marcar
+        painter.fillRect(rect, fill);
+        return;
+    }
     painter.setPen(QPen(sheetColors(dark).edge, 1.0));
     painter.setBrush(fill);
     painter.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius);

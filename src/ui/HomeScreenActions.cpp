@@ -50,6 +50,10 @@
 #include <cmath>
 #include <future>
 
+#ifdef Q_OS_ANDROID
+#include "platform/AndroidPlatform.h"
+#endif
+
 namespace finily {
 
 // «Nueva etiqueta» / «Etiqueta»: nombre y color; al editar, también se puede eliminar.
@@ -1529,7 +1533,7 @@ void HomeScreen::startPdfImport(const QString& pdfPath, const QString& folderRel
             const QString nbPath = LibraryStore::uniqueNotebookPath(targetDir, safeBase);
             NotebookDocument nbDoc;
             nbDoc.configureBlank(ThemeId::PaperLight, BackgroundTemplate::Blank, PageFormat::Infinite,
-                                 1.0, CoverStyle{-1, 0});
+                                 1.0, CoverStyle{});
             nbDoc.insertPdfPages(pages, true);
             const bool saved = nbDoc.saveToFile(nbPath, NotebookDocument::DocumentToolSettings{}, true);
 
@@ -1564,6 +1568,31 @@ void HomeScreen::startPdfImport(const QString& pdfPath, const QString& folderRel
             });
         });
 }
+
+#ifdef Q_OS_ANDROID
+void HomeScreen::recoverNotebooks() {
+    android::recoverLibrary(LibraryStore::resolveDirectory({}), [self = QPointer(this)](const android::Recovery& r) {
+        if (!self)
+            return;
+        if (r.phase == android::Recovery::Started) {
+            self->showInfoToast(QStringLiteral("Recuperando tus cuadernos"), QStringLiteral("restore"));
+            return;
+        }
+        if (r.phase == android::Recovery::WrongFolder) {
+            self->showErrorToast(QStringLiteral("Elige la carpeta Finily, dentro de Documentos"));
+            return;
+        }
+        LibraryStore::invalidateCache();
+        self->refreshLibrary();
+        if (r.failed > 0)
+            self->showErrorToast(QStringLiteral("Recuperados: %1. Con problemas: %2").arg(r.notebooks).arg(r.failed));
+        else
+            self->showInfoToast(r.notebooks == 0   ? QStringLiteral("No hay cuadernos por recuperar")
+                                : r.notebooks == 1 ? QStringLiteral("1 cuaderno recuperado")
+                                                   : QStringLiteral("%1 cuadernos recuperados").arg(r.notebooks));
+    });
+}
+#endif
 
 void HomeScreen::importExternalImageFile(const QString& imgPath, const QString& folderRelativePath) {
     QImage img(imgPath);

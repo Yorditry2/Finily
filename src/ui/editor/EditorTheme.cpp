@@ -356,6 +356,10 @@ void EditorGlassCard::paintCard(QPainter& p) const {
     p.setRenderHint(QPainter::Antialiasing, true);
     p.setBrush(m_grouped ? m_pal.grouped : m_pal.panel);
     p.setPen(QPen(m_pal.border, 1.0));
+    if (m_radius <= 0.0) { // a pantalla completa no hay borde que marcar
+        p.fillRect(rect(), p.brush());
+        return;
+    }
     p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), m_radius, m_radius);
 }
 

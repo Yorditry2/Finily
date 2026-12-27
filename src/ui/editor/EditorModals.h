@@ -32,8 +32,11 @@ public:
 signals:
     void openDocsModeChanged(int mode);
     void welcomeRequested();
+    void recoverRequested();
     void themeModeChanged(int mode); // 0 claro, 1 oscuro (ThemeLight/ThemeDark)
     void barDimmingChanged();
+    void barsChanged(); // tamaño o fijadas
+    void leftHandedChanged(bool on);
     void padActionsChanged();
     void toolKeysChanged();
     void message(const QString& text);

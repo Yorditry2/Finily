@@ -17,8 +17,9 @@
 namespace finily {
 namespace {
 
-constexpr int kCardW = 880, kCardH = 470;
-constexpr int kOptionsW = 386;
+const int kCardW = tabletUi() ? 1000 : 880;
+constexpr int kCardH = 470;
+const int kOptionsW = tabletUi() ? 430 : 386;
 
 const QVector<QColor>& quickBoardColors() {
     static const QVector<QColor> kColors = {

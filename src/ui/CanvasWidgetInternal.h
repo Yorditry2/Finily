@@ -97,7 +97,7 @@ public:
                 visualLines += (lay && lay->lineCount() > 0) ? lay->lineCount() : 1;
             }
             const int lineCount = std::max(1, visualLines);
-            const int targetH = std::max(32, int(std::ceil(fm.lineSpacing() * lineCount)) + 20);
+            const int targetH = std::max(32, int(std::ceil(fm.lineSpacing())) * lineCount + 20);
             resize(width(), targetH);
             return;
         }
@@ -106,7 +106,7 @@ public:
         for (const QString& ln : lines)
             maxW = std::max(maxW, fm.horizontalAdvance(ln));
         const int lineCount = std::max(1, int(lines.size()));
-        const int targetH = std::max(32, int(std::ceil(fm.lineSpacing() * lineCount)) + 20);
+        const int targetH = std::max(32, int(std::ceil(fm.lineSpacing())) * lineCount + 20);
         const int targetW = std::max(minW, int(std::ceil(maxW)) + 30);
         resize(targetW, targetH);
     }

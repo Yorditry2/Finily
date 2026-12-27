@@ -85,7 +85,7 @@ MainWindow::MainWindow() {
 #endif
     resize(1360, 840);
 #ifndef Q_OS_ANDROID // ahí la ventana es siempre la pantalla entera
-    setMinimumSize(960, 640);
+    setMinimumSize(tabletUi() ? QSize(560, 480) : QSize(960, 640)); // de pie o en media pantalla
 #endif
 
     setupEditorPage();
@@ -294,6 +294,12 @@ void MainWindow::setupToolbarConnections() {
         if (saveAndShowHome())
             showWelcome();
     });
+#ifdef Q_OS_ANDROID
+    connect(m_toolbar, &FloatingToolbar::recoverRequested, this, [this] {
+        if (saveAndShowHome())
+            m_homeScreen->recoverNotebooks();
+    });
+#endif
     connect(m_toolbar, &FloatingToolbar::padActionsChanged, this, &MainWindow::reloadPadActions);
     if (m_canvas) {
         connect(m_canvas, &CanvasWidget::tabletActionTriggered, this, &MainWindow::executeTabletAction);
@@ -505,6 +511,11 @@ void MainWindow::setupUpdateCallbacks() {
 
     QTimer::singleShot(3000, this, [this] {
         if (m_updater)
+            m_updater->checkForUpdates(false);
+    });
+    // En una tableta la app sigue viva días enteros: también se mira al volver a ella.
+    connect(qApp, &QGuiApplication::applicationStateChanged, m_updater, [this](Qt::ApplicationState state) {
+        if (state == Qt::ApplicationActive && !m_availableUpdate.valid)
             m_updater->checkForUpdates(false);
     });
 }

@@ -390,6 +390,12 @@ void CanvasWidget::beginShapeInput(const QPointF& world) {
     update();
 }
 
+std::optional<ShapeRest> CanvasWidget::restWhenMoved(const ShapeItem& shape, const QPointF& delta) const {
+    ShapeItem moved = shape;
+    translateShape(moved, delta);
+    return restOnShapes(moved, m_doc.shapes(), m_doc.viewport().zoom, m_smartGuideOptions.restStrength);
+}
+
 void CanvasWidget::moveShapeEdit(const QPointF& world, Qt::KeyboardModifiers mods) {
     const double zoom = m_doc.viewport().zoom;
     const bool bypass = mods.testFlag(Qt::AltModifier);
@@ -502,6 +508,15 @@ void CanvasWidget::moveShapeEdit(const QPointF& world, Qt::KeyboardModifiers mod
             if (isCongruenceMarkShape(*shape)
                 && constrainCongruenceMarkToEdge(*shape, shapes, -1, world, delta)) {
                 m_activeGuides.clear();
+            } else if (const auto rest = opts.restOnShapes && !bypass ? restWhenMoved(*shape, delta) : std::nullopt) {
+                translateShape(*shape, delta);
+                const QPointF center = shapeGeometryBounds(*shape).center();
+                if (std::abs(rest->angle) > 1e-6) {
+                    QVector<Stroke> none;
+                    rotateSelection(none, shapes, {}, {shape->id}, center, rest->angle);
+                }
+                translateShape(*shape, rest->delta);
+                m_activeGuides = {{rest->a, rest->b, {}, false, SmartGuideKind::ReferenceEdge}};
             } else if (!m_shapeDragOriginalVertices.isEmpty()) {
                 const QPointF origin = m_shapeDragOriginalVertices.front();
                 const auto contactSnap =

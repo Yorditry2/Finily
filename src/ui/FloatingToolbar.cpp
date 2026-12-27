@@ -78,7 +78,7 @@ protected:
 } // namespace
 
 // Todo lo que flota deja el mismo hueco hasta el borde.
-constexpr int kEdge = 14;
+const int kEdge = tabletUi() ? 20 : 14; // la tableta reserva el borde para sus gestos
 
 FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
     : QWidget(parent),
@@ -468,6 +468,7 @@ void FloatingToolbar::syncPageCapsule(bool split) {
 
 void FloatingToolbar::linkSettings(EditorSettingsModal* modal) {
     connect(modal, &EditorSettingsModal::welcomeRequested, this, &FloatingToolbar::welcomeRequested);
+    connect(modal, &EditorSettingsModal::recoverRequested, this, &FloatingToolbar::recoverRequested);
     connect(modal, &EditorSettingsModal::themeModeChanged, this, [this] {
         m_cachedThemeMode = -1; // que se relea el modo guardado ya, sin esperar al temporizador
         refreshFromCanvas();
@@ -478,6 +479,14 @@ void FloatingToolbar::linkSettings(EditorSettingsModal* modal) {
             bar->wake();
             bar->rest();
         }
+    });
+    connect(modal, &EditorSettingsModal::barsChanged, this, [this] {
+        for (EditorBar* bar : std::initializer_list<EditorBar*>{m_toolsBar, m_optionsBar})
+            bar->refreshLook();
+        positionAll();
+    });
+    connect(modal, &EditorSettingsModal::leftHandedChanged, this, [this](bool on) {
+        setDockMode(on ? ToolbarDockMode::Right : ToolbarDockMode::Left);
     });
     connect(modal, &EditorSettingsModal::padActionsChanged, this, &FloatingToolbar::padActionsChanged);
     connect(modal, &EditorSettingsModal::toolKeysChanged, this, &FloatingToolbar::toolKeysChanged);
@@ -531,7 +540,7 @@ ToolbarDockMode FloatingToolbar::sideAt(const QPoint& at) const {
 QRect FloatingToolbar::sideHint(ToolbarDockMode side) const {
     const bool standing = side == ToolbarDockMode::Left || side == ToolbarDockMode::Right;
     const int length = std::min(640, (standing ? height() : width()) - 120);
-    QRect hint(0, 0, standing ? EditorBar::kThick : length, standing ? length : EditorBar::kThick);
+    QRect hint(0, 0, standing ? EditorBar::thick() : length, standing ? length : EditorBar::thick());
     hint.moveCenter(rect().center());
     if (side == ToolbarDockMode::Left) hint.moveLeft(kEdge);
     else if (side == ToolbarDockMode::Right) hint.moveRight(width() - kEdge);
@@ -1075,8 +1084,8 @@ void FloatingToolbar::positionAll() {
     const int activeLeft = m_splitLeftOffset;
     const int activeRight = std::max(activeLeft + 260, W - m_splitRightWidth);
     // Reservar el lateral configurado aunque se oculte la segunda pieza.
-    const int left = kEdge + (m_dockMode == ToolbarDockMode::Left || m_optionsMode == ToolbarDockMode::Left ? EditorBar::kThick + 10 : 0);
-    const int right = W - kEdge - (m_dockMode == ToolbarDockMode::Right || m_optionsMode == ToolbarDockMode::Right ? EditorBar::kThick + 10 : 0);
+    const int left = kEdge + (m_dockMode == ToolbarDockMode::Left || m_optionsMode == ToolbarDockMode::Left ? EditorBar::thick() + 10 : 0);
+    const int right = W - kEdge - (m_dockMode == ToolbarDockMode::Right || m_optionsMode == ToolbarDockMode::Right ? EditorBar::thick() + 10 : 0);
     const int start = topBarHeight() + 10 + (m_canvas ? std::max(0,m_canvas->y()) : 0);
     int sideTop = start, rightEdge = activeRight - kEdge;
     const bool split = m_splitLeftOffset > 0 || m_splitRightWidth > 0;
@@ -1114,7 +1123,7 @@ void FloatingToolbar::positionAll() {
         dock->show();
     };
     placeHoriz(m_toolsBar, m_dockMode, 0);
-    placeHoriz(m_optionsBar, m_optionsMode, m_optionsMode == m_dockMode ? EditorBar::kThick + 8 : 0);
+    placeHoriz(m_optionsBar, m_optionsMode, m_optionsMode == m_dockMode ? EditorBar::thick() + 8 : 0);
 
     // 2) Colocar la cápsula inferior derecha (páginas + zoom), subiéndola si tocaría una pieza en Abajo.
     if (showPgCap) {
@@ -1148,7 +1157,7 @@ void FloatingToolbar::positionAll() {
         && (m_dockMode == ToolbarDockMode::Float || m_optionsMode == ToolbarDockMode::Float)
         && (W / 2 + 550 > capPx); // media barra de las más largas
     const int reservedCapY = bottomMayLiftCap
-        ? std::min(m_pageCapsule->y(), H - kEdge - EditorBar::kThick - 10 - m_pageCapsule->height())
+        ? std::min(m_pageCapsule->y(), H - kEdge - EditorBar::thick() - 10 - m_pageCapsule->height())
         : m_pageCapsule->y();
     auto placeVert = [&](EditorBar* dock, ToolbarDockMode side, int offset) {
         if (side != ToolbarDockMode::Left && side != ToolbarDockMode::Right)
@@ -1169,7 +1178,7 @@ void FloatingToolbar::positionAll() {
         dock->show();
     };
     placeVert(m_toolsBar, m_dockMode, 0);
-    placeVert(m_optionsBar, m_optionsMode, m_optionsMode == m_dockMode ? EditorBar::kThick + 8 : 0);
+    placeVert(m_optionsBar, m_optionsMode, m_optionsMode == m_dockMode ? EditorBar::thick() + 8 : 0);
 
     if (m_elementsPanel->isVisible())
         placeSidePanel(m_elementsPanel);

@@ -111,4 +111,9 @@ void moveCoverThumbnail(const QString& oldNotebookPath, const QString& newNotebo
 void removeCoverThumbnail(const QString& notebookPath);
 QImage loadOrGenerateCoverThumbnail(const QString& notebookPath, const QDateTime& notebookModified);
 
+// Las hojas de tableta (0.6.3) no las conoce un Finily anterior: verá una Legal, donde cabe todo lo
+// escrito, en vez de una pizarra sin fin. La de verdad va aparte, en «pageFormatExact».
+PageFormat olderPageFormat(PageFormat format);
+PageFormat storedPageFormat(const QJsonObject& root);
+
 } // namespace finily

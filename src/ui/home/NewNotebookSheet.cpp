@@ -41,8 +41,10 @@
 namespace finily {
 namespace {
 
-constexpr int kCardW = 880, kCardH = 620;
-constexpr int kOptionsW = 386;
+const int kCardW = tabletUi() ? 1000 : 880;
+constexpr int kCardH = 620;
+const int kOptionsW = tabletUi() ? 430 : 386;
+constexpr int kFormats = 7;
 constexpr int kFrame = 7;
 constexpr double kSpacingScales[] = {0.8, 1.0, 1.4, 2.0};
 
@@ -113,6 +115,8 @@ qreal formatRatio(PageFormat f) { // ancho / alto
         case PageFormat::Legal: return 816.0 / 1344.0;
         case PageFormat::LegalLandscape: return 1344.0 / 816.0;
         case PageFormat::Square: return 1.0;
+        case PageFormat::Tablet: return 1.6;
+        case PageFormat::TabletPortrait: return 1.0 / 1.6;
         default: return 794.0 / 1123.0;
     }
 }
@@ -120,7 +124,7 @@ qreal formatRatio(PageFormat f) { // ancho / alto
 bool isFormatLandscape(PageFormat f) {
     return f == PageFormat::A4Landscape || f == PageFormat::A5Landscape
         || f == PageFormat::LetterLandscape || f == PageFormat::LegalLandscape
-        || f == PageFormat::Slide16x9;
+        || f == PageFormat::Slide16x9 || f == PageFormat::Tablet;
 }
 
 bool formatSupportsOrientation(PageFormat f) {
@@ -137,6 +141,8 @@ int baseFormatIndex(PageFormat f) {
         case PageFormat::LegalLandscape: return 3;
         case PageFormat::Square: return 4;
         case PageFormat::Slide16x9: return 5;
+        case PageFormat::Tablet:
+        case PageFormat::TabletPortrait: return 6;
         default: return 0;
     }
 }
@@ -148,13 +154,14 @@ PageFormat resolvePageFormat(int baseIdx, bool landscape) {
         case 3: return landscape ? PageFormat::LegalLandscape : PageFormat::Legal;
         case 4: return PageFormat::Square;
         case 5: return PageFormat::Slide16x9;
+        case 6: return landscape ? PageFormat::Tablet : PageFormat::TabletPortrait;
         default: return landscape ? PageFormat::A4Landscape : PageFormat::A4;
     }
 }
 
 QString baseFormatTitle(int baseIdx) {
-    static const char* kNames[6] = {"A4", "A5", "Carta", "Legal", "1:1", "16:9"};
-    return QString::fromUtf8(kNames[std::clamp(baseIdx, 0, 5)]);
+    static const char* kNames[kFormats] = {"A4", "A5", "Carta", "Legal", "1:1", "16:9", "Tableta"};
+    return QString::fromUtf8(kNames[std::clamp(baseIdx, 0, kFormats - 1)]);
 }
 
 QString formatDimensionsLabel(int baseIdx, bool landscape) {
@@ -165,6 +172,7 @@ QString formatDimensionsLabel(int baseIdx, bool landscape) {
         case 3: return landscape ? QStringLiteral("356 × 216 mm") : QStringLiteral("216 × 356 mm");
         case 4: return QStringLiteral("Cuadrado");
         case 5: return QStringLiteral("Panorámica");
+        case 6: return QStringLiteral("Llena la pantalla");
         default: return {};
     }
 }
@@ -272,7 +280,8 @@ private:
 
     static QSizeF bookSize(PageFormat f) {
         const qreal r = formatRatio(f);
-        const qreal w = r > 1.0 ? 250.0 : 300.0 * r / std::max(1.0, 1.25 * r);
+        const qreal room = tabletUi() ? 1.7 : 1.0; // a pantalla completa hay sitio para verlo en grande
+        const qreal w = room * (r > 1.0 ? 250.0 : 300.0 * r / std::max(1.0, 1.25 * r));
         return {std::round(w), std::round(w / r)};
     }
 
@@ -282,8 +291,8 @@ private:
         const auto rad = [](qreal d) { return d * std::numbers::pi / 180.0; };
         const qreal s = rad(-swing), rx = rad(5.0 * tilt), ry = rad(-20.0 * tilt);
         // Con poco alto se centra y se encoge, para que la tapa nunca se corte.
-        const QPointF center(width() / 2.0, std::max(height() / 2.0, height() - 192.0));
-        const qreal fit = std::min(1.0, (height() - 20.0) / (m_size.height() * 1.06));
+        const QPointF center(width() / 2.0, tabletUi() ? height() / 2.0 : std::max(height() / 2.0, height() - 192.0));
+        const qreal fit = std::min({1.0, (height() - 20.0) / (m_size.height() * 1.06), (width() - 20.0) / (m_size.width() * 1.06)});
         const qreal w = m_size.width() * fit, h = m_size.height() * fit;
         const auto at = [&](qreal u, qreal v) {
             qreal x = -w / 2.0 + u * w * std::cos(s), y = (v - 0.5) * h, z = -u * w * std::sin(s);
@@ -430,13 +439,13 @@ public:
         if (isVisible())
             hide();
 
-        m_currentBase = std::clamp(currentBaseIdx, 0, 5);
+        m_currentBase = std::clamp(currentBaseIdx, 0, kFormats - 1);
         m_landscape = landscape;
         m_hover = -1;
         setGeometry(parentWidget()->rect());
 
         const int w = 300;
-        const int h = kPad * 2 + 6 * kRowH;
+        const int h = kPad * 2 + kFormats * kRowH;
         const int x = std::clamp(anchorInParent.right() - w - 8, 12, std::max(12, width() - w - 12));
         int y = anchorInParent.bottom() + 6;
         if (y + h > height() - 12 && anchorInParent.top() - 6 - h >= 12)
@@ -465,7 +474,7 @@ signals:
 
 protected:
     int hitRow(const QPointF& pos) const {
-        for (int i = 0; i < 6; ++i) {
+        for (int i = 0; i < kFormats; ++i) {
             const QRectF r(m_cardRect.left() + kPad, m_cardRect.top() + kPad + i * kRowH,
                            m_cardRect.width() - 2 * kPad, kRowH);
             if (r.contains(pos))
@@ -481,7 +490,7 @@ protected:
         const auto pal = tokens::paletteFor(m_dark);
         paintSheetPanel(p, QRectF(m_cardRect), tokens::radius::Panel, sheetColors(m_dark).menu, m_dark);
 
-        for (int i = 0; i < 6; ++i) {
+        for (int i = 0; i < kFormats; ++i) {
             const QRectF r(m_cardRect.left() + kPad, m_cardRect.top() + kPad + i * kRowH,
                            m_cardRect.width() - 2 * kPad, kRowH);
             const bool active = (i == m_currentBase);
@@ -899,6 +908,12 @@ NewNotebookSheet::NewNotebookSheet(QWidget* parent)
 
     QVBoxLayout* page = block();
     m_pageBlock = page->parentWidget();
+    page->addSpacing(18);
+    m_rows = new FormGroup;
+    m_rows->addRow(QStringLiteral("Tamaño"));
+    m_orient = new SegControl({QStringLiteral("Vertical"), QStringLiteral("Horizontal")});
+    m_rows->addRow(QStringLiteral("Orientación"), m_orient, 258);
+    page->addWidget(m_rows);
     page->addWidget(makeSheetLabel(QStringLiteral("Papel"), m_pageBlock));
     m_paperDots = new ColorDots(m_pageBlock);
     m_paperDots->setColors(quickPaperColors(), quickPaperNames());
@@ -919,7 +934,7 @@ NewNotebookSheet::NewNotebookSheet(QWidget* parent)
     m_tplRow->addRow(QStringLiteral("Plantillas"));
     page->addWidget(m_tplRow);
     connect(m_tplRow, &FormGroup::rowClicked, this, [this] { showTemplateGallery(true); });
-    page->addWidget(makeSheetLabel(QStringLiteral("Tamaño de la trama"), m_pageBlock));
+    page->addWidget(makeSheetLabel(QStringLiteral("Separación"), m_pageBlock));
     m_spacing = new SegControl({QStringLiteral("4 mm"), QStringLiteral("5 mm"), QStringLiteral("7 mm"),
                                 QStringLiteral("10 mm")}, m_pageBlock);
     page->addWidget(m_spacing);
@@ -964,15 +979,9 @@ NewNotebookSheet::NewNotebookSheet(QWidget* parent)
     }
     m_tplGallery->hide();
 
-    // Solo en la pestaña Portada: medidas y dónde se guarda.
+    // Solo en la pestaña Portada: dónde se guarda.
     auto* rows = block();
     m_rowsBlock = rows->parentWidget();
-    rows->addSpacing(18);
-    m_rows = new FormGroup;
-    m_rows->addRow(QStringLiteral("Tamaño"));
-    m_orient = new SegControl({QStringLiteral("Vertical"), QStringLiteral("Horizontal")});
-    m_rows->addRow(QStringLiteral("Orientación"), m_orient, 258);
-    rows->addWidget(m_rows);
     rows->addSpacing(18);
     m_place = new FormGroup;
     m_place->addRow(QStringLiteral("Carpeta"));
@@ -1211,11 +1220,12 @@ void NewNotebookSheet::setLandscapeOrientation(bool landscape) {
 
 void NewNotebookSheet::openCreate(const QString& folderRelativePath, const HomePalette& pal, bool dark) {
     m_editCoverOnly = false;
-    m_landscape = false;
+    // En la tableta la hoja llena la pantalla tal como la tienes: acostada o de pie.
+    m_landscape = tabletUi() && window()->width() > window()->height();
     m_editFilePath.clear();
     m_spec = NewDocumentSpec{};
     m_spec.kind = DocumentKind::Notebook;
-    m_spec.format = PageFormat::A4;
+    m_spec.format = !tabletUi() ? PageFormat::A4 : m_landscape ? PageFormat::Tablet : PageFormat::TabletPortrait;
     m_spec.customBackground = quickPaperColors().at(0);
     m_spec.theme = themeForPaper(m_spec.customBackground);
     m_spec.tpl = BackgroundTemplate::Grid;

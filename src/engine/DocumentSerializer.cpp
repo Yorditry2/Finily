@@ -249,6 +249,19 @@ QString autosavePath() {
          + QStringLiteral("/autosave.json");
 }
 
+PageFormat olderPageFormat(PageFormat format) {
+    switch (format) {
+    case PageFormat::Tablet: return PageFormat::LegalLandscape;
+    case PageFormat::TabletPortrait: return PageFormat::Legal;
+    default: return format;
+    }
+}
+
+PageFormat storedPageFormat(const QJsonObject& root) {
+    const PageFormat known = pageFormatFromInt(root.value("pageFormat").toInt(int(PageFormat::Infinite)));
+    return pageFormatFromInt(root.value("pageFormatExact").toInt(int(known)), known);
+}
+
 QJsonObject documentSettings(ShapeKind kind, bool hold, bool guides, bool swap,
                              PressureProfile profile, ThemeId theme,
                              BackgroundTemplate tpl, Viewport viewport,
@@ -268,8 +281,10 @@ QJsonObject documentSettings(ShapeKind kind, bool hold, bool guides, bool swap,
                     {"theme", int(theme)},
                     {"template", int(tpl)},
                     {"templateScale", clampTemplateScale(templateScale)},
-                    {"pageFormat", int(pageFormat)},
+                    {"pageFormat", int(olderPageFormat(pageFormat))},
                     {"viewport", QJsonObject{{"x", viewport.x}, {"y", viewport.y}, {"zoom", viewport.zoom}}}};
+    if (olderPageFormat(pageFormat) != pageFormat)
+        obj.insert(QStringLiteral("pageFormatExact"), int(pageFormat));
     if (coverColorIndex >= 0)
         obj.insert(QStringLiteral("coverColor"), coverColorIndex);
     if (coverIconIndex > 0)
@@ -1315,8 +1330,7 @@ QImage renderCoverFromFile(const QString& notebookPath) {
     const int themeInt = std::clamp(root.value("theme").toInt(0), 0, int(ThemeId::PaperCream));
     const int storedTpl = root.value("template").toInt(int(BackgroundTemplate::Dots));
     const int tplInt = isValidBackground(storedTpl) ? storedTpl : int(BackgroundTemplate::Dots);
-    const PageFormat pageFmt =
-        pageFormatFromInt(root.value("pageFormat").toInt(int(PageFormat::Infinite)));
+    const PageFormat pageFmt = storedPageFormat(root);
     const double tplScale = clampTemplateScale(root.value("templateScale").toDouble(1.0));
     const QString customBgStr = root.value("customBackground").toString();
     const QColor customBg = customBgStr.isEmpty() ? QColor() : QColor(customBgStr);
@@ -1374,6 +1388,7 @@ NotebookFileMeta readNotebookMetadata(const QString& path) {
     static const QRegularExpression themeRe(QStringLiteral("\"theme\"\\s*:\\s*(\\d+)"));
     static const QRegularExpression tplRe(QStringLiteral("\"template\"\\s*:\\s*(\\d+)"));
     static const QRegularExpression fmtRe(QStringLiteral("\"pageFormat\"\\s*:\\s*(\\d+)"));
+    static const QRegularExpression exactFmtRe(QStringLiteral("\"pageFormatExact\"\\s*:\\s*(\\d+)"));
     static const QRegularExpression docKindRe(QStringLiteral("\"docKind\"\\s*:\\s*(\\d+)"));
     static const QRegularExpression scaleRe(
         QStringLiteral("\"templateScale\"\\s*:\\s*([0-9]+(?:\\.[0-9]+)?)"));
@@ -1444,6 +1459,9 @@ NotebookFileMeta readNotebookMetadata(const QString& path) {
     if (firstMatchInt(head, fmtRe, val) || (!tail.isEmpty() && firstMatchInt(tail, fmtRe, val))) {
         anyMatched = true;
         if (isValidPageFormat(val))
+            meta.pageFormat = static_cast<PageFormat>(val);
+        if ((firstMatchInt(head, exactFmtRe, val) || (!tail.isEmpty() && firstMatchInt(tail, exactFmtRe, val)))
+            && isValidPageFormat(val))
             meta.pageFormat = static_cast<PageFormat>(val);
     }
     if (firstMatchInt(head, docKindRe, val)

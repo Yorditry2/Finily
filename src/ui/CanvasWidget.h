@@ -85,6 +85,8 @@ struct SelectionStyle {
 // Dónde va un apunte nuevo: en su hoja salvo que quepa holgado en otra, siempre en la suya o con los demás.
 enum class NotePlacement { Auto = 0, OwnPage, Together };
 
+struct ShapeRest;
+
 class CanvasWidget : public QWidget {
     Q_OBJECT
 
@@ -225,6 +227,10 @@ public:
     QVector<QColor> toolPalette(ToolType tool) const;
     int activeColorIndex(ToolType tool) const;
     void setToolColorIndex(ToolType tool, int idx);
+    // Con el dedo: al llegar al final la hoja cede un poco y vuelve sola al soltar.
+    void touchScroll(const QPointF& delta) { scrollBy(delta, true); }
+    void releasePull();
+    bool isPulled() const { return !m_pullShown.isNull(); }
     void setCustomSwatchColor(ToolType tool, const QColor& color, bool live = false);
     void setToolPalette(ToolType tool, const QVector<QColor>& palette);
 
@@ -652,6 +658,7 @@ private:
     void eraseArea();
     void eraseMedia(const QPointF& world, bool area);
     void applyEraseAt(const QPointF& worldPos, bool trimToIntersections = false);
+    std::optional<ShapeRest> restWhenMoved(const ShapeItem& shape, const QPointF& delta) const;
     void updateLinkedPreview(const QVector<ShapeItem>& original, const QSet<QString>& edited);
     void triggerHoldToShape();
     ShapeItem* findShapeById(const QString& id);
@@ -661,6 +668,17 @@ private:
     void animateViewport(const Viewport& target);
     void animateZoom(double factor);
     void clampFiniteViewport();
+    void scrollBy(const QPointF& delta, bool elastic);
+    void showPull();      // mueve la hoja a donde toca según m_pull
+    void showZoomed();    // mientras cambia el zoom; al parar se dibuja nítido
+    bool canStretchCache() const;
+    QRectF stretchedCacheRect() const; // dónde cae lo guardado con el zoom de ahora
+    void paintStretchedCache(QPainter& p);
+    void showScrolled();  // pinta lo desplazado aprovechando la caché
+    QPointF m_pull;       // cuánto tira el dedo más allá del tope
+    QPointF m_pullShown;  // lo que cede la hoja
+    Viewport m_pullView;  // la vista con ese tirón: si cambió por otro lado, el tirón ya no cuenta
+    QVariantAnimation* m_pullBack = nullptr;
     bool matchesLastFit(const Viewport& vp) const;
     void rememberFit();
     void keepViewportCenterOnResize(const QSize& oldAvail, const QSize& newAvail);
@@ -1060,6 +1078,8 @@ private:
     void ensureMoveLayer(const QPoint& shift, const QSize& pixels, double dpr);
     QRect m_staticStaleRect; // trozo de m_staticCache por repintar, en píxeles físicos
     quint64 m_staticRebuilds = 0;
+    double m_staticRebuildMs = 0.0; // lo que tardó la última vez en este equipo
+    bool m_zooming = false;
 };
 
 } // namespace finily

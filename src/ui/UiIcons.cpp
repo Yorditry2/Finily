@@ -8,6 +8,8 @@
 #include <QStandardPaths>
 #include <QSvgRenderer>
 
+#include <memory>
+
 namespace finily {
 
 namespace {
@@ -36,6 +38,20 @@ QByteArray loadSvgSource(const QString& pack, const QString& name) {
 
 } // namespace
 
+namespace {
+
+// Cada cuadro repinta barras y tarjetas: analizar el SVG cada vez costaba más que dibujar la hoja.
+QSvgRenderer& svgRenderer(const QByteArray& svg) {
+    static QHash<QByteArray, std::shared_ptr<QSvgRenderer>> ready;
+    if (const auto it = ready.constFind(svg); it != ready.cend())
+        return **it;
+    if (ready.size() >= 400) // los colores libres no la hacen crecer sin fin
+        ready.clear();
+    return **ready.insert(svg, std::make_shared<QSvgRenderer>(svg));
+}
+
+} // namespace
+
 void paintUiIcon(QPainter* painter, const QRectF& rect, const QString& name, const QColor& color,
                  const QString& pack) {
     QByteArray svg = loadSvgSource(pack, name);
@@ -45,10 +61,9 @@ void paintUiIcon(QPainter* painter, const QRectF& rect, const QString& name, con
     const qreal alpha = solid.alphaF();
     solid.setAlpha(255);
     svg.replace("currentColor", solid.name(QColor::HexRgb).toLatin1());
-    QSvgRenderer renderer(svg);
     painter->save();
     painter->setOpacity(painter->opacity() * alpha);
-    renderer.render(painter, rect);
+    svgRenderer(svg).render(painter, rect);
     painter->restore();
 }
 

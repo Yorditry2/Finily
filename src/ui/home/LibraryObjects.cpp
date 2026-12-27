@@ -47,7 +47,7 @@ void drawImageCover(QPainter& p, const QRectF& target, const QImage& img) {
 bool isWideFormat(PageFormat fmt) {
     return fmt == PageFormat::A4Landscape || fmt == PageFormat::Slide16x9
         || fmt == PageFormat::A5Landscape || fmt == PageFormat::LetterLandscape
-        || fmt == PageFormat::LegalLandscape;
+        || fmt == PageFormat::LegalLandscape || fmt == PageFormat::Tablet;
 }
 
 // Ícono de carpeta según el índice guardado: 0 = sin ícono, 1..13 = paquete «folder».

@@ -9,7 +9,6 @@
 #include <QApplication>
 #include <QFileInfo>
 #include <QRegularExpression>
-#include <QConicalGradient>
 #include <QFontMetrics>
 #include <QKeyEvent>
 #include <QLabel>
@@ -247,12 +246,11 @@ void ColorDots::paintEvent(QPaintEvent*) {
             p.drawEllipse(c.adjusted(inset, inset, -inset, -inset));
         }
         if (libre) {
-            QConicalGradient wheel(dot.center(), 90.0);
-            for (int k = 0; k <= 6; ++k)
-                wheel.setColorAt(k / 6.0, QColor::fromHsvF(float((k % 6) / 6.0), 0.58f, 0.97f));
-            p.setPen(Qt::NoPen);
-            p.setBrush(color.isValid() ? QBrush(color) : QBrush(wheel));
-            p.drawEllipse(dot);
+            p.setPen(QPen(m_c.text3, 1.0));
+            p.setBrush(color.isValid() ? QBrush(color) : Qt::NoBrush);
+            p.drawEllipse(dot.adjusted(0.5, 0.5, -0.5, -0.5));
+            if (!color.isValid())
+                paintUiIcon(&p, QRectF(dot.center() - QPointF(8.0, 8.0), QSizeF(16.0, 16.0)), QStringLiteral("plus"), m_c.text2);
             continue;
         }
         const bool faint = on < 0.01 && std::abs(qGray(color.rgb()) - qGray(m_c.group.rgb())) < 40;

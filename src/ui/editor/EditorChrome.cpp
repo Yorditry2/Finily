@@ -625,9 +625,11 @@ QRect EditorTopBar::splitButtonRect() const {
     return {};
 }
 
-void EditorTopBar::paintEvent(QPaintEvent* event) {
-    Q_UNUSED(event);
-    QPainter p(this);
+void EditorTopBar::paintEvent(QPaintEvent*) {
+    paintKept(1.0, [this](QPainter& p) { paintBar(p); });
+}
+
+void EditorTopBar::paintBar(QPainter& p) {
     p.setRenderHint(QPainter::Antialiasing, true);
 
     p.setBrush(m_pal.surfaceSolid);

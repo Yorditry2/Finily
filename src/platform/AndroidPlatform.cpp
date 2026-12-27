@@ -24,6 +24,7 @@ std::atomic<bool> g_ready{false};
 QWindow* g_window = nullptr;
 QPointingDevice* g_pen = nullptr;
 QPointingDevice* g_eraser = nullptr;
+std::function<void(const Recovery&)> g_recovery;
 
 QPointingDevice* makeDevice(const QString& name, qint64 id, QPointingDevice::PointerType type) {
     using Cap = QInputDevice::Capability;
@@ -66,12 +67,32 @@ bool installPackage(const QString& path) {
                                          QJniObject::fromString(path).object<jstring>());
 }
 
+void recoverLibrary(const QString& library, std::function<void(const Recovery&)> progress) {
+    g_recovery = std::move(progress);
+    QNativeInterface::QAndroidApplication::runOnAndroidMainThread([library] {
+        QJniObject activity = QNativeInterface::QAndroidApplication::context();
+        if (activity.isValid())
+            activity.callMethod<void>("recoverLibrary", "(Ljava/lang/String;)V",
+                                      QJniObject::fromString(library).object<jstring>());
+    });
+}
+
 } // namespace finily::android
 
 using namespace finily::android;
 
 extern "C" JNIEXPORT jboolean JNICALL Java_app_finily_FinilyActivity_penReady(JNIEnv*, jclass) {
     return g_ready;
+}
+
+extern "C" JNIEXPORT void JNICALL Java_app_finily_FinilyActivity_recovery(JNIEnv*, jclass, jint phase, jint notebooks,
+                                                                          jint failed) {
+    if (!g_ready)
+        return;
+    QMetaObject::invokeMethod(qApp, [r = Recovery{Recovery::Phase(phase), notebooks, failed}] {
+        if (g_recovery)
+            g_recovery(r);
+    }, Qt::QueuedConnection);
 }
 
 // Corre en el hilo de Android: la cola de eventos de Qt admite otros hilos y conserva el orden.
