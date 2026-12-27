@@ -31,9 +31,11 @@ class HomeMenu;
 class EditorEdgeMarkCapsule;
 class EditorElementsPanel;
 class EditorExportSheet;
+class EditorMagnifier;
 class EditorPackSheet;
 class EditorPaperSheet;
 class EditorSheet;
+class MagnifierTargetFrame;
 class EditorEraserPanel;
 class EditorHandwritingPanel;
 class EditorOptionsBar;
@@ -256,6 +258,8 @@ private:
     EditorExportSheet* m_exportSheet = nullptr;
     EditorPackSheet* m_packSheet = nullptr;
     EditorPaperSheet* m_paperSheet = nullptr;
+    EditorMagnifier* m_magnifier = nullptr;
+    MagnifierTargetFrame* m_magnifierFrame = nullptr;
     std::array<EditorSheet*, 4> sheets() const;
     bool sheetOpen() const;
 

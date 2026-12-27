@@ -470,6 +470,13 @@ void EditorTopBar::setSplitViewOpen(bool open) {
     update();
 }
 
+void EditorTopBar::setMagnifierOpen(bool open) {
+    if (m_magnifierOpen == open)
+        return;
+    m_magnifierOpen = open;
+    update();
+}
+
 void EditorTopBar::syncFromCanvas(CanvasWidget* canvas) {
     if (!canvas || (m_canUndo == canvas->canUndo() && m_canRedo == canvas->canRedo()))
         return;
@@ -525,7 +532,9 @@ void EditorTopBar::rebuildHits() {
     // A la derecha, dos lados, hoja, exportar y ajustes. Deshacer y rehacer van junto al título.
     // En la tableta, solo páginas y «más»: lo que se usa poco va dentro.
     const QVector<QPair<HitKind, QString>> actions = tabletUi()
-        ? QVector<QPair<HitKind, QString>>{{HitKind::Pages, QStringLiteral("pages")}, {HitKind::More, QStringLiteral("more")}}
+        ? QVector<QPair<HitKind, QString>>{{HitKind::Magnifier, QStringLiteral("search")},
+                                           {HitKind::Pages, QStringLiteral("pages")},
+                                           {HitKind::More, QStringLiteral("more")}}
         : QVector<QPair<HitKind, QString>>{{HitKind::Split, {}}, {HitKind::Paper, QStringLiteral("paper")},
                                            {HitKind::Export, QStringLiteral("export")}, {HitKind::Gear, QStringLiteral("gear")}};
     constexpr int kHistoryW = 5 + 40 + 1 + 40 + 5, kIslandGap = 8;
@@ -794,6 +803,14 @@ void EditorTopBar::paintBar(QPainter& p) {
             fg.setAlphaF(0.28);
 
         const qreal icSz = 22.0;
+        if (h.kind == HitKind::Magnifier && m_magnifierOpen) {
+            p.setPen(Qt::NoPen);
+            p.setBrush(m_pal.selectionBlue);
+            p.drawRoundedRect(h.rect.adjusted(2.0, 2.0, -2.0, -2.0), btnRad - 2.0, btnRad - 2.0);
+            paintUiIcon(&p, QRectF(h.rect.center().x() - icSz * 0.5, h.rect.center().y() - icSz * 0.5, icSz, icSz),
+                        h.iconName, Qt::white);
+            continue;
+        }
         if (h.kind == HitKind::Split) {
             if (m_splitViewOpen) {
                 p.setPen(Qt::NoPen);
@@ -865,6 +882,7 @@ void EditorTopBar::mouseMoveEvent(QMouseEvent* event) {
             case HitKind::Split: tip = m_splitViewOpen ? QStringLiteral("Volver a un solo lado") : QStringLiteral("Ver dos a la vez"); break;
             case HitKind::Export: tip = shortcuts::withKey(QStringLiteral("Exportar"), QStringLiteral("Ctrl E")); break;
             case HitKind::Gear: tip = QStringLiteral("Ajustes"); break;
+            case HitKind::Magnifier: tip = QStringLiteral("Lupa para escribir"); break;
             case HitKind::Pages: tip = QStringLiteral("Páginas"); break;
             case HitKind::More: tip = QStringLiteral("Más"); break;
             case HitKind::None:
@@ -1019,6 +1037,7 @@ void EditorTopBar::mouseReleaseEvent(QMouseEvent* event) {
     case HitKind::Split: emit splitViewToggled(); break;
     case HitKind::Export: emit exportRequested(anchorInParent); break;
     case HitKind::Gear: emit gearRequested(); break;
+    case HitKind::Magnifier: emit magnifierRequested(); break;
     case HitKind::Pages: emit pagesRequested(anchorInParent); break;
     case HitKind::More: emit moreRequested(anchorInParent); break;
     default: break;

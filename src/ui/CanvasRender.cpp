@@ -910,6 +910,8 @@ void CanvasWidget::setupGpuCanvas() {
         [this](QPainter& p, const QRect& dirty) {
             PaintTraceScope trace(this);
             composeFrame(p, dirty);
+            if (m_magnifierWatching)
+                emit contentRepainted();
         },
         this);
     m_gpuSurface->setGeometry(rect());
@@ -960,6 +962,8 @@ void CanvasWidget::paintEvent(QPaintEvent* event) {
         return;
     QPainter p(this);
     composeFrame(p, dirty);
+    if (m_magnifierWatching)
+        emit contentRepainted();
 }
 
 // Zona de pantalla que ocupa la selección desplazada `delta`, con marco y tiradores. Vacía si no se
@@ -1718,6 +1722,99 @@ QRect CanvasWidget::shapePulseRect() const {
     return QRectF(bounds.topLeft() * vp.zoom + offset, bounds.bottomRight() * vp.zoom + offset)
         .adjusted(-28, -28, 28, 28)
         .toAlignedRect();
+}
+
+void CanvasWidget::renderWorldRegion(QPainter& p, const QRectF& worldRect, const QRectF& targetRect) const {
+    if (worldRect.isEmpty() || targetRect.isEmpty() || worldRect.width() <= 1e-3 || worldRect.height() <= 1e-3)
+        return;
+    const ThemeConfig theme = effectiveThemeConfig(m_doc.themeId(), m_doc.customBackground());
+    const auto& images = m_doc.images();
+    const bool hasPdfPage = hasPdfBackground(images);
+    const QRectF& pageSheet = m_doc.currentPage().notesSheetRect;
+    const QRectF sheet = hasPdfPage ? QRectF()
+        : (!pageSheet.isEmpty() ? pageSheet : sheetRectForPageFormat(m_doc.pageFormat()));
+    const bool finiteSheet = hasPdfPage || !sheet.isEmpty();
+    const QColor deskColor = (m_uiDarkMode || theme.isDark) ? QColor("#0b0b0d") : QColor("#f2f2f6");
+    const double sx = targetRect.width() / worldRect.width();
+    const double sy = targetRect.height() / worldRect.height();
+    const double zoom = std::min(sx, sy);
+
+    p.save();
+    p.setClipRect(targetRect, Qt::IntersectClip);
+    p.fillRect(targetRect, finiteSheet ? deskColor : theme.background);
+    p.translate(targetRect.left(), targetRect.top());
+    p.scale(sx, sy);
+    p.translate(-worldRect.left(), -worldRect.top());
+
+    const auto& backdrop = m_doc.currentPage().backdrop;
+    const bool hasBackdrop = backdrop && backdrop->isValid();
+    const ThemeConfig pageTheme = hasBackdrop ? effectiveThemeConfig(theme.id, backdrop->solidColor) : theme;
+
+    if (hasPdfPage) {
+        // Sin cuadrícula de pizarra detrás del PDF.
+    } else if (sheet.isEmpty()) {
+        if (hasBackdrop)
+            drawPageBackdrop(p, worldRect, *backdrop);
+        drawBackgroundTemplate(p, backgroundTemplate(), pageTheme, Viewport{0.0, 0.0, zoom}, worldRect, templateScale());
+    } else {
+        p.fillRect(sheet, theme.background);
+        if (hasBackdrop)
+            drawPageBackdrop(p, sheet, *backdrop);
+        p.save();
+        p.setClipRect(sheet, Qt::IntersectClip);
+        drawBackgroundTemplate(p, backgroundTemplate(), pageTheme, Viewport{0.0, 0.0, zoom},
+                               sheet.intersected(worldRect), templateScale(), sheet);
+        p.restore();
+        p.setBrush(Qt::NoBrush);
+        p.setPen(QPen(theme.isDark ? QColor(255, 255, 255, 38) : QColor(15, 23, 42, 36), 1.2 / std::max(0.05, zoom)));
+        p.drawRect(sheet);
+        p.setClipRect(sheet, Qt::IntersectClip);
+    }
+
+    p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+    const QRectF cull = worldRect.adjusted(-8.0 / std::max(0.05, zoom), -8.0 / std::max(0.05, zoom),
+                                           8.0 / std::max(0.05, zoom), 8.0 / std::max(0.05, zoom));
+    for (int pass = 0; pass < 2; ++pass) {
+        for (const auto& image : images) {
+            if (image.isPdfPage != (pass == 0) || !image.rect.intersects(cull))
+                continue;
+            if (image.isPdfPage) {
+                p.fillRect(image.rect, Qt::white);
+                QImage pixels = image.image;
+                if (pixels.isNull() && image.pdfPageIndex >= 0 && !image.pdfSourcePath.isEmpty()) {
+                    const QSize px(std::clamp(int(std::ceil(image.rect.width() * zoom)), 64, 1600),
+                                   std::clamp(int(std::ceil(image.rect.height() * zoom)), 64, 1600));
+                    pixels = PdfPageCache::renderSync(image.pdfSourcePath, image.pdfPageIndex, px);
+                }
+                if (!pixels.isNull())
+                    drawImageItem(p, image, pixels);
+            } else if (!image.image.isNull()) {
+                drawImageItem(p, image, image.image);
+            }
+        }
+    }
+
+    const bool lightHlBg = !pageTheme.isDark || hasPdfPage;
+    for (const auto& shape : m_doc.shapes())
+        if (shape.kind == ShapeKind::ShadedRegion && shape.bounds.intersects(cull))
+            drawShape(p, shape);
+    for (const auto& stroke : m_doc.strokes())
+        if (stroke.tool == ToolType::Highlighter && stroke.bounds.intersects(cull))
+            drawStroke(p, stroke, lightHlBg);
+    for (const auto& shape : m_doc.shapes())
+        if (shape.kind != ShapeKind::ShadedRegion && shape.bounds.intersects(cull))
+            drawShape(p, shape);
+    for (const auto& stroke : m_doc.strokes())
+        if (stroke.tool != ToolType::Highlighter && stroke.bounds.intersects(cull))
+            drawStroke(p, stroke, lightHlBg);
+    if (m_hasActiveStroke && !m_activeStroke.points.isEmpty())
+        drawStroke(p, m_activeStroke, lightHlBg);
+    if (m_hasActiveShape)
+        drawShape(p, m_activeShape);
+    for (const auto& item : m_doc.texts())
+        if (item.bounds.isEmpty() || item.bounds.intersects(cull))
+            drawTextItem(p, item);
+    p.restore();
 }
 
 void CanvasWidget::stopShapePulse() {

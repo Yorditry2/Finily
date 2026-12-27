@@ -66,7 +66,8 @@ EditorOptionsBar::Items EditorOptionsBar::selectionItems(bool roomy) {
     } else if (text) {
         const bool formula = c->inlineTextState().isLatex;
         if (formula) {
-            addGroup(items, formulaSelection(roomy));
+            if (auto f = formulaSelection(roomy); !f.isEmpty())
+                addGroup(items, f);
         } else if (c->selectedTextIsHandwriting()) {
             Items hwActions;
             const int currentFont = c->inlineTextState().fontFamilyIndex;
@@ -416,9 +417,6 @@ EditorOptionsBar::Items EditorOptionsBar::formulaSelection(bool roomy) {
         };
         items.append(it);
     }
-    items.append(chip(QStringLiteral("edit"), QStringLiteral("shp-radical"), tr("Editar"), false,
-                      [c] { c->editSelectedLatexFormula(); }, QStringLiteral("editor")));
-    items.append(icon(QStringLiteral("copyLatex"), QStringLiteral("copy"), tr("Copiar el código"), false, [c] { c->copySelectedLatex(); }));
     return items;
 }
 

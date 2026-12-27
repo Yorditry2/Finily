@@ -16,6 +16,7 @@
 #include "ui/editor/EditorEdgeMarkCapsule.h"
 #include "ui/editor/EditorExportSheet.h"
 #include "ui/editor/EditorHandwritingPanel.h"
+#include "ui/editor/EditorMagnifier.h"
 #include "ui/editor/EditorPackSheet.h"
 #include "ui/editor/EditorPaperSheet.h"
 #include "ui/editor/EditorModals.h"
@@ -250,6 +251,17 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
         openSettingsModal(QStringLiteral("lapiz"));
     });
     connect(m_topBar, &EditorTopBar::pagesRequested, this, &FloatingToolbar::pagesMenuRequested);
+    connect(m_topBar, &EditorTopBar::magnifierRequested, this, [this] {
+        if (!m_magnifier)
+            return;
+        closeTransientPopovers();
+        if (m_magnifier->isOpen())
+            m_magnifier->closeMagnifier();
+        else
+            m_magnifier->openAtDefault();
+        m_topBar->setMagnifierOpen(m_magnifier->isOpen());
+        positionAll();
+    });
     connect(m_topBar, &EditorTopBar::moreRequested, this, &FloatingToolbar::openMoreMenu);
     connect(m_topBar, &EditorTopBar::swipedUp, this, [this] { setTopHidden(true); });
     auto* line = new TopLine(this);
@@ -516,6 +528,32 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
     connect(m_exportSheet, &EditorExportSheet::message, this, [this](const QString& text) { showToast(text); });
     m_paperSheet = new EditorPaperSheet(m_canvas, this);
     connect(m_paperSheet, &EditorPaperSheet::applied, this, [this] { refreshFromCanvas(); });
+    m_magnifierFrame = new MagnifierTargetFrame(this);
+    m_magnifier = new EditorMagnifier(m_canvas, this);
+    connect(m_magnifier, &EditorMagnifier::targetRectChanged, this, [this] {
+        if (m_magnifierFrame && m_canvas)
+            m_magnifierFrame->syncFrom(m_magnifier, m_canvas);
+        updateOverlayMask();
+    });
+    connect(m_magnifier, &EditorMagnifier::closed, this, [this] {
+        if (m_topBar)
+            m_topBar->setMagnifierOpen(false);
+        if (m_magnifierFrame)
+            m_magnifierFrame->hide();
+        positionAll();
+    });
+    if (m_canvas) {
+        connect(m_canvas, &CanvasWidget::contentRepainted, this, [this] {
+            if (m_magnifier && m_magnifier->isVisible())
+                m_magnifier->refresh();
+        });
+        connect(m_canvas, &CanvasWidget::viewportChanged, this, [this] {
+            if (m_magnifier && m_magnifier->isVisible() && m_magnifierFrame) {
+                m_magnifierFrame->syncFrom(m_magnifier, m_canvas);
+                updateOverlayMask();
+            }
+        });
+    }
     m_packSheet = new EditorPackSheet(this);
     connect(m_packSheet, &EditorPackSheet::message, this, [this](const QString& text) { showToast(text); });
     connect(m_packSheet, &EditorPackSheet::saved, m_elementsPanel, &EditorElementsPanel::showPack);
@@ -824,6 +862,10 @@ bool FloatingToolbar::handleEscape() {
             closeElements();
         return true;
     }
+    if (m_magnifier && m_magnifier->isOpen()) {
+        m_magnifier->closeMagnifier();
+        return true;
+    }
     return false;
 }
 
@@ -876,6 +918,10 @@ void FloatingToolbar::applyThemeToAll(bool dark) {
     m_textPanel->applyEditorTheme(dark);
     m_shapesPanel->applyEditorTheme(dark);
     m_paperPanel->applyEditorTheme(dark);
+    if (m_magnifier)
+        m_magnifier->applyEditorTheme(dark);
+    if (m_magnifierFrame)
+        m_magnifierFrame->applyEditorTheme(dark);
     m_elementsPanel->applyEditorTheme(dark);
     if (m_pagesViewer)
         m_pagesViewer->applyEditorTheme(dark);
@@ -1399,6 +1445,32 @@ void FloatingToolbar::positionAll() {
         }
     }
 
+    if (m_magnifier && m_magnifier->isOpen()) {
+        const bool blocked = sheetOpen() || (m_pagesViewer && m_pagesViewer->isVisible());
+        if (blocked) {
+            m_magnifier->hide();
+            if (m_magnifierFrame)
+                m_magnifierFrame->hide();
+        } else {
+            const int mw = std::clamp(W - 24, 320, 920);
+            const int mh = tabletUi() ? 248 : 230;
+            m_magnifier->setGeometry((W - mw) / 2, H - mh - 8, mw, mh);
+            m_magnifier->show();
+            m_magnifier->raise();
+            if (m_magnifierFrame && m_canvas) {
+                m_magnifierFrame->syncFrom(m_magnifier, m_canvas);
+                m_magnifierFrame->raise();
+            }
+            for (EditorBar* dock : {static_cast<EditorBar*>(m_toolsBar), static_cast<EditorBar*>(m_optionsBar)}) {
+                const ToolbarDockMode mode = (dock == m_toolsBar) ? m_dockMode : m_optionsMode;
+                if (mode == ToolbarDockMode::Float && dock->isVisible() && dock->geometry().intersects(m_magnifier->geometry()))
+                    dock->move(dock->x(), std::max(start, m_magnifier->y() - dock->height() - 10));
+            }
+        }
+    } else if (m_magnifierFrame && m_magnifierFrame->isVisible()) {
+        m_magnifierFrame->hide();
+    }
+
     if (m_openPopover && m_openPopover->isVisible()) {
         positionFloatingCard(m_openPopover, m_openPopoverAnchor);
     }
@@ -1440,6 +1512,8 @@ void FloatingToolbar::updateOverlayMask() {
                            static_cast<QWidget*>(m_toolsBar), static_cast<QWidget*>(m_optionsBar),
                            static_cast<QWidget*>(m_pageCapsule),
                            static_cast<QWidget*>(m_zoomPill),
+                           static_cast<QWidget*>(m_magnifier),
+                           static_cast<QWidget*>(m_magnifierFrame),
                            static_cast<QWidget*>(m_tooltipPill),
                            static_cast<QWidget*>(m_toast),
                            static_cast<QWidget*>(m_elementsPanel),
@@ -1460,7 +1534,7 @@ void FloatingToolbar::updateOverlayMask() {
                     region += QRegion(QRect(exp.right() - d + 1, exp.bottom() - d + 1, d, d), QRegion::Ellipse);
                     continue;
                 }
-                if (w == m_topBar && !w->mask().isEmpty()) {
+                if ((w == m_topBar || w == m_magnifierFrame) && !w->mask().isEmpty()) {
                     region += w->mask().translated(tl);
                     continue;
                 }

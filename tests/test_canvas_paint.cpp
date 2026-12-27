@@ -22,6 +22,7 @@
 #include "ui/editor/EditorEdgeMarkCapsule.h"
 #include "ui/editor/EditorExportSheet.h"
 #include "ui/editor/EditorPagesPopover.h"
+#include "ui/editor/EditorMagnifier.h"
 #include "ui/editor/EditorPaperSheet.h"
 #include "ui/editor/EditorLibraryPage.h"
 #include "ui/Notices.h"
@@ -2877,6 +2878,88 @@ private slots:
         }
         paperSheet.closeSheet();
         QVERIFY(!paperSheet.isVisible());
+    }
+
+    void latexSelectionOmitsEditAndCopyLatexButtons() {
+        const ScopedTestPaths paths;
+        NotebookDocument doc;
+        doc.resetNew();
+        TextItem tx;
+        tx.id = QStringLiteral("f1");
+        tx.pos = QPointF(160, 140);
+        tx.text = QStringLiteral("x^2 + 1");
+        tx.isLatex = true;
+        tx.fontSize = 26.0;
+        tx.color = Qt::black;
+        tx.bounds = QRectF(150, 130, 140, 50);
+        doc.texts().append(tx);
+        const QString docPath = paths.path(QStringLiteral("latex_sel.finily"));
+        QVERIFY(doc.saveToFile(docPath, {}));
+
+        QWidget window;
+        window.resize(900, 600);
+        CanvasWidget c(&window);
+        c.resize(window.size());
+        QVERIFY(c.loadFromFile(docPath));
+        c.setViewport({0, 0, 1.0});
+        c.setTool(ToolType::Select);
+        mouse(c, QEvent::MouseButtonPress, {200, 155});
+        mouse(c, QEvent::MouseButtonRelease, {200, 155});
+        QVERIFY(c.hasSelectedText());
+        QVERIFY(c.inlineTextState().isLatex);
+
+        window.show();
+        FloatingToolbar bar(&c, &window);
+        bar.resize(window.size());
+        bar.show();
+        bar.refreshFromCanvas();
+        auto* options = bar.findChild<EditorOptionsBar*>();
+        QVERIFY(options);
+        QVERIFY(!options->hasItem(QStringLiteral("edit")));
+        QVERIFY(!options->hasItem(QStringLiteral("copyLatex")));
+    }
+
+    void magnifierMapsInkToWorldAndAdvancesLine() {
+        const ScopedTestPaths paths;
+        CanvasWidget c;
+        c.resize(900, 600);
+        c.setTool(ToolType::Pen);
+        c.setViewport({0, 0, 1.0});
+
+        EditorMagnifier mag(&c);
+        mag.resize(640, 240);
+        mag.openAtDefault();
+        QVERIFY(mag.isOpen());
+        const QRectF initialRect = mag.targetWorldRect();
+        QVERIFY(!initialRect.isEmpty());
+
+        QWidget* view = nullptr;
+        for (QWidget* child : mag.findChildren<QWidget*>()) {
+            if (child->parentWidget() == &mag && child->height() >= 140) {
+                view = child;
+                break;
+            }
+        }
+        QVERIFY(view);
+        const auto sendMouse = [view](QEvent::Type type, const QPointF& p) {
+            const Qt::MouseButtons btns = (type == QEvent::MouseButtonRelease) ? Qt::NoButton : Qt::LeftButton;
+            QMouseEvent ev(type, p, view->mapToGlobal(p),
+                           type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton, btns, Qt::NoModifier);
+            QApplication::sendEvent(view, &ev);
+        };
+        sendMouse(QEvent::MouseButtonPress, {80, 70});
+        sendMouse(QEvent::MouseMove, {160, 80});
+        sendMouse(QEvent::MouseButtonRelease, {220, 75});
+        QVERIFY(!c.pageDataAt(0)->strokes.isEmpty());
+        QVERIFY(initialRect.contains(c.pageDataAt(0)->strokes.constFirst().bounds.center()));
+
+        mag.advanceRight();
+        QTRY_VERIFY(mag.targetWorldRect().left() > initialRect.left() + 1.0);
+        const double afterRightTop = mag.targetWorldRect().top();
+        mag.nextLine();
+        QTRY_VERIFY(mag.targetWorldRect().top() > afterRightTop + 1.0);
+        mag.closeMagnifier();
+        QVERIFY(!mag.isOpen());
     }
 };
 

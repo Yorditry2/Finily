@@ -313,6 +313,16 @@ public:
     void startImageCrop();
     void finishImageCrop(bool apply);
     bool isCroppingImage() const { return !m_cropImageId.isEmpty(); }
+    QPointF worldToScreen(const QPointF& world) const;
+    QRectF currentSheetWorldRect() const;
+    void setMagnifierWatching(bool on);
+    void renderWorldRegion(QPainter& p, const QRectF& worldRect, const QRectF& targetRect) const;
+    void magnifierPress(const QPointF& worldPos, double pressure, double tiltX, double tiltY, quint64 ts,
+                        bool isHardwarePen, bool isEraserTip, Qt::MouseButton button, Qt::KeyboardModifiers mods);
+    void magnifierMove(const QPointF& worldPos, double pressure, double tiltX, double tiltY, quint64 ts,
+                       bool isHardwarePen, bool isEraserTip, Qt::KeyboardModifiers mods);
+    void magnifierRelease(const QPointF& worldPos, Qt::KeyboardModifiers mods);
+    QRectF lastFinishedStrokeBounds() const;
     InlineTextState inlineTextState() const;
     bool setInlineTextStyle(int familyIdx, double fontSize, bool bold, bool italic);
     bool isPresentationDocument() const;
@@ -542,6 +552,7 @@ signals:
     void pdfLinkJumped(int fromPageIndex, int toPageIndex);
     void tabletActionTriggered(TabletAction action, const QPointF& screenPos);
     void inlineTextEditorChanged(bool active, const QRect& screenRect);
+    void contentRepainted();
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -1125,6 +1136,7 @@ private:
     // (paintEvent) y el GPU (GpuCanvasSurface compone en su espejo CPU y sube el rect sucio).
     struct PaintTraceScope;
     void composeFrame(QPainter& p, const QRect& dirty);
+    bool m_magnifierWatching = false;
     void setupGpuCanvas();
     void fallbackToRaster(const QString& reason);
     GpuCanvasSurface* m_gpuSurface = nullptr; // null = raster

@@ -1742,6 +1742,48 @@ QPointF CanvasWidget::screenToWorld(const QPointF& p) const {
     return {(p.x() - vp.x) / vp.zoom, (p.y() - vp.y) / vp.zoom};
 }
 
+QPointF CanvasWidget::worldToScreen(const QPointF& world) const {
+    const Viewport& vp = m_doc.viewport();
+    return {world.x() * vp.zoom + vp.x, world.y() * vp.zoom + vp.y};
+}
+
+QRectF CanvasWidget::currentSheetWorldRect() const {
+    const QRectF finite = activeFiniteSheetRect();
+    if (!finite.isEmpty())
+        return finite;
+    return QRectF(screenToWorld(QPointF(0.0, 0.0)), screenToWorld(QPointF(double(width()), double(height()))));
+}
+
+void CanvasWidget::setMagnifierWatching(bool on) {
+    m_magnifierWatching = on;
+}
+
+void CanvasWidget::magnifierPress(const QPointF& worldPos, double pressure, double tiltX, double tiltY, quint64 ts,
+                                  bool isHardwarePen, bool isEraserTip, Qt::MouseButton button, Qt::KeyboardModifiers mods) {
+    m_inputEventTs = ts;
+    beginInput(worldToScreen(worldPos), pressure, tiltX, tiltY, isHardwarePen, isEraserTip, button, mods);
+    if (m_magnifierWatching)
+        emit contentRepainted();
+}
+
+void CanvasWidget::magnifierMove(const QPointF& worldPos, double pressure, double tiltX, double tiltY, quint64 ts,
+                                 bool isHardwarePen, bool isEraserTip, Qt::KeyboardModifiers mods) {
+    m_inputEventTs = ts;
+    moveInput(worldToScreen(worldPos), pressure, tiltX, tiltY, isHardwarePen, isEraserTip, mods);
+    if (m_magnifierWatching)
+        emit contentRepainted();
+}
+
+void CanvasWidget::magnifierRelease(const QPointF& worldPos, Qt::KeyboardModifiers mods) {
+    endInput(worldToScreen(worldPos), mods);
+    if (m_magnifierWatching)
+        emit contentRepainted();
+}
+
+QRectF CanvasWidget::lastFinishedStrokeBounds() const {
+    return m_doc.strokes().isEmpty() ? QRectF() : m_doc.strokes().constLast().bounds;
+}
+
 void CanvasWidget::zoomByFactor(double factor, const QPointF& anchor) {
     if (!isFinite(factor) || factor <= 0.0)
         return;
