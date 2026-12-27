@@ -1,6 +1,8 @@
 #include "ui/ToolShortcuts.h"
 #include "ui/editor/EditorOptionsBar.h"
 
+#include "ui/editor/EditorToolsBar.h"
+
 #include "core/FontCatalog.h"
 #include "core/Utils.h"
 #include "engine/GeometryEngine.h"
@@ -24,7 +26,7 @@ namespace finily {
 namespace {
 const QString kCaseKeys[2] = {QStringLiteral("pen/case"), QStringLiteral("pen/caseMarkers")};
 const QString kUsingKeys[2] = {QStringLiteral("pen/caseUsing"), QStringLiteral("pen/caseMarkersUsing")};
-constexpr qreal kPenLength = 36.0, kPenLow = 15.0, kPenHigh = 2.0;
+const qreal kPenLength = tabletUi() ? 34.0 : 36.0, kPenLow = tabletUi() ? 11.0 : 15.0, kPenHigh = tabletUi() ? 4.0 : 2.0;
 
 bool sameToTheEye(const QColor& a, const QColor& b) {
     return std::abs(a.red() - b.red()) < 9 && std::abs(a.green() - b.green()) < 9 && std::abs(a.blue() - b.blue()) < 9;
@@ -299,7 +301,7 @@ EditorOptionsBar::Items EditorOptionsBar::penItems(bool roomy) {
                     lift = m_liftAnim[k]->currentValue().toReal();
             const qreal top = kPenLow + (kPenHigh - kPenLow) * lift - (hovered && !on ? 3.0 : 0.0);
             QPainterPath card;
-            const qreal round = cornerRadius() / scale() - 1.0; // se pinta a escala
+            const qreal round = seat() == Seat::Loose ? cornerRadius() / scale() - 1.0 : 0.0; // se pinta a escala
             card.addRoundedRect(QRectF(QPointF(), QSizeF(size()) / scale()).adjusted(1.0, 1.0, -1.0, -1.0), round, round);
             p.setClipPath(card);
             // La punta mira a la hoja: hacia arriba o, con la barra de pie, hacia dentro.
@@ -308,7 +310,7 @@ EditorOptionsBar::Items EditorOptionsBar::penItems(bool roomy) {
                 p.rotate(90.0);
             else if (side() == ToolbarDockMode::Right)
                 p.rotate(-90.0);
-            p.translate(-15.0, -kThick * 0.5 + top);
+            p.translate(-15.0, -inner() * 0.5 + top);
             paintInkPreset(p, pen, ink, m_dark);
         };
         it.tap = [this, i](const QRect&) {
@@ -548,7 +550,24 @@ EditorOptionsBar::Items EditorOptionsBar::shades(std::optional<ShadePattern> now
 
 // ---------------- Según la herramienta ----------------
 
+void EditorOptionsBar::setToolButton(bool shown) {
+    if (std::exchange(m_toolButton, shown) != shown)
+        rebuild(side());
+}
+
 QVector<EditorBar::Item> EditorOptionsBar::build(bool roomy) {
+    Items items = toolItems(roomy);
+    if (!m_toolButton)
+        return items;
+    Item tools = icon(QStringLiteral("tools"), EditorToolsBar::toolKeyName(m_canvas->tool()), tr("Herramientas"), true, {});
+    tools.tap = [this](const QRect& anchor) { emit toolsRequested(anchor); };
+    if (!items.isEmpty())
+        items.first().newGroup = true;
+    items.prepend(tools);
+    return items;
+}
+
+EditorOptionsBar::Items EditorOptionsBar::toolItems(bool roomy) {
     m_widthKey.clear();
     if (m_canvas->isDrawingPolyline()) {
         return {chip(QStringLiteral("finish"), QStringLiteral("check"), tr("Terminar"), true, [this] { m_canvas->finishActivePolyline(false); }),

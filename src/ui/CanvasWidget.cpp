@@ -1625,6 +1625,25 @@ void CanvasWidget::rememberFit() {
     m_hasLastFit = true;
 }
 
+void CanvasWidget::setBarMargins(double top, double bottom) {
+    SheetMargins& margins = tabletSheetMargins();
+    if (margins.top == top && margins.bottom == bottom)
+        return;
+    const QRectF sheet = activeFiniteSheetRect();
+    Viewport& vp = m_doc.viewport();
+    // Con la hoja arriba del todo, sigue pegada a la barra.
+    const bool atTop = !sheet.isEmpty() && vp.y + sheet.top() * vp.zoom >= margins.top - 1.0;
+    margins.top = top;
+    margins.bottom = bottom;
+    if (sheet.isEmpty())
+        return;
+    if (atTop)
+        vp.y = top - sheet.top() * vp.zoom;
+    clampFiniteViewport();
+    invalidateStaticCache();
+    update();
+}
+
 void CanvasWidget::clampFiniteViewport() {
     if (width() <= 0 || height() <= 0)
         return;
@@ -1650,7 +1669,9 @@ void CanvasWidget::clampFiniteViewport() {
     }
 
     if (sheetH <= height() - (marginTop + marginBottom)) {
-        vp.y = height() / 2.0 + centerShiftY - sheet.center().y() * vp.zoom;
+        // En la tableta, en medio de lo que dejan libre las barras.
+        const double middle = tabletUi() ? (marginTop + height() - marginBottom) / 2.0 : height() / 2.0 + centerShiftY;
+        vp.y = middle - sheet.center().y() * vp.zoom;
     } else {
         const double maxY = marginTop - sheet.top() * vp.zoom;
         const double minY = (height() - marginBottom) - sheet.bottom() * vp.zoom;
@@ -1685,6 +1706,10 @@ QPointF CanvasWidget::screenToWorld(const QPointF& p) const {
 void CanvasWidget::zoomByFactor(double factor, const QPointF& anchor) {
     if (!isFinite(factor) || factor <= 0.0)
         return;
+    if (m_zoomLocked) {
+        emit zoomBlocked();
+        return;
+    }
     m_zoomAnimation->stop();
     clearPenCursor();
     const auto world = screenToWorld(anchor);
@@ -1717,6 +1742,10 @@ void CanvasWidget::animateViewport(const Viewport& target) {
 }
 
 void CanvasWidget::animateZoom(double factor) {
+    if (m_zoomLocked) {
+        emit zoomBlocked();
+        return;
+    }
     const QPointF anchor = rect().center();
     const Viewport base = m_zoomAnimation->state() == QAbstractAnimation::Running
         ? m_zoomTarget
@@ -1731,6 +1760,14 @@ void CanvasWidget::animateZoom(double factor) {
         m_doc.viewport() = base;
     }
     animateViewport(target);
+}
+
+void CanvasWidget::setZoomLocked(bool locked) {
+    if (m_zoomLocked == locked)
+        return;
+    m_zoomLocked = locked;
+    emit zoomLockChanged(locked);
+    emit stateChanged();
 }
 
 void CanvasWidget::zoomIn() {

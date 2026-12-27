@@ -182,8 +182,13 @@ inline bool tabletUi() {
 struct SheetMargins {
     double side, top, bottom;
 };
+// En la tableta los dan las barras: cambian al esconderlas o llevarlas a otro borde.
+inline SheetMargins& tabletSheetMargins() {
+    static SheetMargins margins{0.0, 50.0, 52.0};
+    return margins;
+}
 inline SheetMargins sheetMargins() {
-    return tabletUi() ? SheetMargins{0.0, 78.0, 84.0} : SheetMargins{72.0, 108.0, 72.0};
+    return tabletUi() ? tabletSheetMargins() : SheetMargins{72.0, 108.0, 72.0};
 }
 
 inline Viewport fittedSheetViewport(PageFormat format, const QSize& size) {

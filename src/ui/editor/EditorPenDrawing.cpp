@@ -1,11 +1,14 @@
 #include "ui/editor/EditorPenDrawing.h"
 
+#include "core/Utils.h"
 #include "ui/CanvasWidget.h"
 
+#include <QLinearGradient>
 #include <QPainter>
 #include <QPainterPath>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 namespace finily {
@@ -42,7 +45,89 @@ void paintWidthTrack(QPainter& p, const QRectF& track, double position, const QC
     p.restore();
 }
 
+namespace {
+QPainterPath outline(QPointF from, std::initializer_list<std::array<QPointF, 3>> curves) {
+    QPainterPath path(from);
+    for (const auto& c : curves)
+        path.cubicTo(c[0], c[1], c[2]);
+    path.closeSubpath();
+    return path;
+}
+
+// Metal mate con facetas, cuello oscuro y el color solo en la punta, la ranura y un aro. En 44 de ancho.
+void paintSlimPen(QPainter& p, const InkPreset& preset, const QColor& ink) {
+    p.setPen(Qt::NoPen);
+    p.translate(2.0, 0.0);
+    p.scale(26.0 / 44.0, 26.0 / 44.0);
+    const auto across = [](std::initializer_list<QColor> colors) {
+        QLinearGradient g(5.0, 0.0, 39.0, 0.0);
+        int i = 0;
+        for (const QColor& c : colors)
+            g.setColorAt(qreal(i++) / qreal(colors.size() - 1), c);
+        return g;
+    };
+    const QBrush metal = across({QColor("#8D8E93"), QColor("#C9CACE"), QColor("#A9AAAF"), QColor("#77787D")});
+    const QBrush barrel = across({QColor("#55565B"), QColor("#7B7C81"), QColor("#66676C"), QColor("#46474B")});
+    const QBrush neck = across({QColor("#2B2C2F"), QColor("#4B4C50"), QColor("#2F3033")});
+    const QColor facet(255, 255, 255, 46);
+    const auto poly = [&p](std::initializer_list<QPointF> points, const QBrush& fill) {
+        p.setBrush(fill);
+        p.drawPolygon(QPolygonF(QVector<QPointF>(points)));
+    };
+    qreal top = 48.0; // donde empieza el cuerpo
+    if (preset.marker) {
+        poly({{13, 13}, {31, 3}, {31, 24}, {13, 24}}, ink);
+        poly({{13, 13}, {18, 10.2}, {18, 24}, {13, 24}}, QColor(255, 255, 255, 64));
+        p.fillRect(QRectF(11, 23, 22, 9), neck);
+        p.fillPath(outline({11, 31}, {{QPointF(18, 31), QPointF(26, 31), QPointF(33, 31)}, {QPointF(33, 37), QPointF(39, 38), QPointF(39, 45)},
+                                      {QPointF(28, 45), QPointF(16, 45), QPointF(5, 45)}, {QPointF(5, 38), QPointF(11, 37), QPointF(11, 31)}}), barrel);
+        top = 43.0;
+    } else if (preset.tip == int(PenTip::Ballpoint)) {
+        p.setBrush(ink);
+        p.drawRoundedRect(QRectF(20, 2, 4, 12), 2.0, 2.0);
+        poly({{18.5, 10}, {25.5, 10}, {28, 18}, {16, 18}}, neck);
+        p.fillPath(outline({16, 17}, {{QPointF(20, 17), QPointF(24, 17), QPointF(28, 17)}, {QPointF(32, 26), QPointF(38, 34), QPointF(39, 44)},
+                                      {QPointF(28, 44), QPointF(16, 44), QPointF(5, 44)}, {QPointF(6, 34), QPointF(12, 26), QPointF(16, 17)}}), barrel);
+        poly({{16, 17}, {20, 17}, {13, 44}, {5, 44}}, QColor(255, 255, 255, 30));
+        top = 41.0;
+    } else if (preset.tip == int(PenTip::Calligraphy)) {
+        const auto nib = [](QPointF tip, QPointF heel) {
+            return outline({16.5, 1}, {{QPointF(17, 1), tip, tip}, {tip, tip, tip}, {QPointF(tip.x(), 12), QPointF(31.5, 16), QPointF(37, 22.5)},
+                                       {QPointF(38.5, 25), QPointF(33, 36), heel}, {heel, QPointF(12.5, 45), QPointF(12.5, 45)},
+                                       {QPointF(11, 36), QPointF(5.5, 25), QPointF(7, 22.5)}, {QPointF(12.5, 16), QPointF(16.5, 12), QPointF(16.5, 1)}});
+        };
+        p.fillPath(nib({27.5, 1}, {31.5, 45}), metal);
+        poly({{16.5, 1}, {19, 1}, {13, 24}, {17, 45}, {12.5, 45}, {7, 23}, {15.5, 11}}, facet);
+        p.fillRect(QRectF(16.5, 1, 11, 4), ink);
+        p.fillRect(QRectF(21.2, 5, 1.6, 16), ink);
+        p.fillRect(QRectF(20, 19, 4, 9), ink);
+        poly({{12, 44}, {32, 44}, {33, 49}, {11, 49}}, neck);
+    } else {
+        p.fillPath(outline({22, 1}, {{QPointF(23.5, 12), QPointF(38, 21), QPointF(37, 32)}, {QPointF(36.4, 37), QPointF(32, 40), QPointF(30.5, 45)},
+                                     {QPointF(25, 45), QPointF(19, 45), QPointF(13.5, 45)}, {QPointF(12, 40), QPointF(7.6, 37), QPointF(7, 32)},
+                                     {QPointF(6, 21), QPointF(20.5, 12), QPointF(22, 1)}}), metal);
+        p.fillPath(outline({22, 1}, {{QPointF(20.5, 12), QPointF(6, 21), QPointF(7, 32)}, {QPointF(7.6, 37), QPointF(12, 40), QPointF(13.5, 45)},
+                                     {QPointF(15, 45), QPointF(16, 45), QPointF(17.5, 45)}, {QPointF(15, 38), QPointF(13, 33), QPointF(14, 28)},
+                                     {QPointF(15.5, 20), QPointF(21, 12), QPointF(22, 1)}}), facet);
+        p.fillRect(QRectF(21.2, 7, 1.6, 16), ink);
+        p.setBrush(ink);
+        p.drawEllipse(QPointF(22, 24), 3.4, 3.4);
+        poly({{12.5, 44}, {31.5, 44}, {33, 49}, {11, 49}}, neck);
+    }
+    p.setBrush(barrel);
+    p.drawRoundedRect(QRectF(5, top, 34, 110), 3.0, 3.0);
+    p.fillRect(QRectF(5, top + 7.0, 34, 9.0), ink);
+    p.fillRect(QRectF(5, top + 7.0, 10, 9.0), QColor(255, 255, 255, 40));
+}
+} // namespace
+
 void paintInkPreset(QPainter& p, const InkPreset& preset, const QColor& ink, bool dark) {
+    if (tabletUi()) {
+        p.save();
+        paintSlimPen(p, preset, ink);
+        p.restore();
+        return;
+    }
     const QColor body = dark ? QColor("#D9D9DE") : QColor("#F7F7F9"), line = dark ? QColor("#8B8B94") : QColor("#A9A9B2");
     const auto shape = [&p](std::initializer_list<QPointF> points, const QBrush& fill, const QPen& pen = Qt::NoPen) {
         p.setBrush(fill);

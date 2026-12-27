@@ -628,12 +628,14 @@ void MainWindow::openSplitPages(int side, const QRect& anchor) {
     if (!m_pagesPopover) {
         m_pagesPopover = new EditorPagesPopover(m_toolbar);
         connect(m_pagesPopover, &EditorPagesPopover::picked, this, [this](int page) {
-            m_toolbar->closeTransientPopovers();
+            if (!tabletUi()) // en la tableta la tira sigue abierta
+                m_toolbar->closeTransientPopovers();
             goToSplitPage(m_pagesSide, page);
         });
         connect(m_pagesPopover, &EditorPagesPopover::addRequested, this, [this](int count) {
-            m_toolbar->closeTransientPopovers();
-            const int at = m_canvas->currentPageIndex() + 1;
+            if (!tabletUi())
+                m_toolbar->closeTransientPopovers();
+            const int at = tabletUi() ? m_canvas->pageCount() : m_canvas->currentPageIndex() + 1;
             m_canvas->insertBlankPages(at, count);
             m_canvas->goToPage(at);
             m_toolbar->showToast(count == 1 ? tr("Página agregada") : tr("%1 páginas agregadas").arg(count), true);
@@ -647,6 +649,12 @@ void MainWindow::openSplitPages(int side, const QRect& anchor) {
                 m_toolbar->placeOpenCard();
             }
         });
+        if (tabletUi()) {
+            connect(m_canvas, &CanvasWidget::stateChanged, m_pagesPopover, [this] { // se cambió de hoja deslizando
+                if (m_pagesPopover->isVisible() && splitPage(m_pagesSide) != m_pagesShown)
+                    loadPagesPopover(true);
+            });
+        }
         connect(m_pagesPopover, &EditorPagesPopover::expandRequested, m_toolbar, &FloatingToolbar::openPagesViewer);
         connect(m_pagesPopover, &EditorPagesPopover::otherDocumentRequested, this, [this] {
             pickOtherSplitDocument(m_pagesSide, m_splitHeaders[size_t(m_pagesSide)]->geometry());
@@ -680,11 +688,15 @@ void MainWindow::deletePagesFromPopover(const QVector<int>& pages) {
 
 void MainWindow::openPopoverPageMenu(int page, const QPoint& globalPos) {
     const bool several = m_canvas->pageCount() > 1;
-    const QVector<EditorDropdownItem> items = {
+    QVector<EditorDropdownItem> items = {
         {1, tr("Nueva página debajo"), {}, QStringLiteral("plus")},
         {2, tr("Duplicar"), {}, QStringLiteral("copy")},
         {3, tr("Elegir varias"), {}, QStringLiteral("pages"), QStringLiteral("ui"), false, false, false, several},
         {4, tr("Eliminar página %1").arg(page + 1), {}, QStringLiteral("trash"), QStringLiteral("ui"), true, true, false, several}};
+    if (tabletUi()) {
+        items.insert(3, {5, tr("Mover arriba"), {}, QStringLiteral("chevU"), QStringLiteral("ui"), false, false, false, page > 0});
+        items.insert(4, {6, tr("Mover abajo"), {}, QStringLiteral("chevD"), QStringLiteral("ui"), false, false, false, page + 1 < m_canvas->pageCount()});
+    }
     m_toolbar->openMenuOver(QRect(m_toolbar->mapFromGlobal(globalPos), QSize(1, 1)), items, [this, page](int id) {
         if (page >= m_canvas->pageCount())
             return;
@@ -694,6 +706,11 @@ void MainWindow::openPopoverPageMenu(int page, const QPoint& globalPos) {
         }
         if (id == 4) {
             deletePagesFromPopover({page});
+            return;
+        }
+        if (id == 5 || id == 6) {
+            m_canvas->movePages({page}, id == 5 ? page - 1 : page + 2);
+            loadPagesPopover(true);
             return;
         }
         // Se sigue en la página que se estaba viendo.
@@ -742,7 +759,8 @@ void MainWindow::loadPagesPopover(bool keep) {
             if (pageOfPdf.contains(mark.page))
                 marks.append({pageOfPdf.value(mark.page), mark.level, mark.title});
     src.topics = pageTopics(titles, marks);
-    m_pagesPopover->load(std::move(src), m_container->height() - 24, keep);
+    m_pagesShown = src.current;
+    m_pagesPopover->load(std::move(src), tabletUi() ? m_container->height() - m_toolbar->topBarHeight() : m_container->height() - 24, keep);
 }
 
 // Plano de la pizarra de ese lado, para llevar la vista a otra parte.

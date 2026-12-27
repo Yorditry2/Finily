@@ -1,6 +1,7 @@
 package app.finily;
 
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
 import android.content.ContentResolver;
 import android.content.Intent;
 import android.database.Cursor;
@@ -11,6 +12,7 @@ import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.provider.DocumentsContract;
 import android.provider.DocumentsContract.Document;
+import android.provider.MediaStore;
 import android.view.Display;
 import android.view.InputDevice;
 import android.view.MotionEvent;
@@ -42,6 +44,7 @@ public class FinilyActivity extends QtActivity {
     private static final int LOWER = 1, UPPER = 2;
 
     private static final int PICK_LIBRARY = 0xF1;
+    private static final int TAKE_PHOTO = 0xF2;
     private static final int RECOVERY_STARTED = 0, RECOVERY_WRONG_FOLDER = 1, RECOVERY_DONE = 2;
     private static final String STORAGE = "com.android.externalstorage.documents";
     private static final String LIBRARY_ID = "primary:Documents/Finily";
@@ -53,6 +56,7 @@ public class FinilyActivity extends QtActivity {
     private boolean m_swallowUntilUp = false;
     private boolean m_recovering = false;
     private File m_library;
+    private File m_pendingPhoto;
     // Al apoyar la punta, Android avisa antes de que «salió» del aire: se espera un poco.
     private final Runnable m_away = () -> send(PEN_AWAY, false, 0, 0, 0f, 0f, 0f, 0f, 0f);
 
@@ -60,6 +64,7 @@ public class FinilyActivity extends QtActivity {
     static native void penEvent(int phase, boolean eraser, int buttons, long time,
                                 float x, float y, float pressure, float tilt, float orientation);
     static native void recovery(int phase, int notebooks, int failed);
+    static native void photoTaken(String path);
 
     @Override
     public void onCreate(Bundle state) {
@@ -242,8 +247,40 @@ public class FinilyActivity extends QtActivity {
         }
     }
 
+    // Abre la cámara del sistema y guarda la foto en caché externa para insertarla en la hoja.
+    public boolean takePhoto() {
+        File base = getExternalCacheDir();
+        if (base == null)
+            base = getFilesDir();
+        final File dir = new File(base, "camera");
+        dir.mkdirs();
+        final File out = new File(dir, "photo_" + System.currentTimeMillis() + ".jpg");
+        try {
+            final Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".qtprovider", out);
+            final Intent cam = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+            cam.putExtra(MediaStore.EXTRA_OUTPUT, uri);
+            cam.setClipData(ClipData.newRawUri("", uri));
+            cam.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            m_pendingPhoto = out;
+            startActivityForResult(cam, TAKE_PHOTO);
+            return true;
+        } catch (ActivityNotFoundException | IllegalArgumentException | SecurityException e) {
+            m_pendingPhoto = null;
+            return false;
+        }
+    }
+
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
+        if (request == TAKE_PHOTO) {
+            final File taken = m_pendingPhoto;
+            m_pendingPhoto = null;
+            if (result == RESULT_OK && taken != null && taken.exists() && taken.length() > 0)
+                photoTaken(taken.getAbsolutePath());
+            else if (taken != null)
+                taken.delete();
+            return;
+        }
         if (request != PICK_LIBRARY) {
             super.onActivityResult(request, result, data);
             return;

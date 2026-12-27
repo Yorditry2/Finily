@@ -167,7 +167,57 @@ EditorOptionsBar::Items EditorOptionsBar::selectionItems(bool roomy) {
     // Encima de un PDF siempre se puede hacer un apunte con lo que hay debajo.
     if (c->currentPageHasPdf() && (count > 1 || strokes || c->hasPdfRegionUnderSelection()))
         addGroup(items, noteItems());
-    addGroup(items, {trash()});
+
+    Item more = icon(QStringLiteral("selMore"), QStringLiteral("more"), tr("Más acciones"), false, {});
+    more.tap = [this, c](const QRect& anchor) {
+        enum { Dup = 1, Group, Ungroup, Lock, Front, Back, FlipH, FlipV, Cut, Copy };
+        QVector<EditorDropdownItem> menu;
+        const auto addItem = [&](int id, const QString& label, const QString& ic,
+                                 const QString& pack, bool sep = false) {
+            EditorDropdownItem row;
+            row.id = id;
+            row.label = label;
+            row.iconName = ic;
+            row.iconPack = pack;
+            row.separatorBefore = sep;
+            menu.append(row);
+        };
+        addItem(Dup, tr("Duplicar"), QStringLiteral("pages"), QStringLiteral("ui"));
+        if (c->canGroupSelection())
+            addItem(Group, tr("Agrupar"), QStringLiteral("group"), QStringLiteral("editor"));
+        else if (c->canUngroupSelection())
+            addItem(Ungroup, tr("Desagrupar"), QStringLiteral("group"), QStringLiteral("editor"));
+        if (c->hasLockableSelection())
+            addItem(Lock, tr("Bloquear"), QStringLiteral("lock"), QStringLiteral("editor"));
+
+        addItem(Front, tr("Traer al frente"), QStringLiteral("front"), QStringLiteral("editor"), true);
+        addItem(Back, tr("Enviar al fondo"), QStringLiteral("back"), QStringLiteral("editor"));
+        const bool canFlip = c->hasAnySelectedShape() || c->hasSelectedStrokes() || c->hasAnySelectedImage();
+        if (canFlip) {
+            addItem(FlipH, tr("Voltear horizontal"), QStringLiteral("flip-h"), QStringLiteral("editor"));
+            addItem(FlipV, tr("Voltear vertical"), QStringLiteral("flip-v"), QStringLiteral("editor"));
+        }
+
+        addItem(Cut, tr("Cortar"), QStringLiteral("cut"), QStringLiteral("editor"), true);
+        addItem(Copy, tr("Copiar"), QStringLiteral("copy"), QStringLiteral("ui"));
+
+        emit menuRequested(anchor, menu, [c](int id) {
+            switch (id) {
+            case Dup: c->duplicateSelection(); break;
+            case Group: c->groupSelection(); break;
+            case Ungroup: c->ungroupSelection(); break;
+            case Lock: c->toggleLockSelection(); break;
+            case Front: c->bringSelectionToFront(); break;
+            case Back: c->sendSelectionToBack(); break;
+            case FlipH: c->flipSelectionHorizontal(); break;
+            case FlipV: c->flipSelectionVertical(); break;
+            case Cut: c->cutSelection(); break;
+            case Copy: c->copySelection(); break;
+            default: break;
+            }
+        });
+    };
+    addGroup(items, {more, trash()});
     return items;
 }
 

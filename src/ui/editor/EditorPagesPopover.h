@@ -67,6 +67,8 @@ private:
     // Eliminar
     EditorPillButton* m_cancel = nullptr;
     EditorPillButton* m_delete = nullptr;
+    void loadStrip(Source source, int height, bool keep);
+    const bool m_strip; // tableta
     int m_count = 1;
     bool m_canExpand = false;
     bool m_canAdd = false;

@@ -26,5 +26,7 @@ struct Recovery {
 // Pide la carpeta de la biblioteca y devuelve a la app los cuadernos de una instalación anterior.
 // `progress` corre en el hilo de la interfaz; no se llama si se cierra sin elegir.
 void recoverLibrary(const QString& library, std::function<void(const Recovery&)> progress);
+// Abre la cámara del sistema; devuelve la ruta temporal del archivo o cadena vacía si no se pudo abrir.
+void takePhoto(std::function<void(const QString& path)> onReady);
 
 } // namespace finily::android

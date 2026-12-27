@@ -670,11 +670,6 @@ private slots:
         EditorBar::setLocked(true);
         emit settings->barsChanged();
         QVERIFY(tools->height() < free); // sin asa
-        emit settings->leftHandedChanged(true);
-        QTRY_VERIFY(tools->x() > window.width() / 2);
-        QVERIFY(EditorBar::isLeftHanded());
-        emit settings->leftHandedChanged(false);
-        QTRY_VERIFY(tools->x() < window.width() / 2);
     }
 
     void floatingMarginsAndOpacity() {
@@ -2607,6 +2602,131 @@ private slots:
             drawStroke(c, {265, 110}, {290, 140}); // draw θ
             QCOMPARE(c.pendingFormulaStrokeCount(), 5);
         }
+    }
+
+    void dropdownMenuIgnoresPropagatedStylusTapInside() {
+        QWidget parent;
+        parent.resize(600, 400);
+        parent.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&parent));
+
+        EditorDropdownMenu menu(&parent);
+        int pickedId = -1;
+        const QVector<EditorDropdownItem> items = {
+            {1, QStringLiteral("Papel"), {}, QStringLiteral("paper")},
+            {2, QStringLiteral("Ajustes"), {}, QStringLiteral("gear")},
+        };
+        menu.openMenu(items, QRect(400, 20, 40, 40), parent.size(),
+                      [&](int id) { pickedId = id; });
+        QVERIFY(menu.isVisible());
+
+        // Simular la propagación real de QTabletEvent desde el menú ignorado hacia su padre.
+        const QPoint localRow(menu.width() / 2, menu.height() - 20);
+        const QPoint parentRow = menu.mapTo(&parent, localRow);
+        const QPoint globalRow = menu.mapToGlobal(localRow);
+        static const QPointingDevice pen(QStringLiteral("lápiz"), 99, QInputDevice::DeviceType::Stylus,
+                                         QPointingDevice::PointerType::Pen,
+                                         QInputDevice::Capability::Position | QInputDevice::Capability::Pressure, 1, 3);
+        QTabletEvent pressOnMenu(QEvent::TabletPress, &pen, localRow, globalRow,
+                                 0.5, 0, 0, 0, 0, 0, Qt::NoModifier, Qt::LeftButton, Qt::LeftButton);
+        QCoreApplication::sendEvent(&menu, &pressOnMenu);
+        QTabletEvent pressPropagated(QEvent::TabletPress, &pen, parentRow, globalRow,
+                                     0.5, 0, 0, 0, 0, 0, Qt::NoModifier, Qt::LeftButton, Qt::LeftButton);
+        QCoreApplication::sendEvent(&parent, &pressPropagated);
+        QVERIFY(menu.isVisible());
+
+        QTest::mouseClick(&menu, Qt::LeftButton, {}, localRow);
+        QCOMPARE(pickedId, 2);
+        QVERIFY(!menu.isVisible());
+
+        // Tocar fuera del menú en el padre sigue cerrándolo limpiamente.
+        menu.openMenu(items, QRect(400, 20, 40, 40), parent.size(),
+                      [&](int id) { pickedId = id; });
+        QVERIFY(menu.isVisible());
+        const QPoint outside(20, 20);
+        QTabletEvent pressOutside(QEvent::TabletPress, &pen, outside, parent.mapToGlobal(outside),
+                                  0.5, 0, 0, 0, 0, 0, Qt::NoModifier, Qt::LeftButton, Qt::LeftButton);
+        QCoreApplication::sendEvent(&parent, &pressOutside);
+        QVERIFY(!menu.isVisible());
+    }
+
+    void zoomLockBlocksZoomButAllowsPanAndReset() {
+        const ScopedTestPaths paths;
+        CanvasWidget c;
+        c.resize(900, 600);
+        c.newDocument();
+        c.setViewport({0, 0, 1.0});
+        QSignalSpy blockedSpy(&c, &CanvasWidget::zoomBlocked);
+
+        c.setZoomLocked(true);
+        QVERIFY(c.isZoomLocked());
+        c.zoomByFactor(1.5, QPointF(450, 300));
+        QCOMPARE(c.viewport().zoom, 1.0);
+        QCOMPARE(blockedSpy.count(), 1);
+
+        c.zoomIn();
+        QCOMPARE(c.viewport().zoom, 1.0);
+        QCOMPARE(blockedSpy.count(), 2);
+
+        const double xBefore = c.viewport().x;
+        c.touchScroll(QPointF(25.0, 15.0));
+        QVERIFY(std::abs(c.viewport().x - xBefore - 25.0) < 1.0);
+
+        c.setZoomLocked(false);
+        QVERIFY(!c.isZoomLocked());
+        c.zoomByFactor(1.5, QPointF(450, 300));
+        QVERIFY(std::abs(c.viewport().zoom - 1.5) < 0.01);
+
+        c.setZoomLocked(true);
+        c.resetViewport();
+        QTRY_VERIFY(std::abs(c.viewport().zoom - 1.5) > 0.01 || std::abs(c.viewport().x) < 0.1);
+    }
+
+    void selectionMoreMenuAvailableForMultiShapes() {
+        const ScopedTestPaths paths;
+        NotebookDocument doc;
+        doc.resetNew();
+        auto addRect = [&](const QString& id, QPointF a, QPointF b) {
+            ShapeItem s;
+            s.id = id;
+            s.kind = ShapeKind::Rectangle;
+            s.vertices = {a, b};
+            s.size = 3.0;
+            s.color = Qt::black;
+            s.bounds = QRectF(a, b).normalized().adjusted(-4, -4, 4, 4);
+            doc.shapes().append(s);
+        };
+        addRect(QStringLiteral("r1"), {120, 120}, {220, 220});
+        addRect(QStringLiteral("r2"), {300, 120}, {400, 220});
+        const QString docPath = paths.path(QStringLiteral("sel_more.finily"));
+        QVERIFY(doc.saveToFile(docPath, {}));
+
+        QWidget window;
+        window.resize(900, 600);
+        CanvasWidget c(&window);
+        c.resize(window.size());
+        QVERIFY(c.loadFromFile(docPath));
+        c.setViewport({0, 0, 1.0});
+        c.setTool(ToolType::Select);
+        mouse(c, QEvent::MouseButtonPress, {80, 80});
+        mouse(c, QEvent::MouseMove, {250, 170});
+        mouse(c, QEvent::MouseButtonRelease, {440, 260});
+        QCOMPARE(c.selectedElementCount(), 2);
+
+        window.show();
+        FloatingToolbar bar(&c, &window);
+        bar.resize(window.size());
+        bar.show();
+        bar.refreshFromCanvas();
+        auto* options = bar.findChild<EditorOptionsBar*>();
+        QVERIFY(options);
+        QTRY_VERIFY(options->hasItem(QStringLiteral("selMore")));
+
+        QVERIFY(c.canGroupSelection());
+        c.groupSelection();
+        QVERIFY(c.canUngroupSelection());
+        c.toggleLockSelection();
+        QVERIFY(c.isSelectionLocked());
     }
 };
 

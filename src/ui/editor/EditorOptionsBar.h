@@ -30,6 +30,7 @@ public:
 
     void applyEditorTheme(bool dark) override;
     void syncFromCanvas(ToolbarDockMode side);
+    void setToolButton(bool shown); // con la barra de arriba escondida, desde aquí se cambia de herramienta
     void showSliding(); // a medio arrastrar un deslizador
     ToolType tool() const { return m_tool; }
     void usePen(int index);
@@ -53,6 +54,7 @@ signals:
     void fontsRequested(const QRect& anchor);
     void menuRequested(const QRect& anchor, const QVector<EditorDropdownItem>& items, const std::function<void(int)>& picked);
     void elementSaved();
+    void toolsRequested(const QRect& anchor);
 
 protected:
     QVector<Item> build(bool roomy) override;
@@ -61,6 +63,8 @@ private:
     using Items = QVector<Item>;
     void addGroup(Items& to, Items group) const; // con su rayita delante
 
+    Items toolItems(bool roomy);
+    bool m_toolButton = false;
     // Según la herramienta
     Items penItems(bool roomy);
     Items widthDots();

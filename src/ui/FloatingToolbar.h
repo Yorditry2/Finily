@@ -37,6 +37,7 @@ class EditorEraserPanel;
 class EditorHandwritingPanel;
 class EditorOptionsBar;
 class EditorPageCapsule;
+class EditorZoomPill;
 class EditorPagesViewer;
 class EditorPaperPanel;
 class EditorPenEditor;
@@ -97,6 +98,7 @@ public:
     void importPdfDialog();
     void exportPdfDialog();
     void insertImageDialog();
+    void takePhotoAction();
 
     void newDocumentAction();
     void openNotebookDialog();
@@ -155,6 +157,7 @@ public slots:
 protected:
     void resizeEvent(QResizeEvent* event) override;
     void showEvent(QShowEvent* event) override;
+    void paintEvent(QPaintEvent* event) override;
     void tabletEvent(QTabletEvent* event) override;
     void followPointer(QEvent* event);
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -189,6 +192,11 @@ private:
     ToolbarDockMode sideAt(const QPoint& at) const;
     QRect sideHint(ToolbarDockMode side) const;
     void positionAll();
+    void seatBars();
+    void setTopHidden(bool hidden);
+    void openMoreMenu(const QRect& anchor);
+    QVector<QRect> m_strips; // fondo de borde a borde bajo las barras pegadas
+    QWidget* m_topLine = nullptr;
     void placeSidePanel(QWidget* panel);
     QPointF panelDropPoint(const QWidget* panel, int nth) const;
     void positionFloatingCard(QWidget* card, const QRect& anchorRect);
@@ -217,6 +225,8 @@ private:
     EditorOptionsBar* m_optionsBar = nullptr;
     QWidget* m_dockHint = nullptr; // dónde quedaría la barra que se está llevando
     EditorPageCapsule* m_pageCapsule = nullptr;
+    EditorZoomPill* m_zoomPill = nullptr;
+    double m_lastTabletZoom = -1.0;
     void syncPageCapsule(bool split);
     int m_linkReturnPage = -1; // de dónde se vino al seguir un enlace
 

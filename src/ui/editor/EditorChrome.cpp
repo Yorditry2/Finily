@@ -1,6 +1,8 @@
 #include "ui/DesignTokens.h"
 #include "ui/Motion.h"
 #include "ui/editor/EditorChrome.h"
+
+#include "ui/editor/EditorBar.h"
 #include "ui/editor/EditorToolPanels.h"
 #include "ui/home/HomeTheme.h"
 
@@ -98,6 +100,10 @@ void EditorTooltipPill::applyEditorTheme(bool dark) {
 }
 
 void EditorTooltipPill::scheduleShow(const QString& text, const QRect& anchorInParent, bool preferAbove, bool beside) {
+    if (tabletUi()) {
+        hideTooltip();
+        return;
+    }
     const QString clean = text.trimmed();
     if (clean.isEmpty() || !parentWidget()) {
         hideTooltip();
@@ -297,7 +303,11 @@ bool EditorDropdownMenu::eventFilter(QObject* watched, QEvent* event) {
         qApp->removeEventFilter(this);
         return false;
     }
-    if (press && w != this) {
+    const auto inside = [this, event]() {
+        const QPointF gp = static_cast<QSinglePointEvent*>(event)->globalPosition();
+        return rect().contains(mapFromGlobal(gp.toPoint()));
+    };
+    if (press && w != this && !isAncestorOf(w) && !inside()) {
         hide();
         emit menuClosed();
         event->accept();
@@ -306,7 +316,7 @@ bool EditorDropdownMenu::eventFilter(QObject* watched, QEvent* event) {
     if (release && !isVisible()) {
         qApp->removeEventFilter(this);
         event->accept();
-        return w != this;
+        return w != this && !isAncestorOf(w);
     }
     return false;
 }
@@ -380,6 +390,7 @@ void EditorDropdownMenu::mouseReleaseEvent(QMouseEvent* event) {
         if (rects.at(i).contains(event->position()) && m_items.at(i).enabled) {
             auto cb = std::move(m_callback);
             const int id = m_items.at(i).id;
+            qApp->removeEventFilter(this);
             hide();
             emit menuClosed();
             if (cb)
@@ -512,7 +523,13 @@ void EditorTopBar::rebuildHits() {
     m_hits.append({QRectF(5, 5, 40, 40), HitKind::Home, 0, QStringLiteral("home"), {}});
 
     // A la derecha, dos lados, hoja, exportar y ajustes. Deshacer y rehacer van junto al título.
-    constexpr int kHistoryW = 5 + 40 + 1 + 40 + 5, kActionsW = 5 + 4 * 40 + 3 + 5, kIslandGap = 8;
+    // En la tableta, solo páginas y «más»: lo que se usa poco va dentro.
+    const QVector<QPair<HitKind, QString>> actions = tabletUi()
+        ? QVector<QPair<HitKind, QString>>{{HitKind::Pages, QStringLiteral("pages")}, {HitKind::More, QStringLiteral("more")}}
+        : QVector<QPair<HitKind, QString>>{{HitKind::Split, {}}, {HitKind::Paper, QStringLiteral("paper")},
+                                           {HitKind::Export, QStringLiteral("export")}, {HitKind::Gear, QStringLiteral("gear")}};
+    constexpr int kHistoryW = 5 + 40 + 1 + 40 + 5, kIslandGap = 8;
+    const int kActionsW = 5 + int(actions.size()) * 41 - 1 + 5;
     const int rightUsed = kActionsW + kHistoryW + kIslandGap + (winCtrls ? 108 : 0);
 
     int activeIdx = 0;
@@ -565,20 +582,24 @@ void EditorTopBar::rebuildHits() {
     m_hits.append({QRectF(historyX + 46, 5, 40, 40), HitKind::Redo, 0, QStringLiteral("redo"), {}});
 
     const int actionsX = (winCtrls ? W - 110 : W) - kActionsW;
-    const QPair<HitKind, QString> actions[] = {{HitKind::Split, {}}, {HitKind::Paper, QStringLiteral("paper")},
-                                               {HitKind::Export, QStringLiteral("export")}, {HitKind::Gear, QStringLiteral("gear")}};
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0; i < actions.size(); ++i)
         m_hits.append({QRectF(actionsX + 5 + 41 * i, 5, 40, 40), actions[i].first, 0, actions[i].second, {}});
 
     if (actionsX > historyX + kHistoryW + 10) {
-        m_islands = {QRect(0, 0, leftIslandRight, height()), QRect(historyX, 0, kHistoryW, height()),
-                     QRect(actionsX, 0, kActionsW, height())};
+        // En la tableta, tan altas como la barra de herramientas que va en su misma fila.
+        const int inset = tabletUi() && !EditorBar::isFixed() ? std::max(0, (height() - EditorBar::thick()) / 2) : 0;
+        const int tall = height() - 2 * inset;
+        m_islands = {QRect(0, inset, leftIslandRight, tall), QRect(historyX, inset, kHistoryW, tall),
+                     QRect(actionsX, inset, kActionsW, tall)};
         QRegion reg;
         for (const QRect& island : std::as_const(m_islands))
-            reg += smoothRoundedMask(island, height() / 2);
+            reg += smoothRoundedMask(island, tall / 2);
         if (winCtrls)
             reg += QRect(W - 110, 0, 110, height());
-        setMask(reg);
+        if (EditorBar::isFixed())
+            clearMask(); // una sola franja; las islas solo dicen dónde hay hueco
+        else
+            setMask(reg);
     } else {
         m_islands = {rect()};
         clearMask();
@@ -634,8 +655,13 @@ void EditorTopBar::paintBar(QPainter& p) {
 
     p.setBrush(m_pal.surfaceSolid);
     p.setPen(QPen(m_pal.border, 0.75));
-    for (const QRect& island : std::as_const(m_islands))
-        p.drawRoundedRect(QRectF(island).adjusted(0.5, 0.5, -0.5, -0.5), 25.0, 25.0);
+    if (EditorBar::isFixed()) {
+        p.fillRect(rect(), m_pal.surfaceSolid);
+        p.fillRect(QRectF(0.0, height() - 1.0, width(), 1.0), m_pal.border);
+    } else {
+        for (const QRect& island : std::as_const(m_islands))
+            p.drawRoundedRect(QRectF(island).adjusted(0.5, 0.5, -0.5, -0.5), island.height() * 0.5, island.height() * 0.5);
+    }
 
     // Las dos pestañas de la vista dividida comparten pastilla.
     QRectF pair;
@@ -797,6 +823,15 @@ void EditorTopBar::paintBar(QPainter& p) {
 }
 
 void EditorTopBar::mouseMoveEvent(QMouseEvent* event) {
+    if (tabletUi() && event->buttons().testFlag(Qt::LeftButton) && !m_skipRelease && !m_draggingTab) {
+        const QPointF d = event->position() - m_pressPos;
+        if (d.y() < -10.0 && -d.y() > std::abs(d.x())) {
+            m_skipRelease = true;
+            m_pressedTab = -1;
+            emit swipedUp();
+            return;
+        }
+    }
     if (m_pressedTab >= 0 && event->buttons().testFlag(Qt::LeftButton)) {
         const QPointF d = event->position() - m_tabPressPos;
         if (!m_draggingTab && std::hypot(d.x(), d.y()) > 10.0) {
@@ -830,6 +865,8 @@ void EditorTopBar::mouseMoveEvent(QMouseEvent* event) {
             case HitKind::Split: tip = m_splitViewOpen ? QStringLiteral("Volver a un solo lado") : QStringLiteral("Ver dos a la vez"); break;
             case HitKind::Export: tip = shortcuts::withKey(QStringLiteral("Exportar"), QStringLiteral("Ctrl E")); break;
             case HitKind::Gear: tip = QStringLiteral("Ajustes"); break;
+            case HitKind::Pages: tip = QStringLiteral("Páginas"); break;
+            case HitKind::More: tip = QStringLiteral("Más"); break;
             case HitKind::None:
             case HitKind::WinMinimize:
             case HitKind::WinMaximize:
@@ -853,6 +890,7 @@ void EditorTopBar::leaveEvent(QEvent*) {
 
 void EditorTopBar::mousePressEvent(QMouseEvent* event) {
     m_skipRelease = false;
+    m_pressPos = event->position();
     emit tooltipRequested(QString(), QRect(), false);
     const int idx = hitIndexAt(event->position());
     if (idx < 0) {
@@ -981,6 +1019,8 @@ void EditorTopBar::mouseReleaseEvent(QMouseEvent* event) {
     case HitKind::Split: emit splitViewToggled(); break;
     case HitKind::Export: emit exportRequested(anchorInParent); break;
     case HitKind::Gear: emit gearRequested(); break;
+    case HitKind::Pages: emit pagesRequested(anchorInParent); break;
+    case HitKind::More: emit moreRequested(anchorInParent); break;
     default: break;
     }
 }
@@ -1530,6 +1570,166 @@ void EditorPageCapsule::mouseReleaseEvent(QMouseEvent* event) {
     case Part::ZoomReset: emit zoomResetRequested(); break;
     case Part::ZoomIn: emit zoomInRequested(); break;
     case Part::None: break;
+    }
+}
+
+// ---------------- EditorZoomPill ----------------
+
+EditorZoomPill::EditorZoomPill(QWidget* parent)
+    : EditorGlassCard(parent) {
+    setCornerRadius(19.0);
+    setMouseTracking(true);
+    m_hideTimer = new QTimer(this);
+    m_hideTimer->setSingleShot(true);
+    m_hideTimer->setInterval(2200);
+    connect(m_hideTimer, &QTimer::timeout, this, [this] {
+        if (!m_locked)
+            hideNow();
+    });
+    updateGeometryForText();
+    hide();
+}
+
+void EditorZoomPill::applyEditorTheme(bool dark) {
+    EditorGlassCard::applyEditorTheme(dark);
+    if (isVisible())
+        update();
+}
+
+void EditorZoomPill::updateGeometryForText() {
+    const QFontMetricsF fm(editorFont(13.0, QFont::DemiBold));
+    const QString label = QStringLiteral("%1%").arg(m_percent);
+    const int fitW = std::max(72, int(std::ceil(fm.horizontalAdvance(label))) + 38);
+    constexpr int kLockW = 38;
+    constexpr int kHeight = 38;
+    setFixedSize(fitW + 1 + kLockW, kHeight);
+}
+
+QRectF EditorZoomPill::fitRect() const {
+    return QRectF(3.0, 3.0, width() - 45.0, height() - 6.0);
+}
+
+QRectF EditorZoomPill::lockRect() const {
+    return QRectF(width() - 41.0, 3.0, 38.0, height() - 6.0);
+}
+
+void EditorZoomPill::showBriefly(int percent, bool locked) {
+    const bool wasVisible = isVisible();
+    const QSize prevSize = size();
+    m_percent = std::max(10, percent);
+    m_locked = locked;
+    updateGeometryForText();
+    if (!wasVisible)
+        show();
+    raise();
+    if (m_locked)
+        m_hideTimer->stop();
+    else
+        m_hideTimer->start();
+    update();
+    if (!wasVisible || size() != prevSize)
+        emit visibilityChanged();
+}
+
+void EditorZoomPill::setState(int percent, bool locked) {
+    const QSize prevSize = size();
+    m_percent = std::max(10, percent);
+    m_locked = locked;
+    updateGeometryForText();
+    if (m_locked) {
+        m_hideTimer->stop();
+        if (!isVisible()) {
+            show();
+            raise();
+            emit visibilityChanged();
+            return;
+        }
+    }
+    if (isVisible()) {
+        update();
+        if (size() != prevSize)
+            emit visibilityChanged();
+    }
+}
+
+void EditorZoomPill::hideNow() {
+    m_hideTimer->stop();
+    if (isVisible()) {
+        hide();
+        emit visibilityChanged();
+    }
+}
+
+void EditorZoomPill::paintEvent(QPaintEvent* event) {
+    EditorGlassCard::paintEvent(event);
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, true);
+
+    const QRectF fit = fitRect();
+    const QRectF lock = lockRect();
+    if (m_hoverZone == 1) {
+        p.setPen(Qt::NoPen);
+        p.setBrush(m_pal.hover);
+        p.drawRoundedRect(fit, 16.0, 16.0);
+    }
+
+    const QString label = QStringLiteral("%1%").arg(m_percent);
+    p.setFont(editorFont(13.0, QFont::DemiBold));
+    p.setPen(m_pal.text);
+    const QRectF textRect(fit.left() + 8.0, fit.top(), fit.width() - 28.0, fit.height());
+    p.drawText(textRect, Qt::AlignCenter, label);
+    paintUiIcon(&p, QRectF(fit.right() - 21.0, fit.center().y() - 8.0, 16.0, 16.0),
+                QStringLiteral("expand"), m_pal.text2, QStringLiteral("ui"));
+
+    const qreal sepX = width() - 42.5;
+    p.fillRect(QRectF(sepX, 9.0, 1.0, height() - 18.0), m_pal.sep);
+
+    if (m_locked) {
+        QColor tint = m_pal.selectionBlue;
+        tint.setAlphaF(m_dark ? 0.24f : 0.14f);
+        p.setPen(Qt::NoPen);
+        p.setBrush(tint);
+        p.drawRoundedRect(lock, 16.0, 16.0);
+    } else if (m_hoverZone == 2) {
+        p.setPen(Qt::NoPen);
+        p.setBrush(m_pal.hover);
+        p.drawRoundedRect(lock, 16.0, 16.0);
+    }
+    paintUiIcon(&p, QRectF(lock.center().x() - 8.5, lock.center().y() - 8.5, 17.0, 17.0),
+                m_locked ? QStringLiteral("lock") : QStringLiteral("unlock"),
+                m_locked ? m_pal.selectionBlue : m_pal.text2, QStringLiteral("editor"));
+}
+
+void EditorZoomPill::mouseMoveEvent(QMouseEvent* event) {
+    int zone = 0;
+    if (fitRect().contains(event->position()))
+        zone = 1;
+    else if (lockRect().contains(event->position()))
+        zone = 2;
+    if (zone != m_hoverZone) {
+        m_hoverZone = zone;
+        setCursor(zone ? Qt::PointingHandCursor : Qt::ArrowCursor);
+        update();
+    }
+}
+
+void EditorZoomPill::leaveEvent(QEvent*) {
+    if (m_hoverZone != 0) {
+        m_hoverZone = 0;
+        setCursor(Qt::ArrowCursor);
+        update();
+    }
+}
+
+void EditorZoomPill::mouseReleaseEvent(QMouseEvent* event) {
+    if (event->button() != Qt::LeftButton)
+        return;
+    if (fitRect().contains(event->position())) {
+        emit fitRequested();
+        if (!m_locked)
+            m_hideTimer->start();
+    } else if (lockRect().contains(event->position())) {
+        emit lockToggled();
     }
 }
 

@@ -65,7 +65,9 @@ bool BoardColorPopover::eventFilter(QObject* watched, QEvent* event) {
     if (type != QEvent::MouseButtonPress && type != QEvent::TabletPress && !escape)
         return false;
     auto* w = qobject_cast<QWidget*>(watched);
-    if (!w || (!escape && (w == m_card || m_card->isAncestorOf(w))))
+    if (!w || (!escape && (w == m_card || m_card->isAncestorOf(w)
+            || m_card->rect().contains(m_card->mapFromGlobal(
+                static_cast<QSinglePointEvent*>(event)->globalPosition().toPoint())))))
         return false;
     hide();
     event->accept();

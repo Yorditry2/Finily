@@ -98,14 +98,30 @@ void EditorBar::setDimsWhenIdle(bool dims) {
 
 namespace {
 int& cachedSize() {
-    static int value = std::clamp(readAppSetting(QStringLiteral("toolbar/size"), tabletUi() ? 0 : 1).toInt(), 0, 2);
+    static int value = std::clamp(readAppSetting(QStringLiteral("toolbar/size"), 1).toInt(), 0, 2);
     return value;
 }
 bool& cachedLock() {
-    static bool value = readAppSetting(QStringLiteral("toolbar/locked"), tabletUi()).toBool();
+    static bool value = readAppSetting(QStringLiteral("toolbar/locked"), false).toBool();
+    return value;
+}
+bool& cachedFixed() {
+    static bool value = tabletUi() && readAppSetting(QStringLiteral("toolbar/fixed"), true).toBool();
     return value;
 }
 } // namespace
+
+bool EditorBar::isFixed() { return cachedFixed(); }
+
+void EditorBar::setFixed(bool fixed) {
+    writeAppSetting(QStringLiteral("toolbar/fixed"), fixed);
+    cachedFixed() = fixed;
+}
+
+void EditorBar::setSeat(Seat seat) {
+    if (std::exchange(m_seat, seat) != seat)
+        update();
+}
 
 void EditorBar::setSizeIndex(int index) {
     cachedSize() = std::clamp(index, 0, 2);
@@ -119,16 +135,12 @@ qreal EditorBar::scale() {
     return kScales[cachedSize()];
 }
 
-int EditorBar::thick() { return qRound(kThick * scale()); }
+int EditorBar::thick() { return qRound(inner() * scale()); }
 bool EditorBar::isLocked() { return cachedLock(); }
 
 void EditorBar::setLocked(bool locked) {
     writeAppSetting(QStringLiteral("toolbar/locked"), locked);
     cachedLock() = locked;
-}
-
-bool EditorBar::isLeftHanded() {
-    return readAppSetting(QStringLiteral("toolbar/dockMode"), int(ToolbarDockMode::Left)).toInt() == int(ToolbarDockMode::Right);
 }
 
 void EditorBar::refreshLook() {
@@ -240,7 +252,7 @@ void EditorBar::rebuild(ToolbarDockMode side) {
     for (int i = 0; i < items.size(); ++i) {
         Item& it = items[i];
         pos += i == 0 ? 0.0 : it.newGroup ? kGroup : kGap;
-        const qreal cross = it.look == Look::Bare ? kThick : kButton, off = (kThick - cross) * 0.5;
+        const qreal cross = it.look == Look::Bare ? inner() : kButton, off = (inner() - cross) * 0.5;
         it.rect = vertical() ? QRectF(off, pos * scale, cross, it.length * scale)
                              : QRectF(pos * scale, off, it.length * scale, cross);
         pos += it.length;
@@ -292,7 +304,7 @@ qreal EditorBar::gripLength() const {
 }
 
 QRectF EditorBar::gripRect() const {
-    return vertical() ? QRectF(0.0, 0.0, kThick, kGrip) : QRectF(0.0, 0.0, kGrip, kThick);
+    return vertical() ? QRectF(0.0, 0.0, inner(), kGrip) : QRectF(0.0, 0.0, kGrip, inner());
 }
 
 EditorBar::Item EditorBar::icon(const QString& key, const QString& name, const QString& tip, bool on,
@@ -344,8 +356,30 @@ void EditorBar::paintEvent(QPaintEvent*) {
     paintKept(m_strength, [this](QPainter& p) { paintBar(p); });
 }
 
+void EditorBar::paintBack(QPainter& p) const {
+    if (m_seat == Seat::Loose) {
+        paintCard(p);
+        return;
+    }
+    p.setRenderHint(QPainter::Antialiasing, true);
+    if (m_seat == Seat::Strip)
+        return;
+    // Las esquinas del lado del borde quedan fuera.
+    constexpr qreal kRound = 16.0, kOut = 24.0;
+    QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+    switch (m_side) {
+    case ToolbarDockMode::Left: r.setLeft(-kOut); break;
+    case ToolbarDockMode::Right: r.setRight(width() + kOut); break;
+    case ToolbarDockMode::Top: r.setTop(-kOut); break;
+    default: r.setBottom(height() + kOut); break;
+    }
+    p.setBrush(m_pal.panel);
+    p.setPen(QPen(m_pal.border, 1.0));
+    p.drawRoundedRect(r, kRound, kRound);
+}
+
 void EditorBar::paintBar(QPainter& p) {
-    paintCard(p);
+    paintBack(p);
     p.scale(scale(), scale());
     p.setPen(Qt::NoPen);
     p.setBrush(m_gripped ? m_pal.text2 : m_pal.checkOff);
@@ -366,10 +400,10 @@ void EditorBar::paintBar(QPainter& p) {
             p.setPen(QPen(m_pal.sep, 1.0));
             if (vertical()) {
                 const qreal y = std::round((before.bottom() + it.rect.top()) * 0.5) + 0.5;
-                p.drawLine(QPointF(19.0, y), QPointF(kThick - 19.0, y));
+                p.drawLine(QPointF(19.0, y), QPointF(inner() - 19.0, y));
             } else {
                 const qreal x = std::round((before.right() + it.rect.left()) * 0.5) + 0.5;
-                p.drawLine(QPointF(x, 17.0), QPointF(x, kThick - 17.0));
+                p.drawLine(QPointF(x, 17.0), QPointF(x, inner() - 17.0));
             }
         }
         const bool hovered = i == m_hover && it.tap;
@@ -447,6 +481,24 @@ void EditorBar::mouseMoveEvent(QMouseEvent* event) {
     if (m_slide >= 0) {
         slideTo(event->position() / scale(), false);
         return;
+    }
+    if (tabletUi() && event->buttons().testFlag(Qt::LeftButton) && !m_gripped && !m_moving && m_pressPos.x() >= 0.0) {
+        // Con el dedo no hace falta atinarle al asa: se lleva desde cualquier parte.
+        const QPointF d = event->position() - m_pressPos * scale();
+        if (m_seat == Seat::Strip && m_side == ToolbarDockMode::Top && d.y() < -10.0 && -d.y() > std::abs(d.x())) {
+            m_longPress->stop();
+            m_repeat->stop();
+            m_pressed = -1;
+            m_pressPos = {-1.0, -1.0};
+            emit swipedUp();
+            return;
+        }
+        if (!isLocked() && std::hypot(d.x(), d.y()) > 16.0) {
+            m_longPress->stop();
+            m_repeat->stop();
+            m_pressed = -1;
+            m_gripped = true;
+        }
     }
     if (m_gripped && event->buttons().testFlag(Qt::LeftButton)) {
         const QPoint at = mapTo(parentWidget(), event->position().toPoint());

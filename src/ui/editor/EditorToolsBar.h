@@ -18,6 +18,8 @@ public:
     void syncFromCanvas(ToolbarDockMode side) { rebuild(side); }
     void setElementsOpen(bool open);
     static QString toolKeyName(ToolType tool); // cómo se llama su pieza: la usan las pruebas
+    static constexpr int kElementsId = -2;
+    static QVector<EditorDropdownItem> toolMenu(ToolType now); // las mismas, en lista
 
 signals:
     void toolSelected(ToolType tool);

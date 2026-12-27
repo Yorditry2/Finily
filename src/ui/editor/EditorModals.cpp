@@ -313,6 +313,9 @@ void EditorSettingsModal::onPicked(const QString& id, int index) {
         emit openDocsModeChanged(std::clamp(index, 0, 1));
     } else if (id == QLatin1String("notePlacement")) {
         CanvasWidget::setNotePlacement(NotePlacement(index));
+    } else if (id == QLatin1String("barSeat")) {
+        EditorBar::setFixed(index == 0);
+        emit barsChanged();
     } else if (id == QLatin1String("barSize")) {
         EditorBar::setSizeIndex(index);
         emit barsChanged();
@@ -652,8 +655,12 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
             title(QStringLiteral("Barras"));
             segments(QStringLiteral("barSize"), QStringLiteral("Tamaño"),
                      {QStringLiteral("Pequeña"), QStringLiteral("Normal"), QStringLiteral("Grande")}, EditorBar::sizeIndex());
-            toggle(QStringLiteral("lockBars"), QStringLiteral("Fijar en su sitio"), EditorBar::isLocked());
-            toggle(QStringLiteral("leftHanded"), QStringLiteral("Escribo con la izquierda"), EditorBar::isLeftHanded());
+            segments(QStringLiteral("barSeat"), QStringLiteral("Barras"), {QStringLiteral("Fijas"), QStringLiteral("Flotantes")},
+                     EditorBar::isFixed() ? 0 : 1);
+            toggle(QStringLiteral("moveBars"), QStringLiteral("Mover con el dedo"), !EditorBar::isLocked());
+            toggle(QStringLiteral("hideTop"), QStringLiteral("Esconder la de arriba"),
+                   readAppSetting(QStringLiteral("toolbar/topHidden"), false).toBool());
+            note(QStringLiteral("También se esconde deslizándola hacia arriba. Para que vuelva, desliza la línea hacia abajo."));
         }
         title(QStringLiteral("Documentos abiertos"));
         segments(QStringLiteral("openDocs"), QStringLiteral("Mostrar arriba"),
@@ -782,11 +789,12 @@ void EditorSettingsModal::onToggled(const QString& id, bool on) {
     } else if (id == QLatin1String("dimBars")) {
         EditorBar::setDimsWhenIdle(on);
         emit barDimmingChanged();
-    } else if (id == QLatin1String("lockBars")) {
-        EditorBar::setLocked(on);
+    } else if (id == QLatin1String("moveBars")) {
+        EditorBar::setLocked(!on);
         emit barsChanged();
-    } else if (id == QLatin1String("leftHanded")) {
-        emit leftHandedChanged(on);
+    } else if (id == QLatin1String("hideTop")) {
+        writeAppSetting(QStringLiteral("toolbar/topHidden"), on);
+        emit barsChanged();
     }
     if (!m_canvas)
         return;

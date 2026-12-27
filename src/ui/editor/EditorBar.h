@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/Types.h"
+#include "core/Utils.h"
 #include "ui/editor/EditorTheme.h"
 #include "ui/editor/LiveSlide.h"
 
@@ -21,6 +22,7 @@ class EditorBar : public EditorGlassCard {
 
 public:
     static constexpr int kThick = 60; // por dentro siempre mide esto; se pinta y se toca a escala
+    static int inner() { return tabletUi() ? 50 : kThick; } // en la tableta, más delgada
 
     static int sizeIndex(); // 0 pequeña, 1 normal, 2 grande
     static void setSizeIndex(int index);
@@ -28,7 +30,12 @@ public:
     static int thick(); // en pantalla
     static bool isLocked(); // sin asa: no se arrastra
     static void setLocked(bool locked);
-    static bool isLeftHanded();
+    static bool isFixed(); // tableta: pegadas al borde en vez de separadas
+    static void setFixed(bool fixed);
+    // Suelta; pegada a su borde; o encima de una franja que ya pinta el fondo.
+    enum class Seat { Loose, Edge, Strip };
+    void setSeat(Seat seat);
+    Seat seat() const { return m_seat; }
     void refreshLook(); // cambió el tamaño o si está fija
 
     explicit EditorBar(QWidget* parent = nullptr);
@@ -53,6 +60,7 @@ signals:
     void tooltipRequested(const QString& text, const QRect& anchorInParent, bool above, bool beside);
     void moving(const QPoint& at);
     void docked(const QPoint& at); // se soltó aquí (en el padre)
+    void swipedUp(); // en la fila de arriba, para esconderla
 
 protected:
     enum class Look {
@@ -107,6 +115,8 @@ private:
     qreal lengthOf(const QVector<Item>& items) const;
     void moveKnob();
     void paintBar(QPainter& p);
+    void paintBack(QPainter& p) const;
+    Seat m_seat = Seat::Loose;
     void setResting(bool resting);
     void setStrength(qreal strength);
 

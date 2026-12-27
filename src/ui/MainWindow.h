@@ -169,6 +169,7 @@ private:
     std::array<SplitSideHeader*, 2> m_splitHeaders{};
     SplitOverlay* m_splitOverlay = nullptr;
     EditorPagesPopover* m_pagesPopover = nullptr;
+    int m_pagesShown = -1;
     EditorSettingsModal* m_homeSettings = nullptr; // los mismos Ajustes, abiertos desde Inicio
     int m_pagesSide = 0;
     SplitMapPopover* m_splitMap = nullptr;

@@ -25,6 +25,7 @@ QWindow* g_window = nullptr;
 QPointingDevice* g_pen = nullptr;
 QPointingDevice* g_eraser = nullptr;
 std::function<void(const Recovery&)> g_recovery;
+std::function<void(const QString&)> g_photoReady;
 
 QPointingDevice* makeDevice(const QString& name, qint64 id, QPointingDevice::PointerType type) {
     using Cap = QInputDevice::Capability;
@@ -77,6 +78,20 @@ void recoverLibrary(const QString& library, std::function<void(const Recovery&)>
     });
 }
 
+void takePhoto(std::function<void(const QString& path)> onReady) {
+    g_photoReady = std::move(onReady);
+    QNativeInterface::QAndroidApplication::runOnAndroidMainThread([] {
+        QJniObject activity = QNativeInterface::QAndroidApplication::context();
+        const bool ok = activity.isValid() && activity.callMethod<jboolean>("takePhoto", "()Z");
+        if (!ok && g_ready) {
+            QMetaObject::invokeMethod(qApp, [] {
+                if (auto cb = std::exchange(g_photoReady, {}))
+                    cb(QString());
+            }, Qt::QueuedConnection);
+        }
+    });
+}
+
 } // namespace finily::android
 
 using namespace finily::android;
@@ -92,6 +107,16 @@ extern "C" JNIEXPORT void JNICALL Java_app_finily_FinilyActivity_recovery(JNIEnv
     QMetaObject::invokeMethod(qApp, [r = Recovery{Recovery::Phase(phase), notebooks, failed}] {
         if (g_recovery)
             g_recovery(r);
+    }, Qt::QueuedConnection);
+}
+
+extern "C" JNIEXPORT void JNICALL Java_app_finily_FinilyActivity_photoTaken(JNIEnv*, jclass, jstring jpath) {
+    if (!g_ready)
+        return;
+    const QString path = jpath ? QJniObject(jpath).toString() : QString();
+    QMetaObject::invokeMethod(qApp, [path] {
+        if (auto cb = std::exchange(g_photoReady, {}))
+            cb(path);
     }, Qt::QueuedConnection);
 }
 

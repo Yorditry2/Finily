@@ -443,6 +443,9 @@ public:
     void zoomIn();
     void zoomOut();
     void resetViewport();
+    bool isZoomLocked() const { return m_zoomLocked; }
+    void setZoomLocked(bool locked);
+    void setBarMargins(double top, double bottom); // tableta: lo que ocupan las barras
     bool isBoardPage() const; // sin hoja: pizarra infinita
     QRectF visibleWorldRect() const;
     void fitDrawing(const QRectF& world); // en una pizarra, encuadra lo dibujado en esa zona
@@ -523,6 +526,8 @@ signals:
     void noteAnchorMenuRequested(const QPoint& globalPosition, const QString& anchorId);
     void edgeMarkMenuRequested(const QPointF& screenPos, const QPointF& worldPos);
     void viewportChanged(double zoom);
+    void zoomLockChanged(bool locked);
+    void zoomBlocked();
     void toastRequested(const QString& message);
     void pdfLinkJumped(int fromPageIndex, int toPageIndex);
     void tabletActionTriggered(TabletAction action, const QPointF& screenPos);
@@ -1144,6 +1149,7 @@ private:
     quint64 m_staticRebuilds = 0;
     double m_staticRebuildMs = 0.0; // lo que tardó la última vez en este equipo
     bool m_zooming = false;
+    bool m_zoomLocked = false;
 };
 
 } // namespace finily
