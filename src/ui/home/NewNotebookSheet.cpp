@@ -45,6 +45,7 @@ const int kCardW = tabletUi() ? 1000 : 880;
 constexpr int kCardH = 620;
 const int kOptionsW = tabletUi() ? 430 : 386;
 constexpr int kFormats = 7;
+int offeredFormats() { return tabletUi() ? kFormats : kFormats - 1; } // «Tableta» solo se ofrece en la tableta
 constexpr int kFrame = 7;
 constexpr double kSpacingScales[] = {0.8, 1.0, 1.4, 2.0};
 
@@ -292,7 +293,9 @@ private:
         const qreal s = rad(-swing), rx = rad(5.0 * tilt), ry = rad(-20.0 * tilt);
         // Con poco alto se centra y se encoge, para que la tapa nunca se corte.
         const QPointF center(width() / 2.0, tabletUi() ? height() / 2.0 : std::max(height() / 2.0, height() - 192.0));
-        const qreal fit = std::min({1.0, (height() - 20.0) / (m_size.height() * 1.06), (width() - 20.0) / (m_size.width() * 1.06)});
+        qreal fit = std::min(1.0, (height() - 20.0) / (m_size.height() * 1.06));
+        if (tabletUi())
+            fit = std::min(fit, (width() - 20.0) / (m_size.width() * 1.06));
         const qreal w = m_size.width() * fit, h = m_size.height() * fit;
         const auto at = [&](qreal u, qreal v) {
             qreal x = -w / 2.0 + u * w * std::cos(s), y = (v - 0.5) * h, z = -u * w * std::sin(s);
@@ -445,7 +448,7 @@ public:
         setGeometry(parentWidget()->rect());
 
         const int w = 300;
-        const int h = kPad * 2 + kFormats * kRowH;
+        const int h = kPad * 2 + offeredFormats() * kRowH;
         const int x = std::clamp(anchorInParent.right() - w - 8, 12, std::max(12, width() - w - 12));
         int y = anchorInParent.bottom() + 6;
         if (y + h > height() - 12 && anchorInParent.top() - 6 - h >= 12)
@@ -474,7 +477,7 @@ signals:
 
 protected:
     int hitRow(const QPointF& pos) const {
-        for (int i = 0; i < kFormats; ++i) {
+        for (int i = 0; i < offeredFormats(); ++i) {
             const QRectF r(m_cardRect.left() + kPad, m_cardRect.top() + kPad + i * kRowH,
                            m_cardRect.width() - 2 * kPad, kRowH);
             if (r.contains(pos))
@@ -490,7 +493,7 @@ protected:
         const auto pal = tokens::paletteFor(m_dark);
         paintSheetPanel(p, QRectF(m_cardRect), tokens::radius::Panel, sheetColors(m_dark).menu, m_dark);
 
-        for (int i = 0; i < kFormats; ++i) {
+        for (int i = 0; i < offeredFormats(); ++i) {
             const QRectF r(m_cardRect.left() + kPad, m_cardRect.top() + kPad + i * kRowH,
                            m_cardRect.width() - 2 * kPad, kRowH);
             const bool active = (i == m_currentBase);
@@ -908,12 +911,14 @@ NewNotebookSheet::NewNotebookSheet(QWidget* parent)
 
     QVBoxLayout* page = block();
     m_pageBlock = page->parentWidget();
-    page->addSpacing(18);
     m_rows = new FormGroup;
     m_rows->addRow(QStringLiteral("Tamaño"));
     m_orient = new SegControl({QStringLiteral("Vertical"), QStringLiteral("Horizontal")});
     m_rows->addRow(QStringLiteral("Orientación"), m_orient, 258);
-    page->addWidget(m_rows);
+    if (tabletUi()) { // en el PC van en Portada, más abajo
+        page->addSpacing(18);
+        page->addWidget(m_rows);
+    }
     page->addWidget(makeSheetLabel(QStringLiteral("Papel"), m_pageBlock));
     m_paperDots = new ColorDots(m_pageBlock);
     m_paperDots->setColors(quickPaperColors(), quickPaperNames());
@@ -934,7 +939,7 @@ NewNotebookSheet::NewNotebookSheet(QWidget* parent)
     m_tplRow->addRow(QStringLiteral("Plantillas"));
     page->addWidget(m_tplRow);
     connect(m_tplRow, &FormGroup::rowClicked, this, [this] { showTemplateGallery(true); });
-    page->addWidget(makeSheetLabel(QStringLiteral("Separación"), m_pageBlock));
+    page->addWidget(makeSheetLabel(tabletUi() ? QStringLiteral("Separación") : QStringLiteral("Tamaño de la trama"), m_pageBlock));
     m_spacing = new SegControl({QStringLiteral("4 mm"), QStringLiteral("5 mm"), QStringLiteral("7 mm"),
                                 QStringLiteral("10 mm")}, m_pageBlock);
     page->addWidget(m_spacing);
@@ -979,10 +984,14 @@ NewNotebookSheet::NewNotebookSheet(QWidget* parent)
     }
     m_tplGallery->hide();
 
-    // Solo en la pestaña Portada: dónde se guarda.
+    // Solo en la pestaña Portada: dónde se guarda y, en el PC, las medidas.
     auto* rows = block();
     m_rowsBlock = rows->parentWidget();
     rows->addSpacing(18);
+    if (!tabletUi()) {
+        rows->addWidget(m_rows);
+        rows->addSpacing(18);
+    }
     m_place = new FormGroup;
     m_place->addRow(QStringLiteral("Carpeta"));
     m_place->addRow(QStringLiteral("Etiqueta"));

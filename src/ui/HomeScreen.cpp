@@ -1630,7 +1630,8 @@ void HomeScreen::relayoutGrid() {
     placeFirstRunHint();
     if (m_emptyState && !m_emptyState->isHidden()) {
         const int h = m_emptyState->preferredHeight();
-        const int avail = m_scroll->height(); // la vista interior aún puede tener el alto anterior
+        // Al girar la tableta, la vista interior aún puede tener el alto anterior.
+        const int avail = tabletUi() ? m_scroll->height() : m_scroll->viewport()->height();
         m_emptyState->setGeometry(0, std::max(top + 40, (avail - h) / 2), std::max(0, contentWidth), h);
         m_gridContent->setMinimumHeight(m_emptyState->geometry().bottom() + 24);
     }
@@ -1638,7 +1639,7 @@ void HomeScreen::relayoutGrid() {
 
 // La flecha sigue al botón «Nuevo», que se coloca después que la lista.
 void HomeScreen::placeFirstRunHint() {
-    if (!m_firstRunHint || m_firstRunHint->isHidden())
+    if (!m_firstRunHint || (tabletUi() ? m_firstRunHint->isHidden() : !m_firstRunHint->isVisible()))
         return;
     const QRect a = newButtonRect();
     m_firstRunHint->move(a.center().x() - m_firstRunHint->width() + 4, a.bottom() + 6);
@@ -2008,7 +2009,7 @@ bool HomeScreen::eventFilter(QObject* watched, QEvent* event) {
         }
     }
 
-    if (watched == m_header->newButton() && (event->type() == QEvent::Move || event->type() == QEvent::Resize))
+    if (tabletUi() && watched == m_header->newButton() && (event->type() == QEvent::Move || event->type() == QEvent::Resize))
         placeFirstRunHint();
     if (watched == m_scroll && event->type() == QEvent::Resize)
         relayoutGrid(); // enseguida: si no, el primer dibujo sale con el ancho anterior

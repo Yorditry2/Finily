@@ -1,5 +1,6 @@
 #include "ui/home/SheetWidgets.h"
 
+#include "core/Utils.h"
 #include "engine/PageTemplates.h"
 
 #include "ui/DesignTokens.h"
@@ -9,6 +10,7 @@
 #include <QApplication>
 #include <QFileInfo>
 #include <QRegularExpression>
+#include <QConicalGradient>
 #include <QFontMetrics>
 #include <QKeyEvent>
 #include <QLabel>
@@ -244,6 +246,15 @@ void ColorDots::paintEvent(QPaintEvent*) {
             p.setPen(QPen(ring, 2.0));
             p.setBrush(Qt::NoBrush);
             p.drawEllipse(c.adjusted(inset, inset, -inset, -inset));
+        }
+        if (libre && !tabletUi()) {
+            QConicalGradient wheel(dot.center(), 90.0);
+            for (int k = 0; k <= 6; ++k)
+                wheel.setColorAt(k / 6.0, QColor::fromHsvF(float((k % 6) / 6.0), 0.58f, 0.97f));
+            p.setPen(Qt::NoPen);
+            p.setBrush(color.isValid() ? QBrush(color) : QBrush(wheel));
+            p.drawEllipse(dot);
+            continue;
         }
         if (libre) {
             p.setPen(QPen(m_c.text3, 1.0));

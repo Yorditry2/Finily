@@ -515,7 +515,7 @@ void MainWindow::setupUpdateCallbacks() {
     });
     // En una tableta la app sigue viva días enteros: también se mira al volver a ella.
     connect(qApp, &QGuiApplication::applicationStateChanged, m_updater, [this](Qt::ApplicationState state) {
-        if (state == Qt::ApplicationActive && !m_availableUpdate.valid)
+        if (tabletUi() && state == Qt::ApplicationActive && !m_availableUpdate.valid)
             m_updater->checkForUpdates(false);
     });
 }

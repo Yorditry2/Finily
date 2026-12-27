@@ -86,6 +86,11 @@ public:
         }
     }
 
+    // Con las letras de la tableta el alto no es entero y al último renglón le faltaría un píxel.
+    static double lineHeight(const QFontMetricsF& fm) {
+        return tabletUi() ? std::ceil(fm.lineSpacing()) : fm.lineSpacing();
+    }
+
     void adjustSizeToText(int minW = 180) {
         const QFontMetricsF fm(font());
         if (draft.wrapWidth > 0.0) {
@@ -97,7 +102,7 @@ public:
                 visualLines += (lay && lay->lineCount() > 0) ? lay->lineCount() : 1;
             }
             const int lineCount = std::max(1, visualLines);
-            const int targetH = std::max(32, int(std::ceil(fm.lineSpacing())) * lineCount + 20);
+            const int targetH = std::max(32, int(std::ceil(lineHeight(fm) * lineCount)) + 20);
             resize(width(), targetH);
             return;
         }
@@ -106,7 +111,7 @@ public:
         for (const QString& ln : lines)
             maxW = std::max(maxW, fm.horizontalAdvance(ln));
         const int lineCount = std::max(1, int(lines.size()));
-        const int targetH = std::max(32, int(std::ceil(fm.lineSpacing())) * lineCount + 20);
+        const int targetH = std::max(32, int(std::ceil(lineHeight(fm) * lineCount)) + 20);
         const int targetW = std::max(minW, int(std::ceil(maxW)) + 30);
         resize(targetW, targetH);
     }

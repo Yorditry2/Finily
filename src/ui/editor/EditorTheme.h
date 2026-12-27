@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/Utils.h"
 #include "core/Types.h"
 #include "ui/DesignTokens.h"
 
@@ -123,6 +124,14 @@ protected:
     // Todo lo que se dibuje aquí tiene que avisar con update().
     template <typename Paint>
     void paintKept(qreal opacity, Paint paint) {
+        if (!tabletUi()) { // el PC dibuja siempre de nuevo
+            m_face = {};
+            if (opacity >= 1.0) {
+                QPainter p(this);
+                paint(p);
+                return;
+            }
+        }
         const qreal dpr = devicePixelRatioF();
         const QSize pixels = (QSizeF(size()) * dpr).toSize();
         if (m_face.size() != pixels || m_face.devicePixelRatio() != dpr) {

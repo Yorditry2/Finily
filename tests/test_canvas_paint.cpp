@@ -516,6 +516,8 @@ private slots:
     // Las barras guardan su dibujo: pase lo que pase, tiene que ser el mismo que recién hecho.
     void keptBarsNeverGoStale() {
         const ScopedTestPaths paths;
+        qputenv("FINILY_TABLET", "1");
+        const auto pc = qScopeGuard([] { qunsetenv("FINILY_TABLET"); });
         factoryPenCase();
         QWidget window;
         window.resize(1280, 800);
@@ -561,9 +563,11 @@ private slots:
         fresh("tamaño");
     }
 
-    // Pellizcar una página cargada no la redibuja en cada cuadro, y al parar queda exacta.
+    // En la tableta, pellizcar una página cargada no la redibuja en cada cuadro, y al parar queda exacta.
     void zoomingAHeavyPageStretchesWhatWasDrawn() {
         const ScopedTestPaths paths;
+        qputenv("FINILY_TABLET", "1");
+        const auto pc = qScopeGuard([] { qunsetenv("FINILY_TABLET"); });
         NotebookDocument doc;
         doc.resetNew();
         for (int i = 0; i < 6000; ++i)
@@ -599,6 +603,8 @@ private slots:
     // Al abrir y al girar la tableta, el dibujo queda centrado y la flecha junto a «Nuevo».
     void emptyLibraryFollowsTheScreen() {
         const ScopedTestPaths paths;
+        qputenv("FINILY_TABLET", "1");
+        const auto pc = qScopeGuard([] { qunsetenv("FINILY_TABLET"); });
         const QString libDir = paths.path(QStringLiteral("library"));
         QVERIFY(QDir().mkpath(libDir));
         const auto old = qgetenv("FINILY_LIBRARY_DIR");
@@ -823,12 +829,12 @@ private slots:
         bar.usePen(0);
         QCOMPARE(c.activeColorIndex(ToolType::Pen), 1);
         QCOMPARE(c.activeWidthSlot(ToolType::Pen), 2);
-        bar.openSettingsModal(QStringLiteral("apariencia")); // tema, tamaño de las barras y documentos
+        bar.openSettingsModal(QStringLiteral("apariencia")); // tema y documentos
         QList<EditorSegControl*> visibleSegs;
         for (EditorSegControl* s : settings->findChildren<EditorSegControl*>())
             if (s->isVisible())
                 visibleSegs.append(s);
-        QCOMPARE(visibleSegs.size(), 3);
+        QCOMPARE(visibleSegs.size(), 2); // lo de las barras es solo de la tableta
         bar.closeOpenModal();
 
         // Elementos se abre y se cierra con su botón, y elegir una herramienta también lo cierra.

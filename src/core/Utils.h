@@ -168,13 +168,13 @@ inline QRectF sheetRectForPageFormat(PageFormat format) {
 // que el centro de la ventana ((108 - 72) / 2, igual que los márgenes de clampFiniteViewport).
 constexpr double kEditorCenterShiftY = 18.0;
 
-// Pensado para dedos y pantallas de 10 a 13 pulgadas. En el PC, FINILY_TABLET=1 lo muestra igual para probarlo.
+// Pensado para dedos y pantallas de 10 a 13 pulgadas: lo que cambia para la tableta va detrás de esto y el PC
+// se queda como estaba. En el PC, FINILY_TABLET=1 lo muestra igual para probarlo.
 inline bool tabletUi() {
 #ifdef Q_OS_ANDROID
     return true;
 #else
-    static const bool on = qEnvironmentVariableIsSet("FINILY_TABLET");
-    return on;
+    return qEnvironmentVariableIsSet("FINILY_TABLET");
 #endif
 }
 

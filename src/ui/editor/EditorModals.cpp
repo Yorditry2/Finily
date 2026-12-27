@@ -432,7 +432,7 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
         };
         title(QStringLiteral("La de «Escribe algo nuevo»"));
         toggle(QStringLiteral("quickLast"), QStringLiteral("Como la última que creaste"), LibraryStore::quickNoteFollowsLast());
-        if (LibraryStore::quickNoteFollowsLast()) // lo demás solo hace falta para elegirla a mano
+        if (tabletUi() && LibraryStore::quickNoteFollowsLast()) // lo demás solo hace falta para elegirla a mano
             return rows;
         title(QStringLiteral("Papel"));
         Row papers{Row::Tiles, QStringLiteral("quickPaper")};
@@ -477,11 +477,13 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
     } else if (m_section == QLatin1String("apariencia")) {
         title(QStringLiteral("Tema"));
         segments(QStringLiteral("theme"), QStringLiteral("Modo"), {QStringLiteral("Claro"), QStringLiteral("Oscuro")}, savedThemeMode());
-        title(QStringLiteral("Barras"));
-        segments(QStringLiteral("barSize"), QStringLiteral("Tamaño"),
-                 {QStringLiteral("Pequeña"), QStringLiteral("Normal"), QStringLiteral("Grande")}, EditorBar::sizeIndex());
-        toggle(QStringLiteral("lockBars"), QStringLiteral("Fijar en su sitio"), EditorBar::isLocked());
-        toggle(QStringLiteral("leftHanded"), QStringLiteral("Escribo con la izquierda"), EditorBar::isLeftHanded());
+        if (tabletUi()) {
+            title(QStringLiteral("Barras"));
+            segments(QStringLiteral("barSize"), QStringLiteral("Tamaño"),
+                     {QStringLiteral("Pequeña"), QStringLiteral("Normal"), QStringLiteral("Grande")}, EditorBar::sizeIndex());
+            toggle(QStringLiteral("lockBars"), QStringLiteral("Fijar en su sitio"), EditorBar::isLocked());
+            toggle(QStringLiteral("leftHanded"), QStringLiteral("Escribo con la izquierda"), EditorBar::isLeftHanded());
+        }
         title(QStringLiteral("Documentos abiertos"));
         segments(QStringLiteral("openDocs"), QStringLiteral("Mostrar arriba"),
                  {QStringLiteral("Solo el actual"), QStringLiteral("Todos")},
@@ -507,19 +509,21 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
         for (const auto& fixed : kFixed)
             rows.append({Row::Key, {}, QString::fromUtf8(fixed[0]), QString::fromLatin1(fixed[1])});
     } else if (m_section == QLatin1String("avanzado")) {
-        title(QStringLiteral("Imán entre figuras"));
-        const SmartGuideOptions options = m_canvas ? m_canvas->smartGuideOptions() : SmartGuideOptions{};
-        segments(QStringLiteral("rest"), QStringLiteral("Fuerza"),
-                 {QStringLiteral("No"), QStringLiteral("Suave"), QStringLiteral("Normal"), QStringLiteral("Fuerte")},
-                 options.restOnShapes ? options.restStrength + 1 : 0);
-        note(QStringLiteral("Al mover una figura, se apoya en el lado de otra y toma su inclinación."));
-        title(QStringLiteral("Barra de abajo"));
-        toggle(QStringLiteral("dimBars"), QStringLiteral("Atenuar cuando no la uses"), EditorBar::dimsWhenIdle());
+        if (tabletUi()) {
+            title(QStringLiteral("Imán entre figuras"));
+            const SmartGuideOptions options = m_canvas ? m_canvas->smartGuideOptions() : SmartGuideOptions{};
+            segments(QStringLiteral("rest"), QStringLiteral("Fuerza"),
+                     {QStringLiteral("No"), QStringLiteral("Suave"), QStringLiteral("Normal"), QStringLiteral("Fuerte")},
+                     options.restOnShapes ? options.restStrength + 1 : 0);
+            note(QStringLiteral("Al mover una figura, se apoya en el lado de otra y toma su inclinación."));
+        }
         title(QStringLiteral("Apuntes de un PDF"));
         segments(QStringLiteral("notePlacement"), QStringLiteral("Hoja de cada apunte"),
                  {QStringLiteral("Automática"), QStringLiteral("Nueva"), QStringLiteral("Compartida")},
                  int(CanvasWidget::notePlacement()));
         note(QStringLiteral("Automática: cada apunte en su hoja, salvo que quepa en otra y quede sitio para escribir."));
+        title(QStringLiteral("Barra de abajo"));
+        toggle(QStringLiteral("dimBars"), QStringLiteral("Atenuar cuando no la uses"), EditorBar::dimsWhenIdle());
 #ifdef Q_OS_ANDROID
         rows.append({Row::Action, QStringLiteral("recover"), QStringLiteral("Recuperar mis cuadernos")});
         note(QStringLiteral("Si reinstalaste Finily y no los ves. Se abrirá tu carpeta: toca «Usar esta carpeta»."));

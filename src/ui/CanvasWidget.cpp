@@ -1548,6 +1548,11 @@ void CanvasWidget::zoomByFactor(double factor, const QPointF& anchor) {
 }
 
 void CanvasWidget::showZoomed() {
+    if (!tabletUi()) { // el PC dibuja nítido cada paso
+        m_viewportSettleTimer->stop();
+        invalidateStaticCache();
+        return;
+    }
     m_zooming = true;
     m_viewportSettleTimer->start(90);
     update();

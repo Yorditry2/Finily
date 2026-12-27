@@ -200,7 +200,11 @@ QString GlassSheet::sheetStylesheet() const {
     const SheetColors c = sheetColors(m_dark);
     const auto rgba = [](const QColor& k) { return k.name(QColor::HexArgb); };
     const QColor cancelHover = m_dark ? QColor(0x36, 0x36, 0x3B) : QColor(0xE8, 0xE8, 0xED);
-    const QColor confirmHover = m_dark ? c.accent.lighter(112) : c.accent.darker(110);
+    // En la tableta, el botón principal es azul en todas partes; en el PC, del color del texto.
+    const bool blue = tabletUi();
+    const QColor confirm = blue ? c.accent : c.text, confirmText = blue ? c.accentFg : c.menu;
+    const QColor confirmHover = blue ? (m_dark ? c.accent.lighter(112) : c.accent.darker(110))
+                                     : (m_dark ? QColor(Qt::white) : QColor(0x2C, 0x2C, 0x2E));
     return QStringLiteral(R"(
 QToolButton { font-size: 16px; font-weight: 600; }
 QLabel#finilySheetTitle { color: %1; background: transparent; }
@@ -215,7 +219,7 @@ QToolButton#finilySheetConfirm:hover { background: %5; }
 QToolButton#finilySheetConfirm:disabled { background: %6; color: %7; }
 )")
         .arg(rgba(c.text), rgba(c.group), rgba(cancelHover),
-             rgba(c.accentFg), rgba(confirmHover), rgba(c.fill2), rgba(c.text2), rgba(c.accent));
+             rgba(confirmText), rgba(confirmHover), rgba(c.fill2), rgba(c.text2), rgba(confirm));
 }
 
 void GlassSheet::paintEvent(QPaintEvent*) {
