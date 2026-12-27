@@ -241,7 +241,7 @@ void EditorPagesPopover::applyEditorTheme(bool dark) {
     m_seg->applyEditorTheme(dark);
     m_edit->applySearchTheme(dark);
     m_expandBtn->applyEditorTheme(dark);
-    for (EditorChipButton* chip : m_counts + QVector{m_addOne, m_addMany})
+    for (EditorChipButton* chip : m_counts + QVector<EditorChipButton*>{m_addOne, m_addMany})
         chip->applyEditorTheme(dark);
 }
 
