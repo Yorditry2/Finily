@@ -307,12 +307,14 @@ std::optional<ShapeItem> recognizeFreehandShape(const Stroke& stroke, const Auto
                 if (opts.triangle && corners.size() == 3) {
                     const auto a = corners[1] - corners[0], b = corners[2] - corners[0];
                     if (std::abs(a.x() * b.y() - a.y() * b.x()) > bounds.width() * bounds.height() * 0.12) {
-                        // 1. Si una esquina está cerca de 90° (~78°..102°), la deja exacta: triángulo rectángulo limpio.
+                        // Los triángulos dibujados a mano se mantienen libres/escalenos para editar cada vértice.
+                        shape.shapeVariant = 0;
+                        // Si una esquina está muy cerca de 90° (~82.5°..97.5°), limpiarla sin bloquear vértices.
                         for (int i = 0; i < 3; ++i) {
                             const QPointF c = corners[i], pa = corners[(i + 1) % 3], pb = corners[(i + 2) % 3];
                             const QPointF u = pa - c, v = pb - c;
                             const double lu = length(u), lv = length(v);
-                            if (lu < 1e-3 || lv < 1e-3 || std::abs(dot(u, v) / (lu * lv)) > 0.21)
+                            if (lu < 1e-3 || lv < 1e-3 || std::abs(dot(u, v) / (lu * lv)) > 0.13)
                                 continue;
                             QPointF eu = u / lu;
                             // Si un cateto está cerca de horizontal/vertical (< 6°), nivelarlo exacto
@@ -323,29 +325,6 @@ std::optional<ShapeItem> recognizeFreehandShape(const Stroke& stroke, const Auto
                             snapped[(i + 1) % 3] = c + eu * lu;
                             snapped[(i + 2) % 3] = c + (dot(perp, v) >= 0 ? perp : -perp) * lv;
                             return finish(ShapeKind::Triangle, snapped, true);
-                        }
-                        // 2. Si dos lados son casi iguales (< 13%), centrar el ápice: triángulo isósceles limpio.
-                        for (int apex = 0; apex < 3; ++apex) {
-                            const QPointF pApex = corners[apex];
-                            const QPointF b0 = corners[(apex + 1) % 3];
-                            const QPointF b1 = corners[(apex + 2) % 3];
-                            const double l0 = length(pApex - b0), l1 = length(pApex - b1);
-                            const double baseLen = length(b1 - b0);
-                            if (baseLen < 1e-3 || std::max(l0, l1) < 1e-3) continue;
-                            if (std::abs(l0 - l1) / std::max(l0, l1) <= 0.13) {
-                                QPointF baseDir = (b1 - b0) / baseLen;
-                                if (std::abs(baseDir.y()) < 0.105) baseDir = QPointF(baseDir.x() >= 0 ? 1.0 : -1.0, 0.0);
-                                const QPointF mid = (b0 + b1) * 0.5;
-                                const QPointF nb0 = mid - baseDir * (baseLen * 0.5);
-                                const QPointF nb1 = mid + baseDir * (baseLen * 0.5);
-                                const QPointF perp(-baseDir.y(), baseDir.x());
-                                const double h = dot(pApex - mid, perp);
-                                QVector<QPointF> snapped = corners;
-                                snapped[apex] = mid + perp * h;
-                                snapped[(apex + 1) % 3] = nb0;
-                                snapped[(apex + 2) % 3] = nb1;
-                                return finish(ShapeKind::Triangle, snapped, true);
-                            }
                         }
                         return finish(ShapeKind::Triangle, corners, true);
                     }

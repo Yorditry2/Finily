@@ -1280,6 +1280,32 @@ private slots:
         QVERIFY(canTurnShape(t));
     }
 
+    void freehandTrianglesStayScaleneWithFreeVertices() {
+        Stroke stroke;
+        stroke.tool = ToolType::Pen;
+        stroke.size = 2.4;
+        const QVector<QPointF> corners = {{55, 10}, {110, 120}, {0, 120}, {55, 10}};
+        for (int s = 0; s + 1 < corners.size(); ++s) {
+            for (int i = 0; i < 8; ++i) {
+                const double t = double(i) / 8.0;
+                const QPointF p = corners[s] + (corners[s + 1] - corners[s]) * t;
+                stroke.points.push_back({p.x(), p.y(), 0.5, s * 32 + i * 4, 0.0, 0.0});
+            }
+        }
+        stroke.points.push_back({corners.back().x(), corners.back().y(), 0.5, 100, 0.0, 0.0});
+
+        auto result = recognizeFreehandShape(stroke);
+        QVERIFY(result.has_value());
+        QCOMPARE(result->kind, ShapeKind::Triangle);
+        QCOMPARE(result->shapeVariant, 0);
+        const QPointF origV1 = result->vertices[1];
+        const QPointF origV2 = result->vertices[2];
+        applyHandleDrag(*result, 0, {20, 30});
+        QCOMPARE(result->vertices[0], QPointF(20, 30));
+        QCOMPARE(result->vertices[1], origV1);
+        QCOMPARE(result->vertices[2], origV2);
+    }
+
     // El deslizador va y vuelve sin perderse y sube siempre, en todos los estilos.
     void fillIntensityIsEvenAndReversible() {
         for (ShadePattern pattern : {ShadePattern::Solid, ShadePattern::Soft}) {

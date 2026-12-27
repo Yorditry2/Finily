@@ -2,8 +2,10 @@
 #include "core/ShapeProtocols.h"
 #include "core/UsageRank.h"
 
+#include "engine/AudioNotesStore.h"
 #include "engine/GeometryEngine.h"
 #include "engine/NotebookDocument.h"
+#include "platform/AudioSession.h"
 #include "ui/CanvasWidget.h"
 #include "ui/FloatingToolbar.h"
 #include "engine/FormulaCatalog.h"
@@ -16,6 +18,7 @@
 #include "ui/home/NewNotebookSheet.h"
 #include "ui/home/NewFolderSheet.h"
 #include "ui/home/NotebookCards.h"
+#include "ui/editor/EditorAudioPanel.h"
 #include "ui/editor/EditorPackSheet.h"
 #include "ui/editor/EditorChrome.h"
 #include "ui/editor/EditorColorPopover.h"
@@ -2960,6 +2963,126 @@ private slots:
         QTRY_VERIFY(mag.targetWorldRect().top() > afterRightTop + 1.0);
         mag.closeMagnifier();
         QVERIFY(!mag.isOpen());
+    }
+
+    void defaultTriangleToolCreatesFreeScaleneTriangle() {
+        const ScopedTestPaths paths;
+        QWidget host;
+        host.resize(1400, 900);
+        CanvasWidget c(&host);
+        c.setGeometry(host.rect());
+        c.newDocument();
+        FloatingToolbar bar(&c, &host);
+        bar.setGeometry(host.rect());
+        host.show();
+        auto* options = bar.findChild<EditorOptionsBar*>();
+        auto* panel = bar.findChild<EditorShapesPanel*>();
+        QVERIFY(options && panel);
+
+        bar.selectTool(ToolType::Pen);
+        bar.selectTool(ToolType::Shape);
+        QTest::mouseClick(options, Qt::LeftButton, {}, options->itemRect(QStringLiteral("figures")).center() - options->pos());
+        QVERIFY(panel->isVisible());
+        const QPoint at = panel->showFigure(2).toPoint(); // "Triángulo"
+        QWidget* list = panel->childAt(at);
+        QVERIFY(list);
+        QTest::mouseClick(list, Qt::LeftButton, {}, list->mapFrom(panel, at));
+        bar.closeTransientPopovers();
+
+        mouse(c, QEvent::MouseButtonPress, {400, 200});
+        mouse(c, QEvent::MouseMove, {520, 320});
+        mouse(c, QEvent::MouseMove, {620, 380});
+        mouse(c, QEvent::MouseButtonRelease, {620, 380});
+
+        QCOMPARE(c.pageDataAt(0)->shapes.size(), 1);
+        ShapeItem tri = c.pageDataAt(0)->shapes.last();
+        QCOMPARE(tri.kind, ShapeKind::Triangle);
+        QCOMPARE(tri.shapeVariant, 0);
+        const QPointF origV1 = tri.vertices[1];
+        const QPointF origV2 = tri.vertices[2];
+        const QPointF moved = tri.vertices[0] + QPointF(35, -20);
+        applyHandleDrag(tri, 0, moved);
+        QCOMPARE(tri.vertices[0], moved);
+        QCOMPARE(tri.vertices[1], origV1);
+        QCOMPARE(tri.vertices[2], origV2);
+    }
+
+    void audioNotesStorePersistsManifestAndDriveMetadata() {
+        const ScopedTestPaths paths;
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString nbPath = dir.filePath(QStringLiteral("apuntes.finily"));
+        const QString recPath = AudioNotesStore::nextRecordingFilePath(nbPath, QStringLiteral("m4a"));
+        QFile f(recPath);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("dummy-audio-data-0123456789abcdef0123456789abcdef0123456789abcdef");
+        f.close();
+
+        AudioRecording rec;
+        rec.id = QStringLiteral("aud_1");
+        rec.fileName = QFileInfo(recPath).fileName();
+        rec.title = QStringLiteral("Clase Física");
+        rec.createdIso = QStringLiteral("2026-12-27T15:10:00");
+        rec.durationMs = 125000;
+        rec.startPage = 2;
+        rec.marks.append({15000, 3, QStringLiteral("str_9")});
+        rec.cloudProvider = QStringLiteral("google_drive");
+        rec.cloudRemoteId = QStringLiteral("drv_123");
+        rec.cloudSyncedIso = QStringLiteral("2026-12-27T15:15:00");
+
+        QVERIFY(AudioNotesStore::add(nbPath, rec));
+        const auto listed = AudioNotesStore::list(nbPath);
+        QCOMPARE(listed.size(), 1);
+        QCOMPARE(listed[0].id, QStringLiteral("aud_1"));
+        QCOMPARE(listed[0].title, QStringLiteral("Clase Física"));
+        QCOMPARE(listed[0].cloudProvider, QStringLiteral("google_drive"));
+        QCOMPARE(listed[0].cloudRemoteId, QStringLiteral("drv_123"));
+        QCOMPARE(listed[0].marks.size(), 1);
+        QCOMPARE(listed[0].marks[0].pageIndex, 3);
+        QCOMPARE(listed[0].marks[0].strokeId, QStringLiteral("str_9"));
+        QCOMPARE(AudioNotesStore::formatDuration(125000), QStringLiteral("02:05"));
+
+        QVERIFY(AudioNotesStore::rename(nbPath, QStringLiteral("aud_1"), QStringLiteral("Cinemática")));
+        QCOMPARE(AudioNotesStore::list(nbPath)[0].title, QStringLiteral("Cinemática"));
+
+        QVERIFY(AudioNotesStore::remove(nbPath, QStringLiteral("aud_1")));
+        QVERIFY(AudioNotesStore::list(nbPath).isEmpty());
+        QVERIFY(!QFileInfo::exists(recPath));
+    }
+
+    void audioPopoverShowsRecordingsAndLiveTheme() {
+        const ScopedTestPaths paths;
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString nbPath = dir.filePath(QStringLiteral("clase.finily"));
+        const QString recPath = AudioNotesStore::nextRecordingFilePath(nbPath, QStringLiteral("m4a"));
+        QFile f(recPath);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("dummy-audio-data-0123456789abcdef0123456789abcdef0123456789abcdef");
+        f.close();
+
+        AudioRecording rec;
+        rec.id = QStringLiteral("aud_pop");
+        rec.fileName = QFileInfo(recPath).fileName();
+        rec.title = QStringLiteral("Álgebra I");
+        rec.createdIso = QStringLiteral("2026-12-27T16:00:00");
+        rec.durationMs = 64000;
+        rec.startPage = 0;
+        QVERIFY(AudioNotesStore::add(nbPath, rec));
+
+        AudioSession session;
+        EditorAudioPopover pop(&session);
+        EditorAudioPill pill(&session);
+        pop.setNotebookContext(nbPath, 0);
+        pill.syncFromSession();
+        QVERIFY(!pill.isVisible());
+
+        pop.applyEditorTheme(false);
+        const QPixmap light = pop.grab();
+        QVERIFY(!light.isNull());
+        pop.applyEditorTheme(true);
+        const QPixmap dark = pop.grab();
+        QVERIFY(!dark.isNull());
     }
 };
 

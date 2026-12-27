@@ -9,8 +9,10 @@
 #ifdef Q_OS_ANDROID
 #include "platform/AndroidPlatform.h"
 #endif
+#include "platform/AudioSession.h"
 #include "ui/CanvasWidget.h"
 #include "ui/PointerLibrary.h"
+#include "ui/editor/EditorAudioPanel.h"
 #include "ui/editor/EditorChrome.h"
 #include "ui/editor/EditorColorPopover.h"
 #include "ui/editor/EditorEdgeMarkCapsule.h"
@@ -530,6 +532,32 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
     connect(m_paperSheet, &EditorPaperSheet::applied, this, [this] { refreshFromCanvas(); });
     m_magnifierFrame = new MagnifierTargetFrame(this);
     m_magnifier = new EditorMagnifier(m_canvas, this);
+    m_audioSession = new AudioSession(this);
+    m_audioPill = new EditorAudioPill(m_audioSession, this);
+    m_audioPopover = new EditorAudioPopover(m_audioSession, this);
+    connect(m_audioSession, &AudioSession::errorOccurred, this, [this](const QString& msg) {
+        showToast(msg, false);
+    });
+    connect(m_audioSession, &AudioSession::recordingStateChanged, this, [this] {
+        if (m_audioPill)
+            m_audioPill->syncFromSession();
+        if (m_openPopover == m_audioPopover)
+            placeOpenCard();
+        positionAll();
+    });
+    connect(m_audioSession, &AudioSession::playbackStateChanged, this, [this] {
+        if (m_openPopover == m_audioPopover)
+            placeOpenCard();
+        updateOverlayMask();
+    });
+    connect(m_audioSession, &AudioSession::recordingsChanged, this, [this] {
+        if (m_openPopover == m_audioPopover)
+            placeOpenCard();
+        updateOverlayMask();
+    });
+    connect(m_audioPill, &EditorAudioPill::openPanelRequested, this, [this](const QRect& anchor) {
+        openAudioPanel(anchor);
+    });
     connect(m_magnifier, &EditorMagnifier::targetRectChanged, this, [this] {
         if (m_magnifierFrame && m_canvas)
             m_magnifierFrame->syncFrom(m_magnifier, m_canvas);
@@ -922,6 +950,10 @@ void FloatingToolbar::applyThemeToAll(bool dark) {
         m_magnifier->applyEditorTheme(dark);
     if (m_magnifierFrame)
         m_magnifierFrame->applyEditorTheme(dark);
+    if (m_audioPill)
+        m_audioPill->applyEditorTheme(dark);
+    if (m_audioPopover)
+        m_audioPopover->applyEditorTheme(dark);
     m_elementsPanel->applyEditorTheme(dark);
     if (m_pagesViewer)
         m_pagesViewer->applyEditorTheme(dark);
@@ -962,11 +994,14 @@ void FloatingToolbar::refreshFromCanvas() {
 
     const bool split = m_splitLeftOffset > 0 || m_splitRightWidth > 0;
     syncPageCapsule(split);
+    if (m_audioSession && m_audioSession->isRecordingOrPaused() && m_canvas)
+        m_audioSession->addPageMark(m_canvas->currentPageIndex());
     if (m_openPopover == m_eraserPanel) m_eraserPanel->syncFromCanvas();
     else if (m_openPopover == m_handwritingPanel) m_handwritingPanel->syncFromCanvas();
     else if (m_openPopover == m_textPanel) m_textPanel->syncFromCanvas();
     else if (m_openPopover == m_shapesPanel) m_shapesPanel->syncFromCanvas();
     else if (m_openPopover == m_paperPanel) m_paperPanel->syncFromCanvas();
+    else if (m_openPopover == m_audioPopover && m_canvas) m_audioPopover->setNotebookContext(m_canvas->currentFilePath(), m_canvas->currentPageIndex());
     else if (m_openPopover == m_colorPopover) m_colorPopover->setBarColors(m_canvas->toolPalette(m_colorTargetTool));
 
     m_pagesViewer->syncActivePageOnly();
@@ -1029,6 +1064,16 @@ void FloatingToolbar::openPaperPanel(const QRect& anchorRect) {
         return;
     m_paperPanel->syncFromCanvas();
     showToolCard(m_paperPanel, anchorRect);
+}
+
+void FloatingToolbar::openAudioPanel(const QRect& anchorRect) {
+    const bool wasOpen = isCardOpen(m_audioPopover);
+    closeTransientPopovers();
+    if (wasOpen || !m_audioPopover)
+        return;
+    m_audioPopover->setNotebookContext(m_canvas ? m_canvas->currentFilePath() : QString(),
+                                       m_canvas ? m_canvas->currentPageIndex() : 0);
+    showToolCard(m_audioPopover, anchorRect);
 }
 
 void FloatingToolbar::openColorPopover(ToolType tool, const QRect& anchorRect) {
@@ -1115,7 +1160,7 @@ void FloatingToolbar::closeTransientPopovers() {
         m_toast->dismiss();
     QList<QWidget*> pops = {
         m_eraserPanel, m_handwritingPanel, m_penEditor,
-        m_textPanel, m_shapesPanel, m_paperPanel,
+        m_textPanel, m_shapesPanel, m_paperPanel, m_audioPopover,
         m_colorPopover, m_sliderPopover, m_edgeMarkCapsule, m_dropdownMenu, m_docsPopover
     };
     const QWidget* focused = QApplication::focusWidget();
@@ -1234,11 +1279,12 @@ void FloatingToolbar::setTopHidden(bool hidden) {
 }
 
 void FloatingToolbar::openMoreMenu(const QRect& anchor) {
-    enum { Photo, Paper, Export, Fit, OneSide, Settings };
+    enum { Photo, Audio, Paper, Export, Fit, OneSide, Settings };
     QVector<EditorDropdownItem> items;
 #ifdef Q_OS_ANDROID
     items.append({Photo, tr("Tomar foto"), {}, QStringLiteral("camera")});
 #endif
+    items.append({Audio, tr("Grabar clase"), {}, QStringLiteral("mic")});
     items.append({Paper, tr("Papel"), {}, QStringLiteral("paper")});
     items.append({Export, tr("Exportar"), {}, QStringLiteral("export")});
     items.append({Fit, tr("Centrar la hoja"), {}, QStringLiteral("expand")});
@@ -1248,6 +1294,7 @@ void FloatingToolbar::openMoreMenu(const QRect& anchor) {
     openMenuAt(anchor, items, [this, anchor](int id) {
         switch (id) {
         case Photo: takePhotoAction(); break;
+        case Audio: openAudioPanel(anchor); break;
         case Paper: openPaperPanel(anchor); break;
         case Export: exportPdfDialog(); break;
         case Fit: m_canvas->resetViewport(); break;
@@ -1434,12 +1481,27 @@ void FloatingToolbar::positionAll() {
     if (m_pagesViewer && m_pagesViewer->isVisible())
         m_pagesViewer->setGeometry(rect());
 
+    const int topPillY = topHidden ? 24 : std::max(topBarHeight() + (fixed ? 8 : 16), sideTop + 4);
+    if (m_audioPill && m_audioSession && m_audioSession->isRecordingOrPaused()) {
+        if (sheetOpen() || (m_pagesViewer && m_pagesViewer->isVisible())) {
+            m_audioPill->hide();
+        } else {
+            m_audioPill->move((W - m_audioPill->width()) / 2, topPillY);
+            m_audioPill->show();
+            m_audioPill->raise();
+        }
+    } else if (m_audioPill && m_audioPill->isVisible()) {
+        m_audioPill->hide();
+    }
+
     if (m_zoomPill) {
         if (!tabletUi() || sheetOpen() || (m_pagesViewer && m_pagesViewer->isVisible())) {
             if (m_zoomPill->isVisible())
                 m_zoomPill->hide();
         } else if (m_zoomPill->isVisible()) {
-            const int zTop = topHidden ? 24 : std::max(topBarHeight() + (fixed ? 8 : 16), sideTop + 4);
+            const int zTop = (m_audioPill && m_audioPill->isVisible())
+                ? (m_audioPill->geometry().bottom() + 8)
+                : topPillY;
             m_zoomPill->move((W - m_zoomPill->width()) / 2, zTop);
             m_zoomPill->raise();
         }
@@ -1512,6 +1574,7 @@ void FloatingToolbar::updateOverlayMask() {
                            static_cast<QWidget*>(m_toolsBar), static_cast<QWidget*>(m_optionsBar),
                            static_cast<QWidget*>(m_pageCapsule),
                            static_cast<QWidget*>(m_zoomPill),
+                           static_cast<QWidget*>(m_audioPill),
                            static_cast<QWidget*>(m_magnifier),
                            static_cast<QWidget*>(m_magnifierFrame),
                            static_cast<QWidget*>(m_tooltipPill),
@@ -1521,9 +1584,9 @@ void FloatingToolbar::updateOverlayMask() {
             if (w && w->isVisibleTo(this)) {
                 const QPoint tl = (w->parentWidget() == this) ? w->pos() : w->mapTo(this, QPoint(0, 0));
                 const auto* bar = qobject_cast<EditorBar*>(w);
-                if ((bar && bar->seat() == EditorBar::Seat::Loose) || w == m_pageCapsule || w == m_zoomPill) {
+                if ((bar && bar->seat() == EditorBar::Seat::Loose) || w == m_pageCapsule || w == m_zoomPill || w == m_audioPill) {
                     const QRect exp = QRect(tl, w->size()).adjusted(-2, -2, 2, 2);
-                    const int rad = std::clamp(int(std::lround((w == m_pageCapsule ? 25.0 : w == m_zoomPill ? 19.0 : std::min(w->width(), w->height()) * 0.5))) + 2,
+                    const int rad = std::clamp(int(std::lround((w == m_pageCapsule ? 25.0 : (w == m_zoomPill || w == m_audioPill) ? 19.0 : std::min(w->width(), w->height()) * 0.5))) + 2,
                                                0, std::min(exp.width(), exp.height()) / 2);
                     const int d = rad * 2;
                     region += QRegion(exp.left() + rad, exp.top(), std::max(0, exp.width() - d), exp.height());

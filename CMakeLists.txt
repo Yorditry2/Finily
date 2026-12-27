@@ -103,6 +103,10 @@ add_library(finily_engine STATIC
     src/engine/MathEvaluator.cpp
     src/engine/SmartCalc.h
     src/engine/SmartCalc.cpp
+    src/engine/AudioNotesStore.h
+    src/engine/AudioNotesStore.cpp
+    src/platform/AudioSession.h
+    src/platform/AudioSession.cpp
 )
 
 if(ANDROID)
@@ -221,6 +225,8 @@ set(FINILY_APP_SOURCES
     src/ui/editor/EditorExportSheet.cpp
     src/ui/editor/EditorMagnifier.h
     src/ui/editor/EditorMagnifier.cpp
+    src/ui/editor/EditorAudioPanel.h
+    src/ui/editor/EditorAudioPanel.cpp
     src/ui/editor/EditorPaperSheet.h
     src/ui/editor/EditorPaperSheet.cpp
     src/ui/editor/EditorModals.h

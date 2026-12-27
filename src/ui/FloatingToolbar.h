@@ -20,9 +20,12 @@ class QLineEdit;
 
 namespace finily {
 
+class AudioSession;
 class CanvasWidget;
 class ConfirmDialog;
 class Toast;
+class EditorAudioPill;
+class EditorAudioPopover;
 class EditorColorPopover;
 class EditorBar;
 class EditorDocsPopover;
@@ -175,6 +178,7 @@ private:
     void applyThemeToAll(bool dark);
     void openToolPanel(ToolType tool, const QRect& anchorRect);
     void openPaperPanel(const QRect& anchorRect);
+    void openAudioPanel(const QRect& anchorRect);
     void showSheetMenu(const QPoint& globalPos, const QPointF& world);
     void openColorPopover(ToolType tool, const QRect& anchorRect);
     void openSelectionColor(const QRect& anchorRect);
@@ -260,6 +264,9 @@ private:
     EditorPaperSheet* m_paperSheet = nullptr;
     EditorMagnifier* m_magnifier = nullptr;
     MagnifierTargetFrame* m_magnifierFrame = nullptr;
+    AudioSession* m_audioSession = nullptr;
+    EditorAudioPill* m_audioPill = nullptr;
+    EditorAudioPopover* m_audioPopover = nullptr;
     std::array<EditorSheet*, 4> sheets() const;
     bool sheetOpen() const;
 

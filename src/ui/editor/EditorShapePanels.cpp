@@ -31,14 +31,14 @@ struct Figure {
 constexpr int kFigureCols = 3, kQuickCount = 6;
 const QString kQuickFiguresKey = QStringLiteral("shapes/quick");
 constexpr Figure kFigures[] = {
-    {"Línea", "shp-line", Lines, 0}, {"Flecha", "shp-arrow", Lines, 1}, {"Triángulo", "shp-triangle", Triangles, 1},
+    {"Línea", "shp-line", Lines, 0}, {"Flecha", "shp-arrow", Lines, 1}, {"Triángulo", "shp-scalene", Triangles, 0},
     {"Triángulo recto", "shp-right", Triangles, 2}, {"Rectángulo", "shp-rect", Quads, 0}, {"Círculo", "shp-circle", Circles, 0},
     {"Elipse", "shp-ellipse", Circles, 3}, {"Sector", "shp-sector", Circles, 2}, {"Rombo", "shp-rhombus", Quads, 2},
     {"Trapecio", "shp-trapezoid", Quads, 4}, {"Romboide", "shp-parallelogram", Quads, 3}, {"Pentágono", "shp-pentagon", Polygons, 5},
     {"Hexágono", "shp-hexagon", Polygons, 6}, {"Octógono", "shp-octagon", Polygons, 8}, {"Trapecio recto", "shp-right-trapezoid", Quads, 5},
     {"Cometa", "shp-kite", Quads, 7}, {"Estrella", "shp-star", Polygons, CanvasWidget::kStarSides}, {"Flecha doble", "shp-double-arrow", Lines, 2},
     {"Ejes", "shp-axes", Extras, 0}, {"Cuadrado", "shp-square", Quads, 1}, {"Equilátero", "shp-equilateral", Triangles, 3},
-    {"Escaleno", "shp-scalene", Triangles, 0}, {"Heptágono", "shp-heptagon", Polygons, 7}, {"Cota", "shp-dimension", Lines, 3},
+    {"Isósceles", "shp-triangle", Triangles, 1}, {"Heptágono", "shp-heptagon", Polygons, 7}, {"Cota", "shp-dimension", Lines, 3},
     // Sólidos
     {"Cubo", "shp-cube", Solids, 0}, {"Prisma", "shp-prism", Solids, 1}, {"Pirámide", "shp-pyramid", Solids, 5},
     {"Tetraedro", "shp-tetrahedron", Solids, 6}, {"Cono", "shp-cone", Solids, 3}, {"Cilindro", "shp-cylinder", Solids, 2},
