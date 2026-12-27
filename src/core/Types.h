@@ -166,6 +166,35 @@ enum class LaserMode {
     Trail = 1
 };
 
+enum class HandwritingMode : int {
+    Font = 0,          // Convierte a fuente manuscrita (estilo StarNote)
+    PolishStrokes = 1  // Conserva y pule los trazos propios (geométrico, 0 MB IA)
+};
+
+struct HandwritingStylePreset {
+    int fontIndex = 10;
+    const char* label = "";
+};
+
+inline constexpr std::array<HandwritingStylePreset, 5> kHandwritingStyles = {{
+    {10, "Redonda"},
+    {8, "Cuaderno"},
+    {1, "Cursiva"},
+    {11, "Caligráfica"},
+    {0, "Limpia"},
+}};
+
+struct HandwritingBeautifyConfig {
+    bool autoEnabled = false;
+    HandwritingMode mode = HandwritingMode::Font;
+    int fontIndex = 10;              // 10 = Patrick Hand (Redonda)
+    bool followWriting = true;       // Tamaño y espaciado siguen la escritura
+    double uniformFontSize = 24.0;   // [12.0 .. 72.0] cuando followWriting == false
+    double uniformLineHeight = 1.22; // [0.95 .. 2.00] cuando followWriting == false
+    bool snapToPaperLines = true;    // Alinear a líneas del papel (rayado/cuadrícula)
+    bool operator==(const HandwritingBeautifyConfig&) const = default;
+};
+
 struct AutoShapeOptions {
     bool line = true;
     bool curve = true;

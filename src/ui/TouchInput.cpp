@@ -25,11 +25,13 @@ namespace {
 constexpr double kSlop = 9.0;      // hasta aquí sigue siendo un toque quieto
 constexpr int kPressMs = 110;      // quieto este tiempo, el botón ya se ve pulsado
 constexpr int kMenuMs = 550;       // quieto en la hoja, un lápiz, un elemento o una etiqueta: su menú
-constexpr int kAfterPenMs = 350;   // recién usado el lápiz, un toque en la hoja es la palma
+constexpr int kAfterPenMs = 280;   // recién usado el lápiz, un toque en la hoja es la palma
 constexpr ulong kTapMs = 280;      // con dos o tres dedos, más largo ya no es un toque
 constexpr double kTapSlop = 14.0;
 constexpr double kDragSlop = 4.0;  // donde el dedo hace de ratón se arrastra casi enseguida
-constexpr int kPenNearMs = 500;    // con el lápiz encima, varios contactos son la mano
+constexpr int kPenNearMs = 220;    // con el lápiz encima, varios contactos son la mano
+constexpr int kProximityStaleMs = 2500; // salvaguarda si un digitalizador no envía LeaveProximity
+constexpr int kPalmRollbackMs = 350;    // deshace un breve movimiento de la palma al llegar el lápiz
 constexpr ulong kTrailMs = 80;     // la velocidad al soltar es la de este último tramo
 constexpr double kMaxSpeed = 3.0;  // px/ms
 constexpr QPointF kOutside{-10000.0, -10000.0}; // soltar aquí no activa ningún botón
@@ -74,6 +76,8 @@ TouchInput::TouchInput(QWidget* root)
     , m_window(root->windowHandle()) {
     Q_ASSERT(m_window);
     m_window->installEventFilter(this);
+    if (auto* app = QCoreApplication::instance())
+        app->installEventFilter(this);
 
     m_holdTimer.setSingleShot(true);
     m_holdTimer.setInterval(kPressMs);
@@ -112,17 +116,46 @@ TouchInput::TouchInput(QWidget* root)
 }
 
 bool TouchInput::eventFilter(QObject* watched, QEvent* event) {
+    if (watched == QCoreApplication::instance()) {
+        switch (event->type()) {
+        case QEvent::TabletEnterProximity:
+            m_penInProximity = true;
+            m_sincePenNear.start();
+            cancelCanvasPalm(true);
+            return false;
+        case QEvent::TabletLeaveProximity:
+        case QEvent::ApplicationDeactivate:
+            m_penInProximity = false;
+            m_penDown = false;
+            return false;
+        default:
+            return false;
+        }
+    }
     if (watched != m_window)
         return false;
     switch (event->type()) {
+    case QEvent::TabletEnterProximity:
+        m_penInProximity = true;
+        m_sincePenNear.start();
+        cancelCanvasPalm(true);
+        return false;
+    case QEvent::TabletLeaveProximity:
+        m_penInProximity = false;
+        m_penDown = false;
+        return false;
     case QEvent::TabletPress:
     case QEvent::TabletMove:
     case QEvent::TabletRelease: {
         const bool down = static_cast<QTabletEvent*>(event)->buttons().testFlag(Qt::LeftButton);
+        m_penInProximity = true;
         m_sincePenNear.start();
         if (down && !m_penDown) { // empieza a escribir: lo que hubiera de dedos era la palma
             m_coastTimer.stop();
+            cancelCanvasPalm(true);
             cancel();
+        } else if (!down && !m_penDown) {
+            cancelCanvasPalm(true);
         }
         if (down || m_penDown)
             m_sincePen.start();
@@ -184,6 +217,7 @@ void TouchInput::begin(const QPointF& pos) {
     m_zoomCarry = 0.0;
     m_decided = false;
     m_clock.start();
+    m_touchBeginClock.start();
     m_target = m_root->childAt(pos.toPoint());
     if (!m_target)
         m_target = m_root;
@@ -194,7 +228,7 @@ void TouchInput::begin(const QPointF& pos) {
     if (canvas)
         m_target = canvas;
     m_onCanvas = canvas != nullptr;
-    if (m_penDown || (m_onCanvas && m_sincePen.isValid() && m_sincePen.elapsed() < kAfterPenMs)) {
+    if (penBlocksCanvas(canvas)) {
         m_mode = Mode::Ignored;
         return;
     }
@@ -272,20 +306,26 @@ void TouchInput::moveOne(const QPointF& pos) {
 }
 
 void TouchInput::moveTwo(const QPointF& a, const QPointF& b) {
+    auto* canvas = qobject_cast<CanvasWidget*>(m_target.data());
+    if (penBlocksCanvas(canvas)) {
+        cancel();
+        return;
+    }
     const QPointF center = (a + b) / 2.0;
     const double spread = std::max(24.0, length(a - b));
     if (m_mode != Mode::Pinch) {
         m_holdTimer.stop();
         m_menuTimer.stop();
         if (m_mode == Mode::Mouse) {
-            if (auto* canvas = qobject_cast<CanvasWidget*>(m_target.data())) {
+            if (canvas) {
                 canvas->cancelInteraction(); // el primer dedo no quería dibujar
                 sendMouse(QEvent::MouseButtonRelease, m_last, Qt::LeftButton, Qt::NoButton);
-                m_onCanvas = true;
             } else {
                 dropMouse();
             }
         }
+        if (canvas)
+            m_onCanvas = true;
         m_mode = Mode::Pinch;
         m_last = center;
         m_spread = spread;
@@ -309,7 +349,8 @@ void TouchInput::watchTap(const QTouchEvent& event) {
     if (event.type() == QEvent::TouchBegin) {
         m_tapSpots.clear();
         m_tapStart = m_eventTime;
-        m_tapPossible = !m_penDown && !(m_sincePenNear.isValid() && m_sincePenNear.elapsed() < kPenNearMs);
+        m_tapPossible = !m_penDown && !m_penInProximity
+            && !(m_sincePenNear.isValid() && m_sincePenNear.elapsed() < kPenNearMs);
     }
     for (const QEventPoint& p : event.points()) {
         if (p.state() == QEventPoint::Pressed)
@@ -374,6 +415,37 @@ void TouchInput::cancel() {
     }
     if (m_mode != Mode::Idle)
         m_mode = Mode::Ignored;
+}
+
+bool TouchInput::penBlocksCanvas(const CanvasWidget* canvas) const {
+    if (m_penDown)
+        return true;
+    if (!canvas)
+        return false;
+    if (m_sincePen.isValid() && m_sincePen.elapsed() < kAfterPenMs)
+        return true;
+    if (canvas->palmRejectionEnabled()) {
+        if (m_penInProximity
+            && (!m_sincePenNear.isValid() || m_sincePenNear.elapsed() < kProximityStaleMs))
+            return true;
+        if (m_sincePenNear.isValid() && m_sincePenNear.elapsed() < kPenNearMs)
+            return true;
+    }
+    return false;
+}
+
+void TouchInput::cancelCanvasPalm(bool restoreViewport) {
+    auto* canvas = qobject_cast<CanvasWidget*>(m_target.data());
+    if (!canvas || !canvas->palmRejectionEnabled())
+        return;
+    m_coastTimer.stop();
+    if (restoreViewport && m_tapView.zoom > 0.0
+        && (m_mode == Mode::Scroll || m_mode == Mode::Pinch)
+        && m_touchBeginClock.isValid() && m_touchBeginClock.elapsed() < kPalmRollbackMs) {
+        canvas->setViewport(m_tapView);
+    }
+    if (m_mode != Mode::Idle && m_mode != Mode::Ignored)
+        cancel();
 }
 
 void TouchInput::pressMouse(Qt::MouseButton button) {

@@ -108,6 +108,18 @@ private slots:
         expectValue(QStringLiteral("\\mathrm{sen}_{30}"), 0.5);
         expectValue(QStringLiteral("\\operatorname{sen}_{3 0}"), 0.5);
         expectValue(QStringLiteral("tg_{45}"), 1.0);
+        // Variantes de capitalización, sin espacio y confusiones OCR frecuentes
+        expectValue(QStringLiteral("Sen 30"), 0.5);
+        expectValue(QStringLiteral("Sen 45"), std::sin(45.0 * 3.14159265358979323846 / 180.0));
+        expectValue(QStringLiteral("Tan 30"), std::tan(30.0 * 3.14159265358979323846 / 180.0));
+        expectValue(QStringLiteral("Sen45"), std::sin(45.0 * 3.14159265358979323846 / 180.0));
+        expectValue(QStringLiteral("tan30"), std::tan(30.0 * 3.14159265358979323846 / 180.0));
+        expectValue(QStringLiteral("Sen 4S"), std::sin(45.0 * 3.14159265358979323846 / 180.0));
+        expectValue(QStringLiteral("tan 3O"), std::tan(30.0 * 3.14159265358979323846 / 180.0));
+        expectValue(QStringLiteral("Sen 30\u00B0"), 0.5);
+        QCOMPARE(formatMathResultAsFraction(evaluateLatex(QStringLiteral("Sen 30")).value), QStringLiteral("1/2"));
+        QCOMPARE(formatMathResultAsFraction(evaluateLatex(QStringLiteral("Sen 45")).value), QStringLiteral("\u221A2/2"));
+        QCOMPARE(formatMathResultAsFraction(evaluateLatex(QStringLiteral("Tan 30")).value), QStringLiteral("\u221A3/3"));
     }
 
     void percentAndFactorial() {

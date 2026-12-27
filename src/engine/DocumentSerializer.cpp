@@ -2,6 +2,7 @@
 #include "engine/UserTemplates.h"
 #include "engine/DocumentSerializer.h"
 
+#include "core/FontCatalog.h"
 #include "core/Utils.h"
 #include "engine/GeometryEngine.h"
 #include "engine/InkEngine.h"
@@ -925,7 +926,7 @@ PageData deserializePage(const QJsonObject& root,
         item.text = o.value("text").toString();
         item.color = QColor(o.value("color").toString());
         item.fontSize = o.value("fontSize").toDouble(22);
-        item.fontFamilyIndex = std::clamp(o.value("fontFamily").toInt(0), 0, 9);
+        item.fontFamilyIndex = std::clamp(o.value("fontFamily").toInt(0), 0, int(bundledFonts().size()) - 1);
         item.bold = o.value("bold").toBool(false);
         item.italic = o.value("italic").toBool(false);
         item.baseLayer = o.value("baseLayer").toBool(false);

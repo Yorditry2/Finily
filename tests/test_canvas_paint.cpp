@@ -495,7 +495,7 @@ private slots:
             QTest::mouseClick(fine, Qt::LeftButton, {}, {fine->width() - 1, 30});
             QCOMPARE(c.toolWidths(ToolType::Pen)[0], 30.);
             QTest::mouseClick(fine, Qt::LeftButton, {}, {1, 30});
-            QCOMPARE(c.toolWidths(ToolType::Pen)[0], 1.);
+            QCOMPARE(c.toolWidths(ToolType::Pen)[0], 0.25);
             QTest::mouseClick(options, Qt::LeftButton, {}, width(0));
             QVERIFY(!fine->isVisible());
             QTest::mouseClick(options, Qt::LeftButton, {}, width(2));
@@ -885,18 +885,18 @@ private slots:
         QTest::mouseClick(slider, Qt::LeftButton, {}, {slider->width()/2, 30});
         QCOMPARE(slider->value(), 0.5);
         QCOMPARE_GT(slider->value(), shown);
-        QCOMPARE(c.strokeSize(), 10.57); // 1 + 29 × (1/2)^1,6
+        QCOMPARE(c.strokeSize(), 2.74); // 0.25 × (30 / 0.25)^0.5
         QTest::mouseClick(options, Qt::LeftButton, {},
                           options->widthRect().center() - options->pos());
         QVERIFY(!slider->isVisible());
         mouse(c, QEvent::MouseButtonPress, {420, 520});
         mouse(c, QEvent::MouseMove, {460, 520});
         mouse(c, QEvent::MouseButtonRelease, {490, 520});
-        QCOMPARE(c.pageDataAt(0)->strokes.last().size, 10.57);
+        QCOMPARE(c.pageDataAt(0)->strokes.last().size, 2.74);
         QCOMPARE(c.pageDataAt(0)->strokes.first().size, original);
         c.setToolWidthSlot(ToolType::Pen, 0);
         open();
-        QCOMPARE(slider->value(), 0.); // .65 queda por debajo de la pista
+        QCOMPARE_GT(slider->value(), 0.); // 0.65 ya entra en la escala fina [0.25, 30]
         QCOMPARE(c.strokeSize(), .65);
         c.setTool(ToolType::Eraser);
         c.setToolWidthSlot(ToolType::Eraser, 2);
@@ -906,7 +906,7 @@ private slots:
         CanvasWidget restored;
         const auto pen = restored.toolWidths(ToolType::Pen);
         QCOMPARE(pen[0], .65);
-        QCOMPARE(pen[1], 10.57);
+        QCOMPARE(pen[1], 2.74);
         QCOMPARE(pen[2], 4.55);
         QCOMPARE(restored.toolWidths(ToolType::Eraser), (std::array<double,3>{12., 7., 115.}));
     }
@@ -2179,6 +2179,434 @@ private slots:
         QVERIFY(!f.acceptsDocument(light) && f.acceptsDocument(heavy));
         f.date = LibraryFilter::ThisYear;
         QVERIFY(f.acceptsDocument(light) && !f.acceptsDocument(heavy));
+    }
+
+    void handwritingConfigPersistsAndPolishCreatesSingleUndo() {
+        ScopedTestPaths paths;
+        CanvasWidget c;
+        c.resize(900, 600);
+
+        HandwritingBeautifyConfig cfg;
+        cfg.autoEnabled = true;
+        cfg.mode = HandwritingMode::PolishStrokes;
+        cfg.fontIndex = 11;
+        cfg.followWriting = false;
+        cfg.uniformFontSize = 30.0;
+        cfg.uniformLineHeight = 1.4;
+        cfg.snapToPaperLines = false;
+        c.setHandwritingConfig(cfg);
+
+        {
+            CanvasWidget c2;
+            const HandwritingBeautifyConfig loaded = c2.handwritingConfig();
+            QCOMPARE(loaded.autoEnabled, true);
+            QCOMPARE(loaded.mode, HandwritingMode::PolishStrokes);
+            QCOMPARE(loaded.fontIndex, 11);
+            QCOMPARE(loaded.followWriting, false);
+            QCOMPARE(loaded.uniformFontSize, 30.0);
+            QVERIFY(std::abs(loaded.uniformLineHeight - 1.4) < 1e-6);
+            QCOMPARE(loaded.snapToPaperLines, false);
+        }
+
+        // Draw two crooked strokes with the pen, select them via Select tool, beautify (PolishStrokes), undo once.
+        c.setTool(ToolType::Pen);
+        const auto stroke = [&](QPointF a, QPointF b) {
+            mouse(c, QEvent::MouseButtonPress, a);
+            for (int i = 1; i <= 8; ++i) {
+                const double t = double(i) / 8.0;
+                mouse(c, QEvent::MouseMove, a + (b - a) * t);
+            }
+            mouse(c, QEvent::MouseButtonRelease, b);
+        };
+        stroke(QPointF(100, 120), QPointF(108, 162));
+        stroke(QPointF(140, 134), QPointF(144, 170));
+        c.clearPendingHandwriting();
+
+        const auto before = c.exportSession().pages.at(c.currentPageIndex()).strokes;
+        QCOMPARE(before.size(), 2);
+
+        c.setTool(ToolType::Select);
+        c.selectAll();
+        QVERIFY(c.hasSelectedStrokes());
+        QVERIFY(c.beautifySelectedStrokes());
+
+        // Wait for the 220 ms polish morph transition to finish and match fullFrame.
+        QTest::qWait(280);
+        QCOMPARE_LE(maxDifference(frame(c), fullFrame(c)), 2);
+
+        const auto after = c.exportSession().pages.at(c.currentPageIndex()).strokes;
+        QCOMPARE(after.size(), 2);
+        QVERIFY(after[0].bounds != before[0].bounds || after[1].bounds != before[1].bounds);
+
+        c.undo();
+        const auto undone = c.exportSession().pages.at(c.currentPageIndex()).strokes;
+        QCOMPARE(undone.size(), 2);
+        QCOMPARE(undone[0].bounds, before[0].bounds);
+        QCOMPARE(undone[1].bounds, before[1].bounds);
+
+        // Switching handwriting style on a selected text preserves visual height and uses one undo step.
+        NotebookDocument doc;
+        doc.resetNew();
+        TextItem ti;
+        ti.id = QStringLiteral("hw_style_test");
+        ti.text = QStringLiteral("Hola mundo");
+        ti.pos = QPointF(120, 200);
+        ti.fontFamilyIndex = 10; // Patrick Hand
+        ti.fontSize = 28.0;
+        ti.bounds = computeTextWorldBounds(ti);
+        doc.texts().append(ti);
+        const QString docPath = paths.path(QStringLiteral("hw_style.finily"));
+        QVERIFY(doc.saveToFile(docPath, {}));
+        QVERIFY(c.loadFromFile(docPath));
+        c.setViewport({0, 0, 1});
+        c.setTool(ToolType::Select);
+        const QPointF textCenter = c.pageDataAt(0)->texts.first().bounds.center();
+        mouse(c, QEvent::MouseButtonPress, textCenter);
+        mouse(c, QEvent::MouseButtonRelease, textCenter);
+        QVERIFY(c.hasSelectedText());
+
+        auto inkHeight = [](const TextItem& item) {
+            constexpr double kRef = 64.0;
+            QFont f = makeCatalogFont(item.fontFamilyIndex, kRef, item.bold, item.italic);
+            f.setHintingPreference(QFont::PreferNoHinting);
+            QPainterPath path;
+            path.addText(QPointF(0.0, QFontMetricsF(f).ascent()), f, item.text);
+            return path.boundingRect().height() * (item.fontSize / kRef);
+        };
+        const double hBefore = inkHeight(c.pageDataAt(0)->texts.first());
+        c.applyHandwritingStyleToSelectedText(11); // Dancing Script
+        const TextItem styled = c.pageDataAt(0)->texts.first();
+        QCOMPARE(styled.fontFamilyIndex, 11);
+        const double hAfter = inkHeight(styled);
+        QVERIFY2(std::abs(hAfter - hBefore) <= hBefore * 0.10,
+                 qPrintable(QString("Style switch changed height: %1 -> %2").arg(hBefore).arg(hAfter)));
+        c.undo();
+        const TextItem restored = c.pageDataAt(0)->texts.first();
+        QCOMPARE(restored.fontFamilyIndex, 10);
+        QVERIFY(std::abs(restored.fontSize - 28.0) < 1e-4);
+
+        // Text size can now go below 10.0 down to 2.0 (important for high-zoom handwriting text).
+        const QPointF reselectCenter = c.pageDataAt(0)->texts.first().bounds.center();
+        mouse(c, QEvent::MouseButtonPress, reselectCenter);
+        mouse(c, QEvent::MouseButtonRelease, reselectCenter);
+        QVERIFY(c.hasSelectedText());
+        QVERIFY(c.setInlineTextStyle(10, 4.5, false, false));
+        QVERIFY(std::abs(c.pageDataAt(0)->texts.first().fontSize - 4.5) < 1e-4);
+    }
+
+    void panningWithSelectionDoesNotRebuildStaticCache() {
+        const ScopedTestPaths paths;
+        NotebookDocument doc;
+        doc.resetNew();
+        for (int i = 0; i < 25; ++i)
+            doc.strokes().append(makeLineStroke(QPointF(40, 30 + i * 20), QPointF(800, 36 + i * 20), 20));
+        TextItem ti;
+        ti.id = QStringLiteral("sel_pan_text");
+        ti.text = QStringLiteral("Texto seleccionado");
+        ti.pos = QPointF(220, 180);
+        ti.fontFamilyIndex = 10;
+        ti.fontSize = 26.0;
+        ti.bounds = computeTextWorldBounds(ti);
+        doc.texts().append(ti);
+
+        const QString path = paths.path(QStringLiteral("pan_sel.finily"));
+        QVERIFY(doc.saveToFile(path, {}));
+        CanvasWidget c;
+        c.resize(900, 600);
+        c.show();
+        QVERIFY(c.loadFromFile(path));
+        c.setViewport({0, 0, 1});
+        c.setTool(ToolType::Select);
+        const QPointF center = c.pageDataAt(0)->texts.first().bounds.center();
+        mouse(c, QEvent::MouseButtonPress, center);
+        mouse(c, QEvent::MouseButtonRelease, center);
+        QVERIFY(c.hasSelectedText());
+
+        frame(c);
+        const quint64 before = c.staticCacheRebuilds();
+        for (int i = 0; i < 10; ++i) {
+            c.touchScroll(QPointF(12.0, 8.0));
+            frame(c);
+        }
+        QCOMPARE(c.staticCacheRebuilds(), before);
+        QCOMPARE_LE(maxDifference(frame(c), fullFrame(c)), 2);
+    }
+
+    void formulaAutoPersistsMutuallyExclusiveWithHandwritingAndLatexAltUndo() {
+        ScopedTestPaths paths;
+        CanvasWidget c;
+        c.resize(900, 600);
+
+        HandwritingBeautifyConfig hw;
+        hw.autoEnabled = true;
+        c.setHandwritingConfig(hw);
+        QVERIFY(c.handwritingConfig().autoEnabled);
+        QVERIFY(!c.formulaAutoEnabled());
+
+        c.setFormulaAutoEnabled(true);
+        QVERIFY(c.formulaAutoEnabled());
+        QVERIFY(!c.handwritingConfig().autoEnabled);
+
+        {
+            CanvasWidget c2;
+            QVERIFY(c2.formulaAutoEnabled());
+            QVERIFY(!c2.handwritingConfig().autoEnabled);
+        }
+
+        // Re-enabling Letra bonita auto disables formula auto cleanly.
+        hw.autoEnabled = true;
+        c.setHandwritingConfig(hw);
+        QVERIFY(c.handwritingConfig().autoEnabled);
+        QVERIFY(!c.formulaAutoEnabled());
+
+        // applySelectedLatexAlternative must restore previous LaTeX cleanly on Undo (COW guard).
+        NotebookDocument doc;
+        doc.resetNew();
+        TextItem formula;
+        formula.id = QStringLiteral("latex_alt_test");
+        formula.text = QStringLiteral("x^2 + 1");
+        formula.isLatex = true;
+        formula.fontSize = 32.0;
+        formula.pos = QPointF(200, 200);
+        formula.bounds = computeTextWorldBounds(formula);
+        doc.texts().append(formula);
+        const QString docPath = paths.path(QStringLiteral("latex_undo.finily"));
+        QVERIFY(doc.saveToFile(docPath, {}));
+        QVERIFY(c.loadFromFile(docPath));
+        c.setViewport({0, 0, 1});
+        c.setTool(ToolType::Select);
+        const QPointF center = c.pageDataAt(0)->texts.first().bounds.center();
+        mouse(c, QEvent::MouseButtonPress, center);
+        mouse(c, QEvent::MouseButtonRelease, center);
+        QVERIFY(c.hasSelectedText());
+
+        c.applySelectedLatexAlternative(QStringLiteral("\\alpha + \\beta"));
+        QCOMPARE(c.pageDataAt(0)->texts.first().text, QStringLiteral("\\alpha + \\beta"));
+        c.undo();
+        QCOMPARE(c.pageDataAt(0)->texts.first().text, QStringLiteral("x^2 + 1"));
+    }
+
+    void erasingSmartCalcSourceRemovesResult() {
+        const auto makeCalcDoc = [](const QString& docPath) {
+            NotebookDocument doc;
+            doc.resetNew();
+            auto addStroke = [&](const QString& id, QPointF a, QPointF b) {
+                Stroke s;
+                s.id = id;
+                s.tool = ToolType::Pen;
+                s.size = 3.0;
+                s.color = Qt::black;
+                s.points.push_back({a.x(), a.y(), 0.7, 10, 0.0, 0.0});
+                s.points.push_back({b.x(), b.y(), 0.7, 20, 0.0, 0.0});
+                s.bounds = computeBounds(s.points, s.size);
+                doc.strokes().append(s);
+            };
+            addStroke(QStringLiteral("sc-a"), {100, 100}, {140, 100});
+            addStroke(QStringLiteral("sc-b"), {160, 100}, {200, 100});
+            addStroke(QStringLiteral("sc-eq"), {220, 100}, {260, 100});
+            TextItem result;
+            result.id = QStringLiteral("sc-res");
+            result.text = QStringLiteral("6");
+            result.fontSize = 28.0;
+            result.pos = QPointF(280, 100);
+            result.bounds = computeTextWorldBounds(result);
+            result.isCalcResult = true;
+            result.calcSourceStrokeIds = {QStringLiteral("sc-a"), QStringLiteral("sc-b"), QStringLiteral("sc-eq")};
+            doc.texts().append(result);
+            return doc.saveToFile(docPath, {});
+        };
+
+        // 1) Stroke eraser mode
+        {
+            ScopedTestPaths paths;
+            const QString docPath = paths.path(QStringLiteral("calc_erase_stroke.finily"));
+            QVERIFY(makeCalcDoc(docPath));
+            CanvasWidget c;
+            c.resize(900, 600);
+            QVERIFY(c.loadFromFile(docPath));
+            c.setViewport({0, 0, 1});
+            c.setTool(ToolType::Eraser);
+            c.setEraserMode(EraserMode::Stroke);
+            mouse(c, QEvent::MouseButtonPress, {120, 100});
+            mouse(c, QEvent::MouseButtonRelease, {120, 100});
+            QVERIFY(c.pageDataAt(0)->texts.isEmpty());
+            QCOMPARE(c.pageDataAt(0)->strokes.size(), 2);
+            c.undo();
+            QCOMPARE(c.pageDataAt(0)->texts.size(), 1);
+            QCOMPARE(c.pageDataAt(0)->texts.first().text, QStringLiteral("6"));
+            QCOMPARE(c.pageDataAt(0)->strokes.size(), 3);
+        }
+
+        // 2) Partial eraser mode
+        {
+            ScopedTestPaths paths;
+            const QString docPath = paths.path(QStringLiteral("calc_erase_partial.finily"));
+            QVERIFY(makeCalcDoc(docPath));
+            CanvasWidget c;
+            c.resize(900, 600);
+            QVERIFY(c.loadFromFile(docPath));
+            c.setViewport({0, 0, 1});
+            c.setTool(ToolType::Eraser);
+            c.setEraserMode(EraserMode::Partial);
+            mouse(c, QEvent::MouseButtonPress, {120, 100});
+            mouse(c, QEvent::MouseButtonRelease, {120, 100});
+            QVERIFY(c.pageDataAt(0)->texts.isEmpty());
+            c.undo();
+            QCOMPARE(c.pageDataAt(0)->texts.size(), 1);
+            QCOMPARE(c.pageDataAt(0)->texts.first().text, QStringLiteral("6"));
+        }
+
+        // 3) Select + deleteSelection()
+        {
+            ScopedTestPaths paths;
+            const QString docPath = paths.path(QStringLiteral("calc_delete_sel.finily"));
+            QVERIFY(makeCalcDoc(docPath));
+            CanvasWidget c;
+            c.resize(900, 600);
+            QVERIFY(c.loadFromFile(docPath));
+            c.setViewport({0, 0, 1});
+            c.setTool(ToolType::Select);
+            mouse(c, QEvent::MouseButtonPress, {90, 80});
+            mouse(c, QEvent::MouseMove, {120, 110});
+            mouse(c, QEvent::MouseButtonRelease, {150, 120});
+            QVERIFY(c.hasSelection());
+            c.deleteSelection();
+            QVERIFY(c.pageDataAt(0)->texts.isEmpty());
+            c.undo();
+            QCOMPARE(c.pageDataAt(0)->texts.size(), 1);
+            QCOMPARE(c.pageDataAt(0)->texts.first().text, QStringLiteral("6"));
+            QCOMPARE(c.pageDataAt(0)->strokes.size(), 3);
+        }
+    }
+
+    void handwritingButtonTogglesAndLongPressOpensSettings() {
+        const ScopedTestPaths paths;
+        QWidget window;
+        window.resize(900, 600);
+        CanvasWidget c(&window);
+        c.resize(window.size());
+        c.setTool(ToolType::Pen);
+        c.setFormulaAutoEnabled(true);
+        HandwritingBeautifyConfig hw = c.handwritingConfig();
+        hw.autoEnabled = false;
+        c.setHandwritingConfig(hw);
+        window.show();
+
+        FloatingToolbar bar(&c, &window);
+        bar.resize(window.size());
+        bar.show();
+        auto* options = bar.findChild<EditorOptionsBar*>();
+        QVERIFY(options);
+        QSignalSpy panelSpy(options, &EditorOptionsBar::handwritingPanelRequested);
+
+        const auto hwPos = [&] {
+            return options->itemRect(QStringLiteral("handwriting")).center() - options->pos();
+        };
+
+        // 1) Left click toggles Letra bonita ON and disables formula auto.
+        QTest::mouseClick(options, Qt::LeftButton, {}, hwPos());
+        QVERIFY(c.handwritingConfig().autoEnabled);
+        QVERIFY(!c.formulaAutoEnabled());
+        QCOMPARE(panelSpy.count(), 0);
+
+        // 2) Right click opens settings panel without toggling.
+        QTest::mouseClick(options, Qt::RightButton, {}, hwPos());
+        QCOMPARE(panelSpy.count(), 1);
+        QVERIFY(c.handwritingConfig().autoEnabled);
+
+        // 3) Long press (mouse / S Pen hold >= 600 ms) opens settings panel without toggling.
+        QTest::mousePress(options, Qt::LeftButton, {}, hwPos());
+        QTest::qWait(680);
+        QTest::mouseRelease(options, Qt::LeftButton, {}, hwPos());
+        QCOMPARE(panelSpy.count(), 2);
+        QVERIFY(c.handwritingConfig().autoEnabled);
+
+        // 4) Single left click toggles Letra bonita OFF.
+        QTest::mouseClick(options, Qt::LeftButton, {}, hwPos());
+        QVERIFY(!c.handwritingConfig().autoEnabled);
+    }
+
+    void editingMidWordOrFormulaPreservesPendingAutoInk() {
+        const auto drawStroke = [](CanvasWidget& c, QPointF a, QPointF b) {
+            mouse(c, QEvent::MouseButtonPress, a);
+            mouse(c, QEvent::MouseMove, 0.5 * (a + b));
+            mouse(c, QEvent::MouseButtonRelease, b);
+        };
+
+        // 1) Letra bonita: write 4 strokes, switch to Eraser (Stroke), erase 4th, switch back, rewrite 4th.
+        {
+            const ScopedTestPaths paths;
+            CanvasWidget c;
+            c.resize(900, 600);
+            c.newDocument();
+            c.setViewport({0, 0, 1});
+            c.setSmartCalcEnabled(false);
+            c.setHoldToShapeEnabled(false);
+            HandwritingBeautifyConfig hw = c.handwritingConfig();
+            hw.autoEnabled = true;
+            c.setHandwritingConfig(hw);
+            c.setTool(ToolType::Pen);
+
+            drawStroke(c, {100, 100}, {100, 140}); // h
+            drawStroke(c, {130, 120}, {150, 140}); // o
+            drawStroke(c, {170, 100}, {170, 140}); // l
+            drawStroke(c, {200, 120}, {225, 140}); // a
+            QCOMPARE(c.pendingHandwritingStrokeCount(), 4);
+
+            c.setTool(ToolType::Eraser);
+            c.setEraserMode(EraserMode::Stroke);
+            QCOMPARE(c.pendingHandwritingStrokeCount(), 4);
+            drawStroke(c, {212, 120}, {212, 140}); // erase 'a'
+            QCOMPARE(c.pendingHandwritingStrokeCount(), 3);
+
+            c.setTool(ToolType::Pen);
+            QCOMPARE(c.pendingHandwritingStrokeCount(), 3);
+            drawStroke(c, {200, 120}, {225, 142}); // rewrite 'a'
+            QCOMPARE(c.pendingHandwritingStrokeCount(), 4);
+
+            // Undo removing the last raw stroke drops pending count without wiping the whole word.
+            c.undo(); // removes rewritten 'a'
+            QCOMPARE(c.pendingHandwritingStrokeCount(), 3);
+
+            // Rewrite 'a' and test partial erase keeps surviving strokes + split fragment pending.
+            drawStroke(c, {200, 120}, {225, 142});
+            QCOMPARE(c.pendingHandwritingStrokeCount(), 4);
+            c.setTool(ToolType::Eraser);
+            c.setEraserMode(EraserMode::Partial);
+            c.setEraserSize(8.0);
+            mouse(c, QEvent::MouseButtonPress, {170, 120});
+            mouse(c, QEvent::MouseButtonRelease, {170, 120});
+            QVERIFY(c.pendingHandwritingStrokeCount() >= 4);
+        }
+
+        // 2) Formula auto: 3 strokes + '=' + 'ω', erase 'ω', draw 'θ' -> all 5 remain pending.
+        {
+            const ScopedTestPaths paths;
+            CanvasWidget c;
+            c.resize(900, 600);
+            c.newDocument();
+            c.setViewport({0, 0, 1});
+            c.setSmartCalcEnabled(false);
+            c.setHoldToShapeEnabled(false);
+            c.setFormulaAutoEnabled(true);
+            c.setTool(ToolType::Pen);
+
+            drawStroke(c, {100, 110}, {120, 130}); // α
+            drawStroke(c, {140, 120}, {160, 120}); // +
+            drawStroke(c, {180, 100}, {195, 140}); // β
+            drawStroke(c, {215, 115}, {245, 115}); // =
+            drawStroke(c, {265, 115}, {290, 135}); // ω
+            QCOMPARE(c.pendingFormulaStrokeCount(), 5);
+
+            c.setTool(ToolType::Eraser);
+            c.setEraserMode(EraserMode::Stroke);
+            drawStroke(c, {277, 110}, {277, 140}); // erase ω
+            QCOMPARE(c.pendingFormulaStrokeCount(), 4);
+
+            c.setTool(ToolType::Pen);
+            drawStroke(c, {265, 110}, {290, 140}); // draw θ
+            QCOMPARE(c.pendingFormulaStrokeCount(), 5);
+        }
     }
 };
 

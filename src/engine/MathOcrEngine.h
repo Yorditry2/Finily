@@ -15,12 +15,8 @@
 
 namespace finily {
 
-// La app para tabletas no lleva el motor de reconocimiento: allí ni se ofrece.
-#ifdef Q_OS_ANDROID
-inline constexpr bool kMathOcrIncluded = false;
-#else
+// Disponible en PC y Android (libonnxruntime.so va incluido en el APK y el modelo se descarga bajo demanda).
 inline constexpr bool kMathOcrIncluded = true;
-#endif
 
 struct MathOcrResult {
     bool ok = false;
@@ -72,6 +68,9 @@ public:
     // Variante con trazo ligeramente más lleno y encuadre ajustado (reintento SmartCalc).
     static QImage rasterizeStrokesForOcrTight(const QVector<Stroke>& strokes,
                                               const QSet<QString>& selectedIds);
+    // Variante 1:1 (sin estiramiento vertical) con trazo más lleno para reintentos SmartCalc.
+    static QImage rasterizeStrokesForOcrBold(const QVector<Stroke>& strokes,
+                                             const QSet<QString>& selectedIds);
 
     MathOcrResult recognizeImage(const QImage& image);
     MathOcrResult recognizeImageFast(const QImage& image);

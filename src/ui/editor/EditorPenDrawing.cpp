@@ -11,16 +11,20 @@
 namespace finily {
 
 namespace {
+constexpr double thinnest(bool broad) { return broad ? 1.0 : 0.25; }
 constexpr double widest(bool broad) { return broad ? 100.0 : 30.0; }
-constexpr double kEasing = 1.6; // casi recto, con algo más de tino en lo fino
 } // namespace
 
 double widthToSlider(double width, bool broad) {
-    return std::pow(std::clamp((width - 1.0) / (widest(broad) - 1.0), 0.0, 1.0), 1.0 / kEasing);
+    const double lo = thinnest(broad);
+    const double hi = widest(broad);
+    return std::clamp(std::log(std::clamp(width, lo, hi) / lo) / std::log(hi / lo), 0.0, 1.0);
 }
 
 double sliderToWidth(double position, bool broad) {
-    const double width = 1.0 + (widest(broad) - 1.0) * std::pow(std::clamp(position, 0.0, 1.0), kEasing);
+    const double lo = thinnest(broad);
+    const double hi = widest(broad);
+    const double width = lo * std::pow(hi / lo, std::clamp(position, 0.0, 1.0));
     return std::round(width * 100.0) / 100.0;
 }
 

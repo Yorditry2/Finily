@@ -7,13 +7,13 @@ namespace finily {
 namespace {
 
 // --- Umbrales de detección del "=" ---
-constexpr double kStraightnessRatio = 0.22;   // desviación máxima / longitud (sin los extremos)
-constexpr double kStraightnessSlackPx = 2.0;  // tolerancia absoluta extra (px de pantalla)
+constexpr double kStraightnessRatio = 0.25;   // desviación máxima / longitud (sin los extremos)
+constexpr double kStraightnessSlackPx = 2.5;  // tolerancia absoluta extra (px de pantalla)
 constexpr double kEndTrimRatio = 0.15;        // ganchos: se ignora el 15 % de puntos de cada extremo
 constexpr double kMinStrokeLength = 6.0;      // px de pantalla
 constexpr double kMaxAngleDeg = 26.0;         // inclinación máxima respecto a la horizontal
 constexpr double kMaxAngleDiffDeg = 18.0;     // diferencia máxima de inclinación entre ambas barras
-constexpr double kMinLengthRatio = 0.38;      // longitud corta / longitud larga
+constexpr double kMinLengthRatio = 0.32;      // longitud corta / longitud larga
 constexpr double kMinOverlapRatio = 0.40;     // solape horizontal / ancho del trazo más corto
 constexpr double kMinGapRatio = 0.08;         // separación vertical / longitud media
 constexpr double kMaxGapRatio = 1.45;         // separación vertical / longitud media

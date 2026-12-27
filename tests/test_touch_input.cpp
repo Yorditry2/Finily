@@ -269,6 +269,130 @@ private slots:
         QVERIFY(m_taps.isEmpty());
     }
 
+    void twoFingerPanAndPinchWorkInSelectTool() {
+        m_canvas->setTool(ToolType::Select);
+        const Viewport before = m_canvas->viewport();
+        QWindow* w = m_root->windowHandle();
+        // Two fingers placed immediately with no qWait (Mode::Waiting).
+        QTest::touchEvent(w, m_touch).press(0, QPoint(580, 340), w).press(1, QPoint(680, 340), w);
+        for (int i = 1; i <= 12; ++i) {
+            QTest::touchEvent(w, m_touch)
+                .move(0, QPoint(580 - i * 4 + i * 3, 340 + i * 2), w)
+                .move(1, QPoint(680 + i * 4 + i * 3, 340 + i * 2), w);
+        }
+        QTest::touchEvent(w, m_touch)
+            .release(0, QPoint(568, 364), w)
+            .release(1, QPoint(764, 364), w);
+        const Viewport after = m_canvas->viewport();
+        QVERIFY2(after.zoom > before.zoom * 1.1,
+                 qPrintable(QString("Expected zoom > %1, got %2").arg(before.zoom * 1.1).arg(after.zoom)));
+        QVERIFY2(std::abs(after.x - before.x) > 5.0 || std::abs(after.y - before.y) > 5.0,
+                 qPrintable(QString("Expected pan delta, got dx=%1 dy=%2").arg(after.x - before.x).arg(after.y - before.y)));
+    }
+
+    void hoveringPenBlocksPalmScrollAndPinch() {
+        QWindow* w = m_root->windowHandle();
+        pen(QEvent::TabletMove, {500, 300}, Qt::NoButton, 0.0);
+        for (const ToolType tool : {ToolType::Pen, ToolType::Select}) {
+            m_canvas->setTool(tool);
+            const Viewport before = m_canvas->viewport();
+            drag({600, 300}, {700, 420});
+            QCOMPARE(m_canvas->viewport().x, before.x);
+            QCOMPARE(m_canvas->viewport().y, before.y);
+            QTest::touchEvent(w, m_touch).press(0, QPoint(580, 340), w).press(1, QPoint(680, 340), w);
+            for (int i = 1; i <= 10; ++i) {
+                QTest::touchEvent(w, m_touch)
+                    .move(0, QPoint(580 - i * 4, 340 + i * 2), w)
+                    .move(1, QPoint(680 + i * 4, 340 + i * 2), w);
+            }
+            QTest::touchEvent(w, m_touch).release(0, QPoint(540, 360), w).release(1, QPoint(720, 360), w);
+            QCOMPARE(m_canvas->viewport().x, before.x);
+            QCOMPARE(m_canvas->viewport().y, before.y);
+            QCOMPARE(m_canvas->viewport().zoom, before.zoom);
+        }
+        static const QPointingDevice dev(QStringLiteral("lápiz"), 77, QInputDevice::DeviceType::Stylus,
+                                         QPointingDevice::PointerType::Pen,
+                                         QInputDevice::Capability::Position | QInputDevice::Capability::Pressure, 1, 3);
+        QTabletEvent leave(QEvent::TabletLeaveProximity, &dev, {500, 300}, {500, 300},
+                           0.0, 0, 0, 0, 0, 0, Qt::NoModifier, Qt::NoButton, Qt::NoButton);
+        leave.setTimestamp(m_time += 5);
+        QCoreApplication::sendEvent(w, &leave);
+        QTest::qWait(600);
+
+        m_canvas->setTool(ToolType::Pen);
+        const Viewport beforePan = m_canvas->viewport();
+        drag({600, 300}, {700, 420});
+        QVERIFY(std::abs(m_canvas->viewport().x - beforePan.x - 100.0) < 15.0);
+
+        m_canvas->setTool(ToolType::Select);
+        const Viewport beforePinch = m_canvas->viewport();
+        QTest::touchEvent(w, m_touch).press(0, QPoint(580, 340), w).press(1, QPoint(680, 340), w);
+        for (int i = 1; i <= 10; ++i) {
+            QTest::touchEvent(w, m_touch)
+                .move(0, QPoint(580 - i * 4, 340 + i * 2), w)
+                .move(1, QPoint(680 + i * 4, 340 + i * 2), w);
+        }
+        QTest::touchEvent(w, m_touch).release(0, QPoint(540, 360), w).release(1, QPoint(720, 360), w);
+        QVERIFY(m_canvas->viewport().zoom > beforePinch.zoom * 1.1);
+    }
+
+    void palmBeforeHoverIsRolledBack() {
+        QWindow* w = m_root->windowHandle();
+        const Viewport before = m_canvas->viewport();
+        QTest::touchEvent(w, m_touch).press(0, QPoint(700, 400), w);
+        QTest::touchEvent(w, m_touch).move(0, QPoint(725, 400), w);
+        pen(QEvent::TabletMove, {500, 300}, Qt::NoButton, 0.0);
+        pen(QEvent::TabletPress, {500, 300}, Qt::LeftButton, 0.4);
+        for (int i = 1; i <= 8; ++i)
+            pen(QEvent::TabletMove, {500.0 + i * 6, 300.0 + i * 2}, Qt::LeftButton, 0.4);
+        pen(QEvent::TabletRelease, {548, 316}, Qt::NoButton, 0.0);
+        QTest::touchEvent(w, m_touch).release(0, QPoint(735, 405), w);
+        QCOMPARE(m_canvas->viewport().x, before.x);
+        QCOMPARE(m_canvas->viewport().y, before.y);
+        QCOMPARE(m_canvas->viewport().zoom, before.zoom);
+        QCOMPARE(strokes(), 1);
+    }
+
+    void hoveringPenStillAllowsButtonTap() {
+        QWindow* w = m_root->windowHandle();
+        pen(QEvent::TabletMove, {500, 300}, Qt::NoButton, 0.0);
+        QTest::touchEvent(w, m_touch).press(0, QPoint(100, 130), w);
+        QTest::touchEvent(w, m_touch).release(0, QPoint(100, 130), w);
+        QCOMPARE(m_clicks, 1);
+    }
+
+    void leaveProximityOnAppUnblocksPinchQuickly() {
+        QWindow* w = m_root->windowHandle();
+        pen(QEvent::TabletMove, {500, 300}, Qt::NoButton, 0.0);
+        const Viewport blockedBefore = m_canvas->viewport();
+        drag({600, 300}, {700, 420});
+        QCOMPARE(m_canvas->viewport().x, blockedBefore.x);
+        QCOMPARE(m_canvas->viewport().y, blockedBefore.y);
+
+        static const QPointingDevice dev(QStringLiteral("lápiz"), 77, QInputDevice::DeviceType::Stylus,
+                                         QPointingDevice::PointerType::Pen,
+                                         QInputDevice::Capability::Position | QInputDevice::Capability::Pressure, 1, 3);
+        QTabletEvent leave(QEvent::TabletLeaveProximity, &dev, {500, 300}, {500, 300},
+                           0.0, 0, 0, 0, 0, 0, Qt::NoModifier, Qt::NoButton, Qt::NoButton);
+        leave.setTimestamp(m_time += 5);
+        QCoreApplication::sendEvent(QCoreApplication::instance(), &leave);
+        QTest::qWait(300);
+
+        const Viewport beforePan = m_canvas->viewport();
+        drag({600, 300}, {700, 420});
+        QVERIFY(std::abs(m_canvas->viewport().x - beforePan.x - 100.0) < 15.0);
+
+        const Viewport beforePinch = m_canvas->viewport();
+        QTest::touchEvent(w, m_touch).press(0, QPoint(580, 340), w).press(1, QPoint(680, 340), w);
+        for (int i = 1; i <= 10; ++i) {
+            QTest::touchEvent(w, m_touch)
+                .move(0, QPoint(580 - i * 4, 340 + i * 2), w)
+                .move(1, QPoint(680 + i * 4, 340 + i * 2), w);
+        }
+        QTest::touchEvent(w, m_touch).release(0, QPoint(540, 360), w).release(1, QPoint(720, 360), w);
+        QVERIFY(m_canvas->viewport().zoom > beforePinch.zoom * 1.1);
+    }
+
     void cleanup() { m_root.reset(); }
 };
 

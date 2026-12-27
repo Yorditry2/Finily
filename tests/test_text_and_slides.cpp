@@ -33,11 +33,13 @@ private slots:
     }
 
     void bundledFontsAreRegistered() {
-        QCOMPARE(finily::bundledFonts().size(), 10);
+        QCOMPARE(finily::bundledFonts().size(), 12);
         QCOMPARE(finily::bundledFonts().first().index, 0);
-        QCOMPARE(finily::bundledFonts().last().index, 9);
+        QCOMPARE(finily::bundledFonts().last().index, 11);
         QVERIFY(QFile::exists(QStringLiteral(":/resources/fonts/InterVariable.ttf")));
         QVERIFY(QFile::exists(QStringLiteral(":/resources/fonts/STIXTwoText.ttf")));
+        QVERIFY(QFile::exists(QStringLiteral(":/resources/fonts/PatrickHand.ttf")));
+        QVERIFY(QFile::exists(QStringLiteral(":/resources/fonts/DancingScript.ttf")));
         const QFont font = finily::makeCatalogFont(3, 24.0, true, false);
         QVERIFY(font.pixelSize() > 0);
         QVERIFY(font.bold());

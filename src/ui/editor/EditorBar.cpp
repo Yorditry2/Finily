@@ -36,9 +36,20 @@ QColor blend(const QColor& a, const QColor& b, qreal t) {
 } // namespace
 
 EditorBar::EditorBar(QWidget* parent)
-    : EditorGlassCard(parent), m_repeat(new QTimer(this)) {
+    : EditorGlassCard(parent), m_repeat(new QTimer(this)), m_longPress(new QTimer(this)) {
     setCornerRadius(thick() * 0.5);
     setMouseTracking(true);
+    m_longPress->setSingleShot(true);
+    m_longPress->setInterval(600);
+    connect(m_longPress, &QTimer::timeout, this, [this] {
+        if (m_pressed >= 0 && m_pressed < m_items.size() && m_items.at(m_pressed).menu) {
+            const Item it = m_items.at(m_pressed);
+            m_pressed = -1;
+            m_longPressed = true;
+            update();
+            it.menu(anchorOf(it));
+        }
+    });
     connect(m_repeat, &QTimer::timeout, this, [this] {
         m_repeat->setInterval(80);
         if (m_pressed >= 0 && m_pressed < m_items.size() && m_items.at(m_pressed).repeats) {
@@ -202,6 +213,7 @@ void EditorBar::fitLength(int length) {
 }
 
 void EditorBar::rebuild(ToolbarDockMode side) {
+    m_longPress->stop();
     m_side = side;
     const QString hoverKey = m_hover >= 0 && m_hover < m_items.size() ? m_items.at(m_hover).key : QString();
     const QString pressKey = m_pressed >= 0 && m_pressed < m_items.size() ? m_items.at(m_pressed).key : QString();
@@ -416,16 +428,22 @@ void EditorBar::mousePressEvent(QMouseEvent* event) {
         update();
         return;
     }
+    m_longPressed = false;
+    m_longPress->stop();
     setProperty("longPressMenu", bool(m_items.at(m_pressed).menu));
     if (m_items.at(m_pressed).slide) {
         m_slide = m_pressed;
         slideTo(m_pressPos, false);
     } else if (m_items.at(m_pressed).repeats) {
         m_repeat->start(400);
+    } else if (m_items.at(m_pressed).menu) {
+        m_longPress->start();
     }
 }
 
 void EditorBar::mouseMoveEvent(QMouseEvent* event) {
+    if (m_longPress->isActive() && (event->position() - m_pressPos * scale()).manhattanLength() > 8.0)
+        m_longPress->stop();
     if (m_slide >= 0) {
         slideTo(event->position() / scale(), false);
         return;
@@ -451,6 +469,7 @@ void EditorBar::mouseMoveEvent(QMouseEvent* event) {
 void EditorBar::mouseReleaseEvent(QMouseEvent* event) {
     const bool repeated = m_repeat->isActive() && m_repeat->interval() < 400;
     m_repeat->stop();
+    m_longPress->stop();
     if (event->button() == Qt::RightButton) {
         const int i = indexAt(event->position() / scale());
         if (i >= 0 && m_items.at(i).menu) {
@@ -461,6 +480,11 @@ void EditorBar::mouseReleaseEvent(QMouseEvent* event) {
     }
     if (event->button() != Qt::LeftButton)
         return;
+    if (std::exchange(m_longPressed, false)) {
+        m_pressed = -1;
+        update();
+        return;
+    }
     if (m_slide >= 0) {
         slideTo(event->position() / scale(), true);
         m_pressed = -1;

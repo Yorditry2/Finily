@@ -65,13 +65,92 @@ EditorOptionsBar::Items EditorOptionsBar::selectionItems(bool roomy) {
         addGroup(items, shapeSelection(roomy, style));
     } else if (text) {
         const bool formula = c->inlineTextState().isLatex;
-        if (formula)
+        if (formula) {
             addGroup(items, formulaSelection(roomy));
+        } else if (c->selectedTextIsHandwriting()) {
+            Items hwActions;
+            const int currentFont = c->inlineTextState().fontFamilyIndex;
+            QVector<EditorDropdownItem> styleMenu;
+            for (const auto& st : kHandwritingStyles) {
+                EditorDropdownItem row;
+                row.id = st.fontIndex + 1;
+                row.label = QString::fromUtf8(st.label);
+                row.checked = (st.fontIndex == currentFont);
+                styleMenu.append(row);
+            }
+            Item styleChip = chip(QStringLiteral("hwStyle"), QStringLiteral("star"), tr("Estilo"), false, {});
+            styleChip.tap = [this, styleMenu](const QRect& anchor) {
+                emit menuRequested(anchor, styleMenu, [this](int id) {
+                    m_canvas->applyHandwritingStyleToSelectedText(id - 1);
+                });
+            };
+            hwActions.append(styleChip);
+
+            const QStringList readings = c->selectedTextAlternatives();
+            if (readings.size() > 1) {
+                const QString currentText = c->selectedPlainText().trimmed();
+                QVector<EditorDropdownItem> altMenu;
+                for (int i = 0; i < readings.size(); ++i) {
+                    EditorDropdownItem row;
+                    row.id = i + 1;
+                    row.label = readings.at(i);
+                    row.checked = (readings.at(i).trimmed() == currentText);
+                    altMenu.append(row);
+                }
+                Item altChip = icon(QStringLiteral("hwReadings"), QStringLiteral("text"), tr("Otras lecturas"), false, {});
+                altChip.tap = [this, altMenu, readings](const QRect& anchor) {
+                    emit menuRequested(anchor, altMenu, [this, readings](int id) {
+                        m_canvas->applySelectedTextAlternative(readings.at(id - 1));
+                    });
+                };
+                hwActions.append(altChip);
+            }
+            addGroup(items, hwActions);
+        }
         addGroup(items, textItems(roomy, formula));
     } else {
-        if (strokes && !c->hasAnySelectedShape() && kMathOcrIncluded)
-            addGroup(items, {chip(QStringLiteral("toFormula"), QStringLiteral("sigma"), tr("Pasar a fórmula"), false,
-                                  [c] { c->convertSelectionToLatex(); })});
+        if (strokes) {
+            Items strokeActions;
+            auto paintAaSparkle = [](QPainter& p, const QRectF& box, const QColor& ink) {
+                p.setPen(ink);
+                p.setFont(editorFont(13.0, QFont::DemiBold));
+                p.drawText(box.adjusted(-1.0, 2.0, 0.0, 0.0), Qt::AlignCenter, QStringLiteral("Aa"));
+                const QPointF sp(box.right() - 4.0, box.top() + 5.0);
+                QPainterPath star;
+                star.moveTo(sp.x(), sp.y() - 4.0);
+                star.quadTo(sp.x(), sp.y(), sp.x() + 4.0, sp.y());
+                star.quadTo(sp.x(), sp.y(), sp.x(), sp.y() + 4.0);
+                star.quadTo(sp.x(), sp.y(), sp.x() - 4.0, sp.y());
+                star.quadTo(sp.x(), sp.y(), sp.x(), sp.y() - 4.0);
+                p.setPen(Qt::NoPen);
+                p.setBrush(ink);
+                p.drawPath(star);
+            };
+            Item beautify = icon(QStringLiteral("beautify"), {}, tr("Embellecer"), false,
+                                 [c] { c->beautifySelectedStrokes(); });
+            if (roomy) {
+                const QString textLabel = tr("Embellecer");
+                const QFont font = editorFont(14.0, QFont::Medium);
+                beautify.length = 42.0 + std::ceil(QFontMetricsF(editorFont(14.0, QFont::DemiBold)).horizontalAdvance(textLabel)) + 14.0;
+                beautify.tip.clear();
+                beautify.paint = [this, paintAaSparkle, textLabel, font](QPainter& p, const QRectF& r, bool) {
+                    const QColor ink = m_pal.text2;
+                    paintAaSparkle(p, QRectF(r.left() + 10.0, r.center().y() - 12.0, 26.0, 24.0), ink);
+                    p.setFont(font);
+                    p.setPen(ink);
+                    p.drawText(r.adjusted(42.0, 0.0, -10.0, 0.0), Qt::AlignLeft | Qt::AlignVCenter, textLabel);
+                };
+            } else {
+                beautify.paint = [this, paintAaSparkle](QPainter& p, const QRectF& r, bool) {
+                    paintAaSparkle(p, r.adjusted(4.0, 4.0, -4.0, -4.0), m_pal.text);
+                };
+            }
+            strokeActions.append(beautify);
+            if (kMathOcrIncluded && !c->hasAnySelectedShape())
+                strokeActions.append(chip(QStringLiteral("toFormula"), QStringLiteral("sigma"), tr("Pasar a fórmula"), false,
+                                          [c] { c->convertSelectionToLatex(); }));
+            addGroup(items, strokeActions);
+        }
         if (style.width) {
             Items line{widthSlider(roomy, c->hasSelectedHighlighter(), *style.width, [this](double w, bool finished) {
                 SelectionStyle s;

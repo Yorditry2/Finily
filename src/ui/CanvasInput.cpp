@@ -9,6 +9,7 @@
 #include "engine/LiveStroke.h"
 #include "engine/PdfEngine.h"
 #include "engine/PdfPageCache.h"
+#include "engine/SmartCalc.h"
 #include "engine/SmartGuides.h"
 #include "engine/TextEngine.h"
 
@@ -213,6 +214,10 @@ void CanvasWidget::beginInput(const QPointF& screenPos,
         }
     }
     if ((isEraserTip || m_tool == ToolType::Eraser) && button == Qt::LeftButton) {
+        if (m_hwAutoTimer)
+            m_hwAutoTimer->stop();
+        if (m_formulaAutoTimer)
+            m_formulaAutoTimer->stop();
         if (m_polylineActive) {
             cancelActivePolyline();
         }
@@ -351,11 +356,7 @@ void CanvasWidget::movePan(const QPointF& screen) {
     clampFiniteViewport();
     if (m_viewportSettleTimer)
         m_viewportSettleTimer->stop();
-    if (scrollStaticCacheToViewport()) {
-        update();
-    } else {
-        invalidateStaticCache();
-    }
+    showScrolled();
 }
 
 void CanvasWidget::updateHoverCursors(const QPointF& world, bool eraser, Qt::KeyboardModifiers mods) {
@@ -795,8 +796,12 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
             update();
         }
         if (m_erasedAnything) {
+            reconcilePendingAutoInk(&m_snapshotBeforeErase.strokes,
+                                    /*restartTimers=*/(m_tool != ToolType::Eraser));
             pushUndoSnapshot(m_snapshotBeforeErase);
             documentChanged = true;
+        } else if (m_tool != ToolType::Eraser) {
+            reconcilePendingAutoInk(nullptr, /*restartTimers=*/true);
         }
         m_snapshotBeforeErase = {};
         m_erasedAnything = false;
@@ -874,9 +879,38 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
         }
         documentChanged = true;
         m_doc.appendStrokeWithUndo(m_activeStroke);
+        if (m_hwConfig.autoEnabled && !m_holdSnappedToShape && m_hwAutoTimer
+            && (m_activeStroke.tool == ToolType::Pen || m_activeStroke.tool == ToolType::Ballpoint)) {
+            if (m_hwPendingEpoch != m_doc.sessionEpoch() || m_hwPendingPage != m_doc.currentPageIndex()) {
+                m_hwPendingStrokeIds.clear();
+                m_hwPendingBounds = {};
+                m_hwPendingEpoch = m_doc.sessionEpoch();
+                m_hwPendingPage = m_doc.currentPageIndex();
+            }
+            m_hwPendingStrokeIds.append(m_activeStroke.id);
+            m_hwPendingBounds = m_hwPendingBounds.isEmpty()
+                ? m_activeStroke.bounds
+                : m_hwPendingBounds.united(m_activeStroke.bounds);
+            m_hwAutoTimer->start(1150);
+        }
         if (m_smartCalcEnabled
             && (m_activeStroke.tool == ToolType::Pen || m_activeStroke.tool == ToolType::Ballpoint)) {
             runSmartCalcIfEquals();
+        }
+        if (m_formulaAutoEnabled && !m_holdSnappedToShape && m_formulaAutoTimer
+            && (m_activeStroke.tool == ToolType::Pen || m_activeStroke.tool == ToolType::Ballpoint)) {
+            if (m_formulaPendingEpoch != m_doc.sessionEpoch()
+                || m_formulaPendingPage != m_doc.currentPageIndex()) {
+                m_formulaPendingStrokeIds.clear();
+                m_formulaPendingBounds = {};
+                m_formulaPendingEpoch = m_doc.sessionEpoch();
+                m_formulaPendingPage = m_doc.currentPageIndex();
+            }
+            m_formulaPendingStrokeIds.append(m_activeStroke.id);
+            m_formulaPendingBounds = m_formulaPendingBounds.isEmpty()
+                ? m_activeStroke.bounds
+                : m_formulaPendingBounds.united(m_activeStroke.bounds);
+            m_formulaAutoTimer->start(1250);
         }
         m_hasActiveStroke = false;
         skipFullRepaint = appendStrokeToStaticCache(m_activeStroke);

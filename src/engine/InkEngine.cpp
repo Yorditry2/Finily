@@ -179,7 +179,6 @@ QVector<InkSample> sampledCurveRange(const QVector<StrokePoint>& points, qsizety
     return samples;
 }
 
-constexpr double kPencilTiltWidthGain = 1.5;   // ancho x(1 + 1.5) = 2.5 con inclinación total
 constexpr double kPencilTiltOpacityLoss = 0.45; // opacidad x(1 - 0.45) con inclinación total
 constexpr int kTiltBins = 256;                  // histograma de |tilt| en [0, 90) grados
 int tiltBin(double tiltDeg) { return std::clamp(int(tiltDeg / 90.0 * kTiltBins), 0, kTiltBins - 1); }
@@ -262,7 +261,7 @@ LiquidShape liquidShapeRange(const Stroke& stroke, qsizetype startPoint,
     for (qsizetype i = 1; i < samples.size(); ++i)
         distances[i] = distances[i - 1] + length(pos(samples[i].point) - pos(samples[i - 1].point));
     const double total = distances.back();
-    const double taperLength = std::min(8.0, total * 0.35);
+    const double taperLength = std::min(stroke.size * 2.0, total * 0.30);
     const bool hasFlickTail = (stroke.hasHardwarePressure
                                && stroke.tool == ToolType::Pen
                                && stroke.tipStyle == int(PenTip::Fountain)
@@ -272,11 +271,11 @@ LiquidShape liquidShapeRange(const Stroke& stroke, qsizetype startPoint,
     for (qsizetype i = 0; i < samples.size(); ++i) {
         const auto& sample = samples[i];
         const double fast = sample.speed / (sample.speed + 0.7);
-        double factor = 0.88;
+        double factor = 0.84;
         if (stroke.tool == ToolType::Ballpoint || stroke.tipStyle == int(PenTip::Ballpoint)) {
             // Bolígrafo: monolínea 100% constante y pareja para ecuaciones, números y tablas.
-            factor = 0.88;
-            const double ballTaper = std::min(2.0, total * 0.10);
+            factor = 0.84;
+            const double ballTaper = std::min(stroke.size * 0.75, total * 0.10);
             if (ballTaper > 1e-6) {
                 const double edgeDist = std::min(distances[i], total - distances[i]);
                 const double t = std::clamp(edgeDist / ballTaper, 0.0, 1.0);
@@ -285,13 +284,13 @@ LiquidShape liquidShapeRange(const Stroke& stroke, qsizetype startPoint,
         } else if (stroke.tipStyle == int(PenTip::Pencil)) {
             // Lápiz grafito: sensible a presión calibrada e inclinación (tilt).
             const double p = stroke.hasHardwarePressure ? profiledPressure(sample.point.pressure, stroke.pressureProfile, stroke.pressureCurve) : 0.62;
-            // Inclinación (ya suavizada como la presión): al tumbar el lápiz se pinta con el lateral
-            // de la mina: hasta 2.5x de ancho a 60° (la cobertura baja en strokeBaseOpacity).
+            // Inclinación (ya suavizada como la presión): solo ensancha al tumbar claramente (> 42°),
+            // manteniendo trazos nítidos en ángulos normales de escritura (30°–42°).
             const double tilt = std::hypot(sample.point.tiltX, sample.point.tiltY);
-            const double tiltBoost = 1.0 + kPencilTiltWidthGain * tiltSmooth01((tilt - 15.0) / 45.0);
+            const double tiltBoost = 1.0 + 1.15 * tiltSmooth01((tilt - 42.0) / 30.0);
             const double pFactor = stroke.hasHardwarePressure
-                                       ? pressureMix(0.95, 0.48 + 0.76 * vividPressure(p), stroke.pressureSensitivity)
-                                       : 0.95;
+                                       ? pressureMix(0.88, 0.50 + 0.68 * vividPressure(p), stroke.pressureSensitivity)
+                                       : 0.88;
             const double speedMul = stroke.hasHardwarePressure ? (1.0 - 0.08 * fast) : 1.0;
             factor = pFactor * speedMul * tiltBoost;
             if (taperLength > 1e-6) {
@@ -310,8 +309,8 @@ LiquidShape liquidShapeRange(const Stroke& stroke, qsizetype startPoint,
             const double edgeNoise = 0.75 * std::sin(dd * 2.3) * std::cos(dd * 0.9)
                                    + 0.35 * std::sin(dd * 5.9 + 1.3);
             const double pFactor = stroke.hasHardwarePressure
-                                       ? pressureMix(1.00, 0.55 + 0.70 * p, stroke.pressureSensitivity)
-                                       : 1.00;
+                                       ? pressureMix(0.92, 0.54 + 0.64 * p, stroke.pressureSensitivity)
+                                       : 0.92;
             const double speedMul = stroke.hasHardwarePressure ? (1.0 - 0.12 * fast) : 1.0;
             factor = pFactor * speedMul * tiltBoost * (1.0 + 0.13 * edgeNoise);
             if (taperLength > 1e-6) {
@@ -333,8 +332,8 @@ LiquidShape liquidShapeRange(const Stroke& stroke, qsizetype startPoint,
             } else {
                 factor = 0.94;
             }
-            const double entryTaper = std::min(2.8, total * 0.12);
-            const double exitTaper = std::min(std::max(5.0, stroke.size * 1.6), total * 0.20);
+            const double entryTaper = std::min(stroke.size * 0.85, total * 0.12);
+            const double exitTaper = std::min(stroke.size * 1.8, total * 0.20);
             double profileMul = 1.0;
             if (entryTaper > 1e-6) {
                 const double ts = std::clamp(distances[i] / entryTaper, 0.0, 1.0);
@@ -350,7 +349,8 @@ LiquidShape liquidShapeRange(const Stroke& stroke, qsizetype startPoint,
             }
         }
         if (stroke.downstrokeContrast
-            && (stroke.tool == ToolType::Pen || stroke.tool == ToolType::Ballpoint)
+            && stroke.tool == ToolType::Pen
+            && stroke.tipStyle != int(PenTip::Ballpoint)
             && stroke.tipStyle != int(PenTip::Calligraphy)
             && stroke.tipStyle != int(PenTip::Chalk)
             && samples.size() >= 2) {
@@ -372,7 +372,8 @@ LiquidShape liquidShapeRange(const Stroke& stroke, qsizetype startPoint,
     // de presión/velocidad sin depender de la densidad de subdivisión por pixelScale.
     if (radii.size() > 2) {
         const bool isChalk = (stroke.tool == ToolType::Pen && stroke.tipStyle == int(PenTip::Chalk));
-        const double sigma = isChalk ? 0.75 : std::clamp(stroke.size * 0.65, 1.8, 3.0);
+        const double sigma = isChalk ? std::clamp(stroke.size * 0.25, 0.2, 0.75)
+                                     : std::clamp(stroke.size * 0.65, 0.25, 3.0);
         const double cutoff = sigma * 2.2;
         const double invTwoSigmaSq = 0.5 / (sigma * sigma);
         constexpr qsizetype kMaxHalfSteps = 48;
@@ -574,16 +575,17 @@ LiquidShape calligraphyShapeRange(const Stroke& stroke, double pixelScale, qsize
     const QPointF nibDir(std::cos(kNibAngle), std::sin(kNibAngle));
     const QPointF nibPerp(-nibDir.y(), nibDir.x());
     const double minWorld = 0.20 / scale;
-    const double baseBroad = std::max(minWorld * 2.5, stroke.size * 0.88);
-    const double baseThin = std::max(minWorld * 0.85, stroke.size * 0.11);
+    const double baseBroad = std::max(minWorld * 2.2, stroke.size * 0.60);
+    const double baseThin = std::max(minWorld * 0.65, stroke.size * 0.13);
 
     auto smoothstep = [](double t) {
         t = std::clamp(t, 0.0, 1.0);
         return t * t * (3.0 - 2.0 * t);
     };
     const double fastExit = std::clamp((endSpeed - 0.30) / 1.0, 0.0, 1.0);
-    const double entryLen = std::min(3.5, total * 0.12);
-    const double exitLen = std::min(14.0 + 8.0 * fastExit, total * (0.30 + 0.08 * fastExit));
+    const double entryLen = std::min(std::max(stroke.size * 0.9, 0.5), total * 0.12);
+    const double exitLen = std::min(std::max(stroke.size * (2.4 + 1.2 * fastExit), 1.2),
+                                    total * (0.28 + 0.08 * fastExit));
     const double exitFloor = 0.22 - 0.12 * fastExit;
 
     QVector<QPointF> axisU(n);
@@ -1018,7 +1020,7 @@ bool isUniformMouseInk(const Stroke& s) {
 
 QPen uniformMousePen(const Stroke& stroke, double zoom) {
     const double widthFactor =
-        (stroke.tool == ToolType::Ballpoint || stroke.tipStyle == int(PenTip::Ballpoint)) ? 0.88 : 0.94;
+        (stroke.tool == ToolType::Ballpoint || stroke.tipStyle == int(PenTip::Ballpoint)) ? 0.84 : 0.94;
     const double w = std::max(0.85 / std::max(zoom, 1e-4), stroke.size * widthFactor);
     return QPen(stroke.color, w, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
 }

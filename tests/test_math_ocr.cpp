@@ -372,6 +372,8 @@ private slots:
     }
 
     void ocrModelDownloaderSpecsAreTrusted() {
+        QVERIFY(kMathOcrIncluded);
+        QVERIFY(!MathOcrEngine::defaultModelDir().isEmpty());
         for (const OcrModelPack pack : {OcrModelPack::Math, OcrModelPack::Handwriting}) {
             const auto files = OcrModelDownloader::filesForPack(pack);
             QVERIFY(!files.isEmpty());

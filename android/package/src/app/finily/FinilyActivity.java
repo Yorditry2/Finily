@@ -49,6 +49,8 @@ public class FinilyActivity extends QtActivity {
     private final Handler m_handler = new Handler(Looper.getMainLooper());
     private final int[] m_origin = new int[2];
     private boolean m_penDown = false;
+    private boolean m_touchForwarded = false;
+    private boolean m_swallowUntilUp = false;
     private boolean m_recovering = false;
     private File m_library;
     // Al apoyar la punta, Android avisa antes de que «salió» del aire: se espera un poco.
@@ -82,11 +84,30 @@ public class FinilyActivity extends QtActivity {
 
     @Override
     public boolean dispatchTouchEvent(MotionEvent e) {
+        final int action = e.getActionMasked();
         final int index = penIndex(e);
+        if (index < 0 && action == MotionEvent.ACTION_DOWN) {
+            m_swallowUntilUp = false;
+            m_penDown = false;
+        }
         if ((index >= 0 || m_penDown) && ready()) {
+            m_swallowUntilUp = false;
+            if (m_touchForwarded) {
+                final MotionEvent cancel = MotionEvent.obtain(e);
+                cancel.setAction(MotionEvent.ACTION_CANCEL);
+                super.dispatchTouchEvent(cancel);
+                cancel.recycle();
+                m_touchForwarded = false;
+            }
             handlePen(e, Math.max(index, 0));
             return true;
         }
+        if (m_swallowUntilUp) {
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)
+                m_swallowUntilUp = false;
+            return true;
+        }
+        m_touchForwarded = (action != MotionEvent.ACTION_UP && action != MotionEvent.ACTION_CANCEL);
         return super.dispatchTouchEvent(e);
     }
 
@@ -110,6 +131,9 @@ public class FinilyActivity extends QtActivity {
 
     private void handlePen(MotionEvent e, int i) {
         switch (e.getActionMasked()) {
+            case MotionEvent.ACTION_POINTER_DOWN:
+                if (e.getActionIndex() != i)
+                    break;
             case MotionEvent.ACTION_DOWN:
             case SPEN_DOWN:
                 m_handler.removeCallbacks(m_away);
@@ -129,6 +153,10 @@ public class FinilyActivity extends QtActivity {
             case MotionEvent.ACTION_POINTER_UP:
                 if (e.getActionIndex() != i)
                     break; // se levantó un dedo, no el lápiz
+                finish(PEN_UP, e, i);
+                if (e.getPointerCount() > 1)
+                    m_swallowUntilUp = true;
+                break;
             case MotionEvent.ACTION_UP:
             case SPEN_UP:
                 finish(PEN_UP, e, i);
@@ -148,7 +176,7 @@ public class FinilyActivity extends QtActivity {
         m_penDown = false;
         sample(phase, e, i, -1);
         m_handler.removeCallbacks(m_away);
-        m_handler.postDelayed(m_away, 400); // si el lápiz sigue cerca, el siguiente aviso lo anula
+        m_handler.postDelayed(m_away, 300); // si el lápiz sigue cerca, el siguiente aviso lo anula
     }
 
     private static int penIndex(MotionEvent e) {

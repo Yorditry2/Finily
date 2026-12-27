@@ -389,6 +389,17 @@ private slots:
         vShaped.append(strokeFrom(wavyLine(200, 240, 100, 15.0, 0.2), 1000));
         vShaped.append(strokeFrom(wavyLine(200, 240, 118, -15.0, 0.2), 1300));
         QVERIFY(!detectEqualsSign(vShaped).found);
+
+        // "=" rápido y asimétrico (ratio ~0.35 con leve curvatura) se acepta; 0.25 sigue rechazado.
+        QVector<Stroke> fastAsym;
+        fastAsym.append(strokeFrom(wavyLine(200, 240, 100, 0.0, 4.0), 1000)); // 40 px
+        fastAsym.append(strokeFrom({{200, 113}, {214, 113}}, 1300));          // 14 px -> ratio 0.35
+        QVERIFY2(detectEqualsSign(fastAsym).found,
+                 qPrintable(detectEqualsSign(fastAsym).rejectReason));
+        QVector<Stroke> tooAsym;
+        tooAsym.append(strokeFrom({{200, 100}, {240, 100}}, 1000));
+        tooAsym.append(strokeFrom({{200, 113}, {210, 113}}, 1300)); // ratio 0.25
+        QVERIFY(!detectEqualsSign(tooAsym).found);
     }
 
     void lineHeightIgnoresSmallOperatorStrokes() {

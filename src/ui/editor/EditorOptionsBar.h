@@ -48,6 +48,7 @@ signals:
     void sliderRequested(const EditorSliderSpec& spec, const QRect& anchor);
     void newPenRequested(const QRect& anchor);
     void eraserPanelRequested(const QRect& anchor);
+    void handwritingPanelRequested(const QRect& anchor);
     void figuresRequested();
     void fontsRequested(const QRect& anchor);
     void menuRequested(const QRect& anchor, const QVector<EditorDropdownItem>& items, const std::function<void(int)>& picked);

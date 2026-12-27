@@ -34,6 +34,7 @@ class EditorExportSheet;
 class EditorPackSheet;
 class EditorSheet;
 class EditorEraserPanel;
+class EditorHandwritingPanel;
 class EditorOptionsBar;
 class EditorPageCapsule;
 class EditorPagesViewer;
@@ -223,6 +224,7 @@ private:
     EditorSliderPopover* m_sliderPopover = nullptr;
     EditorPenEditor* m_penEditor = nullptr;
     EditorEraserPanel* m_eraserPanel = nullptr;
+    EditorHandwritingPanel* m_handwritingPanel = nullptr;
     EditorTextPanel* m_textPanel = nullptr;
     EditorShapesPanel* m_shapesPanel = nullptr;
     EditorPaperPanel* m_paperPanel = nullptr;

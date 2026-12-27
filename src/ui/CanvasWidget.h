@@ -255,6 +255,18 @@ public:
     void setFountainFlickEnabled(bool enabled);
     bool smartCalcEnabled() const { return m_smartCalcEnabled; }
     void setSmartCalcEnabled(bool enabled);
+    bool formulaAutoEnabled() const { return m_formulaAutoEnabled; }
+    void setFormulaAutoEnabled(bool enabled);
+    void clearPendingFormula();
+    void flushPendingFormula();
+    qsizetype pendingFormulaStrokeCount() const { return m_formulaPendingStrokeIds.size(); }
+    HandwritingBeautifyConfig handwritingConfig() const { return m_hwConfig; }
+    void setHandwritingConfig(const HandwritingBeautifyConfig& config);
+    bool beautifySelectedStrokes();
+    void clearPendingHandwriting();
+    void flushPendingHandwritingParagraph();
+    qsizetype pendingHandwritingStrokeCount() const { return m_hwPendingStrokeIds.size(); }
+    double currentPaperLineStepWorld() const;
     bool highlighterDrawBehindInk() const { return m_hlDrawBehindInk; }
     void setHighlighterDrawBehindInk(bool behind);
     bool highlighterStraightenOnRelease() const { return m_hlStraightenOnRelease; }
@@ -407,6 +419,11 @@ public:
     QStringList selectedLatexAlternatives() const;
     QString selectedLatexText() const;
     void applySelectedLatexAlternative(const QString& newLatex);
+    QStringList selectedTextAlternatives() const;
+    QString selectedPlainText() const;
+    void applySelectedTextAlternative(const QString& newText);
+    bool selectedTextIsHandwriting() const;
+    void applyHandwritingStyleToSelectedText(int fontIndex);
     void runSmartCalcIfEquals();
     void startNextPendingSmartCalc();
     void clearSelection();
@@ -658,6 +675,9 @@ private:
     void eraseArea();
     void eraseMedia(const QPointF& world, bool area);
     void applyEraseAt(const QPointF& worldPos, bool trimToIntersections = false);
+    bool removeCalcResultsForStrokes(const QSet<QString>& removedStrokeIds,
+                                     QRectF* erasedArea = nullptr);
+    void reconcilePendingAutoInk(const QVector<Stroke>* strokesBeforeErase, bool restartTimers);
     std::optional<ShapeRest> restWhenMoved(const ShapeItem& shape, const QPointF& delta) const;
     void updateLinkedPreview(const QVector<ShapeItem>& original, const QSet<QString>& edited);
     void triggerHoldToShape();
@@ -766,8 +786,52 @@ private:
     uint64_t m_latexOcrAltEpoch = 0;
     QHash<QString, QStringList> m_latexOcrAlternatives;
     QStringList m_latexOcrAltOrder;
+    uint64_t m_hwOcrAltEpoch = 0;
+    QHash<QString, QStringList> m_hwOcrAlternatives;
+    QStringList m_hwOcrAltOrder;
     QTimer* m_ocrIdleUnloadTimer = nullptr;
     void touchOcrIdleTimer();
+    void runHandwritingBeautify(const QSet<QString>& ids, bool isAuto);
+    void runFormulaToLatex(const QSet<QString>& ids, bool isAuto);
+
+    bool m_formulaAutoEnabled = false;
+    QVector<QString> m_formulaPendingStrokeIds;
+    QRectF m_formulaPendingBounds;
+    uint64_t m_formulaPendingEpoch = 0;
+    int m_formulaPendingPage = -1;
+    QTimer* m_formulaAutoTimer = nullptr;
+    QSet<QString> m_pendingFormulaIds;
+
+    HandwritingBeautifyConfig m_hwConfig;
+    QVector<QString> m_hwPendingStrokeIds;
+    QRectF m_hwPendingBounds;
+    uint64_t m_hwPendingEpoch = 0;
+    int m_hwPendingPage = -1;
+    QTimer* m_hwAutoTimer = nullptr;
+    bool m_hwBusy = false;
+    bool m_hwOcrUnavailableNotified = false;
+    QSet<QString> m_pendingHwManualIds;
+
+    struct HandwritingTransition {
+        bool active = false;
+        bool isStrokeMorph = false;
+        double progress = 0.0;
+        QVector<Stroke> fromStrokes;
+        QVector<Stroke> toStrokes;
+        QSet<QString> hiddenTextIds;
+        QSet<QString> hiddenStrokeIds;
+        QRectF worldBounds;
+    };
+    HandwritingTransition m_hwTransition;
+    QVariantAnimation* m_hwTransitionAnim = nullptr;
+    void startHandwritingFontTransition(QVector<Stroke> fromStrokes,
+                                        const QSet<QString>& newTextIds,
+                                        const QRectF& worldBounds);
+    void startHandwritingMorphTransition(QVector<Stroke> fromStrokes,
+                                         QVector<Stroke> toStrokes,
+                                         const QRectF& worldBounds);
+    void finishHandwritingTransition(bool applyRepaint);
+    QRect hwTransitionScreenRect() const;
 
     // Active tool & styling
     ToolType m_tool = ToolType::Pen;

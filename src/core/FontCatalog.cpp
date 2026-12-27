@@ -36,6 +36,10 @@ const QVector<BundledFontInfo>& fontTable() {
          ":/resources/fonts/Kalam.ttf", "Kalam", 1.08},
         {9, "stix-two-text", "STIX Two Text", "Matemática / Académica",
          ":/resources/fonts/STIXTwoText.ttf", "STIX Two Text", 1.00},
+        {10, "patrick-hand", "Patrick Hand", "Manuscrita redonda",
+         ":/resources/fonts/PatrickHand.ttf", "Patrick Hand", 1.06},
+        {11, "dancing-script", "Dancing Script", "Caligráfica",
+         ":/resources/fonts/DancingScript.ttf", "Dancing Script", 1.12},
     };
     return table;
 }
@@ -72,6 +76,10 @@ QStringList fallbackFamilies(int index) {
     case 9: return {QStringLiteral("STIX Two Text"), QStringLiteral("STIX Two Math"),
                     QStringLiteral("Cambria Math"), QStringLiteral("Georgia"),
                     QStringLiteral("DejaVu Serif"), QStringLiteral("Serif")};
+    case 10: return {QStringLiteral("Patrick Hand"), QStringLiteral("Kalam"),
+                     QStringLiteral("Segoe Print"), QStringLiteral("cursive")};
+    case 11: return {QStringLiteral("Dancing Script"), QStringLiteral("Caveat"),
+                     QStringLiteral("Segoe Script"), QStringLiteral("cursive")};
     }
     return {QStringLiteral("Sans Serif")};
 }

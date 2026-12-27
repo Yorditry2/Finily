@@ -119,9 +119,11 @@ private:
     int m_slide = -1;
     bool m_gripped = false;
     bool m_moving = false;
+    bool m_longPressed = false;
     QPointF m_pressPos;
     LiveSlide m_live;
     QTimer* m_repeat = nullptr;
+    QTimer* m_longPress = nullptr;
     QTimer* m_restTimer = nullptr;
     QVariantAnimation* m_strengthAnim = nullptr;
     qreal m_strength = 1.0; // 1: se ve entera

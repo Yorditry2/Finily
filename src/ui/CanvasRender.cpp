@@ -331,7 +331,8 @@ void CanvasWidget::paintStaticCacheRegion(QPainter& p,
     auto drawPass = [&](QPainter& target, bool highlights) {
         for (const auto& stroke : strokes) {
             if ((stroke.tool == ToolType::Highlighter) != highlights
-                || m_selectedStrokeIds.contains(stroke.id))
+                || m_selectedStrokeIds.contains(stroke.id)
+                || (m_hwTransition.active && m_hwTransition.hiddenStrokeIds.contains(stroke.id)))
                 continue;
             const double margin = std::max(16.0, stroke.size * 5.0);
             if (stroke.bounds.adjusted(-margin, -margin, margin, margin).intersects(cullVisible))
@@ -366,6 +367,7 @@ void CanvasWidget::paintStaticCacheRegion(QPainter& p,
     }
     for (const auto& item : texts) {
         if (item.id != m_selectedTextId && !m_selectedTextIds.contains(item.id)
+            && !(m_hwTransition.active && m_hwTransition.hiddenTextIds.contains(item.id))
             && (item.bounds.isEmpty() || item.bounds.intersects(cullVisible)))
             drawRichTextItem(p, item, theme.isDark);
     }
@@ -380,12 +382,14 @@ void CanvasWidget::paintStaticCacheRegion(QPainter& p,
 // se mueven los dedos se estira lo que ya estaba dibujado, y al parar se dibuja nítido.
 bool CanvasWidget::canStretchCache() const {
     constexpr double kFrameBudgetMs = 6.0;
-    if (!m_zooming || m_staticRebuildMs < kFrameBudgetMs || m_staticCacheDirty || m_staticCache.isNull()
+    if (!m_zooming || (!tabletUi() && m_staticRebuildMs < kFrameBudgetMs) || m_staticCacheDirty || m_staticCache.isNull()
         || !m_hlBackground.isNull() || m_cacheViewport.zoom <= 0.0
         || m_staticCache.size() != QSize(qCeil(width() * devicePixelRatioF()), qCeil(height() * devicePixelRatioF())))
         return false;
     const double stretch = m_doc.viewport().zoom / m_cacheViewport.zoom;
-    if (stretch < 0.8 || stretch > 1.5)
+    const double minStretch = tabletUi() ? 0.60 : 0.8;
+    const double maxStretch = tabletUi() ? 1.75 : 1.5;
+    if (stretch < minStretch || stretch > maxStretch)
         return false;
     // Si ya falta mucho por los lados, sale a cuenta dibujarlo entero.
     const QRectF seen = stretchedCacheRect().intersected(QRectF(rect()));
@@ -425,7 +429,7 @@ bool CanvasWidget::scrollStaticCacheToViewport() {
         || m_staticCache.format() != QImage::Format_ARGB32_Premultiplied
         || m_cacheViewport.zoom <= 0.0 || std::abs(vp.zoom - m_cacheViewport.zoom) >= 1e-9
         || !m_hlBackground.isNull() || !m_hlInk.isNull()
-        || hasSelection() || m_hasActiveStroke || m_hasActiveShape) {
+        || m_hasActiveStroke || m_hasActiveShape) {
         return false;
     }
 
@@ -437,25 +441,28 @@ bool CanvasWidget::scrollStaticCacheToViewport() {
     if (std::abs(physDx) >= pixels.width() || std::abs(physDy) >= pixels.height())
         return false;
 
-    if (m_staticCacheScratch.size() != pixels || m_staticCacheScratch.devicePixelRatio() != dpr
-        || m_staticCacheScratch.format() != QImage::Format_ARGB32_Premultiplied) {
-        m_staticCacheScratch = QImage(pixels, QImage::Format_ARGB32_Premultiplied);
-        m_staticCacheScratch.setDevicePixelRatio(dpr);
-    }
-
     const QRect physFull(QPoint(0, 0), pixels);
     const QRect physDest = physFull.translated(physDx, physDy).intersected(physFull);
     const QRect physSrc = physDest.translated(-physDx, -physDy);
     constexpr int kBytesPerPixel = 4;
     const size_t rowBytes = size_t(physDest.width()) * kBytesPerPixel;
-    for (int row = 0; row < physDest.height(); ++row) {
-        const uchar* srcLine = m_staticCache.constScanLine(physSrc.top() + row)
-            + physSrc.left() * kBytesPerPixel;
-        uchar* dstLine = m_staticCacheScratch.scanLine(physDest.top() + row)
-            + physDest.left() * kBytesPerPixel;
-        std::memcpy(dstLine, srcLine, rowBytes);
+    if (physDy > 0) {
+        for (int row = physDest.height() - 1; row >= 0; --row) {
+            const uchar* srcLine = m_staticCache.constScanLine(physSrc.top() + row)
+                + physSrc.left() * kBytesPerPixel;
+            uchar* dstLine = m_staticCache.scanLine(physDest.top() + row)
+                + physDest.left() * kBytesPerPixel;
+            std::memmove(dstLine, srcLine, rowBytes);
+        }
+    } else {
+        for (int row = 0; row < physDest.height(); ++row) {
+            const uchar* srcLine = m_staticCache.constScanLine(physSrc.top() + row)
+                + physSrc.left() * kBytesPerPixel;
+            uchar* dstLine = m_staticCache.scanLine(physDest.top() + row)
+                + physDest.left() * kBytesPerPixel;
+            std::memmove(dstLine, srcLine, rowBytes);
+        }
     }
-    m_staticCache.swap(m_staticCacheScratch);
 
     Viewport shiftedVp = m_cacheViewport;
     shiftedVp.x += double(physDx) / dpr;
@@ -624,7 +631,8 @@ void CanvasWidget::rebuildStaticCache() {
     auto drawPass = [&](QPainter& target, bool highlights) {
         for (const auto& stroke : strokes) {
             if ((stroke.tool == ToolType::Highlighter) != highlights
-                || m_selectedStrokeIds.contains(stroke.id))
+                || m_selectedStrokeIds.contains(stroke.id)
+                || (m_hwTransition.active && m_hwTransition.hiddenStrokeIds.contains(stroke.id)))
                 continue;
             const double margin = std::max(16.0, stroke.size * 5.0);
             if (stroke.bounds.adjusted(-margin, -margin, margin, margin).intersects(visible))
@@ -671,6 +679,7 @@ void CanvasWidget::rebuildStaticCache() {
         drawPass(inkPainter, false);
         for (const auto& item : texts) {
             if (item.id != m_selectedTextId && !m_selectedTextIds.contains(item.id)
+                && !(m_hwTransition.active && m_hwTransition.hiddenTextIds.contains(item.id))
                 && (item.bounds.isEmpty() || item.bounds.intersects(visible)))
                 drawRichTextItem(inkPainter, item, theme.isDark);
         }
@@ -1068,6 +1077,13 @@ void CanvasWidget::composeFrame(QPainter& p, const QRect& dirty) {
     const QSize pixels(qCeil(width() * dpr), qCeil(height() * dpr));
     const Viewport& vp = m_doc.viewport();
 
+    const bool canFastPan = !m_staticCacheDirty && !m_zooming && !m_staticCache.isNull()
+        && m_staticCache.size() == pixels && m_staticCache.devicePixelRatio() == dpr
+        && m_cacheViewport.zoom > 0.0 && std::abs(vp.zoom - m_cacheViewport.zoom) < 1e-9
+        && (std::abs(vp.x - m_cacheViewport.x) > 1e-6 || std::abs(vp.y - m_cacheViewport.y) > 1e-6);
+    if (canFastPan && !scrollStaticCacheToViewport())
+        m_staticCacheDirty = true;
+
     const bool stretched = canStretchCache();
     if (m_staticCacheDirty || m_staticCache.size() != pixels || m_staticCache.devicePixelRatio() != dpr
         || (m_zooming && !stretched && !staticCacheCurrent()))
@@ -1292,6 +1308,67 @@ void CanvasWidget::composeFrame(QPainter& p, const QRect& dirty) {
             halo.opacity = m_shapePulseAlpha * 0.16;
             halo.size = m_shapePulseShape.size + expansion + layer * 4.0 / vp.zoom;
             drawShape(p, halo);
+        }
+    }
+
+    if (m_hwTransition.active) {
+        const double t = std::clamp(m_hwTransition.progress, 0.0, 1.0);
+        if (m_hwTransition.isStrokeMorph) {
+            const qsizetype count = std::min(m_hwTransition.fromStrokes.size(),
+                                             m_hwTransition.toStrokes.size());
+            for (qsizetype i = 0; i < count; ++i) {
+                const Stroke& a = m_hwTransition.fromStrokes[i];
+                const Stroke& b = m_hwTransition.toStrokes[i];
+                if (a.points.size() == b.points.size()) {
+                    Stroke morphed = b;
+                    morphed.cachedPath = QPainterPath{};
+                    morphed.cachedShapeHash = 0;
+                    for (qsizetype k = 0; k < morphed.points.size(); ++k) {
+                        morphed.points[k].x = a.points[k].x + (b.points[k].x - a.points[k].x) * t;
+                        morphed.points[k].y = a.points[k].y + (b.points[k].y - a.points[k].y) * t;
+                        morphed.points[k].pressure = a.points[k].pressure
+                            + (b.points[k].pressure - a.points[k].pressure) * t;
+                    }
+                    morphed.bounds = computeBounds(morphed.points, morphed.size * 0.7);
+                    drawStroke(p, morphed, lightHlBg);
+                } else {
+                    const double outA = std::clamp(1.0 - t, 0.0, 1.0);
+                    const double inA = std::clamp(t, 0.0, 1.0);
+                    if (outA > 0.01) {
+                        p.save();
+                        p.setOpacity(p.opacity() * outA);
+                        drawStroke(p, a, lightHlBg);
+                        p.restore();
+                    }
+                    if (inA > 0.01) {
+                        p.save();
+                        p.setOpacity(p.opacity() * inA);
+                        drawStroke(p, b, lightHlBg);
+                        p.restore();
+                    }
+                }
+            }
+        } else {
+            const double outAlpha = std::clamp(1.0 - t * 1.45, 0.0, 1.0);
+            const double inAlpha = std::clamp((t - 0.16) / 0.84, 0.0, 1.0);
+            if (outAlpha > 0.01) {
+                p.save();
+                p.setOpacity(p.opacity() * outAlpha);
+                p.translate(0.0, -t * 1.2 / vp.zoom);
+                for (const Stroke& s : m_hwTransition.fromStrokes)
+                    drawStroke(p, s, lightHlBg);
+                p.restore();
+            }
+            if (inAlpha > 0.01) {
+                p.save();
+                p.setOpacity(p.opacity() * inAlpha);
+                p.translate(0.0, (1.0 - t) * 2.5 / vp.zoom);
+                for (const TextItem& item : texts) {
+                    if (m_hwTransition.hiddenTextIds.contains(item.id))
+                        drawRichTextItem(p, item, theme.isDark);
+                }
+                p.restore();
+            }
         }
     }
 

@@ -23,6 +23,8 @@ class QWindow;
 
 namespace finily {
 
+class CanvasWidget;
+
 // Dedos en pantallas táctiles, todo en un solo sitio. Recibe los toques antes que los widgets y los
 // convierte en lo que ya entienden: rueda (desplazar), Ctrl+rueda (pellizcar) y ratón (tocar y arrastrar).
 // En el lienzo, con «Ignorar la palma», un dedo mueve la hoja y solo el lápiz escribe.
@@ -45,6 +47,8 @@ private:
     void moveTwo(const QPointF& a, const QPointF& b);
     void finish(const QPointF& pos);
     void cancel();
+    bool penBlocksCanvas(const CanvasWidget* canvas) const;
+    void cancelCanvasPalm(bool restoreViewport);
     void watchTap(const QTouchEvent& event);
     bool finishTap();
     void pressMouse(Qt::MouseButton button);
@@ -66,6 +70,7 @@ private:
     bool m_onCanvas = false;
     bool m_decided = false;   // ya se sabe si este dedo desplaza o arrastra
     bool m_penDown = false;
+    bool m_penInProximity = false;
     QPointF m_start, m_last;
     QPointF m_carry;          // lo que queda por debajo de un píxel
     double m_spread = 0.0;    // separación de los dos dedos
@@ -77,7 +82,7 @@ private:
     bool m_tapPossible = false;
     ulong m_tapStart = 0;
     Viewport m_tapView;             // la hoja antes del toque: los dedos siempre resbalan un poco
-    QElapsedTimer m_clock, m_sincePen, m_sincePenNear;
+    QElapsedTimer m_clock, m_sincePen, m_sincePenNear, m_touchBeginClock;
     QPointer<QScrollArea> m_list; // la lista de la que se tira más allá del tope
     double m_listPull = 0.0;
     QVariantAnimation m_listBack;

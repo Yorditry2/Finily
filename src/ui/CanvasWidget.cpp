@@ -11,6 +11,7 @@
 #include "engine/InkEngine.h"
 #include "engine/MathOcrEngine.h"
 #include "engine/OcrModelDownloader.h"
+#include "engine/TextOcrEngine.h"
 #include "ui/editor/EditorTheme.h"
 
 #include <QClipboard>
@@ -231,19 +232,45 @@ CanvasWidget::CanvasWidget(QWidget* parent)
                 }
             });
 
-    // Descarga automática del modelo ONNX (LaTeX) tras 8 min sin usar OCR
-    // para liberar RAM en sesiones largas; se recarga solo al volver a usarlo.
+    // Descarga automática de modelos ONNX (LaTeX y escritura) tras 5 min sin usar OCR
+    // para liberar RAM en sesiones largas; se recargan solos al volver a usarlos.
     m_ocrIdleUnloadTimer = new QTimer(this);
     m_ocrIdleUnloadTimer->setSingleShot(true);
-    m_ocrIdleUnloadTimer->setInterval(8 * 60 * 1000);
+    m_ocrIdleUnloadTimer->setInterval(5 * 60 * 1000);
     connect(m_ocrIdleUnloadTimer, &QTimer::timeout, this, [this] {
-        if (m_mathOcrBusy || !m_pendingSmartCalcs.isEmpty()) {
+        if (m_mathOcrBusy || m_hwBusy || !m_pendingSmartCalcs.isEmpty()) {
             m_ocrIdleUnloadTimer->start();
             return;
         }
         std::thread([] {
             MathOcrEngine::instance().unloadModel();
+            TextOcrEngine::instance().unloadModel();
         }).detach();
+    });
+
+    m_hwAutoTimer = new QTimer(this);
+    m_hwAutoTimer->setSingleShot(true);
+    m_hwAutoTimer->setInterval(1150);
+    connect(m_hwAutoTimer, &QTimer::timeout, this, [this] {
+        if (m_tool == ToolType::Eraser || m_tool == ToolType::Hand)
+            return;
+        if (m_mode != InteractionMode::None) {
+            m_hwAutoTimer->start(400);
+            return;
+        }
+        flushPendingHandwritingParagraph();
+    });
+    m_formulaAutoTimer = new QTimer(this);
+    m_formulaAutoTimer->setSingleShot(true);
+    m_formulaAutoTimer->setInterval(1250);
+    connect(m_formulaAutoTimer, &QTimer::timeout, this, [this] {
+        if (m_tool == ToolType::Eraser || m_tool == ToolType::Hand)
+            return;
+        if (m_mode != InteractionMode::None) {
+            m_formulaAutoTimer->start(400);
+            return;
+        }
+        flushPendingFormula();
     });
     setFocusPolicy(Qt::StrongFocus);
     m_inkTraceEnabled = qEnvironmentVariableIntValue("FINILY_INK_TRACE") != 0;
@@ -257,7 +284,10 @@ CanvasWidget::CanvasWidget(QWidget* parent)
     m_viewportSettleTimer = new QTimer(this);
     m_viewportSettleTimer->setSingleShot(true);
     m_viewportSettleTimer->setInterval(90);
-    connect(m_viewportSettleTimer, &QTimer::timeout, this, &CanvasWidget::invalidateStaticCache);
+    connect(m_viewportSettleTimer, &QTimer::timeout, this, [this] {
+        if (m_zooming || !staticCacheCurrent())
+            invalidateStaticCache();
+    });
 
     m_idleMemoryTimer = new QTimer(this);
     m_idleMemoryTimer->setSingleShot(true);
@@ -300,6 +330,22 @@ CanvasWidget::CanvasWidget(QWidget* parent)
                 update(shapePulseRect());
             });
 
+    m_hwTransitionAnim = new QVariantAnimation(this);
+    m_hwTransitionAnim->setDuration(220);
+    m_hwTransitionAnim->setEasingCurve(QEasingCurve::OutCubic);
+    m_hwTransitionAnim->setStartValue(0.0);
+    m_hwTransitionAnim->setEndValue(1.0);
+    connect(m_hwTransitionAnim, &QVariantAnimation::valueChanged, this,
+            [this](const QVariant& value) {
+                m_hwTransition.progress = value.toDouble();
+                const QRect dirty = hwTransitionScreenRect();
+                if (!dirty.isEmpty())
+                    update(dirty);
+            });
+    connect(m_hwTransitionAnim, &QVariantAnimation::finished, this, [this] {
+        finishHandwritingTransition(true);
+    });
+
     // Autoguardado diferido: se agrupan los cambios y se escribe 3.5 s después
     // del último, nunca en mitad de un trazo (evita picos continuos en clase/Meet). Si no hay
     // pausas, a los 30 s se guarda entre dos trazos.
@@ -332,33 +378,54 @@ CanvasWidget::CanvasWidget(QWidget* parent)
     auto& ocrDownloader = OcrModelDownloader::instance();
     connect(&ocrDownloader, &OcrModelDownloader::downloadStarted, this, [this](OcrModelPack pack) {
         if (pack == OcrModelPack::Math)
-            emit toastRequested(QStringLiteral("Descargando modelo matemático (primera vez)…"));
+            emit toastRequested(QStringLiteral("Descargando modelo matemático (114 MB, primera vez)…"));
+        else if (pack == OcrModelPack::TextLatin)
+            emit toastRequested(QStringLiteral("Descargando motor de letra bonita (7,5 MB)…"));
     });
     connect(&ocrDownloader, &OcrModelDownloader::downloadProgress, this,
             [this](OcrModelPack pack, int percent, qint64 /*received*/, qint64 /*total*/) {
                 if (pack == OcrModelPack::Math)
                     emit toastRequested(QStringLiteral("Descargando modelo matemático (%1%)…").arg(percent));
+                else if (pack == OcrModelPack::TextLatin)
+                    emit toastRequested(QStringLiteral("Descargando motor de letra bonita (%1%)…").arg(percent));
             });
     connect(&ocrDownloader, &OcrModelDownloader::downloadFinished, this, [this](OcrModelPack pack) {
         if (pack == OcrModelPack::Math) {
             const bool runPending = m_pendingMathOcrAfterDownload;
             m_pendingMathOcrAfterDownload = false;
+            const QSet<QString> pendingFormula = std::exchange(m_pendingFormulaIds, {});
             m_smartCalcOcrWarningShown = false;
             emit toastRequested(QStringLiteral("Modelo matemático listo ✓"));
-            if (runPending && m_mode == InteractionMode::None && !m_selectedStrokeIds.isEmpty())
+            if (!pendingFormula.isEmpty() && m_mode == InteractionMode::None)
+                runFormulaToLatex(pendingFormula, false);
+            else if (runPending && m_mode == InteractionMode::None && !m_selectedStrokeIds.isEmpty())
                 convertSelectionToLatex();
+        } else if (pack == OcrModelPack::TextLatin) {
+            const QSet<QString> pending = std::exchange(m_pendingHwManualIds, {});
+            emit toastRequested(QStringLiteral("Motor de letra bonita listo ✓"));
+            emit stateChanged();
+            if (!pending.isEmpty() && m_mode == InteractionMode::None)
+                runHandwritingBeautify(pending, false);
         }
     });
     connect(&ocrDownloader, &OcrModelDownloader::downloadFailed, this,
             [this](OcrModelPack pack, const QString& error) {
                 if (pack == OcrModelPack::Math) {
                     m_pendingMathOcrAfterDownload = false;
+                    m_pendingFormulaIds.clear();
                     emit toastRequested(QStringLiteral("Error al descargar modelo OCR: ") + error);
+                } else if (pack == OcrModelPack::TextLatin) {
+                    m_pendingHwManualIds.clear();
+                    emit toastRequested(QStringLiteral("No se pudo descargar el motor de letra bonita: ") + error);
+                    emit stateChanged();
                 }
             });
 }
 
 CanvasWidget::~CanvasWidget() {
+    if (m_hwTransitionAnim)
+        m_hwTransitionAnim->stop();
+    m_hwTransition = {};
     m_alive->store(false);
     finishTextEditor(false);
     m_autosaveTimer->stop();
@@ -390,6 +457,17 @@ void CanvasWidget::setTool(ToolType tool) {
     if (tool != m_tool)
         m_lastFillId.clear();
     m_tool = tool;
+    if (tool == ToolType::Eraser || tool == ToolType::Hand) {
+        if (m_hwAutoTimer)
+            m_hwAutoTimer->stop();
+        if (m_formulaAutoTimer)
+            m_formulaAutoTimer->stop();
+    } else if (tool == ToolType::Pen || tool == ToolType::Ballpoint) {
+        reconcilePendingAutoInk(nullptr, /*restartTimers=*/true);
+    } else {
+        clearPendingHandwriting();
+        clearPendingFormula();
+    }
     restoreInkOwner();
     syncActiveToolFromBank();
     if (tool == ToolType::Polyline && m_linePattern == LinePattern::Dimension)
@@ -949,6 +1027,20 @@ void CanvasWidget::loadToolBanksAndSettings() {
     m_tipPredictionEnabled = true;
     m_fountainFlickEnabled = true;
     m_smartCalcEnabled = settings->value(QStringLiteral("ink/smartCalc"), false).toBool();
+    m_formulaAutoEnabled = settings->value(QStringLiteral("ink/formulaAuto"), false).toBool();
+    m_hwConfig.autoEnabled = settings->value(QStringLiteral("handwriting/autoEnabled"), false).toBool();
+    if (m_hwConfig.autoEnabled && m_formulaAutoEnabled) {
+        m_formulaAutoEnabled = false;
+        settings->setValue(QStringLiteral("ink/formulaAuto"), false);
+    }
+    m_hwConfig.mode = settings->value(QStringLiteral("handwriting/mode"), 0).toInt() == 1
+        ? HandwritingMode::PolishStrokes
+        : HandwritingMode::Font;
+    m_hwConfig.fontIndex = std::clamp(settings->value(QStringLiteral("handwriting/fontIndex"), 10).toInt(), 0, 11);
+    m_hwConfig.followWriting = settings->value(QStringLiteral("handwriting/followWriting"), true).toBool();
+    m_hwConfig.uniformFontSize = std::clamp(settings->value(QStringLiteral("handwriting/uniformFontSize"), 24.0).toDouble(), 12.0, 72.0);
+    m_hwConfig.uniformLineHeight = std::clamp(settings->value(QStringLiteral("handwriting/uniformLineHeight"), 1.22).toDouble(), 0.95, 2.0);
+    m_hwConfig.snapToPaperLines = settings->value(QStringLiteral("handwriting/snapToPaperLines"), true).toBool();
     m_highlighterTip = 1;
     m_highlighterSnapToText = settings->value(QStringLiteral("ink/highlighterSnapToText"), true).toBool();
     m_hlDrawBehindInk = true;
@@ -1291,6 +1383,64 @@ void CanvasWidget::setSmartCalcEnabled(bool enabled) {
     m_smartCalcEnabled = enabled;
     writeAppSetting(QStringLiteral("ink/smartCalc"), enabled);
     emit stateChanged();
+}
+
+void CanvasWidget::setFormulaAutoEnabled(bool enabled) {
+    if (m_formulaAutoEnabled == enabled)
+        return;
+    m_formulaAutoEnabled = enabled;
+    writeAppSetting(QStringLiteral("ink/formulaAuto"), enabled);
+    if (enabled) {
+        if (m_hwConfig.autoEnabled) {
+            m_hwConfig.autoEnabled = false;
+            clearPendingHandwriting();
+            writeAppSetting(QStringLiteral("handwriting/autoEnabled"), false);
+        }
+        auto& ocr = MathOcrEngine::instance();
+        QString err;
+        if (ocr.isRuntimeAvailable(&err) && !ocr.isModelReady()) {
+            auto& downloader = OcrModelDownloader::instance();
+            if (!downloader.isDownloading(OcrModelPack::Math))
+                downloader.ensureModelDownloaded(OcrModelPack::Math);
+        }
+    } else {
+        clearPendingFormula();
+    }
+    emit stateChanged();
+}
+
+void CanvasWidget::setHandwritingConfig(const HandwritingBeautifyConfig& config) {
+    HandwritingBeautifyConfig sanitized = config;
+    sanitized.fontIndex = std::clamp(sanitized.fontIndex, 0, 11);
+    sanitized.uniformFontSize = std::clamp(sanitized.uniformFontSize, 12.0, 72.0);
+    sanitized.uniformLineHeight = std::clamp(sanitized.uniformLineHeight, 0.95, 2.0);
+    if (m_hwConfig == sanitized)
+        return;
+    m_hwConfig = sanitized;
+    if (m_hwConfig.autoEnabled && m_formulaAutoEnabled) {
+        m_formulaAutoEnabled = false;
+        clearPendingFormula();
+        writeAppSetting(QStringLiteral("ink/formulaAuto"), false);
+    }
+    if (!m_hwConfig.autoEnabled)
+        clearPendingHandwriting();
+    writeAppSetting(QStringLiteral("handwriting/autoEnabled"), m_hwConfig.autoEnabled);
+    writeAppSetting(QStringLiteral("handwriting/mode"), int(m_hwConfig.mode));
+    writeAppSetting(QStringLiteral("handwriting/fontIndex"), m_hwConfig.fontIndex);
+    writeAppSetting(QStringLiteral("handwriting/followWriting"), m_hwConfig.followWriting);
+    writeAppSetting(QStringLiteral("handwriting/uniformFontSize"), m_hwConfig.uniformFontSize);
+    writeAppSetting(QStringLiteral("handwriting/uniformLineHeight"), m_hwConfig.uniformLineHeight);
+    writeAppSetting(QStringLiteral("handwriting/snapToPaperLines"), m_hwConfig.snapToPaperLines);
+    emit stateChanged();
+}
+
+double CanvasWidget::currentPaperLineStepWorld() const {
+    const BackgroundTemplate tpl = m_doc.currentTemplate();
+    if (tpl != BackgroundTemplate::Ruled && tpl != BackgroundTemplate::Grid
+        && tpl != BackgroundTemplate::Cornell && tpl != BackgroundTemplate::School) {
+        return 0.0;
+    }
+    return std::clamp(32.0 * m_doc.templateScale(), 12.0, 96.0);
 }
 
 void CanvasWidget::touchOcrIdleTimer() {
@@ -2322,13 +2472,21 @@ void CanvasWidget::showScrolled() {
         showZoomed();
         return;
     }
+    const double dpr = devicePixelRatioF();
+    const QSize pixels(qCeil(width() * dpr), qCeil(height() * dpr));
     const Viewport& vp = m_doc.viewport();
-    if (scrollStaticCacheToViewport()) {
+    const bool canShift = !m_staticCacheDirty && !m_staticCache.isNull()
+        && m_staticCache.size() == pixels && m_staticCache.devicePixelRatio() == dpr
+        && m_cacheViewport.zoom > 0.0 && std::abs(vp.zoom - m_cacheViewport.zoom) < 1e-9
+        && m_hlBackground.isNull() && m_hlInk.isNull()
+        && !m_hasActiveStroke && !m_hasActiveShape;
+    if (canShift) {
         if (m_viewportSettleTimer) {
-            const bool hasFractionalRemainder =
-                std::abs(vp.x - m_cacheViewport.x) > 1e-3
-                || std::abs(vp.y - m_cacheViewport.y) > 1e-3;
-            if (hasFractionalRemainder)
+            const double dx = (vp.x - m_cacheViewport.x) * dpr;
+            const double dy = (vp.y - m_cacheViewport.y) * dpr;
+            const bool hasFractional = std::abs(dx - std::round(dx)) > 1e-3
+                                    || std::abs(dy - std::round(dy)) > 1e-3;
+            if (hasFractional)
                 m_viewportSettleTimer->start(90);
             else
                 m_viewportSettleTimer->stop();

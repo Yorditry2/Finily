@@ -45,6 +45,31 @@ void CanvasWidget::beginFreehandStroke(const QPointF& world,
                                        bool hardware,
                                        Qt::KeyboardModifiers mods) {
     Q_UNUSED(mods);
+    if (m_hwAutoTimer)
+        m_hwAutoTimer->stop();
+    if (m_formulaAutoTimer)
+        m_formulaAutoTimer->stop();
+    const double worldPerPx = 1.0 / std::max(0.2, m_doc.viewport().zoom);
+    if (m_hwConfig.autoEnabled && !m_hwPendingStrokeIds.isEmpty()
+        && m_hwPendingEpoch == m_doc.sessionEpoch()
+        && m_hwPendingPage == m_doc.currentPageIndex()) {
+        const double dy = std::max({0.0, m_hwPendingBounds.top() - world.y(), world.y() - m_hwPendingBounds.bottom()});
+        const double dx = std::max({0.0, m_hwPendingBounds.left() - world.x(), world.x() - m_hwPendingBounds.right()});
+        if (dy > std::max(140.0 * worldPerPx, m_hwPendingBounds.height() * 1.8)
+            || dx > std::max(260.0 * worldPerPx, m_hwPendingBounds.width() * 1.5)) {
+            flushPendingHandwritingParagraph();
+        }
+    }
+    if (m_formulaAutoEnabled && !m_formulaPendingStrokeIds.isEmpty()
+        && m_formulaPendingEpoch == m_doc.sessionEpoch()
+        && m_formulaPendingPage == m_doc.currentPageIndex()) {
+        const double dy = std::max({0.0, m_formulaPendingBounds.top() - world.y(), world.y() - m_formulaPendingBounds.bottom()});
+        const double dx = std::max({0.0, m_formulaPendingBounds.left() - world.x(), world.x() - m_formulaPendingBounds.right()});
+        if (dy > std::max(150.0 * worldPerPx, m_formulaPendingBounds.height() * 1.9)
+            || dx > std::max(280.0 * worldPerPx, m_formulaPendingBounds.width() * 1.6)) {
+            flushPendingFormula();
+        }
+    }
     // Sin selección que quitar la caché sigue valiendo: redibujar todo aquí era el tirón
     // que se notaba en el primer punto de cada trazo.
     if (staticCacheCurrent() && !hasSelection() && m_lassoPolygon.isEmpty()) {

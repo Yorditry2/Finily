@@ -5,6 +5,7 @@
 
 #include "core/Utils.h"
 #include "engine/LibraryStore.h"
+#include "engine/MathOcrEngine.h"
 #include "engine/OnnxRuntimeLoader.h"
 #include "engine/PageTemplates.h"
 #include "engine/UserTemplates.h"
@@ -148,10 +149,14 @@ QColor quickPaper(const NewDocumentSpec& spec) {
 
 // La calculadora necesita un componente aparte (ONNX Runtime): sin él, encenderla no haría nada.
 bool calculatorInstalled() {
+#ifdef Q_OS_ANDROID
+    return kMathOcrIncluded;
+#else
     const QStringList libs = buildOrtLibraryCandidates();
     return std::any_of(libs.cbegin(), libs.cend(), [](const QString& path) {
         return QFileInfo(path).isAbsolute() && QFileInfo::exists(path);
     });
+#endif
 }
 
 } // namespace
@@ -326,6 +331,10 @@ void EditorSettingsModal::onPicked(const QString& id, int index) {
         m_canvas->setStabilizer(kStabilizerPresetValues[size_t(index)]);
     } else if (id == QLatin1String("pressure")) {
         m_canvas->setPressureSensitivity(kPressurePresetValues[size_t(index)]);
+    } else if (id == QLatin1String("hwMode")) {
+        HandwritingBeautifyConfig cfg = m_canvas->handwritingConfig();
+        cfg.mode = (index == 1) ? HandwritingMode::PolishStrokes : HandwritingMode::Font;
+        m_canvas->setHandwritingConfig(cfg);
     }
     rebuild();
 }
@@ -497,6 +506,16 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
         return rows;
     }
     if (!m_button.isEmpty()) {
+        if (m_button == QLatin1String("hwFont")) {
+            title(QStringLiteral("Fuente de letra bonita"));
+            const HandwritingBeautifyConfig hw = m_canvas ? m_canvas->handwritingConfig() : HandwritingBeautifyConfig{};
+            for (const HandwritingStylePreset& style : kHandwritingStyles) {
+                check(QStringLiteral("hwFont_%1").arg(style.fontIndex),
+                      QString::fromUtf8(style.label),
+                      hw.fontIndex == style.fontIndex);
+            }
+            return rows;
+        }
         const TabletAction now = buttonAction(m_button);
         title(QStringLiteral("Al apretarlo"));
         for (int a = int(TabletAction::None); a <= int(TabletAction::PrevPage); ++a)
@@ -514,6 +533,26 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
                  m_canvas ? stabilizerPresetIndex(m_canvas->stabilizer()) : 1);
         segments(QStringLiteral("pressure"), QStringLiteral("Presión de la pluma"), {QStringLiteral("Suave"), QStringLiteral("Normal"), QStringLiteral("Firme")},
                  m_canvas ? pressurePresetIndex(m_canvas->pressureSensitivity()) : 1);
+        rows.append(Row{Row::Gap});
+        title(QStringLiteral("Letra bonita"));
+        const HandwritingBeautifyConfig hw = m_canvas ? m_canvas->handwritingConfig() : HandwritingBeautifyConfig{};
+        toggle(QStringLiteral("hwAuto"), QStringLiteral("Corregir letra automáticamente"), hw.autoEnabled);
+        segments(QStringLiteral("hwMode"), QStringLiteral("Estilo de corrección"),
+                 {QStringLiteral("Fuente bonita"), QStringLiteral("Pulir trazos")},
+                 hw.mode == HandwritingMode::PolishStrokes ? 1 : 0);
+        if (hw.mode == HandwritingMode::Font) {
+            QString styleLabel = QString::fromUtf8(kHandwritingStyles.front().label);
+            for (const HandwritingStylePreset& style : kHandwritingStyles) {
+                if (style.fontIndex == hw.fontIndex) {
+                    styleLabel = QString::fromUtf8(style.label);
+                    break;
+                }
+            }
+            rows.append({Row::Link, QStringLiteral("hwFont"), QStringLiteral("Tipo de letra"), styleLabel});
+            toggle(QStringLiteral("hwFollow"), QStringLiteral("Seguir el tamaño que escribo"), hw.followWriting);
+            toggle(QStringLiteral("hwSnap"), QStringLiteral("Alinear con los renglones"), hw.snapToPaperLines);
+        }
+        note(QStringLiteral("Toca Aa✨ en la barra para activar o apagar rápido; mantenlo apretado para ajustar."));
 #ifdef Q_OS_ANDROID
         rows.append(Row{Row::Gap});
         rows.append({Row::Link, QStringLiteral("lower"), QStringLiteral("Botón del lápiz"), tabletActionName(buttonAction(QStringLiteral("lower")))});
@@ -602,6 +641,10 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
         segments(QStringLiteral("calcFormat"), QStringLiteral("Resultado"), {QStringLiteral("Fracción"), QStringLiteral("Decimal")},
                  readAppSetting(QStringLiteral("ink/smartCalcFraction"), false).toBool() ? 0 : 1);
         note(QStringLiteral("Con Fracción verás 3/4 o √2/2 cuando el resultado sea exacto."));
+        title(QStringLiteral("Escribir fórmula (LaTeX)"));
+        toggle(QStringLiteral("formulaAuto"), QStringLiteral("Convertir fórmulas automáticamente a LaTeX"),
+               m_canvas && m_canvas->formulaAutoEnabled());
+        note(QStringLiteral("Convierte fórmulas y letras griegas a LaTeX sin interferir con Letra bonita."));
     } else if (m_section == QLatin1String("apariencia")) {
         title(QStringLiteral("Tema"));
         segments(QStringLiteral("theme"), QStringLiteral("Modo"), {QStringLiteral("Claro"), QStringLiteral("Oscuro")}, savedThemeMode());
@@ -688,6 +731,8 @@ void EditorSettingsModal::rebuild(bool keepScroll) {
         name = QStringLiteral("Color");
     else if (m_button == QLatin1String("quickTemplates"))
         name = QStringLiteral("Plantilla");
+    else if (m_button == QLatin1String("hwFont"))
+        name = QStringLiteral("Tipo de letra");
     else if (!m_button.isEmpty())
         name = QStringLiteral("Botón %1 de la tableta").arg(m_button.mid(3).toInt() + 1);
     setSheetTitle(name);
@@ -701,6 +746,13 @@ void EditorSettingsModal::onTapped(const QString& id) {
     } else if (id == QLatin1String("recover")) {
         closeSheet();
         emit recoverRequested();
+    } else if (id.startsWith(QLatin1String("hwFont_"))) {
+        if (m_canvas) {
+            HandwritingBeautifyConfig cfg = m_canvas->handwritingConfig();
+            cfg.fontIndex = id.mid(7).toInt();
+            m_canvas->setHandwritingConfig(cfg);
+        }
+        goBack();
     } else if (id.startsWith(QLatin1String("act"))) {
         setButtonAction(m_button, TabletAction(id.mid(3).toInt()));
         goBack();
@@ -741,8 +793,25 @@ void EditorSettingsModal::onToggled(const QString& id, bool on) {
     if (id == QLatin1String("hold")) m_canvas->setHoldToShapeEnabled(on);
     else if (id == QLatin1String("guides")) m_canvas->setSmartGuidesEnabled(on);
     else if (id == QLatin1String("calc")) m_canvas->setSmartCalcEnabled(on);
+    else if (id == QLatin1String("formulaAuto")) m_canvas->setFormulaAutoEnabled(on);
     else if (id == QLatin1String("eraserTip")) m_canvas->setStylusEraserTipEnabled(on);
     else if (id == QLatin1String("palm")) m_canvas->setPalmRejectionEnabled(on);
+    else if (id == QLatin1String("hwAuto")) {
+        HandwritingBeautifyConfig cfg = m_canvas->handwritingConfig();
+        cfg.autoEnabled = on;
+        m_canvas->setHandwritingConfig(cfg);
+        rebuild();
+    } else if (id == QLatin1String("hwFollow")) {
+        HandwritingBeautifyConfig cfg = m_canvas->handwritingConfig();
+        cfg.followWriting = on;
+        m_canvas->setHandwritingConfig(cfg);
+        rebuild();
+    } else if (id == QLatin1String("hwSnap")) {
+        HandwritingBeautifyConfig cfg = m_canvas->handwritingConfig();
+        cfg.snapToPaperLines = on;
+        m_canvas->setHandwritingConfig(cfg);
+        rebuild();
+    }
 }
 
 bool EditorSettingsModal::event(QEvent* event) {

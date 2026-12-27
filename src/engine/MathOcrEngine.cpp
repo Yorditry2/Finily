@@ -997,11 +997,15 @@ QString MathOcrEngine::defaultModelDir() {
     const QString envOverride = qEnvironmentVariable("FINILY_MATH_MODEL_DIR").trimmed();
     if (!envOverride.isEmpty())
         return envOverride;
-
+#ifdef Q_OS_ANDROID
+    return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
+           + QStringLiteral("/models/pix2text-mfr-1.5");
+#else
     QString genericData = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
     if (genericData.isEmpty())
         genericData = QDir::homePath() + QStringLiteral("/.local/share");
     return genericData + QStringLiteral("/Finily/models/pix2text-mfr-1.5");
+#endif
 }
 
 bool MathOcrEngine::isRuntimeAvailable(QString* errorOut) const {
@@ -1205,6 +1209,11 @@ QImage MathOcrEngine::rasterizeStrokesForOcr(const QVector<Stroke>& strokes,
 QImage MathOcrEngine::rasterizeStrokesForOcrTight(const QVector<Stroke>& strokes,
                                                   const QSet<QString>& selectedIds) {
     return rasterizeStrokesImpl(strokes, selectedIds, 0.065, true);
+}
+
+QImage MathOcrEngine::rasterizeStrokesForOcrBold(const QVector<Stroke>& strokes,
+                                                 const QSet<QString>& selectedIds) {
+    return rasterizeStrokesImpl(strokes, selectedIds, 0.068, false);
 }
 
 MathOcrResult MathOcrEngine::recognizeImage(const QImage& image) {

@@ -86,10 +86,17 @@ void CanvasWidget::eraseArea() {
                   LassoTargetFilter{.ink = anyStroke, .highlighter = anyStroke,
                                     .shapes = m_eraserTargets.shapes, .images = false});
     eraseMedia({}, true);
+    QSet<QString> removedStrokeIds;
     m_erasedAnything |= m_doc.strokes().removeIf([&](const Stroke& s) {
-        return strokes.contains(s.id) && (s.tool == ToolType::Highlighter
-            ? m_eraserTargets.highlighter : m_eraserTargets.ink);
+        if (strokes.contains(s.id) && (s.tool == ToolType::Highlighter
+                ? m_eraserTargets.highlighter : m_eraserTargets.ink)) {
+            removedStrokeIds.insert(s.id);
+            return true;
+        }
+        return false;
     }) > 0;
+    if (removeCalcResultsForStrokes(removedStrokeIds))
+        m_erasedAnything = true;
     if (m_doc.shapes().removeIf([&](const ShapeItem& s) {
             return !s.locked && !s.baseLayer && shapes.contains(s.id);
         })) {
@@ -100,6 +107,40 @@ void CanvasWidget::eraseArea() {
         clearSelection();
         invalidateStaticCache();
     }
+}
+
+bool CanvasWidget::removeCalcResultsForStrokes(const QSet<QString>& removedStrokeIds,
+                                               QRectF* erasedArea) {
+    if (removedStrokeIds.isEmpty())
+        return false;
+    QSet<QString> removedTextIds;
+    for (const TextItem& t : m_doc.texts()) {
+        if (!t.isCalcResult || t.locked || t.baseLayer)
+            continue;
+        bool hit = false;
+        for (const QString& sid : t.calcSourceStrokeIds) {
+            if (removedStrokeIds.contains(sid)) {
+                hit = true;
+                break;
+            }
+        }
+        if (hit) {
+            removedTextIds.insert(t.id);
+            if (erasedArea) {
+                const QRectF b = t.bounds.isEmpty() ? textBounds(t) : t.bounds;
+                *erasedArea |= b.adjusted(-16.0, -16.0, 16.0, 16.0);
+            }
+        }
+    }
+    if (removedTextIds.isEmpty())
+        return false;
+    m_doc.texts().removeIf([&](const TextItem& t) {
+        return removedTextIds.contains(t.id);
+    });
+    m_selectedTextIds.subtract(removedTextIds);
+    if (removedTextIds.contains(m_selectedTextId))
+        m_selectedTextId.clear();
+    return true;
 }
 
 void CanvasWidget::applyEraseAt(const QPointF& worldPos, bool trimToIntersections) {
@@ -300,12 +341,13 @@ void CanvasWidget::applyEraseAt(const QPointF& worldPos, bool trimToIntersection
         }
         if (strokesChanged)
             m_doc.strokes() = std::move(nextStrokes);
+        const bool calcResultsRemoved = removeCalcResultsForStrokes(removedStrokeIds, &erasedArea);
         if (shapesChanged)
             m_doc.shapes() = std::move(shapes);
         pruneSelections(removedStrokeIds, removedShapeIds);
         m_erasedAnything = true;
         // Las figuras arrastran enlaces, ángulos y sombreados de otras zonas: ahí se redibuja todo.
-        if (hadSelection || shapesChanged || !removedShapeIds.isEmpty())
+        if (hadSelection || shapesChanged || calcResultsRemoved || !removedShapeIds.isEmpty())
             invalidateStaticCache();
         else
             invalidateStaticRegion(erasedArea);

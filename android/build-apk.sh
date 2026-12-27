@@ -31,6 +31,31 @@ SUMS
     sha256sum --quiet -c SHA256SUMS
 )
 
+# ONNX Runtime para Android (motor ligero «Letra bonita» PP-OCRv5). Versión fija y comprobada.
+ort="$work/ort"
+(
+    mkdir -p "$ort" && cd "$ort"
+    aar="onnxruntime-android-1.22.0.aar"
+    [[ -f "$aar" ]] || curl -fsSL -o "$aar" \
+        "https://repo1.maven.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/1.22.0/$aar"
+    echo "04a4617a9c797cf49225595e45b5546081cb34c86ac817581141577d3b7dbfe2  $aar" | sha256sum --quiet -c -
+    if [[ ! -f arm64-v8a/libonnxruntime.so || ! -f x86_64/libonnxruntime.so ]]; then
+        python3 - "$aar" <<'PY'
+import os, sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as z:
+    for abi in ("arm64-v8a", "x86_64"):
+        os.makedirs(abi, exist_ok=True)
+        with open(f"{abi}/libonnxruntime.so", "wb") as out:
+            out.write(z.read(f"jni/{abi}/libonnxruntime.so"))
+PY
+    fi
+    cat > SHA256SUMS <<'SUMS'
+999ecfdb5b5a13e4097487773b6d71ce8a075408a237daab072e8f5e817bd78e  arm64-v8a/libonnxruntime.so
+e3e67500ac56271802355bad3a46dcfcb90ce6392d9c4793b5a2c48da0d2a4e9  x86_64/libonnxruntime.so
+SUMS
+    sha256sum --quiet -c SHA256SUMS
+)
+
 keys="$HOME/.config/finily-android"
 if [[ ! -f "$keys/finily.keystore" ]]; then
     mkdir -p "$keys" && chmod 700 "$keys"
@@ -46,6 +71,7 @@ export QT_ANDROID_KEYSTORE_PATH="$keys/finily.keystore" QT_ANDROID_KEYSTORE_ALIA
 "$qt/android_$abi/bin/qt-cmake" -S "$root" -B "$build" -G Ninja \
     -DANDROID_SDK_ROOT="$sdk" -DANDROID_NDK_ROOT="$ndk" -DQT_HOST_PATH="$qt/gcc_64" \
     -DCMAKE_BUILD_TYPE=Release -DQT_ANDROID_SIGN_APK=ON -DFINILY_OPENSSL_DIR="$ssl" \
+    -DFINILY_ORT_DIR="$ort" \
     -DFINILY_PRERELEASE="${FINILY_PRERELEASE:-}" ${FINILY_CMAKE_ARGS:-}
 nice cmake --build "$build" --target apk -j"${JOBS:-2}"
 find "$build/android-build" -name '*.apk' -newer "$build/CMakeCache.txt" -exec ls -la {} +
