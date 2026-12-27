@@ -17,6 +17,10 @@
 #include "ui/home/SheetWidgets.h"
 
 #include <QFileInfo>
+#ifdef Q_OS_ANDROID
+#include <QCoreApplication>
+#include <QJniObject>
+#endif
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QKeyEvent>
@@ -600,9 +604,12 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
         note(QStringLiteral("Se ve al escribir y al resaltar, siempre del color que uses."));
         if (tabletUi()) {
             rows.append(Row{Row::Gap});
-            title(QStringLiteral("Presentación"));
-            rows.append({Row::Action, QStringLiteral("present"), QStringLiteral("Iniciar modo presentar")});
-            note(QStringLiteral("Oculta las barras para dictar clase o grabar pantalla mostrando solo tu hoja y el puntero."));
+            toggle(QStringLiteral("tabletPointer"), QStringLiteral("Mostrar puntero al escribir"),
+                   m_canvas->tabletPointerVisible());
+            rows.append(Row{Row::Gap});
+            title(QStringLiteral("Modo enfoque"));
+            rows.append({Row::Action, QStringLiteral("present"), QStringLiteral("Iniciar modo enfoque")});
+            note(QStringLiteral("Oculta las barras en la tableta mostrando solo tu hoja y el puntero adaptado a cada herramienta."));
         }
     } else if (m_section == QLatin1String("rapida")) {
         const NewDocumentSpec quick = LibraryStore::quickNoteSpec();
@@ -667,6 +674,13 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
             toggle(QStringLiteral("hideTop"), QStringLiteral("Esconder la de arriba"),
                    readAppSetting(QStringLiteral("toolbar/topHidden"), false).toBool());
             note(QStringLiteral("También se esconde deslizándola hacia arriba. Para que vuelva, desliza la línea hacia abajo."));
+            rows.append(Row{Row::Gap});
+            title(QStringLiteral("Pantalla de Android"));
+            toggle(QStringLiteral("androidImmersive"), QStringLiteral("Ocultar barras de Android"),
+                   readAppSetting(QStringLiteral("android/immersiveBars"), false).toBool());
+            toggle(QStringLiteral("androidPinScreen"), QStringLiteral("Bloquear salida accidental (fijar app)"),
+                   readAppSetting(QStringLiteral("android/lockTask"), false).toBool());
+            note(QStringLiteral("Fijar app bloquea la barra de notificaciones y gestos de salida hasta que desactives esta opción."));
         }
         title(QStringLiteral("Documentos abiertos"));
         segments(QStringLiteral("openDocs"), QStringLiteral("Mostrar arriba"),
@@ -804,10 +818,23 @@ void EditorSettingsModal::onToggled(const QString& id, bool on) {
     } else if (id == QLatin1String("hideTop")) {
         writeAppSetting(QStringLiteral("toolbar/topHidden"), on);
         emit barsChanged();
+    } else if (id == QLatin1String("androidImmersive")) {
+        writeAppSetting(QStringLiteral("android/immersiveBars"), on);
+#ifdef Q_OS_ANDROID
+        if (const QJniObject ctx = QNativeInterface::QAndroidApplication::context(); ctx.isValid())
+            ctx.callMethod<void>("setImmersiveBars", "(Z)V", jboolean(on));
+#endif
+    } else if (id == QLatin1String("androidPinScreen")) {
+        writeAppSetting(QStringLiteral("android/lockTask"), on);
+#ifdef Q_OS_ANDROID
+        if (const QJniObject ctx = QNativeInterface::QAndroidApplication::context(); ctx.isValid())
+            ctx.callMethod<void>("setScreenPinned", "(Z)V", jboolean(on));
+#endif
     }
     if (!m_canvas)
         return;
     if (id == QLatin1String("hold")) m_canvas->setHoldToShapeEnabled(on);
+    else if (id == QLatin1String("tabletPointer")) m_canvas->setTabletPointerVisible(on);
     else if (id == QLatin1String("guides")) m_canvas->setSmartGuidesEnabled(on);
     else if (id == QLatin1String("calc")) m_canvas->setSmartCalcEnabled(on);
     else if (id == QLatin1String("formulaAuto")) m_canvas->setFormulaAutoEnabled(on);

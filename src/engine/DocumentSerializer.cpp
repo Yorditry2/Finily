@@ -62,6 +62,8 @@ QJsonObject strokeJson(const Stroke& s) {
         o.insert(QStringLiteral("pressureCurve"), pressureCurveToJson(s.pressureCurve));
     if (s.downstrokeContrast)
         o.insert(QStringLiteral("downstrokeContrast"), true);
+    if (!s.layerId.isEmpty())
+        o.insert(QStringLiteral("layerId"), s.layerId);
     return o;
 }
 
@@ -83,6 +85,8 @@ QJsonObject shapeJson(const ShapeItem& shape) {
                        {"vertices", vertices}};
     if (shape.baseLayer)
         result.insert("baseLayer", true);
+    if (!shape.layerId.isEmpty())
+        result.insert(QStringLiteral("layerId"), shape.layerId);
     if (!shape.label.isEmpty())
         result.insert("label", shape.label);
     if (shape.dimensionGap >= 0.0)
@@ -322,6 +326,8 @@ QJsonObject serializePage(const PageData& document, bool& valid) {
             obj.insert(QStringLiteral("italic"), true);
         if (item.baseLayer)
             obj.insert(QStringLiteral("baseLayer"), true);
+        if (!item.layerId.isEmpty())
+            obj.insert(QStringLiteral("layerId"), item.layerId);
         if (std::abs(item.wrapWidth) > 1e-6)
             obj.insert(QStringLiteral("wrapWidth"), item.wrapWidth);
         if (std::abs(item.rotationDeg) > 1e-6)
@@ -372,6 +378,8 @@ QJsonObject serializePage(const PageData& document, bool& valid) {
             value.insert(QStringLiteral("opacity"), image.opacity);
         if (image.baseLayer)
             value.insert(QStringLiteral("baseLayer"), true);
+        if (!image.layerId.isEmpty())
+            value.insert(QStringLiteral("layerId"), image.layerId);
         if (!image.animatedBytes.isEmpty()) {
             value.insert(QStringLiteral("animatedData"), base64Json(image.animatedBytes));
             if (image.animatedPaused)
@@ -442,6 +450,21 @@ QJsonObject serializePage(const PageData& document, bool& valid) {
         }
         if (!anchors.isEmpty())
             page.insert("noteAnchors", anchors);
+    }
+    if (!document.layers.isEmpty()) {
+        QJsonArray layersArr;
+        for (const auto& layer : document.layers) {
+            layersArr.append(QJsonObject{
+                {"id", layer.id},
+                {"name", layer.name},
+                {"visible", layer.visible},
+                {"locked", layer.locked},
+                {"opacity", std::clamp(layer.opacity, 0.05, 1.0)},
+            });
+        }
+        page.insert(QStringLiteral("layers"), layersArr);
+        if (!document.activeLayerId.isEmpty())
+            page.insert(QStringLiteral("activeLayerId"), document.activeLayerId);
     }
     if (document.backdrop && document.backdrop->isValid()) {
         const auto& backdrop = *document.backdrop;
@@ -675,6 +698,7 @@ PageData deserializePage(const QJsonObject& root,
         s.linePattern = LinePattern(pattern);
         s.id = o.value("id").toString();
         s.groupId = o.value("groupId").toString();
+        s.layerId = o.value("layerId").toString();
         if (s.tool == ToolType::Ballpoint) {
             s.tool = ToolType::Pen;
             s.tipStyle = int(PenTip::Ballpoint);
@@ -735,6 +759,7 @@ PageData deserializePage(const QJsonObject& root,
         shape.linePattern = LinePattern(pattern);
         shape.locked = o.value("locked").toBool(false);
         shape.baseLayer = o.value("baseLayer").toBool(false);
+        shape.layerId = o.value("layerId").toString();
         shape.lineEnding = LineEnding(std::clamp(o.value("lineEnding").toInt(), 0, 2));
         if (shape.linePattern == LinePattern::Arrow || shape.linePattern == LinePattern::DoubleArrow) {
             shape.lineEnding = (shape.linePattern == LinePattern::Arrow)
@@ -871,6 +896,7 @@ PageData deserializePage(const QJsonObject& root,
             image.groupId = o.value("groupId").toString();
         image.locked = o.value("locked").toBool();
         image.baseLayer = o.value("baseLayer").toBool(false);
+        image.layerId = o.value("layerId").toString();
         image.opacity = std::clamp(o.value("opacity").toDouble(1.0), 0.05, 1.0);
         image.pdfSourcePath = o.value("pdfSourcePath").toString();
         image.pdfPageIndex = o.value("pdfPageIndex").toInt(-1);
@@ -930,6 +956,7 @@ PageData deserializePage(const QJsonObject& root,
         item.bold = o.value("bold").toBool(false);
         item.italic = o.value("italic").toBool(false);
         item.baseLayer = o.value("baseLayer").toBool(false);
+        item.layerId = o.value("layerId").toString();
         const double wrap = o.value("wrapWidth").toDouble(0.0);
         item.wrapWidth = isFinite(wrap) && wrap > 0.0 ? std::clamp(wrap, 1.0, 40000.0) : 0.0;
         const double rotation = o.value("rot").toDouble(0.0);
@@ -1033,6 +1060,24 @@ PageData deserializePage(const QJsonObject& root,
     outPage.id = pageId;
     outPage.noteAnchors = std::move(loadedAnchors);
     outPage.notesSourcePageId = notesSourcePageId;
+    for (const auto& lv : root.value("layers").toArray()) {
+        if (!lv.isObject())
+            continue;
+        const QJsonObject lo = lv.toObject();
+        PageLayer layer;
+        layer.id = lo.value("id").toString();
+        if (layer.id.isEmpty())
+            layer.id = freshId();
+        layer.name = lo.value("name").toString();
+        if (layer.name.trimmed().isEmpty())
+            layer.name = QStringLiteral("Capa %1").arg(outPage.layers.size() + 1);
+        layer.visible = lo.value("visible").toBool(true);
+        layer.locked = lo.value("locked").toBool(false);
+        const double op = lo.value("opacity").toDouble(1.0);
+        layer.opacity = isFinite(op) ? std::clamp(op, 0.05, 1.0) : 1.0;
+        outPage.layers.append(std::move(layer));
+    }
+    outPage.activeLayerId = root.value("activeLayerId").toString();
     const auto nsr = root.value("notesSheetRect").toArray();
     if (nsr.size() == 4 && nsr[0].isDouble() && nsr[1].isDouble()
         && nsr[2].isDouble() && nsr[3].isDouble()) {
@@ -1171,41 +1216,87 @@ QImage renderPageThumbnail(const PageData& page, ThemeId themeId,
     drawBackgroundTemplate(painter, tpl, pageTheme,
                            Viewport{0, 0, zoom}, visibleWorld, templateScale, sheet);
     painter.restore();
-    for (bool pdf : {true, false}) {
-        for (const auto& item : images) {
-            if (item.isPdfPage != pdf)
-                continue;
-            QImage pixels = item.image;
-            if (pixels.isNull() && item.isPdfPage && item.pdfPageIndex >= 0
-                && !item.pdfSourcePath.isEmpty() && item.rect.width() > 0.0 && item.rect.height() > 0.0) {
-                const QSize thumbPx(
-                    std::clamp(int(std::ceil(item.rect.width() * zoom * 2.0)), 16, 1024),
-                    std::clamp(int(std::ceil(item.rect.height() * zoom * 2.0)), 16, 1024));
-                pixels = PdfPageCache::renderSync(item.pdfSourcePath, item.pdfPageIndex, thumbPx);
-            }
-            if (!pixels.isNull()) {
-                drawImageItem(painter, item, pixels);
+    const auto drawThumbPdf = [&](const ImageItem& item) {
+        QImage pixels = item.image;
+        if (pixels.isNull() && item.isPdfPage && item.pdfPageIndex >= 0
+            && !item.pdfSourcePath.isEmpty() && item.rect.width() > 0.0 && item.rect.height() > 0.0) {
+            const QSize thumbPx(
+                std::clamp(int(std::ceil(item.rect.width() * zoom * 2.0)), 16, 1024),
+                std::clamp(int(std::ceil(item.rect.height() * zoom * 2.0)), 16, 1024));
+            pixels = PdfPageCache::renderSync(item.pdfSourcePath, item.pdfPageIndex, thumbPx);
+        }
+        if (!pixels.isNull())
+            drawImageItem(painter, item, pixels);
+    };
+    const bool singlePlainLayer = page.layers.isEmpty()
+        || (page.layers.size() == 1 && page.layers.first().visible && page.layers.first().opacity >= 0.999);
+    if (singlePlainLayer) {
+        for (bool pdf : {true, false}) {
+            for (const auto& item : images) {
+                if (item.isPdfPage != pdf)
+                    continue;
+                drawThumbPdf(item);
             }
         }
+        for (const auto& shape : shapes) {
+            if (shape.kind == ShapeKind::ShadedRegion)
+                drawShape(painter, shape);
+        }
+        for (const auto& stroke : strokes) {
+            if (stroke.tool == ToolType::Highlighter)
+                drawStroke(painter, stroke, lightHlBg);
+        }
+        for (const auto& shape : shapes) {
+            if (shape.kind != ShapeKind::ShadedRegion)
+                drawShape(painter, shape);
+        }
+        for (const auto& stroke : strokes) {
+            if (stroke.tool != ToolType::Highlighter)
+                drawStroke(painter, stroke, lightHlBg);
+        }
+        for (const auto& item : texts)
+            drawTextItem(painter, item);
+    } else {
+        for (const auto& item : images) {
+            if (item.isPdfPage)
+                drawThumbPdf(item);
+        }
+        const QString baseId = page.layers.first().id;
+        auto belongsTo = [&](const QString& rawId, const QString& layerId) {
+            if (rawId == layerId)
+                return true;
+            if (layerId == baseId) {
+                return rawId.isEmpty() || std::none_of(page.layers.cbegin(), page.layers.cend(),
+                                                       [&](const PageLayer& l) { return l.id == rawId; });
+            }
+            return false;
+        };
+        for (const auto& layer : page.layers) {
+            if (!layer.visible)
+                continue;
+            painter.save();
+            painter.setOpacity(painter.opacity() * std::clamp(layer.opacity, 0.05, 1.0));
+            for (const auto& item : images)
+                if (!item.isPdfPage && belongsTo(item.layerId, layer.id))
+                    drawThumbPdf(item);
+            for (const auto& shape : shapes)
+                if (shape.kind == ShapeKind::ShadedRegion && belongsTo(shape.layerId, layer.id))
+                    drawShape(painter, shape);
+            for (const auto& stroke : strokes)
+                if (stroke.tool == ToolType::Highlighter && belongsTo(stroke.layerId, layer.id))
+                    drawStroke(painter, stroke, lightHlBg);
+            for (const auto& shape : shapes)
+                if (shape.kind != ShapeKind::ShadedRegion && belongsTo(shape.layerId, layer.id))
+                    drawShape(painter, shape);
+            for (const auto& stroke : strokes)
+                if (stroke.tool != ToolType::Highlighter && belongsTo(stroke.layerId, layer.id))
+                    drawStroke(painter, stroke, lightHlBg);
+            for (const auto& item : texts)
+                if (belongsTo(item.layerId, layer.id))
+                    drawTextItem(painter, item);
+            painter.restore();
+        }
     }
-    for (const auto& shape : shapes) {
-        if (shape.kind == ShapeKind::ShadedRegion)
-            drawShape(painter, shape);
-    }
-    for (const auto& stroke : strokes) {
-        if (stroke.tool == ToolType::Highlighter)
-            drawStroke(painter, stroke, lightHlBg);
-    }
-    for (const auto& shape : shapes) {
-        if (shape.kind != ShapeKind::ShadedRegion)
-            drawShape(painter, shape);
-    }
-    for (const auto& stroke : strokes) {
-        if (stroke.tool != ToolType::Highlighter)
-            drawStroke(painter, stroke, lightHlBg);
-    }
-    for (const auto& item : texts)
-        drawTextItem(painter, item);
     painter.end();
     image.setDevicePixelRatio(2.0);
     return image;

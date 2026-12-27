@@ -477,6 +477,13 @@ void EditorTopBar::setMagnifierOpen(bool open) {
     update();
 }
 
+void EditorTopBar::setLayersOpen(bool open) {
+    if (m_layersOpen == open)
+        return;
+    m_layersOpen = open;
+    update();
+}
+
 void EditorTopBar::syncFromCanvas(CanvasWidget* canvas) {
     if (!canvas || (m_canUndo == canvas->canUndo() && m_canRedo == canvas->canRedo()))
         return;
@@ -533,6 +540,7 @@ void EditorTopBar::rebuildHits() {
     // En la tableta, solo páginas y «más»: lo que se usa poco va dentro.
     const QVector<QPair<HitKind, QString>> actions = tabletUi()
         ? QVector<QPair<HitKind, QString>>{{HitKind::Magnifier, QStringLiteral("search")},
+                                           {HitKind::Layers, QStringLiteral("layers")},
                                            {HitKind::Pages, QStringLiteral("pages")},
                                            {HitKind::More, QStringLiteral("more")}}
         : QVector<QPair<HitKind, QString>>{{HitKind::Split, {}}, {HitKind::Paper, QStringLiteral("paper")},
@@ -803,7 +811,8 @@ void EditorTopBar::paintBar(QPainter& p) {
             fg.setAlphaF(0.28);
 
         const qreal icSz = 22.0;
-        if (h.kind == HitKind::Magnifier && m_magnifierOpen) {
+        if ((h.kind == HitKind::Magnifier && m_magnifierOpen)
+            || (h.kind == HitKind::Layers && m_layersOpen)) {
             p.setPen(Qt::NoPen);
             p.setBrush(m_pal.selectionBlue);
             p.drawRoundedRect(h.rect.adjusted(2.0, 2.0, -2.0, -2.0), btnRad - 2.0, btnRad - 2.0);
@@ -1038,6 +1047,7 @@ void EditorTopBar::mouseReleaseEvent(QMouseEvent* event) {
     case HitKind::Export: emit exportRequested(anchorInParent); break;
     case HitKind::Gear: emit gearRequested(); break;
     case HitKind::Magnifier: emit magnifierRequested(); break;
+    case HitKind::Layers: emit layersRequested(anchorInParent); break;
     case HitKind::Pages: emit pagesRequested(anchorInParent); break;
     case HitKind::More: emit moreRequested(anchorInParent); break;
     default: break;

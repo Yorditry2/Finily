@@ -304,6 +304,7 @@ void CanvasWidget::beginPolylineTap(const QPointF& screen, const QPointF& world)
         m_polylineVertices.clear();
         m_activeShape = {};
         m_activeShape.id = freshId();
+        m_activeShape.layerId = activeLayerId();
         m_activeShape.kind = ShapeKind::Polyline;
         m_activeShape.color = m_color;
         m_activeShape.size = m_size;
@@ -372,6 +373,7 @@ void CanvasWidget::beginShapeInput(const QPointF& world) {
     m_activeGuides = snap.guides;
     m_activeShape = {};
     m_activeShape.id = freshId();
+    m_activeShape.layerId = activeLayerId();
     m_activeShape.kind = activeKind;
     m_activeShape.color = m_color;
     m_activeShape.size = m_size;
@@ -775,6 +777,7 @@ void CanvasWidget::triggerHoldToShape() {
                 autoAngle->bounds = computeShapeBounds(*autoAngle);
             }
             pushUndoSnapshot(currentSnapshot());
+            autoAngle->layerId = activeLayerId();
             m_doc.shapes().append(*autoAngle);
             attachNewShape(m_doc.shapes());
             finishAutoGeometry(*autoAngle);

@@ -24,6 +24,7 @@
 #include "ui/editor/EditorColorPopover.h"
 #include "ui/editor/EditorEdgeMarkCapsule.h"
 #include "ui/editor/EditorExportSheet.h"
+#include "ui/editor/EditorLayersPopover.h"
 #include "ui/editor/EditorPagesPopover.h"
 #include "ui/editor/EditorMagnifier.h"
 #include "ui/editor/EditorPaperSheet.h"
@@ -3122,20 +3123,112 @@ private slots:
         QVERIFY(!tools->isVisible());
         QVERIFY(!options->isVisible());
 
-        // Hover con lápiz muestra el puntero personalizado en tableta sin errores.
+        // Puntero personalizado desactivado por defecto en tableta al salir de Modo enfoque,
+        // y visible por herramienta cuando se activa (o dentro de Modo enfoque).
+        QVERIFY(!c.tabletPointerVisible());
+        c.setTabletPointerVisible(true);
+        QVERIFY(c.tabletPointerVisible());
+
         static const QPointingDevice dev(QStringLiteral("spen"), 88, QInputDevice::DeviceType::Stylus,
                                          QPointingDevice::PointerType::Pen,
                                          QInputDevice::Capability::Position | QInputDevice::Capability::Pressure, 1, 3);
-        QTabletEvent hover(QEvent::TabletMove, &dev, {400, 300}, {400, 300},
-                           0.0, 0, 0, 0, 0, 0, Qt::NoModifier, Qt::NoButton, Qt::NoButton);
-        QApplication::sendEvent(&c, &hover);
-        const QPixmap pm = c.grab();
-        QVERIFY(!pm.isNull());
+        for (const ToolType tool : {ToolType::Pen, ToolType::Highlighter, ToolType::Shape, ToolType::Text, ToolType::Laser}) {
+            c.setTool(tool);
+            QTabletEvent hover(QEvent::TabletMove, &dev, {400, 300}, {400, 300},
+                               0.0, 0, 0, 0, 0, 0, Qt::NoModifier, Qt::NoButton, Qt::NoButton);
+            QApplication::sendEvent(&c, &hover);
+            const QPixmap pm = c.grab();
+            QVERIFY(!pm.isNull());
+        }
+        c.setTabletPointerVisible(false);
+        QVERIFY(!c.tabletPointerVisible());
 
         bar.setPresentationMode(false);
         QVERIFY(!bar.presentationMode());
         QVERIFY(!c.presentationMode());
         QVERIFY(top->isVisible());
+    }
+
+    void layersVisibilityLockEraseSelectionAndUndoRedo() {
+        const ScopedTestPaths paths;
+        const bool hadTablet = qEnvironmentVariableIsSet("FINILY_TABLET");
+        const QByteArray oldTablet = qgetenv("FINILY_TABLET");
+        qputenv("FINILY_TABLET", "1");
+        auto restore = qScopeGuard([hadTablet, oldTablet] {
+            if (hadTablet)
+                qputenv("FINILY_TABLET", oldTablet);
+            else
+                qunsetenv("FINILY_TABLET");
+        });
+
+        CanvasWidget c;
+        c.resize(900, 600);
+        c.newDocument();
+        c.setViewport({0, 0, 1.0});
+        c.setTool(ToolType::Pen);
+
+        // Trazo en Capa 1
+        mouse(c, QEvent::MouseButtonPress, {120, 150});
+        mouse(c, QEvent::MouseMove, {260, 150});
+        mouse(c, QEvent::MouseButtonRelease, {260, 150});
+        QCOMPARE(c.pageDataAt(0)->strokes.size(), 1);
+
+        // Nueva capa y trazo en Capa 2
+        const QString layer2 = c.addLayer(QStringLiteral("Boceto"));
+        const auto layers = c.currentLayers();
+        QCOMPARE(layers.size(), 2);
+        const QString layer1 = layers.first().id;
+        QCOMPARE(c.activeLayerId(), layer2);
+        QCOMPARE(c.layerItemCount(layer1), 1);
+
+        mouse(c, QEvent::MouseButtonPress, {120, 260});
+        mouse(c, QEvent::MouseMove, {260, 260});
+        mouse(c, QEvent::MouseButtonRelease, {260, 260});
+        QCOMPARE(c.pageDataAt(0)->strokes.size(), 2);
+        QCOMPARE(c.layerItemCount(layer2), 1);
+
+        // Bloquear Capa 1: ni toque ni borrador deben afectarla; Capa 2 sigue editable.
+        QVERIFY(c.setLayerLocked(layer1, true));
+        QVERIFY(!c.touchTapAt({190, 150}));
+        c.setTool(ToolType::Eraser);
+        c.setEraserMode(EraserMode::Stroke);
+        c.setEraserSize(18.0);
+        mouse(c, QEvent::MouseButtonPress, {190, 150});
+        mouse(c, QEvent::MouseButtonRelease, {190, 150});
+        QCOMPARE(c.layerItemCount(layer1), 1);
+
+        QVERIFY(c.touchTapAt({190, 260}));
+        QVERIFY(c.hasLassoSelection());
+        c.clearSelection();
+
+        // Ocultar Capa 2 cambia la imagen y bloquea selección.
+        const QImage withL2 = c.grab().toImage();
+        QVERIFY(c.setLayerVisible(layer2, false));
+        const QImage withoutL2 = c.grab().toImage();
+        QVERIFY(withL2 != withoutL2);
+        QVERIFY(!c.touchTapAt({190, 260}));
+        QVERIFY(c.setLayerVisible(layer2, true));
+
+        // Opacidad, renombre, reordenamiento, combinación y Undo/Redo.
+        QVERIFY(c.setLayerOpacity(layer2, 0.5));
+        QVERIFY(c.renameLayer(layer2, QStringLiteral("Notas")));
+        QCOMPARE(c.currentLayers()[1].name, QStringLiteral("Notas"));
+        QVERIFY(c.moveLayer(1, 0));
+        QCOMPARE(c.currentLayers()[0].id, layer2);
+        QVERIFY(c.moveLayer(0, 1));
+        QVERIFY(c.mergeLayerDown(layer2));
+        QCOMPARE(c.currentLayers().size(), 1);
+        QCOMPARE(c.layerItemCount(c.currentLayers().first().id), 2);
+        c.undo();
+        QCOMPARE(c.currentLayers().size(), 2);
+
+        // Panel EditorLayersPopover renderiza en claro y oscuro sin fallos.
+        EditorLayersPopover pop(&c);
+        pop.syncFromCanvas();
+        pop.applyEditorTheme(false);
+        QVERIFY(!pop.grab().isNull());
+        pop.applyEditorTheme(true);
+        QVERIFY(!pop.grab().isNull());
     }
 };
 

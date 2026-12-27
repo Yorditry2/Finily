@@ -368,7 +368,7 @@ bool CanvasWidget::tryBeginTextInput(const QPointF& screen, const QPointF& world
     }
     const TextItem* hitItem = nullptr;
     for (qsizetype i = texts.size(); i-- > 0;) {
-        if (hitTextBody(texts.at(i), world, 8.0 / zoom)) {
+        if (isLayerEditable(texts.at(i).layerId) && hitTextBody(texts.at(i), world, 8.0 / zoom)) {
             hitItem = &texts.at(i);
             break;
         }
@@ -416,6 +416,7 @@ bool CanvasWidget::tryBeginTextInput(const QPointF& screen, const QPointF& world
         const InlineTextState remembered = inlineTextState();
         TextItem draft;
         draft.id = freshId();
+        draft.layerId = activeLayerId();
         draft.pos = world;
         draft.fontSize = remembered.fontSize;
         draft.fontFamilyIndex = remembered.fontFamilyIndex;

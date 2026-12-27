@@ -1142,6 +1142,7 @@ void CanvasWidget::loadToolBanksAndSettings() {
         ? settings->value(QStringLiteral("tablet/palmRejection"), true).toBool()
         : settings->value(QStringLiteral("ink/palmRejection"), true).toBool();
     m_palmRejectionEnabled = palmDef;
+    m_tabletPointerVisible = settings->value(QStringLiteral("tablet/showPointer"), false).toBool();
     m_contactFilterLevel =
         std::clamp(settings->value(QStringLiteral("tablet/contactFilter"), 1).toInt(), 0, 2);
 
@@ -1511,9 +1512,434 @@ void CanvasWidget::setPresentationMode(bool enabled) {
     m_presentationMode = enabled;
     if (enabled)
         clearSelection();
+    else if (!m_tabletPointerVisible)
+        clearPenCursor();
     updateCursorShape();
     update();
     emit stateChanged();
+}
+
+void CanvasWidget::setTabletPointerVisible(bool visible) {
+    if (m_tabletPointerVisible == visible)
+        return;
+    m_tabletPointerVisible = visible;
+    writeAppSetting(QStringLiteral("tablet/showPointer"), visible);
+    if (!visible && !m_presentationMode)
+        clearPenCursor();
+    updateCursorShape();
+    update();
+    emit stateChanged();
+}
+
+// ---------------- Capas por página ----------------
+
+QVector<PageLayer> CanvasWidget::currentLayers() const {
+    const auto& layers = m_doc.currentPage().layers;
+    if (layers.isEmpty())
+        return {PageLayer{QString(), tr("Capa 1"), true, false, 1.0}};
+    return layers;
+}
+
+void CanvasWidget::ensureLayersMaterialized() {
+    auto& page = m_doc.currentPage();
+    if (!page.layers.isEmpty())
+        return;
+    page.layers.append(PageLayer{QStringLiteral("layer_0"), tr("Capa 1"), true, false, 1.0});
+    page.activeLayerId = QStringLiteral("layer_0");
+}
+
+QString CanvasWidget::itemLayerKey(const QString& layerId) const {
+    const auto& layers = m_doc.currentPage().layers;
+    if (layers.isEmpty())
+        return QString();
+    if (!layerId.isEmpty()) {
+        for (const auto& l : layers) {
+            if (l.id == layerId)
+                return layerId;
+        }
+    }
+    return layers.first().id;
+}
+
+QString CanvasWidget::activeLayerId() const {
+    const auto& page = m_doc.currentPage();
+    if (page.layers.isEmpty())
+        return QString();
+    if (!page.activeLayerId.isEmpty()) {
+        for (const auto& l : page.layers) {
+            if (l.id == page.activeLayerId)
+                return page.activeLayerId;
+        }
+    }
+    return page.layers.first().id;
+}
+
+void CanvasWidget::setActiveLayer(const QString& layerId) {
+    auto& page = m_doc.currentPage();
+    if (page.layers.isEmpty())
+        return;
+    for (const auto& l : page.layers) {
+        if (l.id == layerId) {
+            if (page.activeLayerId != layerId) {
+                page.activeLayerId = layerId;
+                emit stateChanged();
+            }
+            return;
+        }
+    }
+}
+
+bool CanvasWidget::isLayerVisible(const QString& layerId) const {
+    const auto& layers = m_doc.currentPage().layers;
+    if (layers.isEmpty())
+        return true;
+    const QString key = itemLayerKey(layerId);
+    for (const auto& l : layers) {
+        if (l.id == key)
+            return l.visible;
+    }
+    return true;
+}
+
+bool CanvasWidget::isLayerEditable(const QString& layerId) const {
+    const auto& layers = m_doc.currentPage().layers;
+    if (layers.isEmpty())
+        return true;
+    const QString key = itemLayerKey(layerId);
+    for (const auto& l : layers) {
+        if (l.id == key)
+            return l.visible && !l.locked;
+    }
+    return true;
+}
+
+double CanvasWidget::layerOpacity(const QString& layerId) const {
+    const auto& layers = m_doc.currentPage().layers;
+    if (layers.isEmpty())
+        return 1.0;
+    const QString key = itemLayerKey(layerId);
+    for (const auto& l : layers) {
+        if (l.id == key)
+            return std::clamp(l.opacity, 0.05, 1.0);
+    }
+    return 1.0;
+}
+
+bool CanvasWidget::isActiveLayerEditable() const {
+    return isLayerEditable(activeLayerId());
+}
+
+void CanvasWidget::pruneSelectionForHiddenOrLockedLayers() {
+    if (!m_selectedShapeId.isEmpty()) {
+        if (const auto* s = findShapeById(m_selectedShapeId); !s || !isLayerEditable(s->layerId))
+            m_selectedShapeId.clear();
+    }
+    if (!m_selectedImageId.isEmpty()) {
+        bool keep = false;
+        for (const auto& img : m_doc.images()) {
+            if (img.id == m_selectedImageId && isLayerEditable(img.layerId)) {
+                keep = true;
+                break;
+            }
+        }
+        if (!keep)
+            m_selectedImageId.clear();
+    }
+    if (!m_selectedTextId.isEmpty()) {
+        bool keep = false;
+        for (const auto& t : m_doc.texts()) {
+            if (t.id == m_selectedTextId && isLayerEditable(t.layerId)) {
+                keep = true;
+                break;
+            }
+        }
+        if (!keep)
+            m_selectedTextId.clear();
+    }
+    m_selectedStrokeIds.removeIf([&](const QString& id) {
+        for (const auto& st : m_doc.strokes())
+            if (st.id == id)
+                return !isLayerEditable(st.layerId);
+        return true;
+    });
+    m_selectedShapeIds.removeIf([&](const QString& id) {
+        for (const auto& sh : m_doc.shapes())
+            if (sh.id == id)
+                return !isLayerEditable(sh.layerId);
+        return true;
+    });
+    m_selectedTextIds.removeIf([&](const QString& id) {
+        for (const auto& t : m_doc.texts())
+            if (t.id == id)
+                return !isLayerEditable(t.layerId);
+        return true;
+    });
+    m_selectedImageIds.removeIf([&](const QString& id) {
+        for (const auto& img : m_doc.images())
+            if (img.id == id)
+                return !isLayerEditable(img.layerId);
+        return true;
+    });
+    if (hasLassoSelection())
+        m_lassoBounds = lassoSelectionBounds();
+    else
+        m_lassoBounds = QRectF();
+}
+
+QString CanvasWidget::addLayer(const QString& name) {
+    pushUndoSnapshot(currentSnapshot());
+    ensureLayersMaterialized();
+    auto& page = m_doc.currentPage();
+    PageLayer layer;
+    layer.id = freshId();
+    const QString cleaned = name.trimmed().left(48);
+    layer.name = cleaned.isEmpty() ? tr("Capa %1").arg(page.layers.size() + 1) : cleaned;
+    layer.visible = true;
+    layer.locked = false;
+    layer.opacity = 1.0;
+    page.layers.append(layer);
+    page.activeLayerId = layer.id;
+    invalidateStaticCache();
+    saveAutosave();
+    emit stateChanged();
+    update();
+    return layer.id;
+}
+
+bool CanvasWidget::removeLayer(const QString& layerId) {
+    auto& page = m_doc.currentPage();
+    if (page.layers.size() <= 1)
+        return false;
+    qsizetype idx = -1;
+    for (qsizetype i = 0; i < page.layers.size(); ++i) {
+        if (page.layers.at(i).id == layerId) {
+            idx = i;
+            break;
+        }
+    }
+    if (idx < 0)
+        return false;
+    pushUndoSnapshot(currentSnapshot());
+    const QString fallbackId = (idx == 0) ? page.layers.at(1).id : page.layers.first().id;
+    // Remap orphaned items before deleting so only this layer's items disappear.
+    for (auto& st : page.strokes)
+        if (itemLayerKey(st.layerId) != layerId)
+            st.layerId = itemLayerKey(st.layerId);
+    for (auto& sh : page.shapes)
+        if (itemLayerKey(sh.layerId) != layerId)
+            sh.layerId = itemLayerKey(sh.layerId);
+    for (auto& img : page.images)
+        if (!img.isPdfPage && itemLayerKey(img.layerId) != layerId)
+            img.layerId = itemLayerKey(img.layerId);
+    for (auto& t : page.texts)
+        if (itemLayerKey(t.layerId) != layerId)
+            t.layerId = itemLayerKey(t.layerId);
+
+    page.strokes.removeIf([&](const Stroke& st) { return itemLayerKey(st.layerId) == layerId; });
+    page.shapes.removeIf([&](const ShapeItem& sh) { return itemLayerKey(sh.layerId) == layerId; });
+    page.images.removeIf([&](const ImageItem& img) { return !img.isPdfPage && itemLayerKey(img.layerId) == layerId; });
+    page.texts.removeIf([&](const TextItem& t) { return itemLayerKey(t.layerId) == layerId; });
+    page.layers.removeAt(idx);
+    if (page.activeLayerId == layerId)
+        page.activeLayerId = (idx > 0 && idx - 1 < page.layers.size()) ? page.layers.at(idx - 1).id : fallbackId;
+    pruneSelectionForHiddenOrLockedLayers();
+    invalidateStaticCache();
+    saveAutosave();
+    emit stateChanged();
+    update();
+    return true;
+}
+
+bool CanvasWidget::renameLayer(const QString& layerId, const QString& name) {
+    const QString cleaned = name.trimmed().left(48);
+    if (cleaned.isEmpty())
+        return false;
+    auto& page = m_doc.currentPage();
+    if (page.layers.isEmpty()) {
+        if (!layerId.isEmpty())
+            return false;
+        pushUndoSnapshot(currentSnapshot());
+        ensureLayersMaterialized();
+        page.layers[0].name = cleaned;
+        saveAutosave();
+        emit stateChanged();
+        return true;
+    }
+    for (auto& l : page.layers) {
+        if (l.id == layerId) {
+            if (l.name == cleaned)
+                return false;
+            pushUndoSnapshot(currentSnapshot());
+            l.name = cleaned;
+            saveAutosave();
+            emit stateChanged();
+            return true;
+        }
+    }
+    return false;
+}
+
+bool CanvasWidget::setLayerVisible(const QString& layerId, bool visible) {
+    auto& page = m_doc.currentPage();
+    if (page.layers.isEmpty()) {
+        if (!layerId.isEmpty() || visible)
+            return false;
+        pushUndoSnapshot(currentSnapshot());
+        ensureLayersMaterialized();
+        page.layers[0].visible = false;
+        pruneSelectionForHiddenOrLockedLayers();
+        invalidateStaticCache();
+        saveAutosave();
+        emit stateChanged();
+        update();
+        return true;
+    }
+    for (auto& l : page.layers) {
+        if (l.id == layerId) {
+            if (l.visible == visible)
+                return false;
+            pushUndoSnapshot(currentSnapshot());
+            l.visible = visible;
+            pruneSelectionForHiddenOrLockedLayers();
+            invalidateStaticCache();
+            saveAutosave();
+            emit stateChanged();
+            update();
+            return true;
+        }
+    }
+    return false;
+}
+
+bool CanvasWidget::setLayerLocked(const QString& layerId, bool locked) {
+    auto& page = m_doc.currentPage();
+    if (page.layers.isEmpty()) {
+        if (!layerId.isEmpty() || !locked)
+            return false;
+        pushUndoSnapshot(currentSnapshot());
+        ensureLayersMaterialized();
+        page.layers[0].locked = true;
+        pruneSelectionForHiddenOrLockedLayers();
+        saveAutosave();
+        emit stateChanged();
+        update();
+        return true;
+    }
+    for (auto& l : page.layers) {
+        if (l.id == layerId) {
+            if (l.locked == locked)
+                return false;
+            pushUndoSnapshot(currentSnapshot());
+            l.locked = locked;
+            pruneSelectionForHiddenOrLockedLayers();
+            saveAutosave();
+            emit stateChanged();
+            update();
+            return true;
+        }
+    }
+    return false;
+}
+
+bool CanvasWidget::setLayerOpacity(const QString& layerId, double opacity) {
+    const double clamped = std::clamp(opacity, 0.05, 1.0);
+    auto& page = m_doc.currentPage();
+    if (page.layers.isEmpty()) {
+        if (!layerId.isEmpty() || std::abs(clamped - 1.0) < 1e-3)
+            return false;
+        ensureLayersMaterialized();
+        page.layers[0].opacity = clamped;
+        invalidateStaticCache();
+        saveAutosave();
+        emit stateChanged();
+        update();
+        return true;
+    }
+    for (auto& l : page.layers) {
+        if (l.id == layerId) {
+            if (std::abs(l.opacity - clamped) < 1e-3)
+                return false;
+            l.opacity = clamped;
+            invalidateStaticCache();
+            saveAutosave();
+            emit stateChanged();
+            update();
+            return true;
+        }
+    }
+    return false;
+}
+
+bool CanvasWidget::moveLayer(int fromIndex, int toIndex) {
+    auto& page = m_doc.currentPage();
+    const int n = int(page.layers.size());
+    if (n <= 1 || fromIndex < 0 || fromIndex >= n || toIndex < 0 || toIndex >= n || fromIndex == toIndex)
+        return false;
+    pushUndoSnapshot(currentSnapshot());
+    const QString oldBase = page.layers.first().id;
+    // Materialize empty layerId onto oldBase before reordering so items stay in their layer.
+    for (auto& st : page.strokes)
+        if (st.layerId.isEmpty()) st.layerId = oldBase;
+    for (auto& sh : page.shapes)
+        if (sh.layerId.isEmpty()) sh.layerId = oldBase;
+    for (auto& img : page.images)
+        if (!img.isPdfPage && img.layerId.isEmpty()) img.layerId = oldBase;
+    for (auto& t : page.texts)
+        if (t.layerId.isEmpty()) t.layerId = oldBase;
+    page.layers.move(fromIndex, toIndex);
+    invalidateStaticCache();
+    saveAutosave();
+    emit stateChanged();
+    update();
+    return true;
+}
+
+bool CanvasWidget::mergeLayerDown(const QString& layerId) {
+    auto& page = m_doc.currentPage();
+    if (page.layers.size() <= 1)
+        return false;
+    qsizetype idx = -1;
+    for (qsizetype i = 0; i < page.layers.size(); ++i) {
+        if (page.layers.at(i).id == layerId) {
+            idx = i;
+            break;
+        }
+    }
+    if (idx <= 0)
+        return false;
+    pushUndoSnapshot(currentSnapshot());
+    const QString belowId = page.layers.at(idx - 1).id;
+    for (auto& st : page.strokes)
+        if (itemLayerKey(st.layerId) == layerId) st.layerId = belowId;
+    for (auto& sh : page.shapes)
+        if (itemLayerKey(sh.layerId) == layerId) sh.layerId = belowId;
+    for (auto& img : page.images)
+        if (!img.isPdfPage && itemLayerKey(img.layerId) == layerId) img.layerId = belowId;
+    for (auto& t : page.texts)
+        if (itemLayerKey(t.layerId) == layerId) t.layerId = belowId;
+    page.layers.removeAt(idx);
+    if (page.activeLayerId == layerId)
+        page.activeLayerId = belowId;
+    pruneSelectionForHiddenOrLockedLayers();
+    invalidateStaticCache();
+    saveAutosave();
+    emit stateChanged();
+    update();
+    return true;
+}
+
+int CanvasWidget::layerItemCount(const QString& layerId) const {
+    const auto& page = m_doc.currentPage();
+    int count = 0;
+    for (const auto& st : page.strokes)
+        if (itemLayerKey(st.layerId) == layerId) ++count;
+    for (const auto& sh : page.shapes)
+        if (itemLayerKey(sh.layerId) == layerId) ++count;
+    for (const auto& img : page.images)
+        if (!img.isPdfPage && itemLayerKey(img.layerId) == layerId) ++count;
+    for (const auto& t : page.texts)
+        if (itemLayerKey(t.layerId) == layerId) ++count;
+    return count;
 }
 
 void CanvasWidget::setStylusOnlyNavigation(bool enabled) {
@@ -2282,11 +2708,11 @@ void CanvasWidget::tabletEvent(QTabletEvent* event) {
             return;
         }
         if (tabletUi() && !useEraser) {
-            const bool showPen = !m_spaceHeld
+            const bool showPen = (m_tabletPointerVisible || m_presentationMode) && !m_spaceHeld
                 && (m_tool == ToolType::Pen || m_tool == ToolType::Ballpoint
                     || m_tool == ToolType::Highlighter || m_tool == ToolType::Laser
                     || m_tool == ToolType::Shape || m_tool == ToolType::Polyline
-                    || m_presentationMode);
+                    || m_tool == ToolType::Text || m_presentationMode);
             updatePenCursor(screenToWorld(event->position()), showPen);
         }
         moveInput(event->position(), event->pressure(), event->xTilt(), event->yTilt(),

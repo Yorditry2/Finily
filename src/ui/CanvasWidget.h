@@ -234,6 +234,22 @@ public:
     void setTouchSelectionActive(bool active);
     bool presentationMode() const { return m_presentationMode; }
     void setPresentationMode(bool enabled);
+    bool tabletPointerVisible() const { return m_tabletPointerVisible; }
+    void setTabletPointerVisible(bool visible);
+
+    // Capas por página (retrocompatible: vacío = una sola capa implícita).
+    QVector<PageLayer> currentLayers() const;
+    QString activeLayerId() const;
+    void setActiveLayer(const QString& layerId);
+    QString addLayer(const QString& name = {});
+    bool removeLayer(const QString& layerId);
+    bool renameLayer(const QString& layerId, const QString& name);
+    bool setLayerVisible(const QString& layerId, bool visible);
+    bool setLayerLocked(const QString& layerId, bool locked);
+    bool setLayerOpacity(const QString& layerId, double opacity);
+    bool moveLayer(int fromIndex, int toIndex);
+    bool mergeLayerDown(const QString& layerId);
+    int layerItemCount(const QString& layerId) const;
     void releasePull();
     bool isPulled() const { return !m_pullShown.isNull(); }
     void setCustomSwatchColor(ToolType tool, const QColor& color, bool live = false);
@@ -1137,6 +1153,7 @@ private:
     std::function<void()> m_cropToOtherSide;
     bool m_touchSelectionActive = false;
     bool m_presentationMode = false;
+    bool m_tabletPointerVisible = false;
 
     // Composición de un cuadro (área `dirty`, lógica) sobre `p`: la comparten el camino raster
     // (paintEvent) y el GPU (GpuCanvasSurface compone en su espejo CPU y sube el rect sucio).
@@ -1146,6 +1163,14 @@ private:
     void setupGpuCanvas();
     void fallbackToRaster(const QString& reason);
     GpuCanvasSurface* m_gpuSurface = nullptr; // null = raster
+
+    void ensureLayersMaterialized();
+    QString itemLayerKey(const QString& layerId) const;
+    bool isLayerVisible(const QString& layerId) const;
+    bool isLayerEditable(const QString& layerId) const;
+    double layerOpacity(const QString& layerId) const;
+    bool isActiveLayerEditable() const;
+    void pruneSelectionForHiddenOrLockedLayers();
 
     // Dual-layer backing cache for <0.5ms live drawing latency
     QImage m_staticCache;

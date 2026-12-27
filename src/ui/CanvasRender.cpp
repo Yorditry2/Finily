@@ -306,41 +306,13 @@ void CanvasWidget::paintStaticCacheRegion(QPainter& p,
     }
 
     p.setRenderHint(QPainter::SmoothPixmapTransform);
-    for (int pass = 0; pass < 2; ++pass) {
-        for (const auto& image : images) {
-            if (image.isPdfPage != (pass == 0) || image.id == m_selectedImageId
-                || m_selectedImageIds.contains(image.id) || !image.animatedBytes.isEmpty()
-                || !image.rect.intersects(cullVisible))
-                continue;
-            if (image.isPdfPage) {
-                p.fillRect(image.rect, Qt::white);
-            }
-            if (!image.isPdfPage) {
-                drawImageItem(p, image, image.image);
-                continue;
-            }
-            p.save();
-            p.setOpacity(p.opacity() * image.opacity);
-            drawPdfPage(p, image, vp, dpr, cullVisible);
-            p.restore();
-        }
-    }
-
+    const auto& pageLayers = m_doc.currentPage().layers;
+    const bool singlePlainLayer = pageLayers.isEmpty()
+        || (pageLayers.size() == 1 && pageLayers.first().visible && pageLayers.first().opacity >= 0.999);
     const bool lightBackdrop = m_doc.currentPage().backdrop
         && m_doc.currentPage().backdrop->isValid()
         && m_doc.currentPage().backdrop->solidColor.lightness() > 140;
     const bool lightHlBg = !theme.isDark || hasPdfPage || lightBackdrop;
-    auto drawPass = [&](QPainter& target, bool highlights) {
-        for (const auto& stroke : strokes) {
-            if ((stroke.tool == ToolType::Highlighter) != highlights
-                || m_selectedStrokeIds.contains(stroke.id)
-                || (m_hwTransition.active && m_hwTransition.hiddenStrokeIds.contains(stroke.id)))
-                continue;
-            const double margin = std::max(16.0, stroke.size * 5.0);
-            if (stroke.bounds.adjusted(-margin, -margin, margin, margin).intersects(cullVisible))
-                drawStroke(target, stroke, lightHlBg);
-        }
-    };
     auto isAttachedAngleToSelected = [&](const ShapeItem& sh) {
         if ((sh.kind != ShapeKind::AngleMarker && sh.kind != ShapeKind::RightAngle)
             || m_selectedShapeIds.isEmpty() || sh.attachments.isEmpty())
@@ -348,30 +320,128 @@ void CanvasWidget::paintStaticCacheRegion(QPainter& p,
         return std::any_of(sh.attachments.cbegin(), sh.attachments.cend(),
                            [&](const ShapeAttachment& att) { return m_selectedShapeIds.contains(att.targetId); });
     };
-    auto drawShapes = [&](QPainter& target, bool shading) {
-        for (const auto& shape : shapes) {
-            if ((shape.kind == ShapeKind::ShadedRegion) == shading && shape.id != m_selectedShapeId
-                && !m_selectedShapeIds.contains(shape.id) && !isAttachedAngleToSelected(shape)
-                && (shape.bounds.isEmpty() || shape.bounds.intersects(cullVisible)))
-                drawShape(target, shape);
+    if (singlePlainLayer) {
+        for (int pass = 0; pass < 2; ++pass) {
+            for (const auto& image : images) {
+                if (image.isPdfPage != (pass == 0) || image.id == m_selectedImageId
+                    || m_selectedImageIds.contains(image.id) || !image.animatedBytes.isEmpty()
+                    || !image.rect.intersects(cullVisible))
+                    continue;
+                if (image.isPdfPage) {
+                    p.fillRect(image.rect, Qt::white);
+                }
+                if (!image.isPdfPage) {
+                    drawImageItem(p, image, image.image);
+                    continue;
+                }
+                p.save();
+                p.setOpacity(p.opacity() * image.opacity);
+                drawPdfPage(p, image, vp, dpr, cullVisible);
+                p.restore();
+            }
         }
-    };
+        auto drawPass = [&](QPainter& target, bool highlights) {
+            for (const auto& stroke : strokes) {
+                if ((stroke.tool == ToolType::Highlighter) != highlights
+                    || m_selectedStrokeIds.contains(stroke.id)
+                    || (m_hwTransition.active && m_hwTransition.hiddenStrokeIds.contains(stroke.id)))
+                    continue;
+                const double margin = std::max(16.0, stroke.size * 5.0);
+                if (stroke.bounds.adjusted(-margin, -margin, margin, margin).intersects(cullVisible))
+                    drawStroke(target, stroke, lightHlBg);
+            }
+        };
+        auto drawShapes = [&](QPainter& target, bool shading) {
+            for (const auto& shape : shapes) {
+                if ((shape.kind == ShapeKind::ShadedRegion) == shading && shape.id != m_selectedShapeId
+                    && !m_selectedShapeIds.contains(shape.id) && !isAttachedAngleToSelected(shape)
+                    && (shape.bounds.isEmpty() || shape.bounds.intersects(cullVisible)))
+                    drawShape(target, shape);
+            }
+        };
 
-    drawShapes(p, true);
-    if (m_hlDrawBehindInk) {
-        drawPass(p, true);  // Highlights first
-        drawShapes(p, false);
-        drawPass(p, false); // Pens second
+        drawShapes(p, true);
+        if (m_hlDrawBehindInk) {
+            drawPass(p, true);  // Highlights first
+            drawShapes(p, false);
+            drawPass(p, false); // Pens second
+        } else {
+            drawShapes(p, false);
+            drawPass(p, false); // Pens first
+            drawPass(p, true);  // Highlights second
+        }
+        for (const auto& item : texts) {
+            if (item.id != m_selectedTextId && !m_selectedTextIds.contains(item.id)
+                && !(m_hwTransition.active && m_hwTransition.hiddenTextIds.contains(item.id))
+                && (item.bounds.isEmpty() || item.bounds.intersects(cullVisible)))
+                drawRichTextItem(p, item, theme.isDark);
+        }
     } else {
-        drawShapes(p, false);
-        drawPass(p, false); // Pens first
-        drawPass(p, true);  // Highlights second
-    }
-    for (const auto& item : texts) {
-        if (item.id != m_selectedTextId && !m_selectedTextIds.contains(item.id)
-            && !(m_hwTransition.active && m_hwTransition.hiddenTextIds.contains(item.id))
-            && (item.bounds.isEmpty() || item.bounds.intersects(cullVisible)))
-            drawRichTextItem(p, item, theme.isDark);
+        for (const auto& image : images) {
+            if (!image.isPdfPage || image.id == m_selectedImageId
+                || m_selectedImageIds.contains(image.id) || !image.rect.intersects(cullVisible))
+                continue;
+            p.fillRect(image.rect, Qt::white);
+            p.save();
+            p.setOpacity(p.opacity() * image.opacity);
+            drawPdfPage(p, image, vp, dpr, cullVisible);
+            p.restore();
+        }
+        for (const auto& layer : pageLayers) {
+            if (!layer.visible)
+                continue;
+            p.save();
+            p.setOpacity(p.opacity() * std::clamp(layer.opacity, 0.05, 1.0));
+            for (const auto& image : images) {
+                if (image.isPdfPage || itemLayerKey(image.layerId) != layer.id
+                    || image.id == m_selectedImageId || m_selectedImageIds.contains(image.id)
+                    || !image.animatedBytes.isEmpty() || !image.rect.intersects(cullVisible))
+                    continue;
+                drawImageItem(p, image, image.image);
+            }
+            auto drawLayerStrokes = [&](bool highlights) {
+                for (const auto& stroke : strokes) {
+                    if (itemLayerKey(stroke.layerId) != layer.id
+                        || (stroke.tool == ToolType::Highlighter) != highlights
+                        || m_selectedStrokeIds.contains(stroke.id)
+                        || (m_hwTransition.active && m_hwTransition.hiddenStrokeIds.contains(stroke.id)))
+                        continue;
+                    const double margin = std::max(16.0, stroke.size * 5.0);
+                    if (stroke.bounds.adjusted(-margin, -margin, margin, margin).intersects(cullVisible))
+                        drawStroke(p, stroke, lightHlBg);
+                }
+            };
+            auto drawLayerShapes = [&](bool shading) {
+                for (const auto& shape : shapes) {
+                    if (itemLayerKey(shape.layerId) != layer.id
+                        || (shape.kind == ShapeKind::ShadedRegion) != shading
+                        || shape.id == m_selectedShapeId || m_selectedShapeIds.contains(shape.id)
+                        || isAttachedAngleToSelected(shape)
+                        || !(shape.bounds.isEmpty() || shape.bounds.intersects(cullVisible)))
+                        continue;
+                    drawShape(p, shape);
+                }
+            };
+            drawLayerShapes(true);
+            if (m_hlDrawBehindInk) {
+                drawLayerStrokes(true);
+                drawLayerShapes(false);
+                drawLayerStrokes(false);
+            } else {
+                drawLayerShapes(false);
+                drawLayerStrokes(false);
+                drawLayerStrokes(true);
+            }
+            for (const auto& item : texts) {
+                if (itemLayerKey(item.layerId) != layer.id
+                    || item.id == m_selectedTextId || m_selectedTextIds.contains(item.id)
+                    || (m_hwTransition.active && m_hwTransition.hiddenTextIds.contains(item.id))
+                    || !(item.bounds.isEmpty() || item.bounds.intersects(cullVisible)))
+                    continue;
+                drawRichTextItem(p, item, theme.isDark);
+            }
+            p.restore();
+        }
     }
     for (const auto& na : m_doc.noteAnchors()) {
         if (na.rect.intersects(cullVisible) || noteAnchorBadgeRect(na).intersects(cullVisible))
@@ -611,13 +681,17 @@ void CanvasWidget::rebuildStaticCache() {
         for (const auto& image : images) {
             if (image.isPdfPage != (pass == 0) || image.id == m_selectedImageId
                 || m_selectedImageIds.contains(image.id) || !image.animatedBytes.isEmpty()
+                || (!image.isPdfPage && !isLayerVisible(image.layerId))
                 || !image.rect.intersects(visible))
                 continue;
             if (image.isPdfPage) {
                 p.fillRect(image.rect, Qt::white);
             }
             if (!image.isPdfPage) {
+                p.save();
+                p.setOpacity(p.opacity() * layerOpacity(image.layerId));
                 drawImageItem(p, image, image.image);
+                p.restore();
                 continue;
             }
             p.save();
@@ -635,11 +709,16 @@ void CanvasWidget::rebuildStaticCache() {
         for (const auto& stroke : strokes) {
             if ((stroke.tool == ToolType::Highlighter) != highlights
                 || m_selectedStrokeIds.contains(stroke.id)
+                || !isLayerVisible(stroke.layerId)
                 || (m_hwTransition.active && m_hwTransition.hiddenStrokeIds.contains(stroke.id)))
                 continue;
             const double margin = std::max(16.0, stroke.size * 5.0);
-            if (stroke.bounds.adjusted(-margin, -margin, margin, margin).intersects(visible))
+            if (stroke.bounds.adjusted(-margin, -margin, margin, margin).intersects(visible)) {
+                target.save();
+                target.setOpacity(target.opacity() * layerOpacity(stroke.layerId));
                 drawStroke(target, stroke, lightHlBg);
+                target.restore();
+            }
         }
     };
     auto isAttachedAngleToSelected = [&](const ShapeItem& sh) {
@@ -653,8 +732,13 @@ void CanvasWidget::rebuildStaticCache() {
         for (const auto& shape : shapes) {
             if ((shape.kind == ShapeKind::ShadedRegion) == shading && shape.id != m_selectedShapeId
                 && !m_selectedShapeIds.contains(shape.id) && !isAttachedAngleToSelected(shape)
-                && (shape.bounds.isEmpty() || shape.bounds.intersects(visible)))
+                && isLayerVisible(shape.layerId)
+                && (shape.bounds.isEmpty() || shape.bounds.intersects(visible))) {
+                target.save();
+                target.setOpacity(target.opacity() * layerOpacity(shape.layerId));
                 drawShape(target, shape);
+                target.restore();
+            }
         }
     };
 
@@ -682,9 +766,14 @@ void CanvasWidget::rebuildStaticCache() {
         drawPass(inkPainter, false);
         for (const auto& item : texts) {
             if (item.id != m_selectedTextId && !m_selectedTextIds.contains(item.id)
+                && isLayerVisible(item.layerId)
                 && !(m_hwTransition.active && m_hwTransition.hiddenTextIds.contains(item.id))
-                && (item.bounds.isEmpty() || item.bounds.intersects(visible)))
+                && (item.bounds.isEmpty() || item.bounds.intersects(visible))) {
+                inkPainter.save();
+                inkPainter.setOpacity(inkPainter.opacity() * layerOpacity(item.layerId));
                 drawRichTextItem(inkPainter, item, theme.isDark);
+                inkPainter.restore();
+            }
         }
         for (const auto& na : m_doc.noteAnchors()) {
             if (na.rect.intersects(visible) || noteAnchorBadgeRect(na).intersects(visible))
@@ -1180,10 +1269,17 @@ void CanvasWidget::composeFrame(QPainter& p, const QRect& dirty) {
         const bool isAnimated = !image.animatedBytes.isEmpty();
         if (!isSelected && !isAnimated)
             continue;
+        if (!image.isPdfPage && !isLayerVisible(image.layerId))
+            continue;
         const QImage frame = isAnimated ? animatedFrameFor(image) : image.image;
         if (frame.isNull())
             continue;
-        auto drawImg = [&] { drawImageItem(p, image, frame); };
+        auto drawImg = [&] {
+            p.save();
+            p.setOpacity(p.opacity() * (image.isPdfPage ? 1.0 : layerOpacity(image.layerId)));
+            drawImageItem(p, image, frame);
+            p.restore();
+        };
         if (isSelected)
             drawWithDelta(image.locked && image.id != m_selectedImageId, drawImg);
         else
@@ -1484,13 +1580,17 @@ void CanvasWidget::composeFrame(QPainter& p, const QRect& dirty) {
         p.restore();
     }
 
-    if (m_showPenCursor && tabletUi()) {
+    if (m_showPenCursor && tabletUi() && (m_tabletPointerVisible || m_presentationMode)) {
         p.save();
         p.resetTransform();
         p.setClipping(false);
         p.setRenderHint(QPainter::Antialiasing, true);
         const QPointF tip = m_hoverWorldPos * vp.zoom + QPointF(vp.x, vp.y);
         p.translate(tip);
+        const ThemeConfig curTheme = effectiveThemeConfig(m_doc.themeId(), m_doc.customBackground());
+        const QColor rim = curTheme.isDark ? QColor(15, 23, 42, 220) : QColor(255, 255, 255, 235);
+        static constexpr double kScale[3] = {0.75, 1.0, 1.5};
+        const double sc = kScale[std::clamp(m_cursorSize, 0, 2)];
         if (m_tool == ToolType::Laser) {
             const double r = std::clamp(6.0 * laserScale(), 3.0, 18.0);
             QColor glow = m_laserColor;
@@ -1502,13 +1602,43 @@ void CanvasWidget::composeFrame(QPainter& p, const QRect& dirty) {
             p.drawEllipse(QPointF(), r, r);
             p.setBrush(Qt::white);
             p.drawEllipse(QPointF(), r * 0.4, r * 0.4);
-        } else {
-            static constexpr double kScale[3] = {0.75, 1.0, 1.5};
-            const double sc = kScale[std::clamp(m_cursorSize, 0, 2)];
+        } else if (m_tool == ToolType::Highlighter) {
             p.scale(sc, sc);
-            const ThemeConfig curTheme = effectiveThemeConfig(m_doc.themeId(), m_doc.customBackground());
-            const QColor rawInk = (m_tool == ToolType::Highlighter) ? toolColor(ToolType::Highlighter) : m_color;
-            const QColor ink = resolveAdaptableInkColor(rawInk, curTheme.isDark);
+            p.rotate(-35.0);
+            QColor hl = toolColor(ToolType::Highlighter);
+            hl.setAlphaF(0.68f);
+            p.setPen(QPen(rim, 1.8));
+            p.setBrush(hl);
+            p.drawRoundedRect(QRectF(-8.0, -3.5, 16.0, 7.0), 2.5, 2.5);
+            p.setPen(QPen(curTheme.isDark ? QColor("#f8fafc") : QColor("#18181b"), 1.0));
+            p.setBrush(Qt::NoBrush);
+            p.drawRoundedRect(QRectF(-8.0, -3.5, 16.0, 7.0), 2.5, 2.5);
+        } else if (m_tool == ToolType::Shape || m_tool == ToolType::Polyline) {
+            p.scale(sc, sc);
+            p.setPen(QPen(rim, 3.2, Qt::SolidLine, Qt::RoundCap));
+            p.drawLine(QPointF(-10.0, 0.0), QPointF(10.0, 0.0));
+            p.drawLine(QPointF(0.0, -10.0), QPointF(0.0, 10.0));
+            p.setPen(QPen(kMarkBlue, 1.5, Qt::SolidLine, Qt::RoundCap));
+            p.drawLine(QPointF(-10.0, 0.0), QPointF(10.0, 0.0));
+            p.drawLine(QPointF(0.0, -10.0), QPointF(0.0, 10.0));
+            p.setPen(Qt::NoPen);
+            p.setBrush(kMarkBlue);
+            p.drawEllipse(QPointF(), 2.0, 2.0);
+        } else if (m_tool == ToolType::Text) {
+            p.scale(sc, sc);
+            const QColor ink = curTheme.isDark ? QColor("#f8fafc") : QColor("#18181b");
+            auto drawIBeam = [&] {
+                p.drawLine(QPointF(0.0, -9.0), QPointF(0.0, 9.0));
+                p.drawLine(QPointF(-4.0, -9.0), QPointF(4.0, -9.0));
+                p.drawLine(QPointF(-4.0, 9.0), QPointF(4.0, 9.0));
+            };
+            p.setPen(QPen(rim, 3.2, Qt::SolidLine, Qt::RoundCap));
+            drawIBeam();
+            p.setPen(QPen(ink, 1.5, Qt::SolidLine, Qt::RoundCap));
+            drawIBeam();
+        } else {
+            p.scale(sc, sc);
+            const QColor ink = resolveAdaptableInkColor(m_color, curTheme.isDark);
             paintPointer(p, PointerStyle(std::clamp(m_cursorStyle, 0, kPointerCount - 1)), ink, curTheme.isDark);
         }
         p.restore();
@@ -1742,11 +1872,10 @@ void CanvasWidget::clearPenCursor() {
 }
 
 void CanvasWidget::updatePenCursor(const QPointF& world, bool visible) {
-    if (!tabletUi()) {
-        // En escritorio el cursor ya es nativo del SO; no repintar en cada hover (Meet).
+    if (!tabletUi() || (!m_tabletPointerVisible && !m_presentationMode)) {
+        // En escritorio (o tableta con puntero personalizado desactivado) no repintar en cada hover.
         m_hoverWorldPos = world;
-        m_showPenCursor = false;
-        m_penCursorRect = {};
+        clearPenCursor();
         Q_UNUSED(visible);
         return;
     }
@@ -1853,25 +1982,57 @@ void CanvasWidget::renderWorldRegion(QPainter& p, const QRectF& worldRect, const
     }
 
     const bool lightHlBg = !pageTheme.isDark || hasPdfPage;
-    for (const auto& shape : m_doc.shapes())
-        if (shape.kind == ShapeKind::ShadedRegion && shape.bounds.intersects(cull))
-            drawShape(p, shape);
-    for (const auto& stroke : m_doc.strokes())
-        if (stroke.tool == ToolType::Highlighter && stroke.bounds.intersects(cull))
-            drawStroke(p, stroke, lightHlBg);
-    for (const auto& shape : m_doc.shapes())
-        if (shape.kind != ShapeKind::ShadedRegion && shape.bounds.intersects(cull))
-            drawShape(p, shape);
-    for (const auto& stroke : m_doc.strokes())
-        if (stroke.tool != ToolType::Highlighter && stroke.bounds.intersects(cull))
-            drawStroke(p, stroke, lightHlBg);
-    if (m_hasActiveStroke && !m_activeStroke.points.isEmpty())
-        drawStroke(p, m_activeStroke, lightHlBg);
-    if (m_hasActiveShape)
-        drawShape(p, m_activeShape);
-    for (const auto& item : m_doc.texts())
-        if (item.bounds.isEmpty() || item.bounds.intersects(cull))
-            drawTextItem(p, item);
+    const auto& pageLayers = m_doc.currentPage().layers;
+    const bool singlePlainLayer = pageLayers.isEmpty()
+        || (pageLayers.size() == 1 && pageLayers.first().visible && pageLayers.first().opacity >= 0.999);
+    if (singlePlainLayer) {
+        for (const auto& shape : m_doc.shapes())
+            if (shape.kind == ShapeKind::ShadedRegion && shape.bounds.intersects(cull))
+                drawShape(p, shape);
+        for (const auto& stroke : m_doc.strokes())
+            if (stroke.tool == ToolType::Highlighter && stroke.bounds.intersects(cull))
+                drawStroke(p, stroke, lightHlBg);
+        for (const auto& shape : m_doc.shapes())
+            if (shape.kind != ShapeKind::ShadedRegion && shape.bounds.intersects(cull))
+                drawShape(p, shape);
+        for (const auto& stroke : m_doc.strokes())
+            if (stroke.tool != ToolType::Highlighter && stroke.bounds.intersects(cull))
+                drawStroke(p, stroke, lightHlBg);
+        if (m_hasActiveStroke && !m_activeStroke.points.isEmpty())
+            drawStroke(p, m_activeStroke, lightHlBg);
+        if (m_hasActiveShape)
+            drawShape(p, m_activeShape);
+        for (const auto& item : m_doc.texts())
+            if (item.bounds.isEmpty() || item.bounds.intersects(cull))
+                drawTextItem(p, item);
+    } else {
+        for (const auto& layer : pageLayers) {
+            if (!layer.visible)
+                continue;
+            p.save();
+            p.setOpacity(p.opacity() * std::clamp(layer.opacity, 0.05, 1.0));
+            for (const auto& shape : m_doc.shapes())
+                if (shape.kind == ShapeKind::ShadedRegion && itemLayerKey(shape.layerId) == layer.id && shape.bounds.intersects(cull))
+                    drawShape(p, shape);
+            for (const auto& stroke : m_doc.strokes())
+                if (stroke.tool == ToolType::Highlighter && itemLayerKey(stroke.layerId) == layer.id && stroke.bounds.intersects(cull))
+                    drawStroke(p, stroke, lightHlBg);
+            for (const auto& shape : m_doc.shapes())
+                if (shape.kind != ShapeKind::ShadedRegion && itemLayerKey(shape.layerId) == layer.id && shape.bounds.intersects(cull))
+                    drawShape(p, shape);
+            for (const auto& stroke : m_doc.strokes())
+                if (stroke.tool != ToolType::Highlighter && itemLayerKey(stroke.layerId) == layer.id && stroke.bounds.intersects(cull))
+                    drawStroke(p, stroke, lightHlBg);
+            if (m_hasActiveStroke && !m_activeStroke.points.isEmpty() && itemLayerKey(m_activeStroke.layerId) == layer.id)
+                drawStroke(p, m_activeStroke, lightHlBg);
+            if (m_hasActiveShape && itemLayerKey(m_activeShape.layerId) == layer.id)
+                drawShape(p, m_activeShape);
+            for (const auto& item : m_doc.texts())
+                if (itemLayerKey(item.layerId) == layer.id && (item.bounds.isEmpty() || item.bounds.intersects(cull)))
+                    drawTextItem(p, item);
+            p.restore();
+        }
+    }
     p.restore();
 }
 

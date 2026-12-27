@@ -981,6 +981,7 @@ void CanvasWidget::createTableShape(int rows, int cols) {
     const double h = std::clamp(rows * 44.0, 72.0, 520.0);
     ShapeItem table;
     table.id = freshId();
+    table.layerId = activeLayerId();
     table.kind = ShapeKind::Rectangle;
     table.color = m_color;
     table.size = m_size;
@@ -1035,6 +1036,7 @@ bool CanvasWidget::insertLatexFormula(const QString& latex, const QPointF* scree
 
     TextItem item;
     item.id = freshId();
+    item.layerId = activeLayerId();
     item.text = trimmed;
     item.isLatex = true;
     item.fontSize = 32.0 * scale;
@@ -1073,15 +1075,18 @@ bool CanvasWidget::insertSeal(const QString& text, const QColor& color) {
 void CanvasWidget::appendInstantiated(const InstantiatedSticker& inst) {
     pushUndoSnapshot(currentSnapshot());
     clearSelection();
-    for (const auto& shape : inst.shapes) {
+    for (auto shape : inst.shapes) {
+        shape.layerId = activeLayerId();
         m_doc.shapes().append(shape);
         m_selectedShapeIds.insert(shape.id);
     }
-    for (const auto& stroke : inst.strokes) {
+    for (auto stroke : inst.strokes) {
+        stroke.layerId = activeLayerId();
         m_doc.strokes().append(stroke);
         m_selectedStrokeIds.insert(stroke.id);
     }
-    for (const auto& text : inst.texts) {
+    for (auto text : inst.texts) {
+        text.layerId = activeLayerId();
         m_doc.texts().append(text);
         m_selectedTextIds.insert(text.id);
     }
@@ -1201,8 +1206,9 @@ bool CanvasWidget::pasteFromClipboard(std::optional<QPointF> at) {
     clearSelection();
     if (m_tool != ToolType::Select)
         m_tool = ToolType::Lasso;
-    const ImageItem item = makePlacedImage(
+    ImageItem item = makePlacedImage(
         image, place, size(), m_doc.viewport().zoom);
+    item.layerId = activeLayerId();
     m_doc.images().append(item);
     m_selectedImageId = item.id;
     invalidateStaticCache();
@@ -1232,8 +1238,9 @@ bool CanvasWidget::importImageFile(const QString& path) {
     clearSelection();
     if (m_tool != ToolType::Select)
         m_tool = ToolType::Lasso;
-    const ImageItem item = makePlacedImage(
+    ImageItem item = makePlacedImage(
         image, screenToWorld(QPointF(width() / 2.0, height() / 2.0)), size(), m_doc.viewport().zoom);
+    item.layerId = activeLayerId();
     m_doc.images().append(item);
     m_selectedImageId = item.id;
     invalidateStaticCache();
@@ -1699,6 +1706,7 @@ bool CanvasWidget::insertStickerFile(const QString& filePath) {
 
     ImageItem item;
     item.id = freshId();
+    item.layerId = activeLayerId();
     item.rect = QRectF(centerWorld.x() - w * 0.5, centerWorld.y() - h * 0.5, w, h);
     item.image = firstFrame;
     item.isSticker = true;
@@ -2320,7 +2328,8 @@ void CanvasWidget::runHandwritingBeautify(const QSet<QString>& ids, bool isAuto)
                     guard->m_hwOcrAltOrder.clear();
                     guard->m_hwOcrAltEpoch = guard->m_doc.sessionEpoch();
                 }
-                for (const TextOcrBlock& block : validBlocks) {
+                for (TextOcrBlock block : validBlocks) {
+                    block.item.layerId = guard->activeLayerId();
                     guard->m_doc.texts().append(block.item);
                     QStringList alts = block.alternatives;
                     if (alts.isEmpty())
@@ -2784,6 +2793,7 @@ void CanvasWidget::runFormulaToLatex(const QSet<QString>& ids, bool isAuto) {
                 guard->m_doc.strokes().removeIf([&](const Stroke& s) {
                     return idsToReplace.contains(s.id);
                 });
+                formula.layerId = guard->activeLayerId();
                 guard->m_doc.texts().append(formula);
 
                 // Guardar alternativas OCR normalizadas (únicas, máximo 4) ligadas al id de la fórmula.
@@ -3422,6 +3432,7 @@ void CanvasWidget::startNextPendingSmartCalc() {
                         && (existing.calcSourceStrokeIds.contains(job.topId)
                             || existing.calcSourceStrokeIds.contains(job.bottomId));
                 });
+                result.layerId = guard->activeLayerId();
                 guard->m_doc.texts().append(result);
                 if (!guard->m_formulaPendingStrokeIds.isEmpty()
                     && guard->m_formulaPendingEpoch == job.expectedEpoch

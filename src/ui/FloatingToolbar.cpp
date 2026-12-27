@@ -8,12 +8,15 @@
 #include "engine/LibraryStore.h"
 #ifdef Q_OS_ANDROID
 #include "platform/AndroidPlatform.h"
+#include <QCoreApplication>
+#include <QJniObject>
 #endif
 #include "platform/AudioSession.h"
 #include "ui/CanvasWidget.h"
 #include "ui/PointerLibrary.h"
 #include "ui/UiIcons.h"
 #include "ui/editor/EditorAudioPanel.h"
+#include "ui/editor/EditorLayersPopover.h"
 #include "ui/editor/EditorChrome.h"
 #include "ui/editor/EditorColorPopover.h"
 #include "ui/editor/EditorEdgeMarkCapsule.h"
@@ -388,6 +391,7 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
         m_topBar->setMagnifierOpen(m_magnifier->isOpen());
         positionAll();
     });
+    connect(m_topBar, &EditorTopBar::layersRequested, this, &FloatingToolbar::openLayersPopover);
     connect(m_topBar, &EditorTopBar::moreRequested, this, &FloatingToolbar::openMoreMenu);
     connect(m_topBar, &EditorTopBar::swipedUp, this, [this] { setTopHidden(true); });
     auto* line = new TopLine(this);
@@ -659,6 +663,7 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
     m_audioSession = new AudioSession(this);
     m_audioPill = new EditorAudioPill(m_audioSession, this);
     m_audioPopover = new EditorAudioPopover(m_audioSession, this);
+    m_layersPopover = new EditorLayersPopover(m_canvas, this);
     connect(m_audioSession, &AudioSession::errorOccurred, this, [this](const QString& msg) {
         showToast(msg, false);
     });
@@ -753,6 +758,12 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
 
     applyThemeToAll(false);
     refreshFromCanvas();
+#ifdef Q_OS_ANDROID
+    writeAppSetting(QStringLiteral("android/lockTask"), false);
+    const bool savedImmersive = readAppSetting(QStringLiteral("android/immersiveBars"), false).toBool();
+    if (const QJniObject ctx = QNativeInterface::QAndroidApplication::context(); ctx.isValid())
+        ctx.callMethod<void>("setImmersiveBars", "(Z)V", jboolean(savedImmersive));
+#endif
 }
 
 void FloatingToolbar::syncPageCapsule(bool split) {
@@ -1119,6 +1130,8 @@ void FloatingToolbar::applyThemeToAll(bool dark) {
         m_audioPill->applyEditorTheme(dark);
     if (m_audioPopover)
         m_audioPopover->applyEditorTheme(dark);
+    if (m_layersPopover)
+        m_layersPopover->applyEditorTheme(dark);
     if (m_presentPill)
         static_cast<EditorPresentPill*>(m_presentPill)->applyEditorTheme(dark);
     m_elementsPanel->applyEditorTheme(dark);
@@ -1169,6 +1182,12 @@ void FloatingToolbar::refreshFromCanvas() {
     else if (m_openPopover == m_shapesPanel) m_shapesPanel->syncFromCanvas();
     else if (m_openPopover == m_paperPanel) m_paperPanel->syncFromCanvas();
     else if (m_openPopover == m_audioPopover && m_canvas) m_audioPopover->setNotebookContext(m_canvas->currentFilePath(), m_canvas->currentPageIndex());
+    else if (m_openPopover == m_layersPopover && m_layersPopover) {
+        const QSize prev = m_layersPopover->size();
+        m_layersPopover->syncFromCanvas();
+        if (m_layersPopover->size() != prev)
+            placeOpenCard();
+    }
     else if (m_openPopover == m_colorPopover) m_colorPopover->setBarColors(m_canvas->toolPalette(m_colorTargetTool));
 
     m_pagesViewer->syncActivePageOnly();
@@ -1243,6 +1262,17 @@ void FloatingToolbar::openAudioPanel(const QRect& anchorRect) {
     m_audioPopover->setNotebookContext(m_canvas ? m_canvas->currentFilePath() : QString(),
                                        m_canvas ? m_canvas->currentPageIndex() : 0);
     showToolCard(m_audioPopover, anchorRect);
+}
+
+void FloatingToolbar::openLayersPopover(const QRect& anchorRect) {
+    const bool wasOpen = isCardOpen(m_layersPopover);
+    closeTransientPopovers();
+    if (wasOpen || !m_layersPopover)
+        return;
+    m_layersPopover->syncFromCanvas();
+    if (m_topBar)
+        m_topBar->setLayersOpen(true);
+    showToolCard(m_layersPopover, anchorRect);
 }
 
 void FloatingToolbar::openColorPopover(ToolType tool, const QRect& anchorRect) {
@@ -1329,7 +1359,7 @@ void FloatingToolbar::closeTransientPopovers() {
         m_toast->dismiss();
     QList<QWidget*> pops = {
         m_eraserPanel, m_handwritingPanel, m_penEditor,
-        m_textPanel, m_shapesPanel, m_paperPanel, m_audioPopover,
+        m_textPanel, m_shapesPanel, m_paperPanel, m_audioPopover, m_layersPopover,
         m_colorPopover, m_sliderPopover, m_edgeMarkCapsule, m_dropdownMenu, m_docsPopover
     };
     const QWidget* focused = QApplication::focusWidget();
@@ -1344,6 +1374,8 @@ void FloatingToolbar::closeTransientPopovers() {
     }
     if (m_tooltipPill)
         m_tooltipPill->hideTooltip();
+    if (m_topBar)
+        m_topBar->setLayersOpen(false);
     m_openPopover = nullptr;
     // Si se escribía en un buscador, el teclado vuelve al lienzo (o al texto a medio escribir).
     if (returnFocus && m_canvas) {
@@ -1455,7 +1487,7 @@ void FloatingToolbar::openMoreMenu(const QRect& anchor) {
 #endif
     items.append({Audio, tr("Grabar clase"), {}, QStringLiteral("mic")});
     if (tabletUi())
-        items.append({Present, tr("Presentar"), {}, QStringLiteral("expand")});
+        items.append({Present, tr("Modo enfoque"), {}, QStringLiteral("expand")});
     items.append({Paper, tr("Papel"), {}, QStringLiteral("paper")});
     items.append({Export, tr("Exportar"), {}, QStringLiteral("export")});
     items.append({Fit, tr("Centrar la hoja"), {}, QStringLiteral("expand")});

@@ -1842,6 +1842,89 @@ private slots:
         QCOMPARE(small.bytes, big.bytes / 2);
         QCOMPARE(PdfPageCache::limitsFor(0).bytes, big.bytes); // sin dato: como siempre
     }
+
+    void layersRoundTripPreservesVisibilityLockOpacityAndItemIds() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString file = dir.filePath(QStringLiteral("capas.finily"));
+
+        PageData page;
+        page.layers = {
+            {QStringLiteral("l_base"), QStringLiteral("Base"), true, true, 0.85},
+            {QStringLiteral("l_top"), QStringLiteral("Notas"), false, false, 0.55},
+        };
+        page.activeLayerId = QStringLiteral("l_top");
+
+        Stroke st;
+        st.id = QStringLiteral("st_1");
+        st.layerId = QStringLiteral("l_base");
+        st.color = QColor("#111827");
+        st.size = 2.0;
+        st.points = {{10, 10, 0.5, 1}, {80, 10, 0.5, 2}};
+        st.bounds = QRectF(10, 10, 70, 2);
+        page.strokes.append(st);
+
+        ShapeItem sh = makeShape(ShapeKind::Line, {{20, 40}, {100, 40}});
+        sh.id = QStringLiteral("sh_1");
+        sh.layerId = QStringLiteral("l_top");
+        page.shapes.append(sh);
+
+        TextItem tx;
+        tx.id = QStringLiteral("tx_1");
+        tx.layerId = QStringLiteral("l_top");
+        tx.pos = {30, 60};
+        tx.text = QStringLiteral("Hola");
+        tx.fontSize = 18.0;
+        tx.color = QColor("#111827");
+        page.texts.append(tx);
+
+        ImageItem img;
+        img.id = QStringLiteral("im_1");
+        img.layerId = QStringLiteral("l_base");
+        img.rect = QRectF(120, 20, 40, 30);
+        img.image = QImage(20, 15, QImage::Format_ARGB32_Premultiplied);
+        img.image.fill(Qt::red);
+        page.images.append(img);
+
+        const QJsonObject root = documentSettings(ShapeKind::Line, true, true, false,
+                                                  PressureProfile::Light, ThemeId::PaperLight,
+                                                  BackgroundTemplate::Grid, Viewport{}, PageFormat::A4);
+        QVERIFY(serializeDocumentToFile(file, {page}, 0, root, true));
+        QString loadErr;
+        const QJsonObject loadedRoot = loadDocumentFromFile(file, &loadErr);
+        QVERIFY2(!loadedRoot.isEmpty(), qPrintable(loadErr));
+        const QJsonArray loadedPages = loadedRoot.value(QStringLiteral("pages")).toArray();
+        QCOMPARE(loadedPages.size(), 1);
+        const auto decoded = decodePageImages(loadedPages);
+        const PageData lp = deserializePage(loadedPages.at(0).toObject(),
+                                            decoded.isEmpty() ? QVector<DecodedImage>{} : decoded.at(0));
+        QCOMPARE(lp.layers.size(), 2);
+        QCOMPARE(lp.activeLayerId, QStringLiteral("l_top"));
+        QCOMPARE(lp.layers[0].id, QStringLiteral("l_base"));
+        QCOMPARE(lp.layers[0].name, QStringLiteral("Base"));
+        QVERIFY(lp.layers[0].visible);
+        QVERIFY(lp.layers[0].locked);
+        QVERIFY(std::abs(lp.layers[0].opacity - 0.85) < 1e-3);
+        QCOMPARE(lp.layers[1].id, QStringLiteral("l_top"));
+        QVERIFY(!lp.layers[1].visible);
+        QVERIFY(!lp.layers[1].locked);
+        QVERIFY(std::abs(lp.layers[1].opacity - 0.55) < 1e-3);
+        QCOMPARE(lp.strokes.first().layerId, QStringLiteral("l_base"));
+        QCOMPARE(lp.shapes.first().layerId, QStringLiteral("l_top"));
+        QCOMPARE(lp.texts.first().layerId, QStringLiteral("l_top"));
+        QCOMPARE(lp.images.first().layerId, QStringLiteral("l_base"));
+
+        // Página antigua sin "layers": sigue serializando sin campos de capas y cargando vacío.
+        PageData legacy;
+        bool valid = true;
+        const QJsonObject legacyJson = serializePage(legacy, valid);
+        QVERIFY(valid);
+        QVERIFY(!legacyJson.contains(QStringLiteral("layers")));
+        QVERIFY(!legacyJson.contains(QStringLiteral("activeLayerId")));
+        const PageData legacyLoaded = deserializePage(legacyJson);
+        QVERIFY(legacyLoaded.layers.isEmpty());
+        QVERIFY(legacyLoaded.activeLayerId.isEmpty());
+    }
 };
 
 QTEST_MAIN(TestDocumentAndPdf)

@@ -190,11 +190,12 @@ void CanvasWidget::beginInput(const QPointF& screenPos,
         invalidateStaticCache();
     }
     const QPointF world = screenToWorld(screenPos);
-    const bool showPenOnDown = tabletUi() && isHardwarePen && !isEraserTip && !m_spaceHeld
+    const bool showPenOnDown = tabletUi() && (m_tabletPointerVisible || m_presentationMode)
+        && isHardwarePen && !isEraserTip && !m_spaceHeld
         && (m_tool == ToolType::Pen || m_tool == ToolType::Ballpoint
             || m_tool == ToolType::Highlighter || m_tool == ToolType::Laser
             || m_tool == ToolType::Shape || m_tool == ToolType::Polyline
-            || m_presentationMode);
+            || m_tool == ToolType::Text || m_presentationMode);
     if (showPenOnDown)
         updatePenCursor(world, true);
     else
@@ -309,6 +310,10 @@ void CanvasWidget::beginInput(const QPointF& screenPos,
         return;
     }
     if (m_tool == ToolType::Fill) {
+        if (!isActiveLayerEditable()) {
+            emit toastRequested(tr("La capa activa está oculta o bloqueada"));
+            return;
+        }
         beginFillAt(world);
         return;
     }
@@ -325,6 +330,10 @@ void CanvasWidget::beginInput(const QPointF& screenPos,
         return;
     }
     if (m_tool == ToolType::Select || m_tool == ToolType::Lasso || m_tool == ToolType::Text) {
+        return;
+    }
+    if (!isActiveLayerEditable()) {
+        emit toastRequested(tr("La capa activa está oculta o bloqueada"));
         return;
     }
 
@@ -456,7 +465,9 @@ void CanvasWidget::updateHoverCursors(const QPointF& world, bool eraser, Qt::Key
     const bool showPen = !eraser && !m_spaceHeld
         && (m_tool == ToolType::Pen || m_tool == ToolType::Ballpoint
             || m_tool == ToolType::Highlighter || m_tool == ToolType::Laser
-            || (tabletUi() && (m_tool == ToolType::Shape || m_tool == ToolType::Polyline || m_presentationMode)));
+            || (tabletUi() && (m_tabletPointerVisible || m_presentationMode)
+                && (m_tool == ToolType::Shape || m_tool == ToolType::Polyline
+                    || m_tool == ToolType::Text || m_presentationMode)));
     updatePenCursor(world, showPen);
     updateEraserCursor(world, eraser || (m_tool == ToolType::Eraser));
 }
@@ -621,13 +632,18 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
         const auto& images = m_doc.images();
         const LassoTargetFilter filter =
             (m_tool == ToolType::Lasso) ? m_lassoFilter : LassoTargetFilter{};
-        // La capa base queda fuera del lazo: el profe encierra solo sus anotaciones.
+        // La capa base y las capas ocultas/bloqueadas quedan fuera del lazo.
+        QVector<Stroke> selectableStrokes;
+        for (const auto& stroke : strokes) {
+            if (isLayerEditable(stroke.layerId))
+                selectableStrokes.append(stroke);
+        }
         QVector<ShapeItem> selectableShapes;
         for (const auto& shape : shapes) {
-            if (!shape.baseLayer)
+            if (!shape.baseLayer && isLayerEditable(shape.layerId))
                 selectableShapes.append(shape);
         }
-        selectByLasso(m_lassoPolygon, strokes, selectableShapes,
+        selectByLasso(m_lassoPolygon, selectableStrokes, selectableShapes,
                       m_selectedStrokeIds, m_selectedShapeIds, filter);
         // Un arco no se mueve sin su figura: se descolocaba del vértice.
         for (const auto& shape : shapes) {
@@ -639,7 +655,7 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
             const bool isRectSelect = (m_tool == ToolType::Select || m_touchSelectionActive);
             const QRectF selR = m_lassoPolygon.boundingRect();
             for (const auto& text : texts) {
-                if (text.baseLayer)
+                if (text.baseLayer || !isLayerEditable(text.layerId))
                     continue;
                 const QRectF tb = text.bounds.isEmpty() ? textBounds(text) : text.bounds;
                 const QPolygonF tQuad = textOrientedQuad(text);
@@ -653,7 +669,7 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
                 }
             }
             for (const auto& image : images) {
-                if (image.isPdfPage || image.baseLayer)
+                if (image.isPdfPage || image.baseLayer || !isLayerEditable(image.layerId))
                     continue;
                 if (isRectSelect ? image.rect.intersects(selR)
                                  : m_lassoPolygon.containsPoint(image.rect.center(), Qt::OddEvenFill)) {
@@ -676,7 +692,8 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
             if (filter.shapes) {
                 const ShapeItem* hit = nullptr;
                 for (auto it = shapes.crbegin(); it != shapes.crend(); ++it) {
-                    if (!it->baseLayer && it->kind != ShapeKind::ShadedRegion
+                    if (!it->baseLayer && isLayerEditable(it->layerId)
+                        && it->kind != ShapeKind::ShadedRegion
                         && hitTestShape(*it, world, tapTol)) {
                         hit = &*it;
                         break;
@@ -685,7 +702,8 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
                 if (!hit) {
                     for (const bool shading : {false, true}) {
                         for (auto it = shapes.crbegin(); it != shapes.crend(); ++it) {
-                            if (!it->baseLayer && (it->kind == ShapeKind::ShadedRegion) == shading
+                            if (!it->baseLayer && isLayerEditable(it->layerId)
+                                && (it->kind == ShapeKind::ShadedRegion) == shading
                                 && containsShapeInterior(*it, world)) {
                                 hit = &*it;
                                 break;
@@ -704,7 +722,7 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
             }
             if (filter.ink && !hasLassoSelection() && m_selectedShapeId.isEmpty()) {
                 for (auto it = strokes.crbegin(); it != strokes.crend(); ++it) {
-                    if (hitTestStroke(*it, world, tapTol)) {
+                    if (isLayerEditable(it->layerId) && hitTestStroke(*it, world, tapTol)) {
                         m_selectedStrokeIds.insert(it->id);
                         expandLassoSelection();
                         break;
@@ -714,7 +732,7 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
             if (filter.images && !hasLassoSelection() && m_selectedShapeId.isEmpty()) {
                 for (qsizetype i = images.size(); i-- > 0;) {
                     const auto& img = images.at(i);
-                    if (!img.isPdfPage && !img.baseLayer
+                    if (!img.isPdfPage && !img.baseLayer && isLayerEditable(img.layerId)
                         && img.rect.contains(unrotateImgPt(img, world))) {
                         if (!img.groupId.isEmpty())
                             expandLassoSelection(img.id);

@@ -134,7 +134,8 @@ bool CanvasWidget::tryBeginSelectTool(const QPointF& world) {
     const double handleTol = (tabletUi() ? 14.0 : 8.0) / zoom;
     const double turnTolPx = tabletUi() ? 18.0 : 12.0;
     const double textTol = (tabletUi() ? 12.0 : 8.0) / zoom;
-    if (const auto* selected = std::as_const(*this).findShapeById(m_selectedShapeId)) {
+    if (const auto* selected = std::as_const(*this).findShapeById(m_selectedShapeId);
+        selected && isLayerEditable(selected->layerId)) {
         const int vertex = hitTestHandle(*selected, world, handleTol);
         if (vertex >= 0) {
             m_shapeDragStartWorld = world;
@@ -155,7 +156,7 @@ bool CanvasWidget::tryBeginSelectTool(const QPointF& world) {
     }
     const auto& images = m_doc.images();
     for (const auto& image : images) {
-        if (image.id != m_selectedImageId || image.isPdfPage) {
+        if (image.id != m_selectedImageId || image.isPdfPage || !isLayerEditable(image.layerId)) {
             continue;
         }
         const int handle = hitTestImageHandle(image, world, zoom);
@@ -183,6 +184,8 @@ bool CanvasWidget::tryBeginSelectTool(const QPointF& world) {
     const auto& texts = m_doc.texts();
     for (qsizetype i = texts.size(); i-- > 0;) {
         const auto& t = texts.at(i);
+        if (!isLayerEditable(t.layerId))
+            continue;
         const int textHandle = (t.id == m_selectedTextId && !t.locked)
             ? hitTestTextHandle(t, world) : -1;
         if (textHandle >= 0) {
@@ -255,13 +258,14 @@ bool CanvasWidget::tryBeginSelectTool(const QPointF& world) {
     };
 
     for (auto it = shapes.crbegin(); it != shapes.crend(); ++it) {
-        if (it->kind != ShapeKind::ShadedRegion && hitTestShape(*it, world, tolerance)) {
+        if (it->kind != ShapeKind::ShadedRegion && isLayerEditable(it->layerId)
+            && hitTestShape(*it, world, tolerance)) {
             selectShape(*it);
             return true;
         }
     }
     for (auto it = strokes.crbegin(); it != strokes.crend(); ++it) {
-        if (!hitTestStroke(*it, world, tolerance)) {
+        if (!isLayerEditable(it->layerId) || !hitTestStroke(*it, world, tolerance)) {
             continue;
         }
         if (!it->groupId.isEmpty()) {
@@ -281,14 +285,16 @@ bool CanvasWidget::tryBeginSelectTool(const QPointF& world) {
     // Interior taps pick the topmost outline before shaded underlays.
     for (const bool shading : {false, true}) {
         for (auto it = shapes.crbegin(); it != shapes.crend(); ++it) {
-            if ((it->kind == ShapeKind::ShadedRegion) == shading && containsShapeInterior(*it, world)) {
+            if ((it->kind == ShapeKind::ShadedRegion) == shading
+                && isLayerEditable(it->layerId) && containsShapeInterior(*it, world)) {
                 selectShape(*it);
                 return true;
             }
         }
     }
     for (auto it = images.crbegin(); it != images.crend(); ++it) {
-        if (!it->isPdfPage && it->rect.contains(unrotateImagePoint(*it, world))) {
+        if (!it->isPdfPage && isLayerEditable(it->layerId)
+            && it->rect.contains(unrotateImagePoint(*it, world))) {
             if (!it->groupId.isEmpty()) {
                 selectTogether(it->id, world);
                 return true;
@@ -382,7 +388,7 @@ bool CanvasWidget::touchTapAt(const QPointF& canvasPos) {
     const auto& texts = m_doc.texts();
     for (qsizetype i = texts.size(); i-- > 0;) {
         const TextItem& t = texts.at(i);
-        if (t.id == m_selectedTextId && hitTextBody(t, world, textTol)) {
+        if (t.id == m_selectedTextId && isLayerEditable(t.layerId) && hitTextBody(t, world, textTol)) {
             if (!t.isLatex && !t.locked)
                 beginTextEditAt(canvasPos, world);
             return true;
@@ -401,7 +407,7 @@ bool CanvasWidget::touchTapAt(const QPointF& canvasPos) {
     // 1. Textos
     for (qsizetype i = texts.size(); i-- > 0;) {
         const TextItem& t = texts.at(i);
-        if (!t.baseLayer && hitTextBody(t, world, textTol)) {
+        if (!t.baseLayer && isLayerEditable(t.layerId) && hitTextBody(t, world, textTol)) {
             clearSelection();
             if (!t.groupId.isEmpty())
                 expandLassoSelection(t.id);
@@ -415,7 +421,8 @@ bool CanvasWidget::touchTapAt(const QPointF& canvasPos) {
     const auto& shapes = m_doc.shapes();
     if (!selected) {
         for (auto it = shapes.crbegin(); it != shapes.crend(); ++it) {
-            if (!it->baseLayer && it->kind != ShapeKind::ShadedRegion && hitTestShape(*it, world, tol)) {
+            if (!it->baseLayer && isLayerEditable(it->layerId)
+                && it->kind != ShapeKind::ShadedRegion && hitTestShape(*it, world, tol)) {
                 pickShape(*it);
                 selected = true;
                 break;
@@ -426,7 +433,7 @@ bool CanvasWidget::touchTapAt(const QPointF& canvasPos) {
     if (!selected) {
         const auto& strokes = m_doc.strokes();
         for (auto it = strokes.crbegin(); it != strokes.crend(); ++it) {
-            if (hitTestStroke(*it, world, tol)) {
+            if (isLayerEditable(it->layerId) && hitTestStroke(*it, world, tol)) {
                 clearSelection();
                 if (!it->groupId.isEmpty()) {
                     expandLassoSelection(it->id);
@@ -443,7 +450,8 @@ bool CanvasWidget::touchTapAt(const QPointF& canvasPos) {
     if (!selected) {
         for (const bool shading : {false, true}) {
             for (auto it = shapes.crbegin(); it != shapes.crend(); ++it) {
-                if (!it->baseLayer && (it->kind == ShapeKind::ShadedRegion) == shading
+                if (!it->baseLayer && isLayerEditable(it->layerId)
+                    && (it->kind == ShapeKind::ShadedRegion) == shading
                     && containsShapeInterior(*it, world)) {
                     pickShape(*it);
                     selected = true;
@@ -458,7 +466,8 @@ bool CanvasWidget::touchTapAt(const QPointF& canvasPos) {
     if (!selected) {
         const auto& images = m_doc.images();
         for (auto it = images.crbegin(); it != images.crend(); ++it) {
-            if (!it->isPdfPage && !it->baseLayer && it->rect.contains(unrotateImagePoint(*it, world))) {
+            if (!it->isPdfPage && !it->baseLayer && isLayerEditable(it->layerId)
+                && it->rect.contains(unrotateImagePoint(*it, world))) {
                 clearSelection();
                 if (!it->groupId.isEmpty())
                     expandLassoSelection(it->id);
@@ -516,16 +525,16 @@ bool CanvasWidget::selectAt(const QPointF& world, double tol) {
     };
     QString id, group;
     QString* single = nullptr; // los trazos y los grupos van siempre como conjunto
-    if (const TextItem* text = topmost(std::as_const(m_doc.texts()), [&](const TextItem& t) { return hitTextBody(t, world, tol); })) {
+    if (const TextItem* text = topmost(std::as_const(m_doc.texts()), [&](const TextItem& t) { return isLayerEditable(t.layerId) && hitTextBody(t, world, tol); })) {
         id = text->id, group = text->groupId, single = &m_selectedTextId;
     } else if (const Stroke* stroke = topmost(std::as_const(m_doc.strokes()), [&](const Stroke& s) {
-                   return hitTestStroke(s, world, tol); })) {
+                   return isLayerEditable(s.layerId) && hitTestStroke(s, world, tol); })) {
         id = stroke->id, group = stroke->groupId;
     } else if (const ShapeItem* shape = topmost(std::as_const(m_doc.shapes()), [&](const ShapeItem& s) {
-                   return s.kind != ShapeKind::ShadedRegion && (hitTestShape(s, world, tol) || containsShapeInterior(s, world)); })) {
+                   return isLayerEditable(s.layerId) && s.kind != ShapeKind::ShadedRegion && (hitTestShape(s, world, tol) || containsShapeInterior(s, world)); })) {
         id = shape->id, group = shape->groupId, single = &m_selectedShapeId;
     } else if (const ImageItem* image = topmost(std::as_const(m_doc.images()), [&](const ImageItem& i) {
-                   return !i.isPdfPage && i.rect.contains(unrotateImagePoint(i, world)); })) {
+                   return !i.isPdfPage && isLayerEditable(i.layerId) && i.rect.contains(unrotateImagePoint(i, world)); })) {
         id = image->id, group = image->groupId, single = &m_selectedImageId;
     }
     if (id.isEmpty())
@@ -645,7 +654,7 @@ void CanvasWidget::moveImageTransform(const QPointF& world, Qt::KeyboardModifier
     auto& images = m_doc.images();
     images = m_snapshotBeforeImageEdit.images;
     for (auto& image : images) {
-        if (image.id != m_selectedImageId || image.isPdfPage) {
+        if (image.id != m_selectedImageId || image.isPdfPage || !isLayerEditable(image.layerId)) {
             continue;
         }
         if (m_mode == InteractionMode::ImageMove) {

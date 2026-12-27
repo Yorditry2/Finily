@@ -63,6 +63,7 @@ public class FinilyActivity extends QtActivity {
     private boolean m_touchForwarded = false;
     private boolean m_swallowUntilUp = false;
     private boolean m_recovering = false;
+    private boolean m_immersiveBars = false;
     private volatile int m_imeBottomInsetPx = 0;
     private File m_library;
     private File m_pendingPhoto;
@@ -84,19 +85,58 @@ public class FinilyActivity extends QtActivity {
         super.onCreate(null);
         useFastestScreen();
         installImeInsetTracker();
-        m_handler.post(this::applyImmersiveStickyBars);
+        m_handler.post(this::updateGestureExclusion);
     }
 
-    // Oculta las barras del sistema para evitar gestos accidentales al escribir;
-    // un deslizamiento intencional desde el borde las muestra de forma temporal.
-    private void applyImmersiveStickyBars() {
+    public void setImmersiveBars(boolean enabled) {
+        m_immersiveBars = enabled;
+        m_handler.post(this::applyImmersiveBars);
+    }
+
+    public void setScreenPinned(boolean pinned) {
+        m_handler.post(() -> {
+            try {
+                if (pinned)
+                    startLockTask();
+                else
+                    stopLockTask();
+            } catch (Throwable ignored) {
+            }
+        });
+    }
+
+    // Oculta las barras del sistema solo cuando el usuario lo activa en Ajustes.
+    private void applyImmersiveBars() {
         if (Build.VERSION.SDK_INT >= 30) {
             final WindowInsetsController ctrl = getWindow().getInsetsController();
             if (ctrl != null) {
-                ctrl.hide(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
-                ctrl.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                if (m_immersiveBars) {
+                    ctrl.hide(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
+                    ctrl.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                } else {
+                    ctrl.show(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
+                }
             }
         }
+    }
+
+    // Evita que arrastrar barras pegadas a los bordes dispare el gesto Atrás de Android.
+    private void updateGestureExclusion() {
+        if (Build.VERSION.SDK_INT < 29)
+            return;
+        final View decor = getWindow().getDecorView();
+        final int w = decor.getWidth();
+        final int h = decor.getHeight();
+        if (w <= 0 || h <= 0)
+            return;
+        final float d = getResources().getDisplayMetrics().density;
+        final int edgeW = Math.round(48f * d);
+        final int maxH = Math.min(h, Math.round(200f * d));
+        final int top = Math.max(0, (h - maxH) / 2);
+        final List<Rect> rects = new ArrayList<>();
+        rects.add(new Rect(0, top, edgeW, top + maxH));
+        rects.add(new Rect(Math.max(0, w - edgeW), top, w, top + maxH));
+        decor.setSystemGestureExclusionRects(rects);
     }
 
     public void requestRecordAudioPermission() {
@@ -134,6 +174,8 @@ public class FinilyActivity extends QtActivity {
                     @Override
                     public void onEnd(WindowInsetsAnimation animation) {
                         updateImeInsetOnUiThread();
+                        if (m_immersiveBars && m_imeBottomInsetPx == 0)
+                            applyImmersiveBars();
                     }
                 });
     }
@@ -239,7 +281,8 @@ public class FinilyActivity extends QtActivity {
             m_touchForwarded = false;
         } else {
             refreshImeInset();
-            applyImmersiveStickyBars();
+            applyImmersiveBars();
+            updateGestureExclusion();
         }
     }
 

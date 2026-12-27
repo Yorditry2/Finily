@@ -125,6 +125,7 @@ public:
     QRect splitButtonRect() const;
     void setSplitViewOpen(bool open);
     void setMagnifierOpen(bool open);
+    void setLayersOpen(bool open);
     void syncFromCanvas(CanvasWidget* canvas);
     void applyEditorTheme(bool dark) override;
 
@@ -150,6 +151,7 @@ signals:
     void exportRequested(const QRect& anchorRect);
     void gearRequested();
     void pagesRequested(const QRect& anchorRect); // tableta
+    void layersRequested(const QRect& anchorRect); // tableta
     void magnifierRequested();
     void moreRequested(const QRect& anchorRect);
     void swipedUp(); // tableta: esconderla
@@ -171,7 +173,7 @@ private:
     enum class HitKind {
         None, Home, TitleMenu, Tab, TabClose, NewTab,
         WinMinimize, WinMaximize, WinClose,
-        Undo, Redo, Paper, Split, Export, Gear, Magnifier, Pages, More
+        Undo, Redo, Paper, Split, Export, Gear, Magnifier, Layers, Pages, More
     };
     struct HitItem {
         QRectF rect;
@@ -198,6 +200,7 @@ private:
 
     bool m_splitViewOpen = false;
     bool m_magnifierOpen = false;
+    bool m_layersOpen = false;
     bool m_canUndo = false;
     bool m_canRedo = false;
 

@@ -126,6 +126,7 @@ void CanvasWidget::beginFreehandStroke(const QPointF& world,
     m_inkSmoother.reset(sigmaScreen / zoom, radius, minStepPx / zoom);
     m_activeStroke = {};
     m_activeStroke.id = freshId();
+    m_activeStroke.layerId = activeLayerId();
     m_activeStroke.tool = m_tool;
     m_activeStroke.color = m_color;
     m_activeStroke.size = m_size;

@@ -81,7 +81,7 @@ bool CanvasWidget::tryBeginLassoTool(const QPointF& world) {
     }
     if (m_lassoFilter.shapes && !m_selectedShapeId.isEmpty()) {
         if (const auto* selected = std::as_const(*this).findShapeById(m_selectedShapeId);
-            selected && !selected->baseLayer) {
+            selected && !selected->baseLayer && isLayerEditable(selected->layerId)) {
             const int vertex = hitTestHandle(*selected, world, handleTol);
             if (vertex >= 0) {
                 m_shapeDragStartWorld = world;
@@ -111,8 +111,8 @@ bool CanvasWidget::tryBeginLassoTool(const QPointF& world) {
         const auto& texts = m_doc.texts();
         for (qsizetype i = texts.size(); i-- > 0;) {
             const auto& t = texts.at(i);
-            // La capa base de la diapositiva nunca es arrastrada por el lazo.
-            if (t.baseLayer)
+            // La capa base y las capas ocultas/bloqueadas nunca son arrastradas por el lazo.
+            if (t.baseLayer || !isLayerEditable(t.layerId))
                 continue;
             if (t.id == m_selectedTextId && !t.locked && hitTestTextHandle(t, world) >= 0)
                 return false;
@@ -122,7 +122,7 @@ bool CanvasWidget::tryBeginLassoTool(const QPointF& world) {
     }
     if (m_lassoFilter.images) {
         for (const auto& image : m_doc.images()) {
-            if (image.id == m_selectedImageId && !image.isPdfPage) {
+            if (image.id == m_selectedImageId && !image.isPdfPage && isLayerEditable(image.layerId)) {
                 const int handle = hitTestLassoImageHandle(image, world, zoom);
                 if (handle >= 0 || image.rect.contains(unrotateLassoImagePoint(image, world))) {
                     m_imageDragStartWorld = world;

@@ -26,6 +26,7 @@ class ConfirmDialog;
 class Toast;
 class EditorAudioPill;
 class EditorAudioPopover;
+class EditorLayersPopover;
 class EditorColorPopover;
 class EditorBar;
 class EditorDocsPopover;
@@ -181,6 +182,7 @@ private:
     void openToolPanel(ToolType tool, const QRect& anchorRect);
     void openPaperPanel(const QRect& anchorRect);
     void openAudioPanel(const QRect& anchorRect);
+    void openLayersPopover(const QRect& anchorRect);
     void showSheetMenu(const QPoint& globalPos, const QPointF& world);
     void openColorPopover(ToolType tool, const QRect& anchorRect);
     void openSelectionColor(const QRect& anchorRect);
@@ -269,6 +271,7 @@ private:
     AudioSession* m_audioSession = nullptr;
     EditorAudioPill* m_audioPill = nullptr;
     EditorAudioPopover* m_audioPopover = nullptr;
+    EditorLayersPopover* m_layersPopover = nullptr;
     QWidget* m_presentPill = nullptr;
     bool m_presentMode = false;
     std::array<EditorSheet*, 4> sheets() const;

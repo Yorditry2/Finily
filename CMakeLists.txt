@@ -227,6 +227,8 @@ set(FINILY_APP_SOURCES
     src/ui/editor/EditorMagnifier.cpp
     src/ui/editor/EditorAudioPanel.h
     src/ui/editor/EditorAudioPanel.cpp
+    src/ui/editor/EditorLayersPopover.h
+    src/ui/editor/EditorLayersPopover.cpp
     src/ui/editor/EditorPaperSheet.h
     src/ui/editor/EditorPaperSheet.cpp
     src/ui/editor/EditorModals.h

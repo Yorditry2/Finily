@@ -392,6 +392,14 @@ struct ThemeConfig {
     bool isDark;
 };
 
+struct PageLayer {
+    QString id;
+    QString name;
+    bool visible = true;
+    bool locked = false;
+    double opacity = 1.0;
+};
+
 struct Stroke {
     QString id;
     ToolType tool = ToolType::Pen;
@@ -408,6 +416,7 @@ struct Stroke {
     QVector<StrokePoint> points;
     QRectF bounds;
     QString groupId;
+    QString layerId;
     mutable QPainterPath cachedPath;
     mutable QPointF cachedOrigin;
     mutable quint64 cachedShapeHash = 0;
@@ -463,6 +472,7 @@ struct ShapeItem {
     bool fromShapeTool = false; // true = creado desde herramienta Figuras (p.ej. Rectángulo con relleno configurable)
     QColor fillColor;           // Relleno propio del Rectángulo de Figuras (inválido = sin relleno)
     double fillOpacity = 0.22;  // Opacidad del relleno propio [0.05..1.0]
+    QString layerId;
 };
 
 enum class SmartGuideKind : uint8_t {
@@ -507,6 +517,7 @@ struct ImageItem {
     // PNG con el que se abrió, para guardarlo tal cual; solo vale mientras pngKey sea image.cacheKey().
     QByteArray pngBytes;
     qint64 pngKey = 0;
+    QString layerId;
 };
 
 struct TextItem {
@@ -535,6 +546,7 @@ struct TextItem {
     bool isLatex = false;        // true = renderizado vectorial TeX (MathRenderEngine)
     bool isCalcResult = false;   // true = resultado automático de la calculadora inteligente
     QStringList calcSourceStrokeIds; // Trazos de la expresión y del "=" que generaron este resultado
+    QString layerId;
 };
 
 // Marcador de apunte enlazado (① en la lámina origen ↔ ① · ↩ Volver en la hoja de apuntes).
@@ -555,6 +567,8 @@ struct DocumentSnapshot {
     QVector<ImageItem> images;
     QVector<TextItem> texts;
     QVector<NoteAnchor> noteAnchors;
+    QVector<PageLayer> layers;
+    QString activeLayerId;
 };
 
 struct Viewport {
@@ -578,6 +592,8 @@ struct PageData {
     QVector<NoteAnchor> noteAnchors;      // Pines ① y enlaces de retorno ↩
     QString notesSourcePageId;            // Si esta página es hoja de apuntes de otra, su PageData::id
     QRectF notesSheetRect;                // Tamaño fijo de hoja (igual al PDF origen) para que no sea pizarra infinita
+    QVector<PageLayer> layers;            // Vacío = una única capa implícita (retrocompatible)
+    QString activeLayerId;
 };
 
 struct NotebookSession {
