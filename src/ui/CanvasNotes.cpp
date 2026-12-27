@@ -144,6 +144,9 @@ bool CanvasWidget::activateNoteAnchor(const NoteAnchor& anchor) {
         if ((!anchor.targetAnchorId.isEmpty() && da.id == anchor.targetAnchorId)
             || (da.number == anchor.number && da.isReturn != anchor.isReturn)) {
             const Viewport& vp = m_doc.viewport();
+            const QRectF seen(-vp.x / vp.zoom, -vp.y / vp.zoom, width() / vp.zoom, height() / vp.zoom);
+            if (seen.contains(da.rect))
+                break; // ya se ve: la hoja no se mueve
             const QPointF c = da.rect.center();
             m_doc.viewport().x = width() * 0.5 - c.x() * vp.zoom;
             m_doc.viewport().y = height() * 0.35 - c.y() * vp.zoom;
@@ -153,6 +156,27 @@ bool CanvasWidget::activateNoteAnchor(const NoteAnchor& anchor) {
         }
     }
     return true;
+}
+
+int CanvasWidget::noteSourcePage(int page) const {
+    const QString& source = m_doc.page(page).notesSourcePageId;
+    return source.isEmpty() ? -1 : m_doc.pageIndexById(source);
+}
+
+// De una hoja de apuntes a la página de donde salió, por su marcador si aún está.
+void CanvasWidget::returnFromNote() {
+    const QPointF middle((width() * 0.5 - m_doc.viewport().x) / m_doc.viewport().zoom,
+                         (height() * 0.5 - m_doc.viewport().y) / m_doc.viewport().zoom);
+    const NoteAnchor* nearest = nullptr;
+    for (const auto& na : m_doc.noteAnchors())
+        if (na.isReturn && (!nearest || std::abs(na.rect.center().y() - middle.y()) < std::abs(nearest->rect.center().y() - middle.y())))
+            nearest = &na;
+    if (nearest) {
+        const NoteAnchor copy = *nearest;
+        if (activateNoteAnchor(copy))
+            return;
+    }
+    jumpToPageFromLink(noteSourcePage(m_doc.currentPageIndex()));
 }
 
 const NoteAnchor* CanvasWidget::noteAnchorById(const QString& id) const {
@@ -263,6 +287,14 @@ NotebookSession CanvasWidget::leaveSession() {
     return m_doc.leaveSession();
 }
 
+NotePlacement CanvasWidget::notePlacement() {
+    return NotePlacement(std::clamp(readAppSetting(QStringLiteral("notes/placement"), 0).toInt(), 0, 2));
+}
+
+void CanvasWidget::setNotePlacement(NotePlacement placement) {
+    writeAppSetting(QStringLiteral("notes/placement"), int(placement));
+}
+
 void CanvasWidget::createNoteFromPdfRegion() {
     const QRectF region = !m_pdfRegionSelection.isEmpty()
         ? m_pdfRegionSelection
@@ -293,7 +325,19 @@ void CanvasWidget::createNoteFromPdfRegion() {
     const QString existingSrcId = m_doc.page(srcIdx).id;
     const QRectF sheetRect(0.0, 0.0, pdfRectW, pdfRectH);
 
-    // Buscar la última hoja de apuntes existente para esta lámina que todavía tenga espacio.
+    // El recorte, a su tamaño y con aire para escribir al lado.
+    const double maxW = std::clamp(pdfRectW * 0.44, 180.0, std::max(180.0, pdfRectW - 72.0));
+    const double maxH = std::max(80.0, pdfRectH * 0.36);
+    QSizeF cropSize;
+    if (!snippet.isNull())
+        cropSize = QSizeF(snippet.size()).scaled(std::min(maxW, targetRect.width()), maxH, Qt::KeepAspectRatio)
+                       .expandedTo(QSizeF(48.0, 32.0));
+    // Lo que tiene que quedar libre para compartir hoja: el apunte entero y sitio para escribir debajo.
+    const NotePlacement placement = notePlacement();
+    const double needed = placement == NotePlacement::Together ? 180.0
+                                                                : 36.0 + cropSize.height() + std::max(110.0, pdfRectH * 0.2);
+
+    // Buscar la última hoja de apuntes de esta página donde quepa.
     int notesIdx = -1;
     int existingNotesCount = 0;
     auto computeNextSlotY = [&](const PageData& pg) {
@@ -315,7 +359,7 @@ void CanvasWidget::createNoteFromPdfRegion() {
         for (int i = 0; i < m_doc.pageCount(); ++i) {
             if (m_doc.page(i).notesSourcePageId == existingSrcId) {
                 ++existingNotesCount;
-                if (computeNextSlotY(m_doc.page(i)) + 180.0 <= sheetRect.height())
+                if (placement != NotePlacement::OwnPage && computeNextSlotY(m_doc.page(i)) + needed <= sheetRect.height())
                     notesIdx = i;
             }
         }
@@ -383,21 +427,13 @@ void CanvasWidget::createNoteFromPdfRegion() {
     m_doc.mutablePage(notesIdx).noteAnchors.append(dstAnchor);
 
     if (!snippet.isNull()) {
-        // Mantener tamaño proporcional y nítido dentro de la hoja, dejando amplio espacio para escribir
-        const double maxW = std::clamp(pdfRectW * 0.44, 180.0, pdfRectW - 72.0);
-        const double maxH = std::clamp(std::min(pdfRectH * 0.36, sheetRect.height() - nextY - 56.0),
-                                       80.0, pdfRectH * 0.45);
-        const double aspect = double(snippet.width()) / std::max(1, snippet.height());
-        double dispW = std::min(maxW, targetRect.width());
-        double dispH = dispW / std::max(0.05, aspect);
-        if (dispH > maxH) {
-            dispH = maxH;
-            dispW = dispH * aspect;
-        }
+        const double room = std::max(80.0, sheetRect.height() - nextY - 56.0);
+        if (cropSize.height() > room)
+            cropSize.scale(cropSize.width(), room, Qt::KeepAspectRatio);
         ImageItem cropItem;
         cropItem.id = freshId();
         cropItem.image = snippet;
-        cropItem.rect = QRectF(36.0, nextY + 36.0, std::max(48.0, dispW), std::max(32.0, dispH));
+        cropItem.rect = QRectF(QPointF(36.0, nextY + 36.0), cropSize);
         m_doc.mutablePage(notesIdx).images.append(cropItem);
     }
 

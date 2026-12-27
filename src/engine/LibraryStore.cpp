@@ -94,6 +94,7 @@ NotebookMeta readNotebookMetaCached(const QFileInfo& info, const QString& folder
     meta.folderRelativePath = folderRel;
     meta.created = info.birthTime().isValid() ? info.birthTime() : mod;
     meta.modified = mod;
+    meta.bytes = info.size();
 
     QFile file(meta.path);
     if (!file.open(QIODevice::ReadOnly))
@@ -449,7 +450,7 @@ bool LibraryStore::setBoardStyle(const QString& path, ThemeId theme,
                                  const QColor& customBackground, BackgroundTemplate tpl,
                                  double templateScale) {
     const int themeClamped = std::clamp(int(theme), 0, int(ThemeId::PaperCream));
-    const int tplClamped = std::clamp(int(tpl), 0, int(kLastBackgroundTemplate));
+    const int tplClamped = isValidBackground(int(tpl)) ? int(tpl) : int(BackgroundTemplate::Dots);
     const double scaleClamped = clampTemplateScale(templateScale);
     const bool ok = updateNotebookRootJson(path, [&](QJsonObject& root) {
         root.insert(QStringLiteral("theme"), themeClamped);
@@ -596,34 +597,48 @@ bool LibraryStore::exportNotebookToPdf(const QString& finilyPath, const QString&
     return true;
 }
 
-NewDocumentSpec LibraryStore::lastUsedQuickNoteSpec() {
+NewDocumentSpec LibraryStore::quickNoteSpec() {
     const auto settings = appSettings();
+    const QString from = quickNoteFollowsLast() ? QStringLiteral("home/last") : QStringLiteral("home/quick");
     const int themeInt = std::clamp(settings->value(QStringLiteral("home/lastTheme"),
                                                     int(ThemeId::DarkBoard)).toInt(),
                                     0, int(ThemeId::PaperCream));
-    const int tplInt = settings->value(QStringLiteral("home/lastTemplate"),
+    const int tplInt = settings->value(from + QStringLiteral("Template"),
                                        int(BackgroundTemplate::Dots)).toInt();
-    const BackgroundTemplate tpl = isActiveUiTemplate(tplInt)
-        ? static_cast<BackgroundTemplate>(tplInt)
-        : BackgroundTemplate::Dots;
-    const double scale = clampTemplateScale(
-        settings->value(QStringLiteral("home/lastTemplateScale"), 1.0).toDouble());
 
     NewDocumentSpec spec;
     spec.kind = DocumentKind::QuickNote;
     spec.title = defaultQuickNoteTitle();
     spec.theme = static_cast<ThemeId>(themeInt);
-    spec.tpl = tpl;
+    spec.tpl = isActiveUiTemplate(tplInt) ? static_cast<BackgroundTemplate>(tplInt) : BackgroundTemplate::Dots;
     spec.format = PageFormat::Infinite;
-    spec.templateScale = scale;
+    spec.templateScale = clampTemplateScale(settings->value(from + QStringLiteral("TemplateScale"), 1.0).toDouble());
+    spec.customBackground = QColor(settings->value(from + QStringLiteral("Paper")).toString());
     spec.cover = CoverStyle{-1, 0};
     spec.ephemeralIfEmpty = true;
     return spec;
 }
 
+bool LibraryStore::quickNoteFollowsLast() {
+    return appSettings()->value(QStringLiteral("home/quickLikeLast"), true).toBool();
+}
+
+void LibraryStore::setQuickNoteFollowsLast(bool on) {
+    appSettings()->setValue(QStringLiteral("home/quickLikeLast"), on);
+}
+
+void LibraryStore::setQuickNoteStyle(const QColor& paper, BackgroundTemplate tpl, double scale) {
+    const auto settings = appSettings();
+    settings->setValue(QStringLiteral("home/quickPaper"), paper.name());
+    settings->setValue(QStringLiteral("home/quickTemplate"), int(tpl));
+    settings->setValue(QStringLiteral("home/quickTemplateScale"), clampTemplateScale(scale));
+}
+
 void LibraryStore::saveLastUsedSpec(const NewDocumentSpec& spec) {
     const auto settings = appSettings();
     settings->setValue(QStringLiteral("home/lastTheme"), int(spec.theme));
+    settings->setValue(QStringLiteral("home/lastPaper"),
+                       spec.customBackground.isValid() ? spec.customBackground.name() : QString());
     if (isActiveUiTemplate(int(spec.tpl)))
         settings->setValue(QStringLiteral("home/lastTemplate"), int(spec.tpl));
     settings->setValue(QStringLiteral("home/lastTemplateScale"),

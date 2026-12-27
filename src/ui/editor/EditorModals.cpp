@@ -7,7 +7,11 @@
 #include "engine/LibraryStore.h"
 #include "engine/OnnxRuntimeLoader.h"
 #include "ui/CanvasWidget.h"
+#include "ui/PointerLibrary.h"
 #include "ui/UiIcons.h"
+#include "ui/editor/EditorBar.h"
+#include "ui/editor/EditorColorPopover.h"
+#include "ui/home/SheetWidgets.h"
 
 #include <QFileInfo>
 #include <QGridLayout>
@@ -27,6 +31,7 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 namespace finily {
@@ -68,6 +73,25 @@ const ButtonSpec kPadButtons[4] = {
     {"pad2", "Botón 3", TabletAction::Lasso},
     {"pad3", "Botón 4", TabletAction::LastWriteTool},
 };
+
+// Del más usado al más vistoso.
+constexpr std::array<PointerStyle, kPointerCount> kPointerOrder = {
+    PointerStyle::Pencil, PointerStyle::Dot, PointerStyle::Ring, PointerStyle::Cross,
+    PointerStyle::Target, PointerStyle::Halo, PointerStyle::Nib, PointerStyle::Arrow};
+
+struct QuickPaper { const char* hex; const char* name; };
+constexpr std::array<QuickPaper, 7> kQuickPapers = {{
+    {"#ffffff", "Blanco"}, {"#f8f4e8", "Crema"}, {"#eff1f5", "Gris"}, {"#fbcfe8", "Rosa"},
+    {"#16302a", "Verde pizarra"}, {"#1b2a4a", "Azul noche"}, {"#1a1b22", "Negro"}}};
+struct QuickPattern { BackgroundTemplate tpl; const char* name; };
+constexpr std::array<QuickPattern, 4> kQuickPatterns = {{
+    {BackgroundTemplate::Grid, "Cuadrícula"}, {BackgroundTemplate::Dots, "Puntos"},
+    {BackgroundTemplate::Ruled, "Rayas"}, {BackgroundTemplate::Blank, "Lisa"}}};
+constexpr std::array<double, 3> kQuickScales = {0.75, 1.0, 1.5};
+
+QColor quickPaper(const NewDocumentSpec& spec) {
+    return effectiveThemeConfig(spec.theme, spec.customBackground).background;
+}
 
 // La calculadora necesita un componente aparte (ONNX Runtime): sin él, encenderla no haría nada.
 bool calculatorInstalled() {
@@ -172,32 +196,75 @@ EditorSettingsModal::EditorSettingsModal(QWidget* parent)
     connect(this, &EditorSheet::accepted, this, &EditorSheet::closeSheet);
     connect(m_form, &EditorForm::tapped, this, &EditorSettingsModal::onTapped);
     connect(m_form, &EditorForm::toggled, this, &EditorSettingsModal::onToggled);
-    connect(m_form, &EditorForm::segmentPicked, this, [this](const QString& id, int index) {
-        constexpr ToolbarDockMode kSegOrder[4] = {
-            ToolbarDockMode::Top, ToolbarDockMode::Float, ToolbarDockMode::Left, ToolbarDockMode::Right
-        };
-        if (id == QLatin1String("cursor") && m_canvas)
-            m_canvas->setCursorStyle(index);
-        else if (id == QLatin1String("smooth") && m_canvas)
-            m_canvas->setStabilizer(kStabilizerPresetValues[size_t(index)]);
-        else if (id == QLatin1String("pressure") && m_canvas)
-            m_canvas->setPressureSensitivity(kPressurePresetValues[size_t(index)]);
-        else if (id == QLatin1String("calcFormat"))
-            writeAppSetting(QStringLiteral("ink/smartCalcFraction"), index == 0);
-        else if (id == QLatin1String("theme")) {
-            saveThemeMode(std::clamp(index, 0, 1));
-            emit themeModeChanged(std::clamp(index, 0, 1));
+    connect(m_form, &EditorForm::segmentPicked, this, &EditorSettingsModal::onPicked);
+    m_colors = new EditorColorPopover(m_card);
+    m_colors->setDropperVisible(false); // aquí no hay hoja de donde copiar
+    connect(m_colors, &EditorColorPopover::colorPicked, this, &EditorSettingsModal::setQuickPaper);
+    connect(m_colors, &EditorColorPopover::finished, m_colors, &QWidget::hide);
+    // Un toque fuera del selector solo lo cierra.
+    for (QWidget* w : {static_cast<QWidget*>(m_form), static_cast<QWidget*>(m_nav), static_cast<QWidget*>(m_card)})
+        w->installEventFilter(this);
+}
+
+bool EditorSettingsModal::eventFilter(QObject* watched, QEvent* event) {
+    if (event->type() == QEvent::MouseButtonPress && m_colors->isVisible() && watched != m_colors) {
+        m_colors->hide();
+        event->accept();
+        return true;
+    }
+    return EditorSheet::eventFilter(watched, event);
+}
+
+void EditorSettingsModal::onPicked(const QString& id, int index) {
+    if (id == QLatin1String("quickPaper")) {
+        if (index == int(kQuickPapers.size())) {
+            pickQuickPaper();
+            return;
         }
-        else if (id == QLatin1String("dockPos")) {
-            m_dockMode = kSegOrder[std::clamp(index, 0, 3)];
-            emit dockModeChanged(m_dockMode);
-        } else if (id == QLatin1String("optsPos")) {
-            emit optionsModeChanged(kSegOrder[std::clamp(index, 0, 3)]);
-        } else if (id == QLatin1String("openDocs")) {
-            emit openDocsModeChanged(std::clamp(index, 0, 1));
-        }
-        rebuild();
-    });
+        setQuickPaper(QColor(QLatin1String(kQuickPapers[size_t(index)].hex)));
+    } else if (id == QLatin1String("quickTpl") || id == QLatin1String("quickScale")) {
+        const NewDocumentSpec now = LibraryStore::quickNoteSpec();
+        const bool tpl = id == QLatin1String("quickTpl");
+        LibraryStore::setQuickNoteStyle(quickPaper(now), tpl ? kQuickPatterns[size_t(index)].tpl : now.tpl,
+                                        tpl ? now.templateScale : kQuickScales[size_t(index)]);
+        LibraryStore::setQuickNoteFollowsLast(false);
+    } else if (id == QLatin1String("calcFormat")) {
+        writeAppSetting(QStringLiteral("ink/smartCalcFraction"), index == 0);
+    } else if (id == QLatin1String("theme")) {
+        saveThemeMode(std::clamp(index, 0, 1));
+        emit themeModeChanged(std::clamp(index, 0, 1));
+    } else if (id == QLatin1String("openDocs")) {
+        emit openDocsModeChanged(std::clamp(index, 0, 1));
+    } else if (id == QLatin1String("notePlacement")) {
+        CanvasWidget::setNotePlacement(NotePlacement(index));
+    } else if (!m_canvas) {
+        return;
+    } else if (id == QLatin1String("cursor")) {
+        m_canvas->setCursorStyle(int(kPointerOrder[size_t(index)]));
+    } else if (id == QLatin1String("cursorSize")) {
+        m_canvas->setCursorSize(index);
+    } else if (id == QLatin1String("smooth")) {
+        m_canvas->setStabilizer(kStabilizerPresetValues[size_t(index)]);
+    } else if (id == QLatin1String("pressure")) {
+        m_canvas->setPressureSensitivity(kPressurePresetValues[size_t(index)]);
+    }
+    rebuild();
+}
+
+void EditorSettingsModal::setQuickPaper(const QColor& color) {
+    const NewDocumentSpec now = LibraryStore::quickNoteSpec();
+    LibraryStore::setQuickNoteStyle(color, now.tpl, now.templateScale);
+    LibraryStore::setQuickNoteFollowsLast(false);
+    rebuild();
+}
+
+void EditorSettingsModal::pickQuickPaper() {
+    m_colors->applyEditorTheme(m_dark);
+    m_colors->setPaletteMode(false);
+    m_colors->setColor(quickPaper(LibraryStore::quickNoteSpec()));
+    m_colors->move((m_card->width() - m_colors->width()) / 2, (m_card->height() - m_colors->height()) / 2);
+    m_colors->show();
+    m_colors->raise();
 }
 
 void EditorSettingsModal::applyEditorTheme(bool dark) {
@@ -222,12 +289,15 @@ void EditorSettingsModal::openSection(const QString& section) {
     openSheet();
 }
 
-void EditorSettingsModal::syncFromCanvas(CanvasWidget* canvas, ToolbarDockMode dockMode) {
+void EditorSettingsModal::syncFromCanvas(CanvasWidget* canvas) {
     m_canvas = canvas;
-    m_dockMode = dockMode;
 }
 
 bool EditorSettingsModal::goBack() {
+    if (m_colors->isVisible()) {
+        m_colors->hide();
+        return true;
+    }
     if (m_button.isEmpty())
         return false;
     m_button.clear();
@@ -312,44 +382,98 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
         rows.append({Row::Link, QStringLiteral("lower"), QStringLiteral("Botón de abajo"), tabletActionName(buttonAction(QStringLiteral("lower")))});
         toggle(QStringLiteral("eraserTip"), QStringLiteral("Borrar con la goma trasera"), m_canvas && m_canvas->stylusEraserTipEnabled());
         rows.append(Row{Row::Gap});
-        segments(QStringLiteral("cursor"), QStringLiteral("Puntero"), {QStringLiteral("Lápiz"), QStringLiteral("Aro"), QStringLiteral("Cruz")},
-                 m_canvas ? m_canvas->cursorStyle() : 0);
         toggle(QStringLiteral("palm"), QStringLiteral("Ignorar la palma"), m_canvas && m_canvas->palmRejectionEnabled());
         title(QStringLiteral("Botones de la tableta"));
         for (const ButtonSpec& b : kPadButtons)
             rows.append({Row::Link, QString::fromLatin1(b.id), QString::fromUtf8(b.name),
                          tabletActionName(buttonAction(QString::fromLatin1(b.id)))});
 #endif
+    } else if (m_section == QLatin1String("puntero") && m_canvas) {
+        title(QStringLiteral("Con qué se ve que escribes"));
+        Row row{Row::Tiles, QStringLiteral("cursor")};
+        const QColor ink = inkOnPanel(m_canvas->inkColor(), m_pal);
+        for (const PointerStyle style : kPointerOrder)
+            row.options.append(pointerName(style));
+        row.index = int(std::find(kPointerOrder.begin(), kPointerOrder.end(), PointerStyle(m_canvas->cursorStyle())) - kPointerOrder.begin());
+        row.tile = [ink, dark = m_dark](QPainter& p, const QRectF& r, int i, const EditorPalette&) {
+            const PointerStyle style = kPointerOrder[size_t(i)];
+            const bool corner = style == PointerStyle::Pencil || style == PointerStyle::Nib || style == PointerStyle::Arrow;
+            p.translate(r.center() - (corner ? QPointF(style == PointerStyle::Arrow ? 8.0 : 11.0, 11.0) : QPointF()));
+            p.scale(1.15, 1.15);
+            paintPointer(p, style, ink, dark);
+        };
+        rows.append(row);
+        rows.append(Row{Row::Gap});
+        segments(QStringLiteral("cursorSize"), QStringLiteral("Tamaño"), {QStringLiteral("Pequeño"), QStringLiteral("Normal"), QStringLiteral("Grande")},
+                 m_canvas->cursorSize());
+        note(QStringLiteral("Se ve al escribir y al resaltar, siempre del color que uses."));
+    } else if (m_section == QLatin1String("rapida")) {
+        const NewDocumentSpec quick = LibraryStore::quickNoteSpec();
+        const QColor paper = quickPaper(quick);
+        const auto sheet = [](QPainter& p, const QRectF& r, const QColor& color, BackgroundTemplate tpl, double gap, const QColor& edge) {
+            QPainterPath shape;
+            shape.addRoundedRect(QRectF(r.center().x() - 28.0, r.top(), 56.0, r.height()), 10.0, 10.0);
+            p.fillPath(shape, color);
+            p.save();
+            p.setClipPath(shape);
+            paintPattern(p, shape.boundingRect(), tpl, gap, isDarkPaper(color));
+            p.restore();
+            p.setPen(QPen(edge, 1.0));
+            p.setBrush(Qt::NoBrush);
+            p.drawPath(shape);
+        };
+        title(QStringLiteral("La de «Escribe algo nuevo»"));
+        toggle(QStringLiteral("quickLast"), QStringLiteral("Como la última que creaste"), LibraryStore::quickNoteFollowsLast());
+        title(QStringLiteral("Papel"));
+        Row papers{Row::Tiles, QStringLiteral("quickPaper")};
+        papers.index = int(kQuickPapers.size());
+        for (int i = 0; i < int(kQuickPapers.size()); ++i) {
+            papers.options.append(QString::fromUtf8(kQuickPapers[size_t(i)].name));
+            if (QColor(QLatin1String(kQuickPapers[size_t(i)].hex)).rgb() == paper.rgb())
+                papers.index = i;
+        }
+        papers.options.append(QStringLiteral("Otro"));
+        const bool other = papers.index == int(kQuickPapers.size());
+        papers.tile = [sheet, quick, paper, other](QPainter& p, const QRectF& r, int i, const EditorPalette& pal) {
+            const bool last = i == int(kQuickPapers.size());
+            const QColor color = !last ? QColor(QLatin1String(kQuickPapers[size_t(i)].hex)) : other ? paper : pal.card;
+            sheet(p, r, color, last && !other ? BackgroundTemplate::Blank : quick.tpl, 9.0 * quick.templateScale, pal.sep);
+            if (last && !other)
+                paintUiIcon(&p, QRectF(r.center() - QPointF(9.0, 9.0), QSizeF(18.0, 18.0)), QStringLiteral("plus"), pal.text2);
+        };
+        rows.append(papers);
+        title(QStringLiteral("Trama"));
+        Row patterns{Row::Tiles, QStringLiteral("quickTpl")};
+        for (int i = 0; i < int(kQuickPatterns.size()); ++i) {
+            patterns.options.append(QString::fromUtf8(kQuickPatterns[size_t(i)].name));
+            if (kQuickPatterns[size_t(i)].tpl == quick.tpl)
+                patterns.index = i;
+        }
+        patterns.tile = [sheet, quick, paper](QPainter& p, const QRectF& r, int i, const EditorPalette& pal) {
+            sheet(p, r, paper, kQuickPatterns[size_t(i)].tpl, 9.0 * quick.templateScale, pal.sep);
+        };
+        rows.append(patterns);
+        if (quick.tpl != BackgroundTemplate::Blank) {
+            rows.append(Row{Row::Gap});
+            segments(QStringLiteral("quickScale"), QStringLiteral("Separación"), {QStringLiteral("Poca"), QStringLiteral("Normal"), QStringLiteral("Mucha")},
+                     quick.templateScale < 0.9 ? 0 : quick.templateScale > 1.2 ? 2 : 1);
+        }
     } else if (m_section == QLatin1String("calculadora")) {
         title(QStringLiteral("Operaciones escritas a mano"));
         toggle(QStringLiteral("calc"), QStringLiteral("Resolver al escribir «=»"), m_canvas && m_canvas->smartCalcEnabled());
         segments(QStringLiteral("calcFormat"), QStringLiteral("Resultado"), {QStringLiteral("Fracción"), QStringLiteral("Decimal")},
                  readAppSetting(QStringLiteral("ink/smartCalcFraction"), false).toBool() ? 0 : 1);
         note(QStringLiteral("Con Fracción verás 3/4 o √2/2 cuando el resultado sea exacto."));
-    } else if (m_section == QLatin1String("barra")) {
-        auto dockToSeg = [](ToolbarDockMode m) {
-            switch (m) {
-            case ToolbarDockMode::Top: return 0;
-            case ToolbarDockMode::Float: return 1;
-            case ToolbarDockMode::Left: return 2;
-            case ToolbarDockMode::Right: return 3;
-            }
-            return 0;
-        };
-        const QStringList sides = {QStringLiteral("Arriba"), QStringLiteral("Abajo"),
-                                   QStringLiteral("Izquierda"), QStringLiteral("Derecha")};
-        const auto options = ToolbarDockMode(std::clamp(readAppSetting(QStringLiteral("toolbar/optionsMode"), int(ToolbarDockMode::Float)).toInt(), 0, 3));
+    } else if (m_section == QLatin1String("apariencia")) {
         title(QStringLiteral("Tema"));
         segments(QStringLiteral("theme"), QStringLiteral("Modo"), {QStringLiteral("Claro"), QStringLiteral("Oscuro")}, savedThemeMode());
         title(QStringLiteral("Documentos abiertos"));
         segments(QStringLiteral("openDocs"), QStringLiteral("Mostrar arriba"),
                  {QStringLiteral("Solo el actual"), QStringLiteral("Todos")},
                  std::clamp(readAppSetting(QStringLiteral("toolbar/openDocsMode"), 0).toInt(), 0, 1));
-        note(QStringLiteral("Con «Solo el actual», toca el nombre para cambiar de documento. Con dos toques le pones otro nombre."));
-        title(QStringLiteral("Dónde va cada barra"));
-        segments(QStringLiteral("dockPos"), QStringLiteral("Herramientas"), sides, dockToSeg(m_dockMode));
-        segments(QStringLiteral("optsPos"), QStringLiteral("Lápices y opciones"), sides, dockToSeg(options));
-        note(QStringLiteral("También puedes llevarlas a otro borde tirando de su rayita gris."));
+        note(shortcuts::kKeyboard ? QStringLiteral("Con «Solo el actual», toca el nombre para cambiar de documento. Con doble clic le pones otro nombre.")
+                                  : QStringLiteral("Con «Solo el actual», toca el nombre para cambiar de documento. Con dos toques le pones otro nombre."));
+        rows.append({Row::Action, QStringLiteral("welcome"), QStringLiteral("Ver bienvenida")});
     } else if (m_section == QLatin1String("atajos")) {
         title(QStringLiteral("Herramientas"));
         for (int i = 0; i < shortcuts::kToolCount; ++i) {
@@ -367,6 +491,14 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
             {"Exportar", "Ctrl E"}, {"Copiar", "Ctrl C"}, {"Pegar", "Ctrl V"}, {"Agrupar", "Ctrl G"}, {"Deshacer", "Ctrl Z"}, {"Rehacer", "Ctrl Y"}};
         for (const auto& fixed : kFixed)
             rows.append({Row::Key, {}, QString::fromUtf8(fixed[0]), QString::fromLatin1(fixed[1])});
+    } else if (m_section == QLatin1String("avanzado")) {
+        title(QStringLiteral("Apuntes de un PDF"));
+        segments(QStringLiteral("notePlacement"), QStringLiteral("Hoja de cada apunte"),
+                 {QStringLiteral("Automática"), QStringLiteral("Nueva"), QStringLiteral("Compartida")},
+                 int(CanvasWidget::notePlacement()));
+        note(QStringLiteral("Automática: cada apunte en su hoja, salvo que quepa en otra y quede sitio para escribir."));
+        title(QStringLiteral("Barra de abajo"));
+        toggle(QStringLiteral("dimBars"), QStringLiteral("Atenuar cuando no la uses"), EditorBar::dimsWhenIdle());
     }
     return rows;
 }
@@ -376,11 +508,14 @@ void EditorSettingsModal::rebuild(bool keepScroll) {
     QVector<Entry> entries = {
         {QStringLiteral("lapiz"), shortcuts::kKeyboard ? QStringLiteral("Lápiz y tableta") : QStringLiteral("Lápiz y dedos"), QStringLiteral("pen"), QStringLiteral("ui")},
     };
+    entries.append({QStringLiteral("puntero"), QStringLiteral("Puntero"), QStringLiteral("sel"), QStringLiteral("ui")});
+    entries.append({QStringLiteral("rapida"), QStringLiteral("Pizarra rápida"), QStringLiteral("board"), QStringLiteral("ui")});
     if (calculatorInstalled() || (m_canvas && m_canvas->smartCalcEnabled()))
         entries.append({QStringLiteral("calculadora"), QStringLiteral("Calculadora"), QStringLiteral("calc"), QStringLiteral("folder")});
-    entries.append({QStringLiteral("barra"), QStringLiteral("Tema y barras"), QStringLiteral("side"), QStringLiteral("ui")});
+    entries.append({QStringLiteral("apariencia"), QStringLiteral("Apariencia"), QStringLiteral("palette"), QStringLiteral("ui")});
     if (shortcuts::kKeyboard)
         entries.append({QStringLiteral("atajos"), QStringLiteral("Atajos"), QStringLiteral("bolt"), QStringLiteral("folder")});
+    entries.append({QStringLiteral("avanzado"), QStringLiteral("Avanzado"), QStringLiteral("gear"), QStringLiteral("ui")});
     if (std::none_of(entries.cbegin(), entries.cend(), [this](const Entry& e) { return e.key == m_section; }))
         m_section = QStringLiteral("lapiz");
     m_nav->setEntries(entries, m_section, m_pal);
@@ -397,16 +532,12 @@ void EditorSettingsModal::rebuild(bool keepScroll) {
 }
 
 void EditorSettingsModal::onTapped(const QString& id) {
-    if (id.startsWith(QLatin1String("act"))) {
+    if (id == QLatin1String("welcome")) {
+        closeSheet();
+        emit welcomeRequested();
+    } else if (id.startsWith(QLatin1String("act"))) {
         setButtonAction(m_button, TabletAction(id.mid(3).toInt()));
         goBack();
-    } else if (id.startsWith(QLatin1String("opts"))) {
-        emit optionsModeChanged(ToolbarDockMode(id.mid(4).toInt()));
-        rebuild();
-    } else if (id.startsWith(QLatin1String("dock"))) {
-        m_dockMode = ToolbarDockMode(id.mid(4).toInt());
-        emit dockModeChanged(m_dockMode);
-        rebuild();
     } else if (id == QLatin1String("keysReset")) {
         for (int i = 0; i < shortcuts::kToolCount; ++i)
             shortcuts::setToolKey(i, QString::fromLatin1(shortcuts::kTools[i].key));
@@ -424,6 +555,16 @@ void EditorSettingsModal::onTapped(const QString& id) {
 }
 
 void EditorSettingsModal::onToggled(const QString& id, bool on) {
+    if (id == QLatin1String("quickLast")) {
+        const NewDocumentSpec now = LibraryStore::quickNoteSpec();
+        if (!on) // se parte de lo que ya se veía
+            LibraryStore::setQuickNoteStyle(quickPaper(now), now.tpl, now.templateScale);
+        LibraryStore::setQuickNoteFollowsLast(on);
+        rebuild();
+    } else if (id == QLatin1String("dimBars")) {
+        EditorBar::setDimsWhenIdle(on);
+        emit barDimmingChanged();
+    }
     if (!m_canvas)
         return;
     if (id == QLatin1String("hold")) m_canvas->setHoldToShapeEnabled(on);
@@ -444,11 +585,14 @@ bool EditorSettingsModal::event(QEvent* event) {
 
 void EditorSettingsModal::hideEvent(QHideEvent* event) {
     m_captureTool = -1;
+    m_colors->hide();
     EditorSheet::hideEvent(event);
 }
 
 void EditorSettingsModal::keyPressEvent(QKeyEvent* event) {
     if (m_captureTool < 0) {
+        if (event->key() == Qt::Key_Escape && goBack())
+            return;
         EditorSheet::keyPressEvent(event);
         return;
     }

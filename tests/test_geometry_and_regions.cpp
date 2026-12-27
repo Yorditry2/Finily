@@ -946,6 +946,7 @@ private slots:
             ShapeKind::Polyline,
             {QPointF(0, 0), QPointF(200, 0), QPointF(200, 160), QPointF(0, 160)});
         quad.closed = true;
+        quad.shapeVariant = kFreeQuad;
 
         // 1) Properly bound angle markers (one auto, one custom-labeled) + one legacy 1-attachment marker.
         ShapeItem autoAng = test::makeShape(
@@ -1167,6 +1168,84 @@ private slots:
         const auto snappedT = trySnapAngleArcAtVertex(tMark, {baseLine, altLine}, 1.0, true, true);
         QVERIFY(snappedT.has_value());
         QCOMPARE(snappedT->kind, ShapeKind::RightAngle);
+    }
+
+    // Arrastrar cualquier vértice de una figura con nombre no se lo quita, también girada.
+    void namedFiguresSurviveVertexDrag() {
+        const auto side = [](const ShapeItem& s, int i) {
+            const QPointF d = s.vertices[(i + 1) % s.vertices.size()] - s.vertices[i];
+            return std::hypot(d.x(), d.y());
+        };
+        const QVector<QPair<ShapeFamily, QVector<int>>> families = {
+            {ShapeFamily::Triangle, {1, 2, 3}}, {ShapeFamily::Quad, {0, 1, 2, 3, 4, 5, 7}}, {ShapeFamily::Polygon, {5, 6, 8}}};
+        for (const auto& [family, variants] : families) {
+            for (int variant : variants) {
+                for (double turn : {0.0, 0.4}) {
+                    ShapeItem base = finily::test::makeShape(ShapeKind::Rectangle, {{100, 100}, {300, 240}});
+                    QVERIFY(morphShapeToVariant(base, family, variant));
+                    if (turn != 0.0) {
+                        if (base.kind == ShapeKind::Rectangle) {
+                            base.vertices = getShapeHandles(base);
+                            base.kind = ShapeKind::Polyline;
+                            base.closed = true;
+                        }
+                        const QPointF c = shapeGeometryBounds(base).center();
+                        for (QPointF& v : base.vertices) {
+                            const QPointF d = v - c;
+                            v = c + QPointF(d.x() * std::cos(turn) - d.y() * std::sin(turn), d.x() * std::sin(turn) + d.y() * std::cos(turn));
+                        }
+                        base.bounds = computeShapeBounds(base);
+                    }
+                    const int count = int(getShapeHandles(base).size());
+                    for (int i = 0; i < count; ++i) {
+                        ShapeItem s = base;
+                        const QPointF from = getShapeHandles(s).at(i);
+                        const QPointF away = from - shapeGeometryBounds(s).center();
+                        applyHandleDrag(s, i, from + away * 0.3 + QPointF(9, -6));
+                        const QByteArray what = QStringLiteral("familia %1 variante %2 vértice %3 giro %4").arg(int(family)).arg(variant).arg(i).arg(turn).toUtf8();
+                        int now = -1;
+                        QVERIFY2(classifyShapeFamily(s, &now) == family, what);
+                        QVERIFY2(now == variant, what);
+                        QVERIFY2(s.vertices != base.vertices, what);
+                        // Medido, no solo recordado por su nombre.
+                        s.shapeVariant = -1;
+                        if (family == ShapeFamily::Triangle && variant == 1) {
+                            const double a = side(s, 0), b = side(s, 1), c = side(s, 2);
+                            QVERIFY2(std::min({std::abs(a - b), std::abs(b - c), std::abs(c - a)}) < 0.01, what);
+                        }
+                        ShapeItem again = s;
+                        QVERIFY2(classifyShapeFamily(again, &now) == family, what);
+                        if (family == ShapeFamily::Quad && variant == 7) {
+                            const double a = side(s, 0), b = side(s, 1), c = side(s, 2), d = side(s, 3);
+                            QVERIFY2((std::abs(a - d) < 0.01 && std::abs(b - c) < 0.01) || (std::abs(a - b) < 0.01 && std::abs(c - d) < 0.01), what);
+                        } else if (family == ShapeFamily::Quad && !(variant == 1 && turn != 0.0)) { // sin nombre, girado pasa por rombo
+                            QVERIFY2(now == variant || (variant == 3 && now == 2), what); // con los lados iguales, un paralelogramo mide como rombo
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    void freeFiguresMoveOneVertexOnly() {
+        ShapeItem t = finily::test::makeShape(ShapeKind::Triangle, {{0, 0}, {100, 0}, {30, 80}});
+        t.shapeVariant = 0;
+        applyHandleDrag(t, 1, {140, 20});
+        QCOMPARE(t.vertices, (QVector<QPointF>{{0, 0}, {140, 20}, {30, 80}}));
+        QVERIFY(canTurnShape(t));
+    }
+
+    // El deslizador va y vuelve sin perderse y sube siempre, en todos los estilos.
+    void fillIntensityIsEvenAndReversible() {
+        for (ShadePattern pattern : {ShadePattern::Solid, ShadePattern::Soft}) {
+            double last = -1.0;
+            for (int i = 0; i <= 20; ++i) {
+                const double o = sliderToShade(i / 20.0, pattern);
+                QVERIFY(o > last && o <= 1.0 + 1e-9);
+                QVERIFY(std::abs(shadeToSlider(o, pattern) - i / 20.0) < 1e-6);
+                last = o;
+            }
+        }
     }
 };
 

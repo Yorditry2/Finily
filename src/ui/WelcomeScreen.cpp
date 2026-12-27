@@ -15,7 +15,6 @@
 namespace finily {
 namespace {
 
-const QString kSeenKey = QStringLiteral("welcome/seen");
 constexpr int kPages = 5;
 constexpr QSizeF kStage(620.0, 300.0); // el dibujo de cada pantalla
 
@@ -55,10 +54,6 @@ void drawCentered(QPainter& p, const QRectF& r, const QFont& font, const QColor&
 }
 
 } // namespace
-
-bool WelcomeScreen::pending() {
-    return !readAppSetting(kSeenKey, false).toBool();
-}
 
 WelcomeScreen::WelcomeScreen(bool dark, QWidget* parent)
     : QWidget(parent), m_pal(editorPaletteFor(dark)), m_dark(dark) {
@@ -182,7 +177,6 @@ bool WelcomeScreen::goBack() {
 
 void WelcomeScreen::finish() {
     m_frame.stop();
-    writeAppSetting(kSeenKey, true);
     emit finished();
 }
 

@@ -692,7 +692,7 @@ bool NotebookDocument::loadFromFile(const QString& path, DocumentToolSettings* o
     if (theme >= 0 && theme <= int(ThemeId::PaperCream))
         m_themeId = ThemeId(theme);
     const int tpl = root.value("template").toInt(int(BackgroundTemplate::Dots));
-    if (tpl >= 0 && tpl <= int(kLastBackgroundTemplate))
+    if (isValidBackground(tpl))
         m_defaultTemplate = BackgroundTemplate(tpl);
     m_templateScale = clampTemplateScale(root.value("templateScale").toDouble(1.0));
     const int storedCover = root.value("coverColor").toInt(-1);

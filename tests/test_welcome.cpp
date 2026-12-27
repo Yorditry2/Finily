@@ -1,75 +1,107 @@
-// La bienvenida: se recorre con botones, con el dedo o con Atrás, y sale una sola vez.
-#include "core/Utils.h"
-#include "ui/WelcomeScreen.h"
+#include "TestHelpers.h"
+#include "ui/HomeScreen.h"
+#include "ui/MainWindow.h"
+#include "ui/welcome/WelcomeStartup.h"
+#include "ui/welcome/WelcomeWidget.h"
 
-#include <QSignalSpy>
-#include <QStandardPaths>
+#include <QAbstractButton>
+#include <QFile>
+#include <QStackedWidget>
 #include <QTest>
+#include <QWheelEvent>
 
 using namespace finily;
 
-class TestWelcome : public QObject {
+class TestWelcome final : public QObject {
     Q_OBJECT
 
-    static void next(WelcomeScreen& w) {
-        QTest::mouseClick(&w, Qt::LeftButton, {}, QPoint(w.width() / 2, w.height() - 82));
-    }
-
 private slots:
-    void initTestCase() { QStandardPaths::setTestModeEnabled(true); }
-    void init() { writeAppSetting(QStringLiteral("welcome/seen"), false); }
-
-    void walksThroughOnce() {
-        QVERIFY(WelcomeScreen::pending());
-        QWidget window;
-        window.resize(1056, 660);
-        WelcomeScreen w(false, &window);
-        window.show();
-        QSignalSpy done(&w, &WelcomeScreen::finished), theme(&w, &WelcomeScreen::themeChosen);
-        QVERIFY(!w.goBack());
-        next(w);
-        QVERIFY(w.goBack());
-        QVERIFY(!w.goBack());
-        // Pasar con el dedo, hacia un lado y hacia el otro.
-        QTest::mousePress(&w, Qt::LeftButton, {}, QPoint(700, 300));
-        QTest::mouseRelease(&w, Qt::LeftButton, {}, QPoint(400, 310));
-        QVERIFY(w.goBack());
-        for (int i = 0; i < 4; ++i)
-            next(w);
-        QCOMPARE(done.count(), 0);
-        QTest::mouseClick(&w, Qt::LeftButton, {}, QPoint(w.width() / 2 + 150, 200));
-        QCOMPARE(theme.count(), 1);
-        QCOMPARE(theme.first().first().toBool(), true);
-        next(w);
-        QCOMPARE(done.count(), 1);
-        QVERIFY(!WelcomeScreen::pending());
-        window.resize(1280, 800);
-        QCOMPARE(w.size(), window.size());
-    }
-
-    // FINILY_SHOTS=carpeta guarda cada pantalla en los momentos que importan.
-    void shots() {
-        const QString dir = qEnvironmentVariable("FINILY_SHOTS");
-        if (dir.isEmpty())
-            QSKIP("solo para mirar");
-        const QVector<QVector<int>> moments = {{1500, 3300}, {1500, 3500, 5500}, {700, 2900, 4700}, {1700, 2600}, {400}};
-        for (const bool dark : {false, true}) {
-            QWidget window;
-            window.resize(dark ? QSize(1280, 800) : QSize(1056, 660));
-            WelcomeScreen w(dark, &window);
-            window.show();
-            for (int page = 0; page < moments.size(); ++page) {
-                w.showPage(page);
-                int at = 0;
-                for (const int ms : moments[page]) {
-                    QTest::qWait(ms - at);
-                    at = ms;
-                    window.grab().save(QStringLiteral("%1/%2-%3-%4.png").arg(dir).arg(dark ? "oscuro" : "claro").arg(page).arg(ms));
-                }
-            }
-        }
-    }
+    void firstLaunch();
+    void priorUse_data();
+    void priorUse();
+    void navigate();
 };
+
+void TestWelcome::firstLaunch() {
+    test::ScopedTestPaths paths;
+    QVERIFY(paths.isValid());
+    // Sin esto encontraría los cuadernos reales de quien ejecuta las pruebas.
+    const test::ScopedLibraryDir library(paths.path(QStringLiteral("library")));
+    QVERIFY(welcome::consumeFirstLaunch());
+    QVERIFY(!welcome::consumeFirstLaunch());
+}
+
+void TestWelcome::priorUse_data() {
+    QTest::addColumn<bool>("documentsOnly");
+    QTest::newRow("settings") << false;
+    QTest::newRow("nested-notebook") << true;
+}
+
+void TestWelcome::priorUse() {
+    test::ScopedTestPaths paths;
+    QVERIFY(paths.isValid());
+    QFETCH(bool, documentsOnly);
+    if (documentsOnly) {
+        const QString root = paths.path(QStringLiteral("library"));
+        QVERIFY(QDir().mkpath(root + QStringLiteral("/Curso")));
+        QFile file(root + QStringLiteral("/Curso/Apuntes.finily"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.close();
+        const test::ScopedLibraryDir library(root);
+        QVERIFY(!welcome::consumeFirstLaunch());
+    } else {
+        writeAppSetting(QStringLiteral("home/lastTemplate"), 1);
+        QVERIFY(!welcome::consumeFirstLaunch());
+    }
+    QVERIFY(readAppSetting(QStringLiteral("welcome/seen")).toBool());
+}
+
+void TestWelcome::navigate() {
+    test::ScopedTestPaths paths;
+    QVERIFY(paths.isValid());
+    writeAppSetting(QStringLiteral("updates/autoCheck"), false);
+
+    MainWindow window;
+    window.show();
+    window.showWelcome();
+    auto* stack = qobject_cast<QStackedWidget*>(window.centralWidget());
+    QVERIFY(stack);
+    auto* tour = qobject_cast<welcome::WelcomeWidget*>(stack->currentWidget());
+    QVERIFY(tour);
+    QVERIFY(window.isFullScreen());
+    QCOMPARE(tour->currentStop(), 1);
+
+    const auto* next = tour->findChild<QAbstractButton*>(QStringLiteral("welcomeNext"));
+    QVERIFY(next);
+    QTRY_VERIFY_WITH_TIMEOUT(next->isVisible(), 4000);
+    QTest::qWait(600);
+    QTest::keyClick(tour, Qt::Key_Right);
+    QCOMPARE(tour->currentStop(), 2);
+
+    QTest::qWait(2800);
+    QWheelEvent wheel({480, 300}, {480, 300}, {}, {0, -120}, Qt::NoButton,
+                      Qt::NoModifier, Qt::NoScrollPhase, false);
+    QCoreApplication::sendEvent(tour, &wheel);
+    QCOMPARE(tour->currentStop(), 3);
+
+    QTest::keyClick(tour, Qt::Key_Escape);
+    QCOMPARE(tour->currentStop(), 7);
+    auto* begin = tour->findChild<QAbstractButton*>(QStringLiteral("welcomeStart"));
+    QVERIFY(begin);
+    QTRY_VERIFY_WITH_TIMEOUT(begin->isVisible(), 8000);
+    QTest::mouseClick(begin, Qt::LeftButton);
+    QVERIFY(qobject_cast<HomeScreen*>(stack->currentWidget()));
+    QVERIFY(!window.isFullScreen());
+
+    window.showWelcome();
+    tour = qobject_cast<welcome::WelcomeWidget*>(stack->currentWidget());
+    QVERIFY(tour);
+    auto* skip = tour->findChild<QAbstractButton*>(QStringLiteral("welcomeSkip"));
+    QVERIFY(skip);
+    QTRY_VERIFY(skip->isVisible());
+    QTest::mouseClick(skip, Qt::LeftButton);
+    QCOMPARE(tour->currentStop(), 7);
+}
 
 QTEST_MAIN(TestWelcome)
 #include "test_welcome.moc"

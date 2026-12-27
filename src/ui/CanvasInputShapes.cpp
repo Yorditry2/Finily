@@ -428,7 +428,9 @@ void CanvasWidget::moveShapeEdit(const QPointF& world, Qt::KeyboardModifiers mod
             }
             const double change = (towardStart ? -1.0 : 1.0) * (horizontal ? delta.x() : delta.y());
             double scale = std::clamp(1.0 + change / oldSize, 0.05, 20.0);
-            scaleShape(*shape, anchor, horizontal ? scale : 1.0, horizontal ? 1.0 : scale);
+            const bool even = scalesOnlyEvenly(*shape, horizontal);
+            const auto stretch = [&] { scaleShape(*shape, anchor, horizontal || even ? scale : 1.0, horizontal && !even ? 1.0 : scale); };
+            stretch();
             const QRectF next = shapeGeometryBounds(*shape);
             const auto rSnap = snapResizedBoxWithGuides(
                 next,
@@ -442,7 +444,7 @@ void CanvasWidget::moveShapeEdit(const QPointF& world, Qt::KeyboardModifiers mod
                 shape->vertices = m_shapeDragOriginalVertices;
                 const double targetSize = horizontal ? rSnap.rect.width() : rSnap.rect.height();
                 scale = std::clamp(targetSize / oldSize, 0.05, 20.0);
-                scaleShape(*shape, anchor, horizontal ? scale : 1.0, horizontal ? 1.0 : scale);
+                stretch();
                 m_activeGuides = rSnap.guides;
             } else {
                 const double guideMargin = 12.0 / zoom;
@@ -466,6 +468,15 @@ void CanvasWidget::moveShapeEdit(const QPointF& world, Qt::KeyboardModifiers mod
                     }};
                 }
             }
+        } else if (m_mode == InteractionMode::ShapeTurn) {
+            const QPointF center = shapeGeometryBounds(*shape).center();
+            const QPointF from = m_shapeDragStartWorld - center, to = world - center;
+            double angle = std::atan2(to.y(), to.x()) - std::atan2(from.y(), from.x());
+            m_activeGuides.clear();
+            if (m_smartGuidesEnabled && !bypass)
+                angle = steadyTurn(*shape, angle, std::numbers::pi / 12.0, qDegreesToRadians(2.5));
+            QVector<Stroke> none;
+            rotateSelection(none, shapes, {}, {shape->id}, center, angle);
         } else if (m_mode == InteractionMode::ShapeDragHandle) {
             const auto handles = getShapeHandles(*shape);
             const QPointF raw = (m_tool == ToolType::Select && m_activeHandleIndex >= 0
@@ -482,6 +493,10 @@ void CanvasWidget::moveShapeEdit(const QPointF& world, Qt::KeyboardModifiers mod
                 const auto result = snapShapeVertex(*shape, m_activeHandleIndex, external, raw, zoom, opts);
                 m_activeGuides = result.guides;
                 applyHandleDrag(*shape, m_activeHandleIndex, result.point);
+                // Una guía que la forma de la figura no deja tocar solo estorba.
+                const auto now = getShapeHandles(*shape);
+                if (std::none_of(now.cbegin(), now.cend(), [&](const QPointF& h) { return pointDistance(h, result.point) * zoom < 0.5; }))
+                    m_activeGuides.clear();
             }
         } else {
             if (isCongruenceMarkShape(*shape)

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(finily VERSION 0.6.0 LANGUAGES CXX)
+project(finily VERSION 0.6.2 LANGUAGES CXX)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type (Release, RelWithDebInfo, Debug)" FORCE)
@@ -40,12 +40,15 @@ add_library(finily_engine STATIC
     src/engine/InkEngine.cpp
     src/engine/PageTemplates.cpp
     src/engine/PageTemplates.h
+    src/engine/UserTemplates.cpp
+    src/engine/UserTemplates.h
     src/engine/LiveStroke.h
     src/engine/LiveStroke.cpp
     src/engine/GeometryEngine.h
     src/engine/GeometryInternal.h
     src/engine/GeometryEngine.cpp
     src/engine/GeometryEditing.cpp
+    src/engine/FigureRules.cpp
     src/engine/GeometrySnap.cpp
     src/engine/ShapeRecognition.cpp
     src/engine/SmartGuides.h
@@ -63,9 +66,8 @@ add_library(finily_engine STATIC
     src/engine/PdfPageCache.h
     src/engine/PdfPageCache.cpp
     src/engine/StickerLibrary.h
-    src/engine/StickerCatalogInternal.h
-    src/engine/StickerCatalogGeometry.cpp
-    src/engine/StickerCatalogScience.cpp
+    src/engine/StickerCatalog.h
+    src/engine/StickerCatalog.cpp
     src/engine/StickerLibrary.cpp
     src/engine/FormulaCatalog.h
     src/engine/FormulaCatalog.cpp
@@ -100,11 +102,40 @@ target_include_directories(finily_engine PUBLIC src)
 target_link_libraries(finily_engine PUBLIC Qt6::Core Qt6::Gui Qt6::Network Qt6::Pdf Qt6::Svg)
 target_link_libraries(finily_engine PRIVATE finily_microtex)
 
+add_library(finily_welcome STATIC
+    src/ui/welcome/WelcomeArt.cpp
+    src/ui/welcome/WelcomeButton.cpp
+    src/ui/welcome/WelcomeDrawing.cpp
+    src/ui/welcome/WelcomeScenes.cpp
+    src/ui/welcome/WelcomeWidget.cpp
+)
+target_link_libraries(finily_welcome PUBLIC Qt6::Widgets)
+target_include_directories(finily_welcome PUBLIC src)
+qt_add_resources(finily_welcome "finily_welcome_art"
+    PREFIX "/bienvenida"
+    BASE "branding/bienvenida"
+    FILES
+        branding/bienvenida/a/app-o.png
+        branding/bienvenida/a/app.png
+        branding/bienvenida/a/azul.png
+        branding/bienvenida/a/boli.png
+        branding/bienvenida/a/cuad0.png
+        branding/bienvenida/a/cuad1.png
+        branding/bienvenida/a/cuad2.png
+        branding/bienvenida/a/cuad3.png
+        branding/bienvenida/a/cuad4.png
+        branding/bienvenida/a/elem2.png
+        branding/bienvenida/a/pluma.png
+        branding/bienvenida/a/resal.png
+)
+
 set(FINILY_APP_SOURCES
+    src/ui/welcome/WelcomeStartup.cpp
     src/main.cpp
     src/ui/CanvasWidget.h
     src/ui/CanvasWidgetInternal.h
     src/ui/CanvasWidget.cpp
+    src/ui/PointerLibrary.cpp
     src/ui/CanvasCrop.cpp
     src/ui/CanvasDocument.cpp
     src/ui/CanvasInputInternal.h
@@ -132,8 +163,6 @@ set(FINILY_APP_SOURCES
     src/ui/FileDialogs.cpp
     src/ui/TouchInput.h
     src/ui/TouchInput.cpp
-    src/ui/WelcomeScreen.h
-    src/ui/WelcomeScreen.cpp
     src/ui/ToolShortcuts.h
     src/ui/editor/EditorTheme.h
     src/ui/editor/EditorTheme.cpp
@@ -170,6 +199,10 @@ set(FINILY_APP_SOURCES
     src/ui/editor/EditorPagesPopover.cpp
     src/ui/editor/EditorPagesViewer.h
     src/ui/editor/EditorPagesViewer.cpp
+    src/ui/editor/MediaPacks.h
+    src/ui/editor/MediaPacks.cpp
+    src/ui/editor/EditorPackSheet.h
+    src/ui/editor/EditorPackSheet.cpp
     src/ui/editor/EditorExportSheet.h
     src/ui/editor/EditorExportSheet.cpp
     src/ui/editor/EditorModals.h
@@ -230,9 +263,10 @@ set(FINILY_APP_SOURCES
 )
 
 if(ANDROID)
-    qt_add_executable(finily MANUAL_FINALIZATION ${FINILY_APP_SOURCES})
+    qt_add_executable(finily MANUAL_FINALIZATION ${FINILY_APP_SOURCES} src/ui/WelcomeScreen.h src/ui/WelcomeScreen.cpp)
 else()
     add_executable(finily ${FINILY_APP_SOURCES})
+    target_link_libraries(finily PRIVATE finily_welcome)
 endif()
 target_link_libraries(finily PRIVATE finily_engine Qt6::Widgets)
 # Lienzo GPU opcional (FINILY_GPU_CANVAS=1).
@@ -272,6 +306,17 @@ endif()
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/finily-version.txt" "${PROJECT_VERSION}\n")
 
 if(WIN32)
+    add_executable(finily-setup-ui WIN32 windows/InstallerWindow.cpp windows/finily.rc)
+    target_link_libraries(finily-setup-ui PRIVATE finily_welcome Qt6::Svg user32)
+    qt_add_resources(finily-setup-ui "finily_setup_logo"
+        PREFIX "/setup" BASE "branding" FILES branding/finily-logo-b1.svg)
+    qt_add_resources(finily-setup-ui "finily_setup_font"
+        PREFIX "/setup" BASE "resources/fonts" FILES resources/fonts/InterVariable.ttf)
+    if(MSVC)
+        target_compile_options(finily-setup-ui PRIVATE /utf-8)
+    else()
+        target_compile_options(finily-setup-ui PRIVATE -Wall -Wextra)
+    endif()
     target_sources(finily PRIVATE windows/finily.rc)
     set_target_properties(finily PROPERTIES WIN32_EXECUTABLE TRUE)
     install(TARGETS finily RUNTIME DESTINATION .)
@@ -293,9 +338,11 @@ endif()
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(finily_engine PRIVATE -Wall -Wextra)
     target_compile_options(finily PRIVATE -Wall -Wextra)
+    target_compile_options(finily_welcome PRIVATE -Wall -Wextra)
 elseif(MSVC)
     target_compile_options(finily_engine PRIVATE /utf-8)
     target_compile_options(finily PRIVATE /utf-8)
+    target_compile_options(finily_welcome PRIVATE /utf-8)
 endif()
 
 if(FINILY_BUILD_TESTS)
@@ -318,6 +365,7 @@ if(FINILY_BUILD_TESTS)
     finily_add_test(test_smart_guides tests/test_smart_guides.cpp)
     finily_add_test(test_lasso tests/test_lasso.cpp)
     finily_add_test(test_document_and_pdf tests/test_document_and_pdf.cpp)
+    finily_add_test(test_user_templates tests/test_user_templates.cpp)
     finily_add_test(test_text_and_slides tests/test_text_and_slides.cpp)
     finily_add_test(test_math_render tests/test_math_render.cpp)
     finily_add_test(test_math_ocr tests/test_math_ocr.cpp)
@@ -333,10 +381,11 @@ if(FINILY_BUILD_TESTS)
     set_target_properties(test_gpu_canvas PROPERTIES AUTOMOC ON)
     # El lienzo real, con los objetos ya compilados de la app (sin compilarlos otra vez).
     get_target_property(FINILY_APP_LIBS finily LINK_LIBRARIES)
-    foreach(name test_canvas_paint test_touch_input test_welcome)
+    foreach(name test_canvas_paint test_touch_input test_welcome test_tablet_welcome)
         finily_add_test(${name} tests/${name}.cpp)
         target_sources(${name} PRIVATE $<FILTER:$<TARGET_OBJECTS:finily>,EXCLUDE,/src/main\\.cpp|/src/dev/>)
         target_link_libraries(${name} PRIVATE ${FINILY_APP_LIBS})
         set_target_properties(${name} PROPERTIES AUTOMOC ON)
     endforeach()
+    target_sources(test_tablet_welcome PRIVATE src/ui/WelcomeScreen.h src/ui/WelcomeScreen.cpp)
 endif()

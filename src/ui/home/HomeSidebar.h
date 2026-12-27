@@ -78,6 +78,7 @@ signals:
     void newTagRequested();
     void continueDraftRequested();
     void themeToggleRequested();
+    void settingsRequested();
     void updateActionRequested();
     void updateRestartActionRequested();
 
@@ -119,6 +120,7 @@ private:
     SidebarNavRow* m_draftRow = nullptr;
     SidebarNavRow* m_themeRow = nullptr;
     SidebarNavRow* m_trashRow = nullptr;
+    SidebarNavRow* m_settingsRow = nullptr;
     SidebarUpdateButton* m_updateBtn = nullptr;
 };
 

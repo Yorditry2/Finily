@@ -6,90 +6,42 @@
 #include "ui/CanvasWidget.h"
 #include "ui/UiIcons.h"
 #include "ui/editor/EditorLibraryPage.h"
+#include "ui/editor/ElementsThumbs.h"
 #include "ui/home/HomeTheme.h"
 #include "engine/SealLibrary.h"
 
 #include <QApplication>
-#include <QCache>
-#include <QDir>
-#include <QDirIterator>
-#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QImageReader>
 #include <QLineEdit>
 #include <QMouseEvent>
 #include <QPainter>
-#include <QProcess>
 #include <QSignalBlocker>
-#include <QStandardPaths>
+#include <QTemporaryDir>
 #include <QTimer>
 #include <QWheelEvent>
 
 #include <algorithm>
 #include <cmath>
+#include <tuple>
 
 namespace finily {
 
 // ---------------- EditorElementsPanel ----------------
 
 struct ElementItem {
-    enum Kind { Header, Sticker, Seal, Button, Note, Pack };
+    enum Kind { Header, Tool, Sticker, Photo, Seal, Button, Note, Pack };
     Kind kind = Header;
     QRectF rect;
     QString id;    // ruta, texto del sello, paquete de la Tienda o acción
     QString text;
     QString sub;
     QColor color;
-    bool own = false;      // sello creado por el usuario
+    bool own = false;      // suyo: se puede quitar
     bool favorite = false;
     bool on = false;       // paquete agregado
     QStringList thumbs = {}; // lo que enseña el paquete
-};
-
-// Miniaturas a pedido: se crean poco a poco cuando algo visible las necesita (máximo unos
-// milisegundos seguidos, para no frenar el desplazamiento) y se olvidan las menos usadas.
-class ElementsThumbs {
-public:
-    std::function<QPixmap(const QString& key)> make;
-    std::function<void()> ready;
-
-    ElementsThumbs() : m_cache(6 * 1024) { // KB
-        m_timer.setSingleShot(true);
-        QObject::connect(&m_timer, &QTimer::timeout, &m_timer, [this] { work(); });
-    }
-    const QPixmap* get(const QString& key) {
-        if (const QPixmap* pm = m_cache.object(key))
-            return pm;
-        if (key.startsWith(QLatin1Char('z'))) { // un sello es un texto: sale al momento, sin hueco
-            store(key);
-            return m_cache.object(key);
-        }
-        if (!m_wanted.contains(key))
-            m_wanted.append(key);
-        if (!m_timer.isActive())
-            m_timer.start(0);
-        return nullptr;
-    }
-    void forget(const QString& key) { m_cache.remove(key); }
-
-private:
-    void store(const QString& key) {
-        auto* pm = new QPixmap(make(key));
-        m_cache.insert(key, pm, std::max(1, int(qint64(pm->width()) * pm->height() * 4 / 1024)));
-    }
-    void work() {
-        QElapsedTimer t;
-        t.start();
-        while (!m_wanted.isEmpty() && t.elapsed() < 8)
-            store(m_wanted.takeFirst());
-        m_wanted.clear(); // al repintar se vuelve a pedir solo lo que siga a la vista
-        ready();
-    }
-
-    QCache<QString, QPixmap> m_cache;
-    QStringList m_wanted;
-    QTimer m_timer;
 };
 
 namespace {
@@ -101,6 +53,8 @@ const QString kSecRecent = QStringLiteral("/recientes");
 const QString kSecFavorite = QStringLiteral("/favoritos");
 const QString kOnlyGif = QStringLiteral("/gif");
 const QString kMySealsKey = QStringLiteral("elements/mySeals"); // «#color|texto»
+const QString kLooseImagesKey = QStringLiteral("editor/recentImages");
+const QString kNewPack = QStringLiteral("new"), kLooseImage = QStringLiteral("image"); // botones
 
 void paintFitted(QPainter& p, const QRectF& box, const QPixmap& pm) {
     if (pm.isNull())
@@ -139,7 +93,7 @@ protected:
             case ElementItem::Header: {
                 p.setFont(editorFont(13.0, QFont::DemiBold));
                 p.setPen(m_pal.text2);
-                const QString t = p.fontMetrics().elidedText(it.text, Qt::ElideRight, int(r.width() - 50.0));
+                const QString t = p.fontMetrics().elidedText(it.text, Qt::ElideRight, int(r.width() - 100.0));
                 p.drawText(r, Qt::AlignLeft | Qt::AlignVCenter, t);
                 if (!it.sub.isEmpty()) {
                     const qreal x = QFontMetricsF(p.font()).horizontalAdvance(t) + 7.0;
@@ -148,6 +102,21 @@ protected:
                 }
                 break;
             }
+            case ElementItem::Tool:
+                if (hov) {
+                    p.setPen(Qt::NoPen);
+                    p.setBrush(m_pal.hover);
+                    p.drawEllipse(r);
+                }
+                paintUiIcon(&p, r.adjusted(8.0, 8.0, -8.0, -8.0), it.text, hov ? m_pal.text : m_pal.text2);
+                break;
+            case ElementItem::Photo:
+                fillRound(p, r, 14.0, m_pal.card);
+                if (hov)
+                    fillRound(p, r, 14.0, m_pal.hover);
+                if (const QPixmap* pm = m_thumbs->get(thumbKey(it)))
+                    paintFitted(p, r.adjusted(7.0, 7.0, -7.0, -7.0), *pm);
+                break;
             case ElementItem::Sticker: {
                 if (hov)
                     fillRound(p, r, 14.0, m_pal.hover);
@@ -412,69 +381,6 @@ private:
     EditorPalette m_pal = editorPaletteFor(false);
 };
 
-namespace {
-
-QStringList stickerImageFilters() {
-    return {QStringLiteral("*.webp"), QStringLiteral("*.gif"), QStringLiteral("*.png"),
-            QStringLiteral("*.jpg"), QStringLiteral("*.jpeg")};
-}
-
-bool extractStickerArchive(const QString& src, const QString& dstDir) {
-    // Los packs de WhatsApp (.wastickers / .enc / .zip) son archivos ZIP.
-    // En Windows 10/11 tar.exe soporta ZIP de forma nativa y evita consola usando CREATE_NO_WINDOW.
-    // En Linux GNU tar no soporta ZIP, así que probamos unzip primero y luego bsdtar / tar.
-#ifdef Q_OS_WIN
-    const QVector<QPair<QString, QStringList>> extractors = {
-        {QStringLiteral("tar"), {QStringLiteral("-xf"), src, QStringLiteral("-C"), dstDir}},
-    };
-#else
-    const QVector<QPair<QString, QStringList>> extractors = {
-        {QStringLiteral("unzip"), {QStringLiteral("-o"), QStringLiteral("-q"), src, QStringLiteral("-d"), dstDir}},
-        {QStringLiteral("bsdtar"), {QStringLiteral("-xf"), src, QStringLiteral("-C"), dstDir}},
-        {QStringLiteral("tar"), {QStringLiteral("-xf"), src, QStringLiteral("-C"), dstDir}},
-    };
-#endif
-
-    bool extracted = false;
-    for (const auto& [prog, args] : extractors) {
-        QProcess proc;
-#ifdef Q_OS_WIN
-        proc.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* cpArgs) {
-            cpArgs->flags |= 0x08000000; // CREATE_NO_WINDOW
-        });
-#endif
-        proc.start(prog, args);
-        if (proc.waitForStarted(5000) && proc.waitForFinished(30000)
-            && proc.exitStatus() == QProcess::NormalExit && proc.exitCode() == 0) {
-            extracted = true;
-            break;
-        }
-    }
-    if (!extracted)
-        return false;
-
-    // Aplanar imágenes extraídas dentro de subcarpetas al directorio del pack.
-    const QDir rootDir(dstDir);
-    QDirIterator it(dstDir, stickerImageFilters(), QDir::Files, QDirIterator::Subdirectories);
-    while (it.hasNext()) {
-        const QString filePath = it.next();
-        const QFileInfo fi(filePath);
-        if (fi.absolutePath() == rootDir.absolutePath())
-            continue;
-        QString targetPath = rootDir.filePath(fi.fileName());
-        int suffix = 1;
-        while (QFile::exists(targetPath)) {
-            targetPath = rootDir.filePath(
-                QStringLiteral("%1_%2.%3").arg(fi.completeBaseName()).arg(suffix++).arg(fi.suffix()));
-        }
-        QFile::rename(filePath, targetPath);
-    }
-
-    return !rootDir.entryList(stickerImageFilters(), QDir::Files).isEmpty();
-}
-
-} // namespace
-
 EditorElementsPanel::EditorElementsPanel(CanvasWidget* canvas, QWidget* parent)
     : EditorGlassCard(parent),
       m_canvas(canvas),
@@ -485,7 +391,6 @@ EditorElementsPanel::EditorElementsPanel(CanvasWidget* canvas, QWidget* parent)
     hide();
 
     m_tab = Tab(std::clamp(readAppSetting(QStringLiteral("elements/lastTab"), 0).toInt(), 0, kTabCount - 1));
-    m_sealStyle = std::clamp(readAppSetting(QStringLiteral("elements/sealStyle"), 0).toInt(), 0, 3);
 
     m_search = new EditorSearchField(QStringLiteral("Buscar en todo"), this);
     m_search->setLook(14.0, 20.0, kSearchH / 2);
@@ -498,32 +403,27 @@ EditorElementsPanel::EditorElementsPanel(CanvasWidget* canvas, QWidget* parent)
 
     m_library = new EditorLibraryPage(canvas, parent ? parent->parentWidget() : nullptr, this);
     connect(m_library, &EditorLibraryPage::writeRequested, this, &EditorElementsPanel::writeRequested);
-    connect(m_library, &EditorLibraryPage::imageRequested, this, &EditorElementsPanel::imageRequested);
     connect(m_library, &EditorLibraryPage::sealTapped, this, [this](const QString& text, const QColor& color) {
-        place([&] { return m_canvas->insertSeal(text, color, m_sealStyle); });
+        place([&] { return m_canvas->insertSeal(text, color); });
     });
     connect(m_library, &EditorLibraryPage::photoTapped, this, [this](const QString& path) {
+        for (const MediaPack& pack : std::as_const(m_stickers))
+            if (pack.files.contains(path))
+                return useSticker(path);
         place([&] { return m_canvas->importImageFile(path); });
     });
+    m_library->setOwnImages([this](const QString& query) { return findImages(query); });
 
     m_view = new ElementsView(m_thumbs.get(), this);
     m_view->thumbKey = [this](const ElementItem& it) {
-        return it.kind == ElementItem::Sticker ? QString(QLatin1Char('s') + it.id) : sealThumbKey(it.text, it.color);
+        return it.kind == ElementItem::Seal ? sealThumbKey(it.text, it.color)
+                                            : QString(QLatin1Char(it.kind == ElementItem::Photo ? 'p' : 's') + it.id);
     };
     m_view->isAnimated = [this](const QString& path) { return isAnimated(path); };
     m_view->onTap = [this](const ElementItem& it) { useItem(it); };
     m_view->onMenu = [this](const ElementItem& it, const QRect& r) { openItemMenu(it, r); };
     connect(m_view, &EditorScrollView::scrolled, this, &EditorElementsPanel::syncDockWithScroll);
 
-    m_sealStyles = new EditorSegControl(this);
-    m_sealStyles->setFixedHeight(36);
-    m_sealStyles->setOptions(sealStyleNames());
-    m_sealStyles->setCurrentIndex(m_sealStyle);
-    connect(m_sealStyles, &EditorSegControl::currentIndexChanged, this, [this](int style) {
-        m_sealStyle = style;
-        writeAppSetting(QStringLiteral("elements/sealStyle"), style);
-        rebuild();
-    });
     m_newSeal = new EditorSearchField(QStringLiteral("Escribe uno tuyo…"), this);
     m_newSeal->setLook(16.0, 0.0, kSearchH / 2);
     m_newSeal->setFont(editorFont(15.0, QFont::Medium));
@@ -537,7 +437,7 @@ EditorElementsPanel::EditorElementsPanel(CanvasWidget* canvas, QWidget* parent)
     m_dock = new ElementsStrip(m_thumbs.get(), this);
     m_dock->onTap = [this](const QString& key) {
         if (key == QLatin1String("+"))
-            importPackDialog();
+            emit packRequested(PackKind::Stickers, {});
         else if (key == kOnlyGif) {
             m_onlyGif = !m_onlyGif;
             m_view->scrollTo(0.0, false);
@@ -572,7 +472,6 @@ void EditorElementsPanel::applyEditorTheme(bool dark) {
     m_search->applySearchTheme(dark);
     m_newSeal->applySearchTheme(dark);
     m_newSealBtn->applyEditorTheme(dark);
-    m_sealStyles->applyEditorTheme(dark);
     m_dock->applyEditorTheme(dark);
     m_view->applyEditorTheme(dark);
     m_library->applyEditorTheme(dark);
@@ -591,7 +490,6 @@ void EditorElementsPanel::openTab(int tab) {
         m_search->clear();
     }
     m_library->prepareToOpen();
-    m_library->setMode(m_tab == Images ? EditorLibraryPage::Images : EditorLibraryPage::Formulas);
     m_view->scrollTo(0.0, false);
     syncFromCanvas();
     relayout();
@@ -647,7 +545,7 @@ void EditorElementsPanel::resizeEvent(QResizeEvent* event) {
 void EditorElementsPanel::relayout() {
     const int side = int(kElLeft), inner = width() - 2 * side, foot = height() - kFootH;
     const bool searching = !m_search->text().trimmed().isEmpty();
-    const bool lists = !searching && (m_store || m_tab == Stickers || m_tab == Seals);
+    const bool lists = !searching && (m_store || m_tab != Formulas);
     const bool stickers = lists && !m_store && m_tab == Stickers, seals = lists && !m_store && m_tab == Seals;
     int top = kBodyTop;
     m_search->setVisible(!m_store);
@@ -656,13 +554,11 @@ void EditorElementsPanel::relayout() {
         top = kSearchTop + 44;
     m_dock->setVisible(stickers);
     m_dock->setGeometry(0, top, width(), 40);
-    m_sealStyles->setVisible(seals);
-    m_sealStyles->setGeometry(side, top, inner, 36);
     m_newSeal->setVisible(seals);
-    m_newSeal->setGeometry(side, top + 44, inner - kSearchH - 8, kSearchH);
+    m_newSeal->setGeometry(side, top, inner - kSearchH - 8, kSearchH);
     m_newSealBtn->setVisible(seals);
-    m_newSealBtn->move(side + inner - kSearchH, top + 44);
-    top += stickers ? 46 : seals ? 94 : 0;
+    m_newSealBtn->move(side + inner - kSearchH, top);
+    top += stickers ? 46 : seals ? 52 : 0;
     m_view->setVisible(lists);
     m_view->setGeometry(1, top, width() - 2, std::max(1, foot - top));
     m_library->setVisible(!lists);
@@ -764,24 +660,9 @@ void EditorElementsPanel::paintEvent(QPaintEvent* event) {
     p.drawText(QRectF(x + iconW, foot.top(), textW + 4.0, foot.height()), Qt::AlignLeft | Qt::AlignVCenter, label);
 }
 
-QString EditorElementsPanel::packsRootDir() const {
-    const QString root = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
-        + QStringLiteral("/sticker-packs");
-    QDir().mkpath(root);
-    return root;
-}
-
 void EditorElementsPanel::loadPacks() {
-    m_packs.clear();
-    const QString root = packsRootDir();
-    for (const QString& name : QDir(root).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name)) {
-        const QDir dir(root + QLatin1Char('/') + name);
-        Pack pack{name, {}};
-        for (const QString& f : dir.entryList(stickerImageFilters(), QDir::Files, QDir::Name))
-            pack.files.append(dir.filePath(f));
-        if (!pack.files.isEmpty())
-            m_packs.append(pack);
-    }
+    m_stickers = loadMediaPacks(PackKind::Stickers);
+    m_images = loadMediaPacks(PackKind::Images);
     const auto existing = [](const QStringList& paths) {
         QStringList out;
         for (const QString& p : paths)
@@ -791,61 +672,51 @@ void EditorElementsPanel::loadPacks() {
     };
     m_recents = existing(frequentItems(QStringLiteral("stickers/recents"), 12));
     m_favorites = existing(readAppSetting(QStringLiteral("stickers/favorites")).toStringList());
+    m_loose = existing(readAppSetting(kLooseImagesKey).toStringList());
+}
+
+void EditorElementsPanel::showPack(PackKind kind, const QString& name) {
+    if (kind == PackKind::Stickers)
+        setLibraryPackOn(QStringLiteral("sti:") + name, true);
+    m_onlyGif = false;
+    m_thumbs->clear();
+    openTab(kind == PackKind::Stickers ? Stickers : Images);
+    jumpTo(name);
+}
+
+// Más imágenes a un paquete o sección que ya existe, sin pasar por su hoja.
+void EditorElementsPanel::addToPack(PackKind kind, const QString& name) {
+    const QStringList picked = askPackFiles(window(), kind);
+    if (picked.isEmpty())
+        return;
+    const QTemporaryDir unpacked;
+    for (const MediaPack& pack : loadMediaPacks(kind))
+        if (pack.name == name)
+            saveMediaPack(kind, name, name, pack.files + packImages(picked, unpacked));
+    showPack(kind, name);
+}
+
+// Lo suyo que responde al buscador: por el nombre del paquete o de la sección, o por el de la imagen.
+QVector<MediaPack> EditorElementsPanel::findImages(const QString& query) const {
+    const QString key = editorSearchKey(query);
+    QVector<MediaPack> found;
+    for (const MediaPack& pack : m_stickers)
+        if (libraryPackOn(QStringLiteral("sti:") + pack.name) && !pack.files.isEmpty() && editorSearchKey(pack.name).contains(key))
+            found.append(pack);
+    for (const MediaPack& pack : m_images) {
+        MediaPack part = pack;
+        if (!editorSearchKey(pack.name).contains(key))
+            part.files.removeIf([&](const QString& f) { return !editorSearchKey(QFileInfo(f).completeBaseName()).contains(key); });
+        if (!part.files.isEmpty())
+            found.append(part);
+    }
+    return found;
 }
 
 void EditorElementsPanel::toggleFavoriteSticker(const QString& path) {
     if (!m_favorites.removeOne(path))
         m_favorites.prepend(path);
     writeAppSetting(QStringLiteral("stickers/favorites"), m_favorites);
-}
-
-void EditorElementsPanel::importPackDialog() {
-    const QStringList files = files::openMany(
-        window(),
-        QStringLiteral("Importar stickers o pack de WhatsApp"),
-        QStandardPaths::writableLocation(QStandardPaths::DownloadLocation),
-        QStringLiteral("Stickers y packs (*.enc *.wastickers *.zip *.webp *.gif *.png *.jpg *.jpeg);;Todos (*)"));
-    if (files.isEmpty())
-        return;
-
-    const QString root = packsRootDir();
-    QString importedPack;
-    for (const QString& src : files) {
-        const QFileInfo fi(src);
-        const QString ext = fi.suffix().toLower();
-        if (ext == QLatin1String("enc") || ext == QLatin1String("wastickers") || ext == QLatin1String("zip")) {
-            QString packName = fi.completeBaseName().trimmed();
-            if (packName.isEmpty() || packName.startsWith(QStringLiteral("STK_PK-")))
-                packName = QStringLiteral("Pack %1").arg(QDir(root).entryList(QDir::Dirs | QDir::NoDotAndDotDot).size() + 1);
-            const QString dstDir = root + QLatin1Char('/') + packName;
-            const bool existedBefore = QDir(dstDir).exists();
-            QDir().mkpath(dstDir);
-            if (extractStickerArchive(src, dstDir)) {
-                importedPack = packName;
-            } else if (!existedBefore) {
-                QDir(dstDir).removeRecursively();
-            }
-        } else if (ext == QLatin1String("webp") || ext == QLatin1String("gif")
-                   || ext == QLatin1String("png") || ext == QLatin1String("jpg") || ext == QLatin1String("jpeg")) {
-            // Las imágenes sueltas van al paquete que se está viendo; si no, a «Mis stickers».
-            const QString shown = m_dock->active();
-            const bool inPack = std::any_of(m_packs.cbegin(), m_packs.cend(),
-                                            [&](const Pack& pk) { return pk.name == shown; });
-            const QString packName = inPack ? shown : QStringLiteral("Mis stickers");
-            const QString dstDir = root + QLatin1Char('/') + packName;
-            QDir().mkpath(dstDir);
-            const QString dstPath = dstDir + QLatin1Char('/') + fi.fileName();
-            if (QFile::exists(dstPath))
-                QFile::remove(dstPath);
-            QFile::copy(src, dstPath);
-            m_thumbs->forget(QLatin1Char('s') + dstPath);
-            m_animated.remove(dstPath);
-            importedPack = packName;
-        }
-    }
-    syncFromCanvas();
-    if (!importedPack.isEmpty())
-        jumpTo(importedPack);
 }
 
 void EditorElementsPanel::rebuild() {
@@ -858,6 +729,8 @@ void EditorElementsPanel::rebuild() {
         rebuildStickers(items, y);
     else if (m_tab == Seals)
         rebuildSeals(items, y);
+    else if (m_tab == Images)
+        rebuildImages(items, y);
     m_view->setItems(std::move(items), y + 14.0);
 }
 
@@ -891,40 +764,92 @@ ElementItem elementButton(const QString& id, const QString& text, qreal& y) {
     y += 44.0;
     return b;
 }
+
+// El título de algo suyo, con «+» para agregarle imágenes y el lápiz para editarlo.
+void elementPackHeader(QVector<ElementItem>& items, const MediaPack& pack, int count, qreal& y) {
+    items.append(elementHeader(pack.name, count > 0 ? QString::number(count) : QString(), y));
+    const QRectF line = items.last().rect;
+    for (const auto& [slot, action, icon] : {std::tuple(2, "add:", "plus"), std::tuple(1, "edit:", "pen")}) {
+        ElementItem tool;
+        tool.kind = ElementItem::Tool;
+        tool.rect = QRectF(kElLeft + kElInner - slot * 34.0, line.center().y() - 16.0, 32.0, 32.0);
+        tool.id = QLatin1String(action) + pack.name;
+        tool.text = QLatin1String(icon);
+        items.append(tool);
+    }
+    y += 4.0;
+}
+
+void elementGrid(QVector<ElementItem>& items, ElementItem::Kind kind, const QStringList& files, bool own,
+                 const QSet<QString>& favorites, qreal& y) {
+    const int columns = kind == ElementItem::Photo ? 3 : 4;
+    const qreal gap = kind == ElementItem::Photo ? 8.0 : 4.0, cell = (kElInner - (columns - 1) * gap) / columns;
+    for (int i = 0; i < files.size(); ++i) {
+        ElementItem it;
+        it.kind = kind;
+        it.rect = QRectF(kElLeft + (i % columns) * (cell + gap), y + (i / columns) * (cell + gap), cell, cell);
+        it.id = files.at(i);
+        it.own = own;
+        it.favorite = favorites.contains(it.id);
+        items.append(it);
+    }
+    if (!files.isEmpty())
+        y += (files.size() + columns - 1) / columns * (cell + gap) - gap;
+}
 } // namespace
 
 void EditorElementsPanel::rebuildStickers(QVector<ElementItem>& items, qreal& y) {
-    constexpr qreal kCell = (kElInner - 12.0) / 4.0;
     const QSet<QString> favs(m_favorites.cbegin(), m_favorites.cend());
-    const auto section = [&](const QString& key, const QString& title, bool counted, QStringList files) {
+    const auto shown = [this](QStringList files) {
         if (m_onlyGif)
             files.removeIf([this](const QString& f) { return !isAnimated(f); });
+        return files;
+    };
+    const auto section = [&](const QString& key, const QString& title, const QStringList& files) {
         if (files.isEmpty())
             return;
-        const QString count = counted ? QString::number(files.size()) : QString();
         m_sections.append({key, y});
-        items.append(elementHeader(title, count, y));
-        for (int i = 0; i < files.size(); ++i) {
-            ElementItem it;
-            it.kind = ElementItem::Sticker;
-            it.rect = QRectF(kElLeft + (i % 4) * (kCell + 4.0), y + (i / 4) * (kCell + 4.0), kCell, kCell);
-            it.id = files.at(i);
-            it.favorite = favs.contains(it.id);
-            items.append(it);
-        }
-        y += (files.size() + 3) / 4 * (kCell + 4.0) - 4.0;
+        items.append(elementHeader(title, {}, y));
+        elementGrid(items, ElementItem::Sticker, files, false, favs, y);
     };
-    section(kSecRecent, QStringLiteral("Frecuentes"), false, m_recents);
-    section(kSecFavorite, QStringLiteral("Favoritos"), false, m_favorites);
-    for (const Pack& pack : std::as_const(m_packs))
-        if (libraryPackOn(QStringLiteral("sti:") + pack.name))
-            section(pack.name, pack.name, true, pack.files);
+    section(kSecRecent, QStringLiteral("Frecuentes"), shown(m_recents));
+    section(kSecFavorite, QStringLiteral("Favoritos"), shown(m_favorites));
+    for (const MediaPack& pack : std::as_const(m_stickers)) {
+        const QStringList files = shown(pack.files);
+        if (!libraryPackOn(QStringLiteral("sti:") + pack.name) || (m_onlyGif && files.isEmpty()))
+            continue;
+        m_sections.append({pack.name, y});
+        elementPackHeader(items, pack, int(files.size()), y);
+        elementGrid(items, ElementItem::Sticker, files, true, favs, y);
+    }
     if (items.isEmpty() && m_onlyGif) {
         items.append(elementNote(QStringLiteral("No hay stickers que se muevan."), y));
     } else if (items.isEmpty()) {
-        items.append(elementNote(QStringLiteral("Aún no tienes stickers. Trae un paquete de WhatsApp o tus imágenes."), y));
-        items.append(elementButton(QStringLiteral("import"), QStringLiteral("Traer stickers"), y));
+        items.append(elementNote(QStringLiteral("Aún no tienes stickers. Haz un paquete con tus imágenes."), y));
+        items.append(elementButton(kNewPack, QStringLiteral("Nuevo paquete"), y));
     }
+}
+
+// Sus secciones, y arriba las imágenes sueltas que trajo hace poco.
+void EditorElementsPanel::rebuildImages(QVector<ElementItem>& items, qreal& y) {
+    ElementItem loose = elementButton(kLooseImage, QStringLiteral("Insertar imagen"), y);
+    ElementItem section = loose;
+    loose.rect.setWidth((kElInner - 8.0) * 0.5);
+    section.rect.setLeft(loose.rect.right() + 8.0);
+    section.id = kNewPack;
+    section.text = QStringLiteral("Nueva sección");
+    items << loose << section;
+    if (!m_loose.isEmpty()) {
+        items.append(elementHeader(QStringLiteral("Recientes"), {}, y));
+        elementGrid(items, ElementItem::Photo, m_loose, false, {}, y);
+    }
+    for (const MediaPack& pack : std::as_const(m_images)) {
+        m_sections.append({pack.name, y});
+        elementPackHeader(items, pack, int(pack.files.size()), y);
+        elementGrid(items, ElementItem::Photo, pack.files, true, {}, y);
+    }
+    if (m_loose.isEmpty() && m_images.isEmpty())
+        items.append(elementNote(QStringLiteral("Haz una sección por curso o por tema y guarda ahí tus imágenes."), y));
 }
 
 void EditorElementsPanel::rebuildSeals(QVector<ElementItem>& items, qreal& y) {
@@ -939,7 +864,6 @@ void EditorElementsPanel::rebuildSeals(QVector<ElementItem>& items, qreal& y) {
             all.append(s);
 
     constexpr qreal kSealH = 45.0;
-    const auto style = static_cast<SealStyle>(m_sealStyle);
     QString category;
     qreal x = kElLeft;
     bool open = false;
@@ -953,7 +877,7 @@ void EditorElementsPanel::rebuildSeals(QVector<ElementItem>& items, qreal& y) {
             x = kElLeft;
             open = true;
         }
-        const QSizeF art = sealThumbnailSize(s.text, style);
+        const QSizeF art = sealThumbnailSize(s.text);
         const qreal w = std::min(kElInner, art.width() * (kSealH - 10.0) / std::max(1.0, art.height()) + 10.0);
         if (x > kElLeft && x + w > kElLeft + kElInner) {
             x = kElLeft;
@@ -992,9 +916,9 @@ void EditorElementsPanel::rebuildStore(QVector<ElementItem>& items, qreal& y) {
             it.color = course.color;
         }
     } else if (m_tab == Stickers) {
-        items.append(elementButton(QStringLiteral("import"), QStringLiteral("Traer stickers"), y));
+        items.append(elementButton(kNewPack, QStringLiteral("Nuevo paquete"), y));
         y += 10.0;
-        for (const Pack& pack : std::as_const(m_packs)) {
+        for (const MediaPack& pack : std::as_const(m_stickers)) {
             ElementItem& it = add("sti:", pack.name, pack.name, QStringLiteral("%1 stickers").arg(pack.files.size()));
             for (const QString& file : pack.files.mid(0, 2))
                 it.thumbs.append(QLatin1Char('s') + file);
@@ -1009,16 +933,12 @@ void EditorElementsPanel::rebuildStore(QVector<ElementItem>& items, qreal& y) {
             add("sel:", first.category, first.category, QStringLiteral("%1 sellos").arg(n)).thumbs = {sealThumbKey(first.text, first.color)};
         }
     } else {
-        for (const auto& [name, list] : drawingPacks()) {
-            ElementItem& it = add("img:", name, name, QStringLiteral("%1 imágenes").arg(list.size()));
-            for (const FormulaEntry& e : list.mid(0, 2))
-                it.thumbs.append(QStringLiteral("f%1%2").arg(QLatin1Char(m_dark ? 'd' : 'l')).arg(e.templateId));
-        }
+        items.append(elementNote(QStringLiteral("Aquí podrás descargar imágenes y dibujos. Muy pronto."), y));
     }
 }
 
 QString EditorElementsPanel::sealThumbKey(const QString& text, const QColor& color) const {
-    return QStringLiteral("z%1%2%3%4").arg(QLatin1Char(m_dark ? 'd' : 'l')).arg(m_sealStyle).arg(color.name(), text);
+    return QStringLiteral("z%1%2%3").arg(QLatin1Char(m_dark ? 'd' : 'l')).arg(color.name(), text);
 }
 
 void EditorElementsPanel::rebuildStrips() {
@@ -1029,10 +949,10 @@ void EditorElementsPanel::rebuildStrips() {
         entries.append({kSecRecent, {}, QStringLiteral("clock"), {}});
     if (!m_favorites.isEmpty())
         entries.append({kSecFavorite, {}, QStringLiteral("star"), {}});
-    for (const Pack& pack : std::as_const(m_packs))
+    for (const MediaPack& pack : std::as_const(m_stickers))
         if (libraryPackOn(QStringLiteral("sti:") + pack.name))
-            entries.append({pack.name, pack.name, {}, QLatin1Char('s') + pack.files.first()});
-    if (!m_packs.isEmpty())
+            entries.append({pack.name, pack.name.left(2), {}, pack.files.isEmpty() ? QString() : QLatin1Char('s') + pack.files.first()});
+    if (!m_stickers.isEmpty())
         entries.append({kOnlyGif, QStringLiteral("GIF"), {}, {}, true, m_onlyGif});
     entries.append({QStringLiteral("+"), {}, QStringLiteral("plus"), {}, true});
     m_dock->setEntries(entries, m_sections.isEmpty() ? QString() : m_sections.first().first);
@@ -1105,16 +1025,34 @@ bool EditorElementsPanel::place(const std::function<bool()>& insert) {
 }
 
 void EditorElementsPanel::useItem(const ElementItem& item) {
+    const PackKind kind = m_tab == Stickers ? PackKind::Stickers : PackKind::Images;
     if (item.kind == ElementItem::Button) {
-        importPackDialog();
+        if (item.id == kLooseImage)
+            emit imageRequested();
+        else
+            emit packRequested(kind, {});
+    } else if (item.kind == ElementItem::Tool) {
+        const QString name = item.id.section(QLatin1Char(':'), 1);
+        if (item.id.startsWith(QLatin1String("add:")))
+            return addToPack(kind, name);
+        for (const MediaPack& pack : kind == PackKind::Stickers ? m_stickers : m_images)
+            if (pack.name == name)
+                return emit packRequested(kind, MediaPack(pack));
     } else if (item.kind == ElementItem::Pack) {
         setLibraryPackOn(item.id, !item.on);
         rebuild();
     } else if (item.kind == ElementItem::Seal) {
-        place([&] { return m_canvas->insertSeal(item.text, item.color, m_sealStyle); });
-    } else if (item.kind == ElementItem::Sticker && place([&] { return m_canvas->insertStickerFile(item.id); })) {
-        recordUse(QStringLiteral("stickers/recents"), item.id, 12);
+        place([&] { return m_canvas->insertSeal(item.text, item.color); });
+    } else if (item.kind == ElementItem::Sticker) {
+        useSticker(item.id);
+    } else if (item.kind == ElementItem::Photo) {
+        place([&] { return m_canvas->importImageFile(item.id); });
     }
+}
+
+void EditorElementsPanel::useSticker(const QString& path) {
+    if (place([&] { return m_canvas->insertStickerFile(path); }))
+        recordUse(QStringLiteral("stickers/recents"), path, 12);
 }
 
 void EditorElementsPanel::openItemMenu(const ElementItem& item, const QRect& rectInPanel) {
@@ -1125,6 +1063,9 @@ void EditorElementsPanel::openItemMenu(const ElementItem& item, const QRect& rec
         menu.append({1, item.favorite ? QStringLiteral("Quitar de favoritos") : QStringLiteral("Añadir a favoritos"),
                      {}, QStringLiteral("star"), QStringLiteral("ui")});
         menu.append({2, QStringLiteral("Eliminar sticker"), {}, QStringLiteral("trash"), QStringLiteral("ui"), true, true});
+    } else if (item.kind == ElementItem::Photo) {
+        menu.append({item.own ? 2 : 4, item.own ? QStringLiteral("Eliminar imagen") : QStringLiteral("Quitar de recientes"),
+                     {}, item.own ? QStringLiteral("trash") : QStringLiteral("x"), QStringLiteral("ui"), false, item.own});
     } else if (item.kind == ElementItem::Seal && item.own) {
         menu.append({3, QStringLiteral("Eliminar sello"), {}, QStringLiteral("trash"), QStringLiteral("ui"), false, true});
     } else {
@@ -1135,12 +1076,14 @@ void EditorElementsPanel::openItemMenu(const ElementItem& item, const QRect& rec
         if (action == 1) {
             toggleFavoriteSticker(item.id);
         } else if (action == 2) {
-            QFile::remove(item.id);
-            m_thumbs->forget(QLatin1Char('s') + item.id);
+            removePackFile(item.id);
         } else if (action == 3) {
             QStringList mine = readAppSetting(kMySealsKey).toStringList();
             mine.removeAll(item.color.name() + QLatin1Char('|') + item.text);
             writeAppSetting(kMySealsKey, mine);
+        } else if (action == 4) {
+            m_loose.removeAll(item.id);
+            writeAppSetting(kLooseImagesKey, m_loose);
         }
         syncFromCanvas();
     });
@@ -1166,23 +1109,11 @@ bool EditorElementsPanel::isAnimated(const QString& path) {
 
 QPixmap EditorElementsPanel::makeThumb(const QString& key) {
     const QString body = key.mid(1);
-    if (key.startsWith(QLatin1Char('s'))) {
-        QImageReader reader(body);
-        reader.setAutoTransform(true);
-        const int px = int(std::ceil(80.0 * devicePixelRatioF()));
-        const QSize src = reader.size();
-        if (src.isValid() && (src.width() > px || src.height() > px))
-            reader.setScaledSize(src.scaled(px, px, Qt::KeepAspectRatio));
-        return QPixmap::fromImage(reader.read());
-    }
+    if (const QChar kind = key.at(0); kind != QLatin1Char('z'))
+        return ElementsThumbs::fromFile(body, int(std::ceil((kind == QLatin1Char('p') ? 104.0 : 80.0) * devicePixelRatioF())));
     const ThemeConfig theme = getThemeConfig(m_dark ? ThemeId::DarkBoard : ThemeId::PaperLight);
-    if (key.startsWith(QLatin1Char('f'))) {
-        const auto tpl = findStickerTemplate(body.mid(1));
-        return tpl ? renderStickerThumbnail(*tpl, QSize(152, 74), theme, StickerStyle::DiagramOnly) : QPixmap();
-    }
-    // Sello: tema, estilo, #rrggbb y texto.
-    const auto style = static_cast<SealStyle>(body.mid(1, 1).toInt());
-    return renderSealThumbnail(body.mid(9), inkOnPanel(QColor(body.mid(2, 7)), m_pal), style, QSize(), theme);
+    // Sello: tema, #rrggbb y texto.
+    return renderSealThumbnail(body.mid(8), inkOnPanel(QColor(body.mid(1, 7)), m_pal), QSize(), theme);
 }
 
 } // namespace finily

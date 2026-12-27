@@ -75,6 +75,27 @@ private:
     QSettings::Format m_prevSettingsFormat = QSettings::NativeFormat;
 };
 
+// Biblioteca aislada mientras viva el objeto.
+class ScopedLibraryDir {
+public:
+    explicit ScopedLibraryDir(const QString& directory)
+        : m_had(qEnvironmentVariableIsSet("FINILY_LIBRARY_DIR")), m_previous(qgetenv("FINILY_LIBRARY_DIR")) {
+        qputenv("FINILY_LIBRARY_DIR", directory.toUtf8());
+    }
+    ~ScopedLibraryDir() {
+        if (m_had)
+            qputenv("FINILY_LIBRARY_DIR", m_previous);
+        else
+            qunsetenv("FINILY_LIBRARY_DIR");
+    }
+    ScopedLibraryDir(const ScopedLibraryDir&) = delete;
+    ScopedLibraryDir& operator=(const ScopedLibraryDir&) = delete;
+
+private:
+    bool m_had;
+    QByteArray m_previous;
+};
+
 inline Stroke makeLineStroke(QPointF from, QPointF to, int steps = 8, double size = 2.5,
                              ToolType tool = ToolType::Pen, QColor color = Qt::white) {
     Stroke s;

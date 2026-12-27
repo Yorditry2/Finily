@@ -125,6 +125,7 @@ void CanvasWidget::cancelInteraction() {
     case InteractionMode::ShapeMove:
     case InteractionMode::ShapeDragHandle:
     case InteractionMode::ShapeScale:
+    case InteractionMode::ShapeTurn:
         snapshot = &m_snapshotBeforeShapeEdit;
         break;
     case InteractionMode::LassoMove:
@@ -487,6 +488,7 @@ void CanvasWidget::moveInput(const QPointF& screenPos,
     case InteractionMode::ShapeMove:
     case InteractionMode::ShapeDragHandle:
     case InteractionMode::ShapeScale:
+    case InteractionMode::ShapeTurn:
         moveShapeEdit(world, mods);
         return;
     case InteractionMode::ShapeCreate:
@@ -551,6 +553,14 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
         }
         break;
     case InteractionMode::TextMove:
+        if (std::exchange(m_textTapEdits, false) && pointDistance(world, m_textDragStartWorld) * zoom < 5.0) {
+            m_mode = InteractionMode::None;
+            moveText(m_textDragStartWorld);
+            dropInteractionSnapshots();
+            updateCursorShape();
+            beginTextEditAt(screenPos, m_textDragStartWorld);
+            return;
+        }
         moveText(world);
         if (pointDistance(world, m_textDragStartWorld) * zoom > 0.01) {
             if (m_textHandleIndex >= 0)
@@ -727,6 +737,7 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
     case InteractionMode::ShapeMove:
     case InteractionMode::ShapeDragHandle:
     case InteractionMode::ShapeScale:
+    case InteractionMode::ShapeTurn:
         moveShapeEdit(world);
         if (const auto* shape = findShapeById(m_selectedShapeId);
             shape

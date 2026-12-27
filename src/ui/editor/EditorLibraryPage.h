@@ -2,6 +2,7 @@
 
 #include "engine/FormulaCatalog.h"
 #include "ui/editor/EditorTheme.h"
+#include "ui/editor/MediaPacks.h"
 
 #include <QPixmap>
 #include <QPointer>
@@ -18,23 +19,20 @@ class FormulaDragGhost;
 class FormulasCache;
 class FormulasScrollView;
 
-// Cursos y paquetes de la Tienda: «for:algebra», «sti:Miku», «sel:Examen», «img:Biología».
+// Cursos y paquetes de la Tienda: «for:algebra», «sti:Miku», «sel:Examen».
 bool libraryPackOn(const QString& id);
 void setLibraryPackOn(const QString& id, bool on);
 
 QFont courseBadgeFont();
 
-// Las pestañas Fórmulas e Imágenes de Elementos, y lo que encuentra el buscador en todo.
+// La pestaña Fórmulas de Elementos, y lo que encuentra el buscador en todo.
 class EditorLibraryPage : public QWidget {
     Q_OBJECT
 
 public:
-    enum Mode { Formulas, Images };
-
     explicit EditorLibraryPage(CanvasWidget* canvas, QWidget* ghostHost, QWidget* parent = nullptr);
     ~EditorLibraryPage() override;
 
-    void setMode(Mode mode);
     void setQuery(const QString& text); // vacío: lo de su pestaña
     void prepareToOpen();
     void refresh();
@@ -42,13 +40,13 @@ public:
     void showCoursesRoot(bool animate = true);
     QString activeCourseId() const { return m_courseId; }
     bool insertFormulaById(const QString& id, const QPointF* screenDrop = nullptr);
+    void setOwnImages(std::function<QVector<MediaPack>(const QString& query)> fn) { m_ownImages = std::move(fn); }
     void setDropPoint(std::function<QPointF(int nth)> fn) { m_dropPoint = std::move(fn); }
     void applyEditorTheme(bool dark);
 
 signals:
     void writeRequested();                       // «Escribir una fórmula»
-    void imageRequested();                       // «Traer de la computadora»
-    void photoTapped(const QString& path);       // una imagen ya usada
+    void photoTapped(const QString& path);       // una imagen o un sticker suyo
     void sealTapped(const QString& text, const QColor& color);
 
 protected:
@@ -64,7 +62,7 @@ private:
     QPointer<CanvasWidget> m_canvas;
     std::function<QPointF(int)> m_dropPoint;
     int m_dropped = 0; // puestos desde que se abrió
-    Mode m_mode = Formulas;
+    std::function<QVector<MediaPack>(const QString&)> m_ownImages;
     QString m_query;
     QString m_courseId; // vacío = lista de cursos
     EditorPalette m_pal = editorPaletteFor(false);

@@ -23,10 +23,13 @@ class WacomPadListener;
 class FloatingToolbar;
 class HomeScreen;
 class ConfirmDialog;
+class NewBoardSheet;
+class NewNotebookSheet;
 class SplitDividerHandle;
 class SplitOverlay;
 class SplitMapPopover;
 class EditorPagesPopover;
+class EditorSettingsModal;
 class SplitReferencePane;
 class SplitSideHeader;
 
@@ -43,6 +46,7 @@ class MainWindow : public QMainWindow {
 public:
     MainWindow();
     ~MainWindow() override;
+    void showWelcome();
 
     // Abre un archivo recibido por CLI (.finily o .pdf) y va directo al editor;
     // si no hay archivo válido, arranca limpio en la pantalla de inicio.
@@ -66,14 +70,16 @@ private:
     QStringList saveAllDirtyTabsBeforeExit(); // nombres de los que no se pudieron guardar
 #ifdef Q_OS_ANDROID
     void goBack();
-    void showWelcome();
     QPointer<WelcomeScreen> m_welcome;
     TouchInput* m_touchInput = nullptr;
 #endif
     bool readyToExit();
     ConfirmDialog* m_exitWarning = nullptr;
+    NewBoardSheet* m_boardSheet = nullptr; // las mismas del Inicio, encima de la clase
+    NewNotebookSheet* m_notebookSheet = nullptr;
     bool m_closeWithoutSaving = false;
     bool openInReusableOrNewTab(const std::function<bool()>& loader);
+    void openHomeSettings();
     void launchNewDocument(const NewDocumentSpec& spec);
     void materializeEphemeralTabIfNeeded();
     void discardActiveEphemeralTab();
@@ -132,8 +138,9 @@ private:
     void layoutChildren();
     void updateWindowTitle();
     void showEditorPage();
-    void leaveEditor();
+    void createFromEditor(DocumentKind kind);
     void showHomePage();
+    bool saveAndShowHome();
     void startUpdateInstall();
     bool launchInstaller(const QString& path);
     void syncActiveTabFromCanvas(bool leaving = false); // leaving: otro documento va a ocupar el lienzo
@@ -159,6 +166,7 @@ private:
     std::array<SplitSideHeader*, 2> m_splitHeaders{};
     SplitOverlay* m_splitOverlay = nullptr;
     EditorPagesPopover* m_pagesPopover = nullptr;
+    EditorSettingsModal* m_homeSettings = nullptr; // los mismos Ajustes, abiertos desde Inicio
     int m_pagesSide = 0;
     SplitMapPopover* m_splitMap = nullptr;
     int m_splitMapSide = 0;

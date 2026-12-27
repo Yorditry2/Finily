@@ -56,12 +56,7 @@ QVector<SealPreset> sealPresets() {
     };
 }
 
-QStringList sealStyleNames() {
-    return {QStringLiteral("Marco"), QStringLiteral("A mano"), QStringLiteral("Subrayado"),
-            QStringLiteral("Resaltado")};
-}
-
-InstantiatedSticker instantiateSeal(const QString& text, const QColor& color, SealStyle style,
+InstantiatedSticker instantiateSeal(const QString& text, const QColor& color,
                                     const QPointF& centerWorld, const ThemeConfig& theme,
                                     double scale) {
     InstantiatedSticker out;
@@ -75,8 +70,7 @@ InstantiatedSticker instantiateSeal(const QString& text, const QColor& color, Se
     tx.text = text;
     tx.color = ink;
     tx.fontSize = 26.0 * sc;
-    tx.bold = style != SealStyle::Hand;
-    tx.fontFamilyIndex = style == SealStyle::Hand ? 1 : 0;
+    tx.bold = true;
     tx.groupId = out.groupId;
     tx.bounds = textBounds(tx);
     tx.pos = centerWorld - QPointF(tx.bounds.width() * 0.5, tx.bounds.height() * 0.5)
@@ -94,32 +88,8 @@ InstantiatedSticker instantiateSeal(const QString& text, const QColor& color, Se
     sh.size = std::max(1.4, 2.4 * sc);
     sh.groupId = out.groupId;
     sh.fromShapeTool = true;
-    switch (style) {
-    case SealStyle::Outline:
-        sh.kind = ShapeKind::Rectangle;
-        sh.vertices = {box.topLeft(), box.bottomRight()};
-        break;
-    case SealStyle::Hand: {
-        sh.kind = ShapeKind::Ellipse;
-        const QRectF oval = box.adjusted(-padX * 0.5, -padY * 0.6, padX * 0.5, padY * 0.6);
-        sh.vertices = {oval.topLeft(), oval.bottomRight()};
-        break;
-    }
-    case SealStyle::Underline:
-        sh.kind = ShapeKind::Line;
-        sh.vertices = {QPointF(box.left(), tb.bottom() + 3.0 * sc),
-                       QPointF(box.right(), tb.bottom() + 3.0 * sc)};
-        sh.size = std::max(2.0, 3.4 * sc);
-        break;
-    case SealStyle::Highlight:
-        sh.kind = ShapeKind::Rectangle;
-        sh.vertices = {box.topLeft(), box.bottomRight()};
-        sh.size = 0.8;
-        sh.fillColor = ink;
-        sh.fillOpacity = theme.isDark ? 0.30 : 0.22;
-        sh.opacity = 0.0;
-        break;
-    }
+    sh.kind = ShapeKind::Rectangle;
+    sh.vertices = {box.topLeft(), box.bottomRight()};
     sh.bounds = computeShapeBounds(sh);
     // El marco va debajo del texto (la capa de formas se pinta antes que la de textos).
     out.shapes.append(sh);
@@ -127,25 +97,21 @@ InstantiatedSticker instantiateSeal(const QString& text, const QColor& color, Se
 }
 
 namespace {
-QFont sealPreviewFont(SealStyle style) {
-    QFont f = textFont(style == SealStyle::Hand ? 24.0 : 18.0);
-    f.setBold(style != SealStyle::Hand);
-    if (style == SealStyle::Hand)
-        f.setFamily(QStringLiteral("Caveat"));
+QFont sealPreviewFont() {
+    QFont f = textFont(18.0);
+    f.setBold(true);
     return f;
 }
 } // namespace
 
-QSize sealThumbnailSize(const QString& text, SealStyle style) {
-    const QFontMetricsF fm(sealPreviewFont(style));
-    const double padX = style == SealStyle::Hand ? 18.0 : 13.0;
-    const double padY = style == SealStyle::Hand ? 9.0 : 6.0;
-    return QSize(int(std::ceil(fm.horizontalAdvance(text) + 2 * padX)), int(std::ceil(fm.height() + 2 * padY)));
+QSize sealThumbnailSize(const QString& text) {
+    const QFontMetricsF fm(sealPreviewFont());
+    return QSize(int(std::ceil(fm.horizontalAdvance(text) + 26.0)), int(std::ceil(fm.height() + 12.0)));
 }
 
-QPixmap renderSealThumbnail(const QString& text, const QColor& color, SealStyle style,
+QPixmap renderSealThumbnail(const QString& text, const QColor& color,
                             const QSize& requestedSize, const ThemeConfig& theme) {
-    const QSize pixelSize = requestedSize.isEmpty() ? sealThumbnailSize(text, style) : requestedSize;
+    const QSize pixelSize = requestedSize.isEmpty() ? sealThumbnailSize(text) : requestedSize;
     constexpr qreal dpr = 2.0;
     QPixmap pm(pixelSize * dpr);
     pm.setDevicePixelRatio(dpr);
@@ -154,33 +120,16 @@ QPixmap renderSealThumbnail(const QString& text, const QColor& color, SealStyle 
     p.setRenderHint(QPainter::Antialiasing);
     p.setRenderHint(QPainter::TextAntialiasing);
     const QColor ink = sealInk(color, theme);
-    const QFont f = sealPreviewFont(style);
+    const QFont f = sealPreviewFont();
     p.setFont(f);
     const QRectF area(QPointF(0, 0), QSizeF(pixelSize));
     const QFontMetricsF fm(f);
     const QRectF tb = QRectF(0, 0, fm.horizontalAdvance(text), fm.height())
                           .translated(area.center() - QPointF(fm.horizontalAdvance(text) * 0.5, fm.height() * 0.5));
     const QRectF box = tb.adjusted(-10, -4, 10, 4);
-    QPen pen(ink, 1.8);
-    p.setPen(pen);
+    p.setPen(QPen(ink, 1.8));
     p.setBrush(Qt::NoBrush);
-    switch (style) {
-    case SealStyle::Outline: p.drawRoundedRect(box, 2, 2); break;
-    case SealStyle::Hand: p.drawEllipse(box.adjusted(-5, -3, 5, 3)); break;
-    case SealStyle::Underline:
-        pen.setWidthF(2.6);
-        p.setPen(pen);
-        p.drawLine(QPointF(box.left(), tb.bottom() + 1), QPointF(box.right(), tb.bottom() + 1));
-        break;
-    case SealStyle::Highlight: {
-        QColor fill = ink;
-        fill.setAlphaF(theme.isDark ? 0.30 : 0.22);
-        p.setPen(Qt::NoPen);
-        p.setBrush(fill);
-        p.drawRoundedRect(box, 2, 2);
-        break;
-    }
-    }
+    p.drawRoundedRect(box, 2, 2);
     p.setPen(ink);
     p.drawText(tb, Qt::AlignCenter, text);
     return pm;

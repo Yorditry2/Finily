@@ -6,6 +6,7 @@
 #include <QDateTime>
 #include <QHash>
 #include <QImage>
+#include <QSet>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QSize>
@@ -49,6 +50,7 @@ QJsonObject serializePage(const PageData& document, bool& valid);
 struct SerializedPages {
     QByteArray json;
     int count = 0;
+    QSet<int> userTemplates; // las hojas propias que piden las páginas
 };
 bool serializePages(const QVector<PageData>& pages, SerializedPages& out);
 bool writeSerializedDocumentToFile(const QString& path, const SerializedPages& pages,

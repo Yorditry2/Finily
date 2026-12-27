@@ -88,7 +88,7 @@ Los demás (`hover`, `soft`, `border`, `text`, `muted`, `icon`, `accent`, `dange
   - **Alturas:** barra `48`, cápsula y aviso `44`, fila de menú `38`.
   - **Margen al borde de la ventana:** `14` para todas las barras y paneles del editor (`kEdge`).
   - **Avisos y confirmaciones:** solo `Toast` y `ConfirmDialog` (`src/ui/Notices.h`). Abajo al centro, a 16 px del borde; si no cabe junto al zoom, sube.
-  - **Azul de la hoja:** uno solo, `kMarkBlue` (`#0A84FF`, `core/Types.h`), para guías, lazo, selección y tiradores. Aro = cambiar tamaño, punto azul = vértice. La interfaz sigue siendo neutra.
+  - **Azul de la hoja:** uno solo, `kMarkBlue` (`#0A84FF`, `core/Types.h`), para guías, lazo, selección y tiradores. Aro = cambiar tamaño, punto azul = vértice, punto azul suelto = girar. La interfaz sigue siendo neutra.
 - **Tarjetas del inicio:** documentos, carpetas, búsqueda, favoritos y papelera usan el mismo marco (`ObjectCard`) y la misma rejilla, con el nombre a la izquierda.
 - **Iconos (2026-12-26):** una sola familia en `resources/icons/ui`: rejilla 24, línea de 1.6, sin rellenos ni dos tonos, y nunca dibujados dentro del código.
 - **Tema:** solo claro y oscuro, a un clic. No hay opción «Sistema».
@@ -107,6 +107,13 @@ Los demás (`hover`, `soft`, `border`, `text`, `muted`, `icon`, `accent`, `dange
   - Con la barra en vertical, el globo de ayuda sale al lado y no tapa el botón siguiente.
   - Lo que se escribe nunca queda fuera de la pantalla: la hoja se corre lo justo.
 - **Avisos:** se van solos en 1,2 a 3 s según lo que haya que leer; 4 s si traen un botón.
+- **Un toque basta (2026-12-26):** lo que se elige de una vez (un color, una paleta, una figura) cierra su panel; se queda abierto lo que admite varios ajustes. El gotero solo sale en «A tu gusto», donde hay hoja de donde copiar.
+- **Figuras con nombre:** al mover un vértice siguen siendo lo que son (`FigureRules.cpp`); para moverlo suelto están «Escaleno» y «Libre». Todas las cerradas se giran.
+- **Apuntes de un PDF:** cada uno en su hoja, salvo que quepa en otra y quede sitio para escribir. En su hoja, la cápsula de páginas lleva siempre «↩ Pág. N».
+- **Ajustes › Avanzado:** lo que casi nadie cambia (la hoja de los apuntes y si la barra de abajo se atenúa).
+- **Páginas:** siempre se pueden agregar, también en una pizarra de una sola hoja («Nueva página» y «Varias»).
+- **Puntero:** ocho, en Ajustes (`PointerLibrary`), con tres tamaños y del color de la tinta.
+- **Ajustes desde el Inicio:** la misma ventana, abierta en «Pizarra rápida» (cómo nace «Escribe algo nuevo»).
 - **Láser:** tres tamaños, como los demás. Cada trazo se apaga por su cuenta; empezar otro no borra el anterior.
 - **Imágenes:** recortar se hace sobre la hoja («Listo» o tocar fuera lo aplica, Esc lo deja igual). Sin opacidad ni vectorizar.
 - **Tienda (Inicio, 2026-12-26):** vitrina de plantillas por categorías (`StoreCards.cpp`, una tabla de datos). Aún no descarga nada: cada una dice «Incluida» o «Próximamente».

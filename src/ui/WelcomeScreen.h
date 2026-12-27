@@ -11,14 +11,13 @@
 namespace finily {
 
 // Lo primero que se ve al abrir Finily en una tableta nueva: cinco pantallas que se dibujan solas y
-// enseñan el lápiz y los dedos. Sale una sola vez.
+// enseñan el lápiz y los dedos. Sale una sola vez (WelcomeStartup).
 class WelcomeScreen : public QWidget {
     Q_OBJECT
 
 public:
     explicit WelcomeScreen(bool dark, QWidget* parent);
 
-    static bool pending();
     bool goBack(); // el gesto Atrás; false en la primera pantalla
     void showPage(int page);
 

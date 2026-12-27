@@ -99,25 +99,44 @@ void EditorPillButton::tabletEvent(QTabletEvent* e) {
 
 // ---------------- EditorForm ----------------
 
+namespace {
+constexpr int kTileCols = 4;
+constexpr qreal kTileH = 92.0, kTileGap = 8.0;
+constexpr int kTileBase = 1000; // las casillas se cuentan aparte de las filas: fila + 1000 × (casilla + 1)
+
+void styleField(EditorLineEdit* edit, const EditorPalette& pal) {
+    edit->setFont(editorFont(15.0, QFont::Medium));
+    edit->setStyleSheet(QStringLiteral("QLineEdit { background: %1; color: %2; border: none; border-radius: 10px; padding: 0 12px;"
+                                       " selection-background-color: rgba(10,132,255,0.24); selection-color: %2; }"
+                                       "QLineEdit:hover, QLineEdit:focus { background: %3; }")
+                            .arg(pal.fill1.name(QColor::HexArgb), pal.text.name(), pal.fill2.name(QColor::HexArgb)));
+}
+} // namespace
+
 EditorForm::EditorForm(QWidget* parent)
     : EditorScrollView(parent) {
     connect(this, &EditorScrollView::scrolled, this, &EditorForm::placeControls);
 }
 
 bool EditorForm::inCard(EditorFormRow::Kind kind) {
-    return kind != EditorFormRow::Title && kind != EditorFormRow::Note && kind != EditorFormRow::Gap;
+    return kind != EditorFormRow::Title && kind != EditorFormRow::Note && kind != EditorFormRow::Gap
+        && kind != EditorFormRow::Tiles;
 }
 
 void EditorForm::applyEditorTheme(bool dark) {
     EditorScrollView::applyEditorTheme(dark);
     for (EditorSegControl* s : std::as_const(m_segs))
         s->applyEditorTheme(dark);
+    for (EditorLineEdit* edit : std::as_const(m_fields))
+        styleField(edit, m_pal);
 }
 
 void EditorForm::setRows(const QVector<EditorFormRow>& rows, bool keepScroll) {
     m_rows = rows;
     QHash<QString, EditorSegControl*> oldSegs;
     oldSegs.swap(m_segs);
+    QHash<QString, EditorLineEdit*> oldFields;
+    oldFields.swap(m_fields);
     for (const EditorFormRow& row : std::as_const(m_rows)) {
         const QString id = row.id;
         if (row.kind == EditorFormRow::Segments) {
@@ -125,19 +144,38 @@ void EditorForm::setRows(const QVector<EditorFormRow>& rows, bool keepScroll) {
             if (!s) {
                 s = new EditorSegControl(this);
                 s->setFixedHeight(row.text.isEmpty() ? 40 : 36);
-                s->setOptions(row.options);
                 connect(s, &EditorSegControl::currentIndexChanged, this,
                         [this, id](int i) { emit segmentPicked(id, i); });
             }
+            s->setLabels(row.options);
             s->applyEditorTheme(m_dark);
             s->setCurrentIndex(row.index);
             m_segs.insert(id, s);
+        } else if (row.kind == EditorFormRow::Field) {
+            EditorLineEdit* edit = oldFields.take(id);
+            if (!edit) {
+                edit = new EditorLineEdit(this);
+                edit->setFixedHeight(36);
+                styleField(edit, m_pal);
+                connect(edit, &QLineEdit::textEdited, this, [this, id](const QString& text) { emit edited(id, text); });
+                connect(edit, &QLineEdit::editingFinished, this, [this, id] { emit editDone(id); });
+            }
+            edit->setPlaceholderText(row.hint);
+            if (!edit->hasFocus() && edit->text() != row.value) {
+                edit->setText(row.value);
+                edit->setCursorPosition(0);
+            }
+            m_fields.insert(id, edit);
         }
     }
-    for (QWidget* w : std::as_const(oldSegs))
-        w->deleteLater();
-    for (QWidget* w : std::as_const(oldSegs))
+    for (QWidget* w : std::as_const(oldSegs)) {
         w->hide();
+        w->deleteLater();
+    }
+    for (QWidget* w : std::as_const(oldFields)) {
+        w->hide();
+        w->deleteLater();
+    }
     relayout();
     if (!keepScroll)
         scrollTo(0.0, false);
@@ -161,6 +199,11 @@ void EditorForm::relayout() {
             break;
         case EditorFormRow::Gap: h = 18.0; break;
         case EditorFormRow::Segments: h = row.text.isEmpty() ? 40.0 : 50.0; break;
+        case EditorFormRow::Tiles: {
+            const int lines = (int(row.options.size()) + kTileCols - 1) / kTileCols;
+            h = lines * (kTileH + kTileGap) - kTileGap;
+            break;
+        }
         default: break;
         }
         m_rects.append(QRectF(0.0, y, w, h));
@@ -199,7 +242,40 @@ void EditorForm::placeControls() {
             s->setGeometry(QRectF(r.right() - w - (bare ? 0.0 : 16.0), r.center().y() - (bare ? 20.0 : 18.0),
                                   w, bare ? 40.0 : 36.0).toRect());
             s->show();
+        } else if (row.kind == EditorFormRow::Field) {
+            EditorLineEdit* edit = m_fields.value(row.id);
+            const qreal w = r.width() * 0.68;
+            edit->setGeometry(QRectF(r.right() - w - 8.0, r.center().y() - 18.0, w, 36.0).toRect());
+            edit->show();
         }
+    }
+}
+
+QRectF EditorForm::tileRect(int row, int tile) const {
+    const QRectF r = m_rects.at(row);
+    const qreal w = (r.width() - (kTileCols - 1) * kTileGap) / kTileCols;
+    return {r.left() + (tile % kTileCols) * (w + kTileGap), r.top() + (tile / kTileCols) * (kTileH + kTileGap), w, kTileH};
+}
+
+void EditorForm::paintTiles(QPainter& p, int index) {
+    const EditorFormRow& row = m_rows.at(index);
+    for (int i = 0; i < row.options.size(); ++i) {
+        const QRectF r = tileRect(index, i);
+        const bool on = i == row.index;
+        p.setPen(Qt::NoPen);
+        p.setBrush(!on && m_hover == index + kTileBase * (i + 1) ? m_pal.fill1 : m_pal.subtle);
+        p.drawRoundedRect(r, 16.0, 16.0);
+        if (on) {
+            p.setPen(QPen(m_pal.selectionBlue, 2.0));
+            p.setBrush(Qt::NoBrush);
+            p.drawRoundedRect(r.adjusted(1.0, 1.0, -1.0, -1.0), 15.0, 15.0);
+        }
+        p.save();
+        row.tile(p, r.adjusted(8.0, 8.0, -8.0, -28.0), i, m_pal);
+        p.restore();
+        p.setFont(editorFont(13.0, on ? QFont::DemiBold : QFont::Medium));
+        p.setPen(on ? m_pal.text : m_pal.text2);
+        p.drawText(QRectF(r.left(), r.bottom() - 26.0, r.width(), 20.0), Qt::AlignCenter, row.options.at(i));
     }
 }
 
@@ -276,6 +352,12 @@ void EditorForm::paintContent(QPainter& p, const QRectF& visible) {
             p.drawText(in.adjusted(0.0, 7.0, 0.0, 0.0), Qt::AlignLeft | Qt::AlignTop | Qt::TextWordWrap, row.text);
             break;
         case EditorFormRow::Gap:
+            break;
+        case EditorFormRow::Tiles:
+            paintTiles(p, i);
+            break;
+        case EditorFormRow::Field:
+            rowText(in.adjusted(0.0, 0.0, -in.width() * 0.68, 0.0));
             break;
         case EditorFormRow::Check: {
             rowText(in.adjusted(0.0, 0.0, -80.0, 0.0));
@@ -355,6 +437,11 @@ int EditorForm::itemAt(const QPointF& pos) const {
             return i;
         case EditorFormRow::Key:
             return row.id.isEmpty() ? -1 : i;
+        case EditorFormRow::Tiles:
+            for (int tile = 0; tile < row.options.size(); ++tile)
+                if (tileRect(i, tile).contains(pos))
+                    return i + kTileBase * (tile + 1);
+            return -1;
         default:
             return -1;
         }
@@ -363,6 +450,11 @@ int EditorForm::itemAt(const QPointF& pos) const {
 }
 
 void EditorForm::itemTapped(int index) {
+    if (index >= kTileBase) {
+        const QString id = m_rows.at(index % kTileBase).id;
+        emit segmentPicked(id, index / kTileBase - 1);
+        return;
+    }
     EditorFormRow& row = m_rows[index];
     const QString id = row.id; // quien recibe la señal puede cambiar las filas
     if (row.kind != EditorFormRow::Switch) {

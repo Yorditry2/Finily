@@ -112,6 +112,7 @@ public:
 
 protected:
     void paintEvent(QPaintEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
     void tabletEvent(QTabletEvent* event) override;
     void paintCard(QPainter& p) const;
 

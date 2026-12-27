@@ -336,6 +336,7 @@ void HomeScreen::buildLayout() {
     connect(m_sidebar, &HomeSidebar::newTagRequested, this, [this] { promptNewTag(); });
     connect(m_sidebar, &HomeSidebar::continueDraftRequested, this,
             &HomeScreen::continueDraftRequested);
+    connect(m_sidebar, &HomeSidebar::settingsRequested, this, &HomeScreen::settingsRequested);
     // Un clic cambia entre claro y oscuro.
     connect(m_sidebar, &HomeSidebar::themeToggleRequested, this, [this] {
         const bool dark = !m_dark;
@@ -368,7 +369,6 @@ void HomeScreen::buildLayout() {
 
     m_header = new HomeHeader(mainPane);
     connect(m_header, &HomeHeader::searchTextChanged, this, &HomeScreen::onSearchTextChanged);
-    connect(m_header, &HomeHeader::filterRequested, this, &HomeScreen::openFilterPanel);
     connect(m_header, &HomeHeader::searchSubmitted, this, &HomeScreen::openFirstResult);
     connect(m_header, &HomeHeader::searchScopeCleared, this, [this] {
         m_searchWhole = true;
@@ -1275,9 +1275,8 @@ void HomeScreen::openFilterPanel() {
         return;
     }
     m_filterPanel->setTags(m_allTags);
-    const QRect r = m_header->filterButtonGeometry();
-    m_filterPanel->popup(QRect(m_header->mapTo(this, r.topLeft()), r.size()),
-                         m_filter, m_viewMode == ViewMode::Trash, m_viewMode == ViewMode::Todos);
+    const QRect r = m_header->top()->sortButton();
+    m_filterPanel->popup(QRect(m_header->top()->mapTo(this, r.topLeft()), r.size()), m_filter, m_viewMode == ViewMode::Todos);
 }
 
 void HomeScreen::openFirstResult() {
@@ -1350,9 +1349,6 @@ void HomeScreen::updateHeaderAndEmptyState() {
         m_header->top()->setSortVisible(m_viewMode != ViewMode::Store);
         m_header->top()->setFilter(m_filter.kind == LibraryFilter::Folders ? -1 : m_filter.kind,
                                    LibraryFilter::sortLabel(m_filter.sort));
-        // En Documentos el tipo y el orden ya se ven: el punto avisa solo de lo que no está a la vista.
-        const int inSight = int(m_filter.kind != LibraryFilter::AllKinds) + int(m_filter.sort != LibraryFilter::Recent);
-        m_header->setFilterActive(m_filter.activeCount() - (docsView ? inSight : 0) > 0);
         m_header->setSearchScope(isSearching() && searchIsScoped() ? QFileInfo(m_currentFolder).fileName() : QString());
     }
     if (m_chipsBar) {
@@ -1395,6 +1391,10 @@ void HomeScreen::configureEmptyState(int totalVisible) {
             limits << QStringLiteral("solo %1").arg(LibraryFilter::kindLabel(m_filter.kind).toLower());
         if (m_filter.date != LibraryFilter::AnyDate)
             limits << LibraryFilter::dateLabel(m_filter.date).toLower();
+        if (m_filter.size != LibraryFilter::AnySize)
+            limits << LibraryFilter::sizeLabel(m_filter.size);
+        if (m_filter.pages != LibraryFilter::AnyPages)
+            limits << QStringLiteral("con páginas: %1").arg(LibraryFilter::pagesLabel(m_filter.pages).toLower());
         QVector<EmptyStateView::Action> acts;
         if (searchIsScoped())
             acts.append({QStringLiteral("Buscar en toda la biblioteca"), [this] {
@@ -1549,7 +1549,8 @@ void HomeScreen::relayoutGrid() {
         sections.clear();
     }
     const bool groupDates = folders.items.isEmpty() && m_importingCards.isEmpty()
-        && m_viewMode != ViewMode::Trash && !isSearching() && m_filter.sort != LibraryFilter::Name;
+        && m_viewMode != ViewMode::Trash && !isSearching() && m_filter.sort != LibraryFilter::Name
+        && m_filter.sort != LibraryFilter::Largest;
     bool newNote = false;
     if (groupDates && !m_cards.isEmpty()) {
         QList<QWidget*>& cards = sections.first().items;
@@ -2072,7 +2073,7 @@ void HomeScreen::openCreateMenu() {
 }
 
 void HomeScreen::launchQuickNote() {
-    emit createDocumentRequested(LibraryStore::lastUsedQuickNoteSpec());
+    emit createDocumentRequested(LibraryStore::quickNoteSpec());
 }
 
 void HomeScreen::showUpdateBanner(const QString& version, bool canInstallInApp, const QString& summary) {

@@ -254,6 +254,7 @@ void drawRichTextItem(QPainter& painter, const TextItem& item, bool isDarkCanvas
     }
     if (std::abs(fontScale - 1.0) > 1e-6)
         glyphs = QTransform::fromScale(fontScale, fontScale).map(glyphs);
+    glyphs.setFillRule(Qt::WindingFill); // hay letras hechas de piezas que se pisan: sin esto, ahí salen huecos
 
     painter.save();
     painter.setRenderHint(QPainter::Antialiasing, true);

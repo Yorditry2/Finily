@@ -44,6 +44,7 @@ struct NotebookMeta {
     QStringList tagIds;
     QDateTime created;
     QDateTime modified;
+    qint64 bytes = 0;
     QImage preview;
 };
 
@@ -192,7 +193,11 @@ public:
     static int purgeExpiredTrash(int days = -1);
 
     // Preferencias y borradores
-    static NewDocumentSpec lastUsedQuickNoteSpec();
+    // Cómo nace la pizarra de «Escribe algo nuevo»: el papel elegido en Ajustes o el de la última creada.
+    static NewDocumentSpec quickNoteSpec();
+    static bool quickNoteFollowsLast();
+    static void setQuickNoteFollowsLast(bool on);
+    static void setQuickNoteStyle(const QColor& paper, BackgroundTemplate tpl, double scale);
     static void saveLastUsedSpec(const NewDocumentSpec& spec);
     static bool hasRecoverableDraft();
 

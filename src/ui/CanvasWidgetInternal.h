@@ -203,6 +203,12 @@ protected:
         QPlainTextEdit::mouseReleaseEvent(event);
     }
 
+    // Clic derecho: todo el texto elegido, listo para cambiarlo o copiarlo.
+    void contextMenuEvent(QContextMenuEvent* event) override {
+        selectAll();
+        event->accept();
+    }
+
     bool event(QEvent* event) override {
         if (event->type() == QEvent::ShortcutOverride) {
             const auto* ke = static_cast<QKeyEvent*>(event);

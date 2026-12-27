@@ -1041,14 +1041,14 @@ bool CanvasWidget::insertLatexFormula(const QString& latex, const QPointF* scree
     return true;
 }
 
-bool CanvasWidget::insertSeal(const QString& text, const QColor& color, int style) {
+bool CanvasWidget::insertSeal(const QString& text, const QColor& color) {
     if (m_mode != InteractionMode::None)
         return false;
     if (m_polylineActive)
         finishActivePolyline();
     const QPointF centerWorld = screenToWorld(QPointF(width() * 0.5, height() * 0.5));
     const double scale = std::clamp(1.0 / std::max(0.25, m_doc.viewport().zoom), 0.65, 1.8);
-    const InstantiatedSticker inst = instantiateSeal(text, color, static_cast<SealStyle>(style), centerWorld,
+    const InstantiatedSticker inst = instantiateSeal(text, color, centerWorld,
                                                      effectiveThemeConfig(m_doc.themeId(), m_doc.customBackground()), scale);
     appendInstantiated(inst);
     return true;
@@ -1300,8 +1300,18 @@ bool CanvasWidget::applySelectedShapeVariant(ShapeFamily family, int variant) {
         return false;
     const ShapeItem oldShape = shapes.at(found);
     ShapeItem updated = oldShape;
-    if (!morphShapeToVariant(updated, family, variant))
+    const bool frees = classifyShapeFamily(oldShape) == family
+        && ((family == ShapeFamily::Quad && variant == kFreeQuad) || (family == ShapeFamily::Polygon && variant == kFreePolygon));
+    if (frees) { // «Libre»: se queda como está y cada vértice va por su cuenta
+        if (oldShape.kind == ShapeKind::Rectangle)
+            updated.vertices = getShapeHandles(oldShape);
+        updated.kind = ShapeKind::Polyline;
+        updated.closed = true;
+        updated.shapeVariant = variant;
+        updated.bounds = computeShapeBounds(updated);
+    } else if (!morphShapeToVariant(updated, family, variant)) {
         return false;
+    }
     const DocumentSnapshot before = currentSnapshot();
     shapes[found] = updated;
     updateShapeLinks(shapes, before.shapes, {id});

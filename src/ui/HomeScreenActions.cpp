@@ -602,7 +602,10 @@ void HomeScreen::showTrashMenu(TrashCard* card, const QPoint& globalPos) {
 
 QVector<HomeMenuItem> HomeScreen::sortItems() {
     QVector<HomeMenuItem> items;
-    for (int s : {LibraryFilter::Recent, LibraryFilter::Name, LibraryFilter::Created}) {
+    const bool trash = m_viewMode == ViewMode::Trash;
+    const QVector<int> sorts = trash ? QVector<int>{LibraryFilter::Recent, LibraryFilter::Name}
+                                     : QVector<int>{LibraryFilter::Recent, LibraryFilter::Name, LibraryFilter::Created, LibraryFilter::Largest};
+    for (int s : sorts) {
         items << HomeMenuItem::check(
             LibraryFilter::sortLabel(s), m_filter.sort == s, QColor(),
             [this, s](bool) {
@@ -612,6 +615,8 @@ QVector<HomeMenuItem> HomeScreen::sortItems() {
             },
             false);
     }
+    if (!trash)
+        items << HomeMenuItem::sep() << HomeMenuItem::act(QStringLiteral("filter"), QStringLiteral("Más filtros"), [this] { openFilterPanel(); });
     return items;
 }
 

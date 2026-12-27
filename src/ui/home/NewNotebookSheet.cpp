@@ -1,10 +1,14 @@
 #include "ui/home/NewNotebookSheet.h"
 
 #include "engine/PageTemplates.h"
+#include "engine/UserTemplates.h"
 
 #include "ui/DesignTokens.h"
+#include "ui/FileDialogs.h"
+#include "ui/Notices.h"
 #include "ui/UiIcons.h"
 #include "ui/home/BoardColorPopover.h"
+#include "ui/home/HomeMenu.h"
 #include "ui/home/SheetWidgets.h"
 
 #include <QApplication>
@@ -23,6 +27,8 @@
 #include <QPainterPath>
 #include <QPropertyAnimation>
 #include <QScrollArea>
+#include <QStandardPaths>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <QVariantAnimation>
 
@@ -79,6 +85,10 @@ const QVector<TemplateOption>& specialTemplates() {
 }
 
 QString specialTemplateLabel(BackgroundTemplate tpl) {
+    if (isUserTemplate(tpl)) {
+        const QString name = userTemplateName(tpl);
+        return name.size() > 22 ? name.left(21) + QStringLiteral("…") : name;
+    }
     for (const TemplateOption& opt : specialTemplates())
         if (opt.tpl == tpl && tpl != BackgroundTemplate::Blank)
             return QString::fromUtf8(opt.label);
@@ -629,6 +639,26 @@ public:
         init();
     }
 
+    struct AddTag {};
+    GalleryTile(AddTag, QWidget* parent)
+        : SheetPiece(parent)
+        , m_label(QStringLiteral("Añadir"))
+        , m_isCover(false)
+        , m_isAdd(true) {
+        init();
+    }
+
+    // Las propias se pueden quitar: clic derecho o mantener presionada.
+    void enableMenu() {
+        m_hold = new QTimer(this);
+        m_hold->setSingleShot(true);
+        m_hold->setInterval(550);
+        connect(m_hold, &QTimer::timeout, this, [this] {
+            m_held = true;
+            emit menuRequested(m_pressedAt);
+        });
+    }
+
     void setCoverColor(const QColor& color) {
         if (m_color != color) {
             m_color = color;
@@ -645,6 +675,7 @@ public:
 
 signals:
     void clicked();
+    void menuRequested(const QPoint& globalPos);
 
 protected:
     void paintEvent(QPaintEvent*) override {
@@ -680,6 +711,14 @@ protected:
             p.setPen(QPen(m_c.sep, 0.75));
             p.setBrush(Qt::NoBrush);
             p.drawPath(shape);
+        } else if (m_isAdd) {
+            p.setPen(QPen(m_c.text2, 1.0, Qt::DashLine));
+            p.setBrush(m_hover ? m_c.group : QColor(Qt::transparent));
+            p.drawRoundedRect(thumb.adjusted(0.5, 0.5, -0.5, -0.5), 6.0, 6.0);
+            p.setPen(QPen(m_c.text2, 1.6, Qt::SolidLine, Qt::RoundCap));
+            const QPointF c = thumb.center();
+            p.drawLine(c - QPointF(12, 0), c + QPointF(12, 0));
+            p.drawLine(c - QPointF(0, 12), c + QPointF(0, 12));
         } else {
             QPainterPath clip;
             clip.addRoundedRect(thumb, 6.0, 6.0);
@@ -701,14 +740,35 @@ protected:
 
         p.setFont(nbFont(13, m_selected ? QFont::DemiBold : QFont::Medium));
         p.setPen(m_selected ? m_c.text : m_c.text2);
-        p.drawText(QRectF(0, thumb.bottom() + 7.0, width(), 20.0), Qt::AlignHCenter | Qt::AlignVCenter, m_label);
+        p.drawText(QRectF(0, thumb.bottom() + 7.0, width(), 20.0), Qt::AlignHCenter | Qt::AlignVCenter,
+                   p.fontMetrics().elidedText(m_label, Qt::ElideRight, width() - 4));
     }
 
     void enterEvent(QEnterEvent*) override { m_hover = true; update(); }
     void leaveEvent(QEvent*) override { m_hover = false; update(); }
+    void mousePressEvent(QMouseEvent* e) override {
+        m_held = false;
+        if (m_hold && e->button() == Qt::LeftButton) {
+            m_pressedAt = e->globalPosition().toPoint();
+            m_hold->start();
+        }
+    }
+    void mouseMoveEvent(QMouseEvent* e) override {
+        if (m_hold && (e->globalPosition().toPoint() - m_pressedAt).manhattanLength() > 10)
+            m_hold->stop();
+    }
     void mouseReleaseEvent(QMouseEvent* e) override {
-        if (e->button() == Qt::LeftButton && rect().contains(e->pos()))
+        if (m_hold)
+            m_hold->stop();
+        if (e->button() == Qt::LeftButton && !m_held && rect().contains(e->pos()))
             emit clicked();
+    }
+    void contextMenuEvent(QContextMenuEvent* e) override {
+        if (!m_hold)
+            return;
+        m_hold->stop();
+        m_held = true;
+        emit menuRequested(e->globalPos());
     }
 
 private:
@@ -725,6 +785,10 @@ private:
     bool m_isCover = true;
     bool m_selected = false;
     bool m_hover = false;
+    bool m_isAdd = false;
+    bool m_held = false;
+    QPoint m_pressedAt;
+    QTimer* m_hold = nullptr;
 };
 
 // ---------------------------------------------------------------- hoja principal
@@ -874,11 +938,19 @@ NewNotebookSheet::NewNotebookSheet(QWidget* parent)
     m_tplGalleryHead = new GalleryHeader(QStringLiteral("Plantillas"), m_tplGallery);
     tplGallery->addWidget(m_tplGalleryHead);
     connect(m_tplGalleryHead, &GalleryHeader::backClicked, this, [this] { showTemplateGallery(false); });
-    auto* tplGrid = new QGridLayout;
-    tplGrid->setContentsMargins(0, 0, 0, 0);
-    tplGrid->setHorizontalSpacing(0);
-    tplGrid->setVerticalSpacing(9);
-    tplGallery->addLayout(tplGrid);
+    const auto grid = [&] {
+        auto* g = new QGridLayout;
+        g->setContentsMargins(0, 0, 0, 0);
+        g->setHorizontalSpacing(0);
+        g->setVerticalSpacing(9);
+        g->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+        tplGallery->addLayout(g);
+        return g;
+    };
+    tplGallery->addWidget(makeSheetLabel(QStringLiteral("Mías"), m_tplGallery));
+    m_mineGrid = grid();
+    tplGallery->addWidget(makeSheetLabel(QStringLiteral("De Finily"), m_tplGallery));
+    QGridLayout* tplGrid = grid();
     const auto& specTpls = specialTemplates();
     for (int i = 0; i < specTpls.size(); ++i) {
         const BackgroundTemplate tpl = specTpls.at(i).tpl;
@@ -974,12 +1046,92 @@ void NewNotebookSheet::showTemplateGallery(bool open) {
     m_gallery->hide();
     m_coverBlock->hide();
     m_pageBlock->setVisible(!open);
+    if (open)
+        rebuildOwnTemplates();
     m_tplGallery->setVisible(open);
     m_tabs->setVisible(!open && !m_editCoverOnly);
     m_rowsBlock->hide();
     m_stage->setOpen(true, true);
     if (open)
         refreshState();
+}
+
+void NewNotebookSheet::rebuildOwnTemplates() {
+    while (QLayoutItem* item = m_mineGrid->takeAt(0)) {
+        if (QWidget* w = item->widget()) {
+            w->hide();
+            w->deleteLater();
+        }
+        delete item;
+    }
+    m_mineTiles.clear();
+    auto* add = new GalleryTile(GalleryTile::AddTag{}, m_tplGallery);
+    add->setDark(m_isDark);
+    add->show();
+    m_mineGrid->addWidget(add, 0, 0);
+    connect(add, &GalleryTile::clicked, this, &NewNotebookSheet::addOwnTemplate);
+    int i = 1;
+    for (const UserTemplate& own : userTemplates()) {
+        const BackgroundTemplate tpl = own.tpl;
+        auto* tile = new GalleryTile(own.name, tpl, m_tplGallery);
+        tile->setDark(m_isDark);
+        tile->enableMenu();
+        tile->show();
+        m_mineTiles.append({tpl, tile});
+        m_mineGrid->addWidget(tile, i / 3, i % 3);
+        ++i;
+        connect(tile, &GalleryTile::clicked, this, [this, tpl] { selectOwnTemplate(tpl); });
+        connect(tile, &GalleryTile::menuRequested, this, [this, tpl](const QPoint& globalPos) {
+            if (!m_menu)
+                m_menu = new HomeMenu(parentWidget());
+            m_menu->applyTheme(m_isDark);
+            m_menu->popup(parentWidget()->mapFromGlobal(globalPos),
+                          {HomeMenuItem::act(QStringLiteral("trash"), QStringLiteral("Eliminar"),
+                                             [this, tpl] { removeOwnTemplate(tpl); })},
+                          200);
+            m_menu->raise();
+            m_menu->setFocus();
+        });
+    }
+}
+
+void NewNotebookSheet::selectOwnTemplate(BackgroundTemplate tpl) {
+    m_spec.tpl = tpl;
+    // La hoja propia suele ser blanca: con papel oscuro, la tinta blanca no se vería sobre ella.
+    if (isDarkPaper(effectiveThemeConfig(m_spec.theme, m_spec.customBackground).background))
+        applyPaperColor(quickPaperColors().at(0));
+    else
+        refreshState();
+}
+
+void NewNotebookSheet::addOwnTemplate() {
+    const QString path = files::open(
+        window(), QStringLiteral("Añadir plantilla"),
+        QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation),
+        QStringLiteral("Imágenes y PDF (*.png *.jpg *.jpeg *.webp *.bmp *.svg *.pdf)"));
+    if (path.isEmpty())
+        return;
+    const auto tpl = addUserTemplate(path);
+    if (!tpl) {
+        if (!m_toast)
+            m_toast = new Toast(parentWidget()); // la hoja se abre en Inicio y en el editor
+        m_toast->applyTheme(m_isDark);
+        m_toast->setArea(parentWidget()->rect());
+        m_toast->showMessage(QStringLiteral("No se pudo leer ese archivo"), {}, {}, QStringLiteral("alert"));
+        m_toast->raise();
+        return;
+    }
+    rebuildOwnTemplates();
+    selectOwnTemplate(*tpl);
+}
+
+void NewNotebookSheet::removeOwnTemplate(BackgroundTemplate tpl) {
+    if (!removeUserTemplate(tpl))
+        return;
+    if (m_spec.tpl == tpl)
+        m_spec.tpl = BackgroundTemplate::Blank;
+    rebuildOwnTemplates();
+    refreshState();
 }
 
 void NewNotebookSheet::showTab(int tab, bool animated) {
@@ -1009,8 +1161,12 @@ void NewNotebookSheet::closePopovers(bool immediate) {
         for (QWidget* w : {static_cast<QWidget*>(m_formatPop), static_cast<QWidget*>(m_colorPop),
                            static_cast<QWidget*>(m_locPop), static_cast<QWidget*>(m_tagPop)})
             w->hide();
+        if (m_menu)
+            m_menu->hide();
         return;
     }
+    if (m_menu)
+        m_menu->closeMenu();
     m_formatPop->closePopover();
     m_colorPop->hide();
     m_locPop->closePopover();
@@ -1131,6 +1287,10 @@ void NewNotebookSheet::refreshState() {
     for (int i = 0; i < quickPaperColors().size(); ++i)
         if (quickPaperColors().at(i).rgb() == paper.rgb())
             quick = i;
+    for (const auto& [tpl, tile] : std::as_const(m_mineTiles)) {
+        tile->setCoverColor(paper);
+        tile->setSelected(m_spec.tpl == tpl);
+    }
     m_paperDots->setMore(true, quick < 0 ? paper : QColor());
     m_paperDots->setCurrent(quick);
     m_templates->setPaper(paper);

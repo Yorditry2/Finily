@@ -16,6 +16,8 @@ BoardColorPopover::BoardColorPopover(QWidget* parent)
     m_card = new EditorColorPopover(this);
     m_card->show();
     connect(m_card, &EditorColorPopover::colorPicked, this, &BoardColorPopover::colorChanged);
+    connect(m_card, &EditorColorPopover::finished, this, &QWidget::hide);
+    m_card->setDropperVisible(false); // aquí no hay hoja de donde copiar
     connect(m_card, &EditorColorPopover::panelResized, this, &BoardColorPopover::placeCard);
     hide();
 }

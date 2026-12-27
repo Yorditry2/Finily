@@ -82,11 +82,18 @@ struct SelectionStyle {
     std::optional<ShadePattern> fillPattern;
 };
 
+// Dónde va un apunte nuevo: en su hoja salvo que quepa holgado en otra, siempre en la suya o con los demás.
+enum class NotePlacement { Auto = 0, OwnPage, Together };
+
 class CanvasWidget : public QWidget {
     Q_OBJECT
 
 public:
     // Marcadores de apunte (① / ↩) de la página actual.
+    int noteSourcePage(int page) const; // la página de donde salió esa hoja de apuntes, o -1
+    void returnFromNote();
+    static NotePlacement notePlacement();
+    static void setNotePlacement(NotePlacement placement);
     bool goToNoteAnchorTarget(const QString& anchorId);
     int noteAnchorTargetPage(const QString& anchorId) const;
     bool noteAnchorIsReturn(const QString& anchorId) const;
@@ -130,7 +137,8 @@ public:
     void setSelectionStyle(const SelectionStyle& style, bool live = false); // live: a medio arrastrar
     bool holdToShapeEnabled() const { return m_holdToShapeEnabled; }
     bool smartGuidesEnabled() const { return m_smartGuidesEnabled; }
-    int cursorStyle() const { return m_cursorStyle; } // 0 = Lapicito, 1 = Aro, 2 = Cruz
+    int cursorStyle() const { return m_cursorStyle; } // un PointerStyle
+    int cursorSize() const { return m_cursorSize; }   // 0 pequeño, 1 normal, 2 grande
     bool swapPenButtons() const { return m_swapPenButtons; }
     bool hasSelectedShape() const { return !m_selectedShapeId.isEmpty(); }
     bool hasAnySelectedShape() const { return !m_selectedShapeId.isEmpty() || !m_selectedShapeIds.isEmpty(); }
@@ -297,7 +305,7 @@ public:
     void createTableShape(int rows, int cols);
     bool insertStickerTemplate(const QString& stickerId, StickerStyle style, const QPointF* screenDrop = nullptr);
     bool insertLatexFormula(const QString& latex, const QPointF* screenDrop = nullptr);
-    bool insertSeal(const QString& text, const QColor& color, int style);
+    bool insertSeal(const QString& text, const QColor& color);
     QColor inkColor() const { return m_color; }
     double strokeSize() const { return m_size; }
     LinePattern linePattern() const { return m_linePattern; }
@@ -311,6 +319,7 @@ public:
     PressureCurve pressureCurve() const { return m_pressureCurve; }
     ThemeId themeId() const { return m_doc.themeId(); }
     QColor customBackground() const { return m_doc.customBackground(); }
+    QColor paperColor() const { return effectiveThemeConfig(themeId(), customBackground()).background; }
     BackgroundTemplate backgroundTemplate() const { return m_doc.currentTemplate(); }
     BackgroundTemplate defaultBackgroundTemplate() const { return m_doc.defaultTemplate(); }
     double templateScale() const { return m_doc.templateScale(); }
@@ -336,6 +345,7 @@ public:
     void setHoldToShapeEnabled(bool enabled);
     void setSmartGuidesEnabled(bool enabled);
     void setCursorStyle(int style);
+    void setCursorSize(int size);
     void setPenTip(int tip);
     void setPenColor(const QColor& color);
     InkPreset inkPreset(ToolType tool) const;
@@ -521,6 +531,7 @@ private:
         ShapeDragHandle,
         ShapeMove,
         ShapeScale,
+        ShapeTurn,
         LassoDraw,
         LassoMove,
         LassoScale,
@@ -761,7 +772,8 @@ private:
     SmartGuideOptions m_smartGuideOptions;
     bool m_smartGuidesEnabled = true;
     bool m_showAutoMeasurements = false;
-    int m_cursorStyle = 0;      // 0 = Lapicito, 1 = Aro, 2 = Cruz
+    int m_cursorStyle = 0;      // un PointerStyle
+    int m_cursorSize = 1;
     int m_penTip = 1;           // 0 = Bolígrafo, 1 = Pluma, 2 = Lápiz, 3 = Tiza, 4 = Caligrafía
     double m_shadeOpacity = 0.70;
     QString m_lastFillId; // la última zona pintada, mientras se siga con el bote
@@ -898,7 +910,8 @@ private:
         int tool = -1;
         QRgb color = 0;
         bool darkSheet = false;
-        int size = 0; // solo el láser
+        int size = 0;
+        int style = 0;
         bool operator==(const CursorKey&) const = default;
     };
     CursorKey m_lastCursorKey;
@@ -976,6 +989,7 @@ private:
     // Text & temporary Laser pointer state
     QString m_selectedTextId;
     QPointF m_textDragStartWorld;
+    bool m_textTapEdits = false; // si no se arrastra, el toque era para escribir
     QPointF m_textOriginalPos;
     DocumentSnapshot m_snapshotBeforeTextEdit;
     // Cada pasada del láser se apaga por su cuenta: empezar otra no borra las anteriores.

@@ -12,6 +12,7 @@ namespace finily {
 
 class CanvasWidget;
 class ExportStack;
+class ExportPicker;
 
 // Exportar: qué se va a guardar (a la izquierda) y cómo (a la derecha). PDF, imágenes o cuaderno Finily.
 class EditorExportSheet : public EditorSheet {
@@ -19,7 +20,7 @@ class EditorExportSheet : public EditorSheet {
 
 public:
     enum Format { Pdf = 0, Image = 1, Finily = 2 };
-    enum Range { All = 0, Current = 1, Marked = 2 };
+    enum Range { All = 0, Current = 1, Marked = 2, Custom = 3 };
 
     explicit EditorExportSheet(CanvasWidget* canvas, QWidget* parent = nullptr);
     ~EditorExportSheet() override;
@@ -32,6 +33,9 @@ public:
     bool exportTo(const QString& path);
     bool busy() const { return m_busy; }
     int pagesToExport() const { return int(chosenPages().size()); }
+    // «1-5, 8» ↔ páginas desde 0, en orden y sin repetir. Lo que no se entiende o no existe se salta.
+    static QVector<int> pagesFromText(const QString& text, int count);
+    static QString textFromPages(const QVector<int>& pages);
 
 signals:
     void message(const QString& text);
@@ -42,19 +46,32 @@ protected:
 
 private:
     void rebuild();
+    void onPicked(const QString& id, int index);
+    void onEdited(const QString& id, const QString& text);
+    QVector<Range> ranges() const; // las que ofrece este documento
     void askWhere();
     bool hasMarkedPages() const;
     QVector<int> chosenPages() const;
     QVector<PageData> pagesData() const; // con las opciones ya aplicadas
     QString baseName() const;
+    QString extension() const;
+    bool manyFiles() const; // salen varios: se pide una carpeta
 
     QPointer<CanvasWidget> m_canvas;
     ExportStack* m_stack = nullptr;
+    ExportPicker* m_picker = nullptr;
     EditorForm* m_form = nullptr;
     Format m_format = Pdf;
     Range m_range = All;
     bool m_grid = true;
     bool m_notes = true;
+    QString m_name;        // el que se escribió; vacío, el del cuaderno
+    QVector<int> m_picked; // las de «Elegir»
+    QString m_pickedText;
+    bool m_split = false;  // un PDF por página
+    bool m_wide = true;    // cabe la parte de las miniaturas
+    bool m_jpg = false;
+    int m_quality = 1;     // 0 ligera, 1 buena, 2 máxima
     bool m_busy = false;
     QStringList m_openPaths;
     QThreadPool m_pool;

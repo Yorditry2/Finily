@@ -1,5 +1,6 @@
 #include "ui/editor/EditorBar.h"
 
+#include "core/Utils.h"
 #include "ui/UiIcons.h"
 
 #include <QFontMetricsF>
@@ -76,6 +77,14 @@ EditorBar::EditorBar(QWidget* parent)
     hide();
 }
 
+bool EditorBar::dimsWhenIdle() {
+    return readAppSetting(QStringLiteral("toolbar/dimWhenIdle"), true).toBool();
+}
+
+void EditorBar::setDimsWhenIdle(bool dims) {
+    writeAppSetting(QStringLiteral("toolbar/dimWhenIdle"), dims);
+}
+
 void EditorBar::wake() {
     m_restTimer->stop();
     setResting(false);
@@ -83,7 +92,7 @@ void EditorBar::wake() {
 
 void EditorBar::rest() {
     setHover(-1); // el lápiz pasa a la hoja sin avisar de que salió de aquí
-    if (m_side == ToolbarDockMode::Float && !m_resting && !m_restTimer->isActive())
+    if (m_side == ToolbarDockMode::Float && !m_resting && !m_restTimer->isActive() && dimsWhenIdle())
         m_restTimer->start();
 }
 

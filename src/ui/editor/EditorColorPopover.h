@@ -10,8 +10,8 @@
 
 namespace finily {
 
-// Selector de color: Colores (rejilla lista para usar), A tu gusto (tono, viveza, claridad y código)
-// y Paletas (cambian los cinco de la barra); al lado, el gotero para copiar uno de la hoja.
+// Selector de color: Colores (rejilla lista para usar), A tu gusto (tono, viveza, claridad y código,
+// con el gotero para copiar uno de la hoja) y Paletas (cambian los cinco de la barra).
 class EditorColorPopover : public EditorGlassCard {
     Q_OBJECT
 
@@ -23,6 +23,7 @@ public:
     void applyEditorTheme(bool dark) override;
     // Modo herramienta: añade la pestaña Paletas, que compara con los colores de la barra.
     void setPaletteMode(bool on, const QVector<QColor>& barColors = {});
+    void setDropperVisible(bool on);
     void setEmbedded() { m_embedded = true; } // dentro de otra ventanita: sin fondo propio
     void setBarColors(const QVector<QColor>& colors); // los de la barra cambiaron con el panel abierto
 
@@ -30,6 +31,7 @@ signals:
     void paletteChosen(const QVector<QColor>& colors);
     void colorPicked(const QColor& color, bool live); // live: todavía arrastrando
     void dropperRequested();
+    void finished(); // ya se eligió con un solo toque: no queda nada más que hacer aquí
     void panelResized();
 
 protected:
@@ -55,12 +57,14 @@ private:
     QColor m_color{0x02, 0x84, 0xC7};
     std::array<qreal, 3> m_hsl{0.55, 0.98, 0.39};
     int m_dragBar = -1;
+    bool m_choosing = false;
     int m_hover = -1;
     Tab m_tab = Tab::Tones;
     EditorSegControl* m_seg = nullptr;
     EditorLineEdit* m_hexEdit = nullptr;
     EditorIconButton* m_dropper = nullptr;
     bool m_embedded = false;
+    bool m_canCopy = true;
     bool m_paletteMode = false;
     QVector<QColor> m_barColors;
     QVector<QColor> m_userPalette;

@@ -1741,7 +1741,7 @@ ShapeFamily classifyShapeFamily(const ShapeItem& shape, int* outVariant) {
         if (shape.vertices.size() >= 2 && !parseTableSpec(shape.label)) {
             const QRectF r = QRectF(shape.vertices[0], shape.vertices[1]).normalized();
             const double maxSide = std::max(r.width(), r.height());
-            const bool isSquare = maxSide > 1e-4 && std::abs(r.width() - r.height()) <= maxSide * 0.02;
+            const bool isSquare = shape.shapeVariant != 0 && maxSide > 1e-4 && std::abs(r.width() - r.height()) <= maxSide * 0.02;
             return finish(ShapeFamily::Quad, isSquare ? 1 : 0);
         }
         break;
@@ -1763,9 +1763,10 @@ ShapeFamily classifyShapeFamily(const ShapeItem& shape, int* outVariant) {
         break;
     case ShapeKind::Polyline:
         if (shape.closed && shape.vertices.size() == 4)
-            return finish(ShapeFamily::Quad, classifyQuadPolylineVariant(shape.vertices));
+            return finish(ShapeFamily::Quad, shape.shapeVariant >= 0 && shape.shapeVariant <= 7
+                              ? shape.shapeVariant : classifyQuadPolylineVariant(shape.vertices));
         if (shape.closed && shape.vertices.size() >= 5 && shape.vertices.size() <= 12)
-            return finish(ShapeFamily::Polygon, int(shape.vertices.size()));
+            return finish(ShapeFamily::Polygon, shape.shapeVariant == kFreePolygon ? kFreePolygon : int(shape.vertices.size()));
         break;
     case ShapeKind::Solid3D:
         if (shape.vertices.size() >= 2)
@@ -1830,6 +1831,7 @@ bool morphShapeToVariant(ShapeItem& shape, ShapeFamily family, int variant) {
     case ShapeFamily::Quad:
         if (variant < 0 || variant > 7)
             return false;
+        shape.shapeVariant = variant;
         if (variant == 0) {
             shape.kind = ShapeKind::Rectangle;
             const double maxSide = std::max(r.width(), r.height());
@@ -1960,6 +1962,7 @@ bool morphShapeToVariant(ShapeItem& shape, ShapeFamily family, int variant) {
         for (QPointF& pt : poly)
             pt += shift;
         shape.kind = ShapeKind::Polyline;
+        shape.shapeVariant = variant;
         shape.closed = true;
         shape.vertices = std::move(poly);
         break;

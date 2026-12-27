@@ -21,24 +21,30 @@ namespace finily {
 // entre sesiones; tipo, fecha y etiquetas se reinician al cerrar (DESIGN.md).
 struct LibraryFilter {
     enum Kind { AllKinds = 0, Boards, Notebooks, Pdfs, Folders };
-    enum Date { AnyDate = 0, Today, LastWeek, ThisMonth };
-    enum Sort { Recent = 0, Name = 1, Created = 2 };
+    enum Date { AnyDate = 0, Today, LastWeek, ThisMonth, ThisYear, Older };
+    enum Size { AnySize = 0, Light, Medium, Heavy }; // hasta 1 MB, hasta 10 MB o más
+    enum Pages { AnyPages = 0, OnePage, Few, Many };  // una, hasta 20 o más
+    enum Sort { Recent = 0, Name = 1, Created = 2, Largest = 3 };
 
     int kind = AllKinds;
     int date = AnyDate;
+    int size = AnySize;
+    int pages = AnyPages;
     int sort = Recent;
     QStringList tagIds;
 
     int activeCount() const {
-        return int(kind != AllKinds) + int(date != AnyDate) + int(sort != Recent) + int(tagIds.size());
+        return int(kind != AllKinds) + int(date != AnyDate) + int(size != AnySize) + int(pages != AnyPages) + int(sort != Recent) + int(tagIds.size());
     }
     bool acceptsFolders() const {
-        return (kind == AllKinds || kind == Folders) && date == AnyDate && tagIds.isEmpty();
+        return (kind == AllKinds || kind == Folders) && date == AnyDate && size == AnySize && pages == AnyPages && tagIds.isEmpty();
     }
     bool acceptsDocument(const NotebookMeta& meta) const;
     static QString kindLabel(int kind);
     static QString kindIcon(int kind);
     static QString dateLabel(int date);
+    static QString sizeLabel(int size);
+    static QString pagesLabel(int pages);
     static QString sortLabel(int sort);
     static int loadSavedSort();
     static void saveSort(int sort);
@@ -136,7 +142,7 @@ private:
     struct Chip {
         QString icon;
         QString label;
-        int field = 0; // 0 tipo, 1 fecha, 2 orden, 3 etiqueta
+        int field = 0; // 0 tipo, 1 fecha, 2 orden, 3 etiqueta, 5 tamaño, 6 páginas
         QString tagId;
         QRectF rect;
     };
@@ -186,8 +192,8 @@ private:
     bool m_dark = false;
 };
 
-// Panel de filtros, hijo directo de HomeScreen. En Documentos el tipo y el orden ya están
-// a la vista, así que ahí solo ofrece fecha y etiquetas.
+// Panel de filtros, hijo directo de HomeScreen; se abre desde «Más filtros», en el menú de ordenar.
+// En Documentos el tipo ya está a la vista: ahí solo se ofrece «Carpetas».
 class FilterPanel : public QWidget {
     Q_OBJECT
     Q_PROPERTY(qreal progress READ progress WRITE setProgress)
@@ -197,7 +203,7 @@ public:
     void applyTheme(const HomePalette& pal, bool dark);
     void setTags(const QVector<TagInfo>& tags);
     // `anchor`: rectángulo del botón de filtro en coordenadas del padre.
-    void popup(const QRect& anchor, const LibraryFilter& filter, bool trashView, bool documentsView);
+    void popup(const QRect& anchor, const LibraryFilter& filter, bool documentsView);
     void closePanel();
     qreal progress() const { return m_progress; }
     void setProgress(qreal p);
@@ -214,7 +220,7 @@ protected:
 private:
     struct Hit {
         QRectF rect;
-        int field = 0; // 0 tipo, 1 fecha, 2 orden, 3 restablecer, 4 etiqueta
+        int field = 0; // 0 tipo, 1 fecha, 3 restablecer, 4 etiqueta, 5 tamaño, 6 páginas
         int value = 0;
         QString tagId;
     };
@@ -222,7 +228,6 @@ private:
 
     LibraryFilter m_filter;
     QVector<TagInfo> m_tags;
-    bool m_trashView = false;
     bool m_docsView = false;
     bool m_closing = false;
     QRect m_anchor;

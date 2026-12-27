@@ -4,6 +4,7 @@
 #include "engine/LibraryStore.h"
 #include "ui/home/GlassSheet.h"
 
+class QGridLayout;
 class QLineEdit;
 
 namespace finily {
@@ -14,12 +15,14 @@ class FormGroup;
 class FormatPopover;
 class GalleryHeader;
 class GalleryTile;
+class HomeMenu;
 class LocationPopover;
 class NotebookStage;
 class SegControl;
 class SymbolDots;
 class TagPickPopover;
 class TemplateTiles;
+class Toast;
 
 // «Nuevo cuaderno»: el cuaderno en grande y en vivo a la izquierda; a la derecha,
 // Portada | Hoja en grupos. Al pasar a Hoja la tapa se abre. También edita la portada.
@@ -53,6 +56,10 @@ private:
     void applyDark(bool dark);
     void applyPaperColor(const QColor& color);
     void selectBaseFormat(int baseIndex);
+    void rebuildOwnTemplates();
+    void addOwnTemplate();
+    void selectOwnTemplate(BackgroundTemplate tpl);
+    void removeOwnTemplate(BackgroundTemplate tpl);
     Q_INVOKABLE void openRow(int row);
     Q_INVOKABLE void showTab(int tab, bool animated);
     Q_INVOKABLE void setLandscapeOrientation(bool landscape);
@@ -76,6 +83,10 @@ private:
     GalleryHeader* m_tplGalleryHead = nullptr;
     FormGroup* m_tplRow = nullptr;
     QVector<GalleryTile*> m_tplTiles;
+    QGridLayout* m_mineGrid = nullptr;
+    QVector<std::pair<BackgroundTemplate, GalleryTile*>> m_mineTiles;
+    HomeMenu* m_menu = nullptr;
+    Toast* m_toast = nullptr;
     QWidget* m_coverBlock = nullptr;
     ColorDots* m_coverDots = nullptr;
     SymbolDots* m_symbols = nullptr;

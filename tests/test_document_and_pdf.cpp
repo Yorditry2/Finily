@@ -302,33 +302,19 @@ private slots:
         // Hit-test sobre la parte superior de una espira
         QVERIFY(hitTestShape(spring, QPointF(90, 108), 8.0));
 
-        const QStringList cats = stickerCategories();
-        QVERIFY(cats.contains(QStringLiteral("Física")));
-        QVERIFY(cats.contains(QStringLiteral("Química")));
-        QVERIFY(cats.contains(QStringLiteral("Biología")));
-
-        const QVector<StickerTemplate> all = allStickerTemplates();
+        QVector<StickerTemplate> all = allStickerTemplates();
+        all.removeIf([](const StickerTemplate& tpl) { return tpl.isCustom; });
         const ThemeConfig theme = getThemeConfig(ThemeId::DarkBoard);
-        for (const QString& cat :
-             {QStringLiteral("Física"), QStringLiteral("Química"), QStringLiteral("Biología")}) {
-            int count = 0;
-            for (const auto& tpl : all) {
-                if (tpl.category == cat) {
-                    ++count;
-                    const InstantiatedSticker inst = instantiateSticker(
-                        tpl, QPointF(0, 0), theme, StickerStyle::CleanWithTitle, 1.0);
-                    QVERIFY(!inst.shapes.isEmpty());
-                    const QPixmap thumb =
-                        renderStickerThumbnail(tpl, QSize(160, 74), theme, StickerStyle::DiagramOnly);
-                    QVERIFY(!thumb.isNull());
-                }
-            }
-            QVERIFY(count >= 3);
+        QCOMPARE(all.size(), 6); // los de Física; los demás dibujos esperan en la Tienda
+        for (const auto& tpl : all) {
+            const InstantiatedSticker inst = instantiateSticker(tpl, QPointF(0, 0), theme, StickerStyle::CleanWithTitle, 1.0);
+            QVERIFY(!inst.shapes.isEmpty());
+            QVERIFY(!renderStickerThumbnail(tpl, QSize(160, 74), theme, StickerStyle::DiagramOnly).isNull());
         }
     }
 
     void scaledStickerKeepsAngleArcProportion() {
-        const auto tpl = findStickerTemplate(QStringLiteral("tri_exterior"));
+        const auto tpl = findStickerTemplate(QStringLiteral("phys_inclined_plane"));
         QVERIFY(tpl.has_value());
         const ThemeConfig theme = getThemeConfig(ThemeId::DarkBoard);
         InstantiatedSticker inst =
@@ -351,39 +337,25 @@ private slots:
         QVERIFY2(armOf(inst.shapes) > before * 2.0, "el arco del ángulo debe escalar junto con la figura");
     }
 
-    void sealsAndFormulaCourses() {
+    void sealsFitTheirFrame() {
         const ThemeConfig dark = getThemeConfig(ThemeId::DarkBoard);
         const ThemeConfig light = getThemeConfig(ThemeId::PaperCream);
         QVERIFY(sealPresets().size() >= 9);
-        for (int style = 0; style < 4; ++style) {
-            for (const ThemeConfig& theme : {dark, light}) {
-                const InstantiatedSticker inst = instantiateSeal(
-                    QStringLiteral("Ejercicio"), QColor("#c2452d"), static_cast<SealStyle>(style),
-                    QPointF(100, 100), theme, 1.0);
-                QCOMPARE(inst.texts.size(), 1);
-                QCOMPARE(inst.shapes.size(), 1);
-                QCOMPARE(inst.texts[0].groupId, inst.groupId);
-                QCOMPARE(inst.shapes[0].groupId, inst.groupId);
-                // El texto queda centrado en el punto de inserción.
-                QVERIFY(qAbs(inst.texts[0].bounds.center().x() - 100.0) < 2.0);
-                QVERIFY(!renderSealThumbnail(QStringLiteral("Ejercicio"), QColor("#c2452d"),
-                                             static_cast<SealStyle>(style), QSize(120, 40), theme)
-                             .isNull());
-            }
+        for (const ThemeConfig& theme : {dark, light}) {
+            const InstantiatedSticker inst =
+                instantiateSeal(QStringLiteral("Ejercicio"), QColor("#c2452d"), QPointF(100, 100), theme, 1.0);
+            QCOMPARE(inst.texts.size(), 1);
+            QCOMPARE(inst.shapes.size(), 1);
+            QCOMPARE(inst.texts[0].groupId, inst.groupId);
+            QCOMPARE(inst.shapes[0].groupId, inst.groupId);
+            // El texto queda centrado en el punto de inserción.
+            QVERIFY(qAbs(inst.texts[0].bounds.center().x() - 100.0) < 2.0);
+            QVERIFY(!renderSealThumbnail(QStringLiteral("Ejercicio"), QColor("#c2452d"), QSize(120, 40), theme).isNull());
         }
         // Los sellos oscuros se aclaran sobre fondo oscuro.
-        const auto onDark = instantiateSeal(QStringLiteral("X"), QColor("#1f5fa6"), SealStyle::Outline,
+        const auto onDark = instantiateSeal(QStringLiteral("X"), QColor("#1f5fa6"),
                                             QPointF(), dark);
         QVERIFY(onDark.texts[0].color.lightness() > QColor("#1f5fa6").lightness());
-
-        const QStringList courses = formulaCourses();
-        QVERIFY(courses.contains(QStringLiteral("Geometría")));
-        QVERIFY(!courses.contains(QStringLiteral("Biología")));
-        int geo = 0;
-        for (const auto& tpl : allStickerTemplates())
-            if (stickerCourse(tpl) == QStringLiteral("Geometría"))
-                ++geo;
-        QVERIFY(geo >= 6);
     }
 
     void notebookDocumentAddDeleteReorderPages() {

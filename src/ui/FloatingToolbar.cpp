@@ -7,10 +7,12 @@
 #include "core/Utils.h"
 #include "engine/LibraryStore.h"
 #include "ui/CanvasWidget.h"
+#include "ui/PointerLibrary.h"
 #include "ui/editor/EditorChrome.h"
 #include "ui/editor/EditorColorPopover.h"
 #include "ui/editor/EditorEdgeMarkCapsule.h"
 #include "ui/editor/EditorExportSheet.h"
+#include "ui/editor/EditorPackSheet.h"
 #include "ui/editor/EditorModals.h"
 #include "ui/editor/EditorOptionsBar.h"
 #include "ui/editor/EditorPagesPopover.h"
@@ -110,11 +112,9 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
             refreshFromCanvas();
         });
         connect(m_canvas, &CanvasWidget::pdfLinkJumped, this, [this](int fromIdx, int) {
-            if (!m_pageCapsule)
-                return;
-            // Botón discreto "←" integrado dentro de la cápsula inferior (sin tapar el documento).
-            m_pageCapsule->setReturnPage(fromIdx);
-            positionAll();
+            // De un apunte a su página ya se ha vuelto: no hace falta otro «volver».
+            m_linkReturnPage = m_canvas->noteSourcePage(fromIdx) < 0 ? fromIdx : -1;
+            refreshFromCanvas();
         });
         connect(m_canvas, &CanvasWidget::viewportChanged, this, [this](double zoom) {
             if (m_pageCapsule) {
@@ -176,7 +176,7 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
     connect(m_topBar, &EditorTopBar::tabSelected, this, &FloatingToolbar::switchTabRequested);
     connect(m_topBar, &EditorTopBar::closeTabRequested, this, &FloatingToolbar::closeTabRequested);
     connect(m_topBar, &EditorTopBar::renameStarted, this, &FloatingToolbar::closeTransientPopovers);
-    connect(m_topBar, &EditorTopBar::addTabRequested, this, &FloatingToolbar::showNewTabMenu);
+    connect(m_topBar, &EditorTopBar::addTabRequested, this, [this](const QRect& anchor) { showNewTabMenu(anchor); });
     connect(m_topBar, &EditorTopBar::tabRenamed, this, [this](int idx, const QString& title) {
         emit switchTabRequested(idx);
         emit renameRequested(title);
@@ -253,15 +253,19 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
                     m_tooltipPill->scheduleShow(text, anchor, preferAbove);
             });
     connect(m_pageCapsule, &EditorPageCapsule::prevPageRequested, this, [this] {
-        if (m_pageCapsule) m_pageCapsule->setReturnPage(-1);
+        m_linkReturnPage = -1;
         if (m_canvas) m_canvas->prevPage();
     });
     connect(m_pageCapsule, &EditorPageCapsule::nextPageRequested, this, [this] {
-        if (m_pageCapsule) m_pageCapsule->setReturnPage(-1);
+        m_linkReturnPage = -1;
         if (m_canvas) m_canvas->nextPage();
     });
     connect(m_pageCapsule, &EditorPageCapsule::returnPageRequested, this, [this](int idx) {
-        if (m_canvas) m_canvas->goToPage(idx);
+        m_linkReturnPage = -1;
+        if (m_canvas && m_canvas->noteSourcePage(m_canvas->currentPageIndex()) >= 0)
+            m_canvas->returnFromNote();
+        else if (m_canvas)
+            m_canvas->goToPage(idx);
     });
     connect(m_pageCapsule, &EditorPageCapsule::pagesPanelRequested, this, &FloatingToolbar::pagesMenuRequested);
     connect(m_pageCapsule, &EditorPageCapsule::zoomOutRequested, this, [this] {
@@ -278,10 +282,7 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
     connect(m_colorPopover, &EditorColorPopover::colorPicked, this, [this](const QColor& c, bool live) {
         if (!m_canvas)
             return;
-        if (!m_selectionColorMode)
-            m_canvas->setCustomSwatchColor(m_colorTargetTool, c, live);
-        if (m_selectionColorMode || m_canvas->hasSelection())
-            m_canvas->setTextOrSelectionColor(c, live);
+        applyPickedColor(m_colorFor, m_colorTargetTool, c, live);
     });
     connect(m_colorPopover, &EditorColorPopover::paletteChosen, this, [this](const QVector<QColor>& pal) {
         if (!m_canvas) return;
@@ -289,16 +290,10 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
         m_colorPopover->setColor(m_canvas->toolColor(m_colorTargetTool));
         refreshFromCanvas();
     });
+    connect(m_colorPopover, &EditorColorPopover::finished, this, &FloatingToolbar::closeTransientPopovers);
     connect(m_colorPopover, &EditorColorPopover::dropperRequested, this, [this] {
-        const bool selection = m_selectionColorMode;
-        const ToolType tool = m_colorTargetTool;
         closeTransientPopovers();
-        pickFromSheet([this, selection, tool](const QColor& c) {
-            if (!selection)
-                m_canvas->setCustomSwatchColor(tool, c);
-            if (selection || m_canvas->hasSelection())
-                m_canvas->setTextOrSelectionColor(c);
-        });
+        pickFromSheet([this, target = m_colorFor, tool = m_colorTargetTool](const QColor& c) { applyPickedColor(target, tool, c); });
     });
 
     m_sliderPopover = new EditorSliderPopover(this);
@@ -335,6 +330,14 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
     connect(m_textPanel, &EditorTextPanel::closeRequested, this, &FloatingToolbar::closeTransientPopovers);
 
     m_paperPanel = new EditorPaperPanel(m_canvas, this);
+    connect(m_paperPanel, &EditorPaperPanel::otherColorRequested, this, [this] {
+        const QRect anchor = m_openPopoverAnchor;
+        closeTransientPopovers();
+        m_colorFor = ColorFor::Paper;
+        m_colorPopover->setPaletteMode(false);
+        m_colorPopover->setColor(m_canvas->paperColor());
+        showToolCard(m_colorPopover, anchor);
+    });
 
     m_elementsPanel = new EditorElementsPanel(m_canvas, this);
     m_elementsPanel->setDropdownOpener(dropdownFn);
@@ -391,7 +394,12 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
         emit closeTabRequested(idx);
     });
     connect(m_docsPopover, &EditorDocsPopover::openAnotherRequested, this, [this] {
-        showNewTabMenu(m_topBar->titleButtonRect());
+        showNewTabMenu(m_topBar->titleButtonRect(), false); // crear ya estaba en el menú del que viene
+    });
+    connect(m_docsPopover, &EditorDocsPopover::createRequested, this, [this](DocumentKind kind) {
+        m_docPicked = {};
+        closeTransientPopovers();
+        emit newDocumentRequested(kind);
     });
     const auto picked = [this](const QString& path) {
         const auto cb = std::exchange(m_docPicked, {});
@@ -412,25 +420,21 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
     connect(m_confirm, &ConfirmDialog::visibilityChanged, this, [this] { updateOverlayMask(); });
 
     m_settingsModal = new EditorSettingsModal(this);
-    connect(m_settingsModal, &EditorSettingsModal::optionsModeChanged, this, [this](ToolbarDockMode mode) {
-        m_optionsMode = mode;
-        writeAppSetting(QStringLiteral("toolbar/optionsMode"), int(mode));
-        closeTransientPopovers();
-        refreshFromCanvas();
-    });
-    connect(m_settingsModal, &EditorSettingsModal::dockModeChanged, this, &FloatingToolbar::setDockMode);
-    connect(m_settingsModal, &EditorSettingsModal::themeModeChanged, this, [this] {
-        m_cachedThemeMode = -1; // que se relea el modo guardado ya, sin esperar al temporizador
-        refreshFromCanvas();
-    });
-    connect(m_settingsModal, &EditorSettingsModal::openDocsModeChanged, this, &FloatingToolbar::setOpenDocsMode);
-    connect(m_settingsModal, &EditorSettingsModal::padActionsChanged, this, &FloatingToolbar::padActionsChanged);
-    connect(m_settingsModal, &EditorSettingsModal::toolKeysChanged, this, &FloatingToolbar::toolKeysChanged);
+    linkSettings(m_settingsModal);
     connect(m_settingsModal, &EditorSettingsModal::message, this, [this](const QString& text) { showToast(text); });
 
     m_exportSheet = new EditorExportSheet(m_canvas, this);
     connect(m_exportSheet, &EditorExportSheet::message, this, [this](const QString& text) { showToast(text); });
-    for (EditorSheet* sheet : {static_cast<EditorSheet*>(m_settingsModal), static_cast<EditorSheet*>(m_exportSheet)}) {
+    m_packSheet = new EditorPackSheet(this);
+    connect(m_packSheet, &EditorPackSheet::message, this, [this](const QString& text) { showToast(text); });
+    connect(m_packSheet, &EditorPackSheet::saved, m_elementsPanel, &EditorElementsPanel::showPack);
+    connect(m_packSheet, &EditorPackSheet::removed, m_elementsPanel, &EditorElementsPanel::syncFromCanvas);
+    connect(m_elementsPanel, &EditorElementsPanel::packRequested, this, [this](PackKind kind, const MediaPack& pack) {
+        m_packSheet->setGeometry(rect());
+        m_packSheet->openPack(kind, pack);
+        updateOverlayMask();
+    });
+    for (EditorSheet* sheet : sheets()) {
         connect(sheet, &EditorSheet::closed, this, [this] {
             if (m_canvas)
                 m_canvas->setFocus();
@@ -451,6 +455,32 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
 
     applyThemeToAll(false);
     refreshFromCanvas();
+}
+
+void FloatingToolbar::syncPageCapsule(bool split) {
+    const int page = m_canvas->currentPageIndex();
+    const int noteSource = m_canvas->noteSourcePage(page);
+    const int back = noteSource >= 0 ? noteSource : m_linkReturnPage;
+    m_pageCapsule->setReturnPage(back == page || back >= m_canvas->pageCount() ? -1 : back);
+    m_pageCapsule->setPageInfo(page + 1, std::max(1, m_canvas->pageCount()), split);
+    m_pageCapsule->setZoomPercent(std::max(10, qRound(m_canvas->viewport().zoom * 100.0)));
+}
+
+void FloatingToolbar::linkSettings(EditorSettingsModal* modal) {
+    connect(modal, &EditorSettingsModal::welcomeRequested, this, &FloatingToolbar::welcomeRequested);
+    connect(modal, &EditorSettingsModal::themeModeChanged, this, [this] {
+        m_cachedThemeMode = -1; // que se relea el modo guardado ya, sin esperar al temporizador
+        refreshFromCanvas();
+    });
+    connect(modal, &EditorSettingsModal::openDocsModeChanged, this, &FloatingToolbar::setOpenDocsMode);
+    connect(modal, &EditorSettingsModal::barDimmingChanged, this, [this] {
+        for (EditorBar* bar : std::initializer_list<EditorBar*>{m_toolsBar, m_optionsBar}) {
+            bar->wake();
+            bar->rest();
+        }
+    });
+    connect(modal, &EditorSettingsModal::padActionsChanged, this, &FloatingToolbar::padActionsChanged);
+    connect(modal, &EditorSettingsModal::toolKeysChanged, this, &FloatingToolbar::toolKeysChanged);
 }
 
 void FloatingToolbar::usePen(int index) {
@@ -479,10 +509,7 @@ void FloatingToolbar::connectBar(EditorBar* bar) {
     connect(bar, &EditorBar::docked, this, [this, bar](const QPoint& at) {
         m_dockHint->hide();
         const QPoint from = bar->pos();
-        const ToolbarDockMode side = sideAt(at);
-        (bar == m_toolsBar ? m_dockMode : m_optionsMode) = side;
-        writeAppSetting(bar == m_toolsBar ? QStringLiteral("toolbar/dockMode") : QStringLiteral("toolbar/optionsMode"), int(side));
-        refreshFromCanvas();
+        bar == m_toolsBar ? setDockMode(sideAt(at)) : setOptionsMode(sideAt(at));
         auto* settle = new QPropertyAnimation(bar, "pos", bar);
         settle->setDuration(tokens::motion::Travel);
         settle->setEasingCurve(tokens::motion::glide());
@@ -517,8 +544,23 @@ void FloatingToolbar::setDockMode(ToolbarDockMode mode) {
     m_dockMode = mode;
     writeAppSetting(QStringLiteral("toolbar/dockMode"), int(mode));
     closeTransientPopovers();
-
     refreshFromCanvas();
+}
+
+void FloatingToolbar::setOptionsMode(ToolbarDockMode mode) {
+    m_optionsMode = mode;
+    writeAppSetting(QStringLiteral("toolbar/optionsMode"), int(mode));
+    closeTransientPopovers();
+    refreshFromCanvas();
+}
+
+std::array<EditorSheet*, 3> FloatingToolbar::sheets() const {
+    return {m_settingsModal, m_exportSheet, m_packSheet};
+}
+
+bool FloatingToolbar::sheetOpen() const {
+    const auto all = sheets();
+    return std::any_of(all.cbegin(), all.cend(), [](const EditorSheet* sheet) { return sheet && sheet->isVisible(); });
 }
 
 void FloatingToolbar::setOpenDocsMode(int mode) {
@@ -618,14 +660,13 @@ void FloatingToolbar::openSettingsModal(const QString& section) {
     closeTransientPopovers();
     closeElements();
     m_settingsModal->setGeometry(rect());
-    m_settingsModal->syncFromCanvas(m_canvas, m_dockMode);
+    m_settingsModal->syncFromCanvas(m_canvas);
     m_settingsModal->openSection(section);
     updateOverlayMask();
 }
 
 bool FloatingToolbar::hasModalOpen() const {
-    return (m_settingsModal && m_settingsModal->isVisible())
-        || (m_exportSheet && m_exportSheet->isVisible())
+    return sheetOpen()
         || (m_pagesViewer && m_pagesViewer->isVisible())
         || (m_confirm && m_confirm->isVisible());
 }
@@ -652,8 +693,9 @@ void FloatingToolbar::closeOpenModal() {
             m_settingsModal->closeSheet();
         return;
     }
-    if (m_exportSheet && m_exportSheet->isVisible())
-        m_exportSheet->closeSheet();
+    for (EditorSheet* sheet : sheets())
+        if (sheet && sheet->isVisible())
+            sheet->closeSheet();
 }
 
 bool FloatingToolbar::handleEscape() {
@@ -740,8 +782,8 @@ void FloatingToolbar::applyThemeToAll(bool dark) {
     if (m_tooltipPill)
         m_tooltipPill->applyEditorTheme(dark);
     m_confirm->applyTheme(dark);
-    m_settingsModal->applyEditorTheme(dark);
-    m_exportSheet->applyEditorTheme(dark);
+    for (EditorSheet* sheet : sheets())
+        sheet->applyEditorTheme(dark);
     window()->setProperty("finilyDark", m_darkUi);
 }
 
@@ -766,16 +808,8 @@ void FloatingToolbar::refreshFromCanvas() {
     m_toolsBar->syncFromCanvas(m_dockMode);
     m_optionsBar->syncFromCanvas(m_optionsMode);
 
-    const bool supportsPages = (m_canvas->pageFormat() != PageFormat::Infinite)
-        || m_canvas->hasPdfPages()
-        || m_canvas->pageCount() > 1;
-    if (!supportsPages && m_pagesViewer && m_pagesViewer->isVisible())
-        m_pagesViewer->hide();
-
     const bool split = m_splitLeftOffset > 0 || m_splitRightWidth > 0;
-    m_pageCapsule->setPageInfo(m_canvas->currentPageIndex() + 1, std::max(1, m_canvas->pageCount()),
-                               supportsPages, split);
-    m_pageCapsule->setZoomPercent(std::max(10, qRound(m_canvas->viewport().zoom * 100.0)));
+    syncPageCapsule(split);
     if (m_openPopover == m_eraserPanel) m_eraserPanel->syncFromCanvas();
     else if (m_openPopover == m_textPanel) m_textPanel->syncFromCanvas();
     else if (m_openPopover == m_shapesPanel) m_shapesPanel->syncFromCanvas();
@@ -842,7 +876,7 @@ void FloatingToolbar::openColorPopover(ToolType tool, const QRect& anchorRect) {
     closeTransientPopovers();
     if (wasOpen)
         return;
-    m_selectionColorMode = false;
+    m_colorFor = ColorFor::Tool;
     m_colorTargetTool = tool;
     m_colorPopover->setPaletteMode(true, m_canvas->toolPalette(tool));
     m_colorPopover->setColor(m_canvas->toolColor(tool));
@@ -855,7 +889,7 @@ void FloatingToolbar::openSelectionColor(const QRect& anchorRect) {
     closeTransientPopovers();
     if (wasOpen)
         return;
-    m_selectionColorMode = true;
+    m_colorFor = ColorFor::Selection;
     const SelectionStyle style = m_canvas->selectionStyle();
     m_colorPopover->setPaletteMode(false);
     m_colorPopover->setColor(style.color ? *style.color : style.fillColor.value_or(m_canvas->textColor()));
@@ -867,10 +901,19 @@ void FloatingToolbar::openPenEditor(const QRect& anchorRect) {
     closeTransientPopovers();
     if (wasOpen)
         return;
-    const QColor sheet = m_canvas->customBackground().isValid() ? m_canvas->customBackground()
-                                                                : effectiveThemeConfig(m_canvas->themeId(), {}).background;
-    m_penEditor->configure(m_canvas->inkPreset(m_canvas->tool()), m_canvas->isCurrentSheetDark(), sheet);
+    m_penEditor->configure(m_canvas->inkPreset(m_canvas->tool()), m_canvas->isCurrentSheetDark(), m_canvas->paperColor());
     showToolCard(m_penEditor, anchorRect);
+}
+
+void FloatingToolbar::applyPickedColor(ColorFor target, ToolType tool, const QColor& color, bool live) {
+    if (target == ColorFor::Paper) {
+        m_canvas->setCustomBackground(color);
+        return;
+    }
+    if (target == ColorFor::Tool)
+        m_canvas->setCustomSwatchColor(tool, color, live);
+    if (target == ColorFor::Selection || m_canvas->hasSelection())
+        m_canvas->setTextOrSelectionColor(color, live);
 }
 
 void FloatingToolbar::pickFromSheet(std::function<void(const QColor&)> picked) {
@@ -1036,16 +1079,9 @@ void FloatingToolbar::positionAll() {
     const int right = W - kEdge - (m_dockMode == ToolbarDockMode::Right || m_optionsMode == ToolbarDockMode::Right ? EditorBar::kThick + 10 : 0);
     const int start = topBarHeight() + 10 + (m_canvas ? std::max(0,m_canvas->y()) : 0);
     int sideTop = start, rightEdge = activeRight - kEdge;
-    const bool supportsPages = m_canvas
-        && (m_canvas->pageFormat() != PageFormat::Infinite
-            || m_canvas->hasPdfPages()
-            || m_canvas->pageCount() > 1);
     const bool split = m_splitLeftOffset > 0 || m_splitRightWidth > 0;
-    if (m_canvas) {
-        m_pageCapsule->setPageInfo(m_canvas->currentPageIndex() + 1, std::max(1, m_canvas->pageCount()),
-                                   supportsPages, split);
-        m_pageCapsule->setZoomPercent(std::max(10, qRound(m_canvas->viewport().zoom * 100.0)));
-    }
+    if (m_canvas)
+        syncPageCapsule(split);
     const bool showPgCap = m_canvas
         && !(m_pagesViewer && m_pagesViewer->isVisible());
 
@@ -1150,10 +1186,9 @@ void FloatingToolbar::positionAll() {
     m_toast->setArea(QRect(m_splitLeftOffset, 0, activeRight - m_splitLeftOffset, toastBottom));
     if (m_confirm->isVisible())
         m_confirm->setGeometry(rect());
-    if (m_settingsModal->isVisible())
-        m_settingsModal->setGeometry(rect());
-    if (m_exportSheet->isVisible())
-        m_exportSheet->setGeometry(rect());
+    for (EditorSheet* sheet : sheets())
+        if (sheet->isVisible())
+            sheet->setGeometry(rect());
 
     updateOverlayMask();
     if (const int h = topBarHeight(); h != m_lastTopBarHeight) {
@@ -1167,7 +1202,7 @@ void FloatingToolbar::updateOverlayMask() {
         return;
     m_updatingMask = true;
 
-    const bool fullCover = m_settingsModal->isVisible() || m_exportSheet->isVisible() ||
+    const bool fullCover = sheetOpen() ||
         (m_pagesViewer && m_pagesViewer->isVisible()) ||
         m_confirm->isVisible() || m_dropdownMenu->isVisible() || m_sheetMenu->isVisible();
 
@@ -1382,6 +1417,9 @@ bool FloatingToolbar::eventFilter(QObject* watched, QEvent* event) {
                     m_closingTap = true;
                     return false;
                 }
+                // Sin nada elegido ni a medio escribir, ese toque ya elige o empieza un texto.
+                if ((m_canvas->tool() == ToolType::Text || m_canvas->tool() == ToolType::Select) && !m_writing && !m_canvas->hasSelection())
+                    return false;
                 m_swallowNextCanvasRelease = true;
                 m_swallowTimer.restart();
                 if (event->type() == QEvent::TabletPress)
@@ -1465,11 +1503,10 @@ void FloatingToolbar::probeSheets() {
     row(form, "pad2");
     row(form, "act13");
     check("botón de la tableta", readAppSetting(QStringLiteral("tablet/padButton2")).toInt() == int(TabletAction::Hand));
-    for (EditorSegControl* now : form->findChildren<EditorSegControl*>())
-        if (now->isVisible()) // los de la lista anterior siguen ahí, ocultos, hasta que Qt los borra
-            seg = now;
-    tap(seg, QPointF(seg->width() * 0.5, 17.0));
-    check("puntero de aro", m_canvas->cursorStyle() == 1);
+    m_settingsModal->openSection(QStringLiteral("puntero"));
+    const QRectF tiles = form->rowRect(QStringLiteral("cursor"));
+    tap(form, QPointF(tiles.left() + tiles.width() * 0.62, tiles.top() + 40.0));
+    check("puntero de aro", m_canvas->cursorStyle() == int(PointerStyle::Ring));
     m_canvas->setCursorStyle(0);
 
     m_settingsModal->openSection(QStringLiteral("calculadora"));
@@ -1477,14 +1514,14 @@ void FloatingToolbar::probeSheets() {
         flips("calc", [this] { return m_canvas->smartCalcEnabled(); });
         flips("calc", [this] { return m_canvas->smartCalcEnabled(); });
     }
-    m_settingsModal->openSection(QStringLiteral("barra"));
+    m_settingsModal->openSection(QStringLiteral("apariencia"));
     for (EditorSegControl* now : form->findChildren<EditorSegControl*>())
-        if (now->isVisible() && now->width() > 300 && (seg->width() <= 300 || now->y() < seg->y()))
+        if (now->isVisible() && (!seg || now->y() > seg->y()))
             seg = now;
     tap(seg, QPointF(seg->width() - 12.0, 17.0));
-    check("barra a la derecha", m_dockMode == ToolbarDockMode::Right && m_settingsModal->isVisible());
+    check("documentos abiertos: todos", m_openDocsMode == 1);
     tap(seg, QPointF(12.0, 17.0));
-    check("barra arriba", m_dockMode == ToolbarDockMode::Top);
+    check("documentos abiertos: solo el actual", m_openDocsMode == 0);
     m_settingsModal->openSection(QStringLiteral("atajos"));
     const auto press = [this](int key, const QString& text) {
         QKeyEvent down(QEvent::KeyPress, key, Qt::NoModifier, text);
@@ -1507,9 +1544,9 @@ void FloatingToolbar::probeSheets() {
     form = m_exportSheet->findChild<EditorForm*>();
     const int all = m_exportSheet->pagesToExport();
     check("exportar todas", all == m_canvas->pageCount());
-    row(form, "range");
+    m_exportSheet->choose(EditorExportSheet::Pdf, EditorExportSheet::Current, true, true);
     check("exportar solo esta", m_exportSheet->pagesToExport() == 1);
-    row(form, "range");
+    m_exportSheet->choose(EditorExportSheet::Pdf, EditorExportSheet::Marked, true, true);
     int marked = 0;
     for (int i = 0; i < m_canvas->pageCount(); ++i)
         marked += m_canvas->pageMarked(i);
@@ -1687,7 +1724,8 @@ void FloatingToolbar::openCardAt(const QRect& anchor, EditorGlassCard* card) {
 }
 
 void FloatingToolbar::openDocPicker(const QRect& anchor, const QString& title, const QString& sameLabel,
-                                    const QString& exceptPath, std::function<void(const QString&)> picked) {
+                                    const QString& exceptPath, std::function<void(const QString&)> picked,
+                                    bool canCreate) {
     const bool wasOpen = isCardOpen(m_docsPopover) && m_docPicked;
     closeTransientPopovers();
     m_docPicked = {};
@@ -1709,7 +1747,7 @@ void FloatingToolbar::openDocPicker(const QRect& anchor, const QString& title, c
         items.append(item);
     }
     m_docPicked = std::move(picked);
-    m_docsPopover->configurePicker(title, sameLabel, items);
+    m_docsPopover->configurePicker(title, sameLabel, items, canCreate);
     showToolCard(m_docsPopover, anchor);
 }
 

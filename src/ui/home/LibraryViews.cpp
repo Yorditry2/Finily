@@ -107,12 +107,6 @@ const TagInfo* findTagById(const QVector<TagInfo>& tags, const QString& id) {
     return nullptr;
 }
 
-QString sortSegmentLabel(int s, bool trashView) {
-    if (trashView)
-        return s == LibraryFilter::Name ? QStringLiteral("Nombre") : QStringLiteral("Fecha de borrado");
-    return LibraryFilter::sortLabel(s);
-}
-
 } // namespace
 
 // ============================================================== LibraryFilter
@@ -137,12 +131,19 @@ bool LibraryFilter::acceptsDocument(const NotebookMeta& meta) const {
         if (!meta.tagIds.contains(tid))
             return false;
     }
+    constexpr qint64 kMb = 1024 * 1024;
+    const int weight = meta.bytes <= kMb ? Light : meta.bytes <= 10 * kMb ? Medium : Heavy;
+    const int length = meta.pages <= 1 ? OnePage : meta.pages <= 20 ? Few : Many;
+    if ((size != AnySize && size != weight) || (pages != AnyPages && pages != length))
+        return false;
     const QDate today = QDate::currentDate();
     const QDate d = meta.modified.toLocalTime().date();
     switch (date) {
     case Today: return d == today;
     case LastWeek: return d.daysTo(today) <= 7;
     case ThisMonth: return d.year() == today.year() && d.month() == today.month();
+    case ThisYear: return d.year() == today.year();
+    case Older: return d.year() < today.year();
     default: return true;
     }
 }
@@ -172,7 +173,27 @@ QString LibraryFilter::dateLabel(int d) {
     case Today: return QStringLiteral("Hoy");
     case LastWeek: return QStringLiteral("Últimos 7 días");
     case ThisMonth: return QStringLiteral("Este mes");
+    case ThisYear: return QStringLiteral("Este año");
+    case Older: return QStringLiteral("Años anteriores");
     default: return QStringLiteral("Cualquier fecha");
+    }
+}
+
+QString LibraryFilter::sizeLabel(int s) {
+    switch (s) {
+    case Light: return QStringLiteral("Hasta 1 MB");
+    case Medium: return QStringLiteral("1 a 10 MB");
+    case Heavy: return QStringLiteral("Más de 10 MB");
+    default: return QStringLiteral("Cualquiera");
+    }
+}
+
+QString LibraryFilter::pagesLabel(int p) {
+    switch (p) {
+    case OnePage: return QStringLiteral("Una");
+    case Few: return QStringLiteral("2 a 20");
+    case Many: return QStringLiteral("Más de 20");
+    default: return QStringLiteral("Cualquiera");
     }
 }
 
@@ -180,17 +201,18 @@ QString LibraryFilter::sortLabel(int s) {
     switch (s) {
     case Name: return QStringLiteral("Nombre");
     case Created: return QStringLiteral("Creación");
+    case Largest: return QStringLiteral("Tamaño");
     default: return QStringLiteral("Recientes");
     }
 }
 
 int LibraryFilter::loadSavedSort() {
     const int s = readAppSetting(QStringLiteral("home/librarySort"), int(Recent)).toInt();
-    return std::clamp(s, int(Recent), int(Created));
+    return std::clamp(s, int(Recent), int(Largest));
 }
 
 void LibraryFilter::saveSort(int sort) {
-    writeAppSetting(QStringLiteral("home/librarySort"), std::clamp(sort, int(Recent), int(Created)));
+    writeAppSetting(QStringLiteral("home/librarySort"), std::clamp(sort, int(Recent), int(Largest)));
 }
 
 void sortDocuments(QVector<NotebookMeta>& docs, int sort) {
@@ -201,6 +223,9 @@ void sortDocuments(QVector<NotebookMeta>& docs, int sort) {
     } else if (sort == LibraryFilter::Created) {
         std::stable_sort(docs.begin(), docs.end(),
                          [](const NotebookMeta& a, const NotebookMeta& b) { return a.created > b.created; });
+    } else if (sort == LibraryFilter::Largest) {
+        std::stable_sort(docs.begin(), docs.end(),
+                         [](const NotebookMeta& a, const NotebookMeta& b) { return a.bytes > b.bytes; });
     } else {
         std::stable_sort(docs.begin(), docs.end(),
                          [](const NotebookMeta& a, const NotebookMeta& b) { return a.modified > b.modified; });
@@ -366,6 +391,10 @@ void FilterChipsBar::rebuild() {
         m_chips.append({LibraryFilter::kindIcon(m_filter.kind), LibraryFilter::kindLabel(m_filter.kind), 0, {}, {}});
     if (m_filter.date != LibraryFilter::AnyDate)
         m_chips.append({QStringLiteral("clock"), LibraryFilter::dateLabel(m_filter.date), 1, {}, {}});
+    if (m_filter.size != LibraryFilter::AnySize)
+        m_chips.append({QStringLiteral("layers"), LibraryFilter::sizeLabel(m_filter.size), 5, {}, {}});
+    if (m_filter.pages != LibraryFilter::AnyPages)
+        m_chips.append({QStringLiteral("pages"), LibraryFilter::pagesLabel(m_filter.pages) + (m_filter.pages == LibraryFilter::OnePage ? QStringLiteral(" página") : QStringLiteral(" páginas")), 6, {}, {}});
     for (const QString& tid : m_filter.tagIds) {
         const TagInfo* tag = findTagById(m_tags, tid);
         const QString name = tag ? tag->name : tid;
@@ -374,7 +403,7 @@ void FilterChipsBar::rebuild() {
     if (m_filter.sort != LibraryFilter::Recent && !m_docsView) {
         const QString sortText = (m_filter.sort == LibraryFilter::Name)
             ? QStringLiteral("Por nombre")
-            : QStringLiteral("Por creación");
+            : m_filter.sort == LibraryFilter::Largest ? QStringLiteral("Por tamaño") : QStringLiteral("Por creación");
         m_chips.append({QStringLiteral("sort"), sortText, 2, {}, {}});
     }
     const QFontMetrics fm(uiPxFont(13.0, QFont::DemiBold));
@@ -435,6 +464,8 @@ void FilterChipsBar::mouseReleaseEvent(QMouseEvent* e) {
         if (c.field == 0) f.kind = LibraryFilter::AllKinds;
         else if (c.field == 1) f.date = LibraryFilter::AnyDate;
         else if (c.field == 3) f.tagIds.removeAll(c.tagId);
+        else if (c.field == 5) f.size = LibraryFilter::AnySize;
+        else if (c.field == 6) f.pages = LibraryFilter::AnyPages;
         else f.sort = LibraryFilter::Recent;
         emit filterChanged(f);
         return;
@@ -592,7 +623,7 @@ void FilterPanel::setProgress(qreal p) {
     update();
 }
 
-void FilterPanel::popup(const QRect& anchor, const LibraryFilter& filter, bool trashView, bool documentsView) {
+void FilterPanel::popup(const QRect& anchor, const LibraryFilter& filter, bool documentsView) {
     if (!parentWidget())
         return;
     m_anim->stop();
@@ -602,7 +633,6 @@ void FilterPanel::popup(const QRect& anchor, const LibraryFilter& filter, bool t
 
     m_anchor = anchor;
     m_filter = filter;
-    m_trashView = trashView;
     m_docsView = documentsView;
     setGeometry(parentWidget()->rect());
     layoutPanel();
@@ -648,9 +678,12 @@ void FilterPanel::layoutPanel() {
     // Los cuatro tipos ya están a la vista en Documentos; «Carpetas» no.
     chipRow(0, m_docsView ? QVector<int>{LibraryFilter::Folders} : QVector<int>{0, 1, 2, 3, 4},
             LibraryFilter::kindLabel, LibraryFilter::kindIcon);
-    chipRow(1, {0, 1, 2, 3}, LibraryFilter::dateLabel, [](int) { return QString(); });
+    const auto noIcon = [](int) { return QString(); };
+    chipRow(1, {0, 1, 2, 3, 4, 5}, LibraryFilter::dateLabel, noIcon);
+    chipRow(5, {0, 1, 2, 3}, LibraryFilter::sizeLabel, noIcon);
+    chipRow(6, {0, 1, 2, 3}, LibraryFilter::pagesLabel, noIcon);
 
-    if (!m_tags.isEmpty() && !m_trashView) {
+    if (!m_tags.isEmpty()) {
         y += 16 + 6; // rótulo Etiquetas
         for (const TagInfo& tag : m_tags) {
             m_hits.append({QRectF(innerL, y, innerR - innerL, kTagRowH), 4, 0, tag.id});
@@ -658,19 +691,6 @@ void FilterPanel::layoutPanel() {
         }
         y += 12;
     }
-
-    // Ordenar por: control segmentado.
-    if (!m_docsView)
-        y += 16 + 6;
-    qreal x = innerL + 2;
-    const QVector<int> sortVals = m_docsView ? QVector<int>{} : (m_trashView ? QVector<int>{0, 1} : QVector<int>{0, 1, 2});
-    for (int v : sortVals) {
-        const qreal w = 22 + fm.horizontalAdvance(sortSegmentLabel(v, m_trashView));
-        m_hits.append({QRectF(x, y + 2, w, kChipH), 2, v, {}});
-        x += w + 2;
-    }
-    if (!m_docsView)
-        y += kChipH + 4 + 12;
 
     // Pie: línea, «Restablecer» y cuenta.
     y += 10;
@@ -713,8 +733,9 @@ void FilterPanel::paintEvent(QPaintEvent*) {
     const HeadSpec heads[] = {
         {0, QStringLiteral("Tipo"), 20.0},
         {1, QStringLiteral("Modificado"), 22.0},
+        {5, QStringLiteral("Tamaño"), 22.0},
+        {6, QStringLiteral("Páginas"), 22.0},
         {4, QStringLiteral("Etiquetas"), 22.0},
-        {2, QStringLiteral("Ordenar por"), 24.0},
     };
     for (const HeadSpec& hs : heads) {
         for (const Hit& h : m_hits) {
@@ -723,16 +744,6 @@ void FilterPanel::paintEvent(QPaintEvent*) {
                 break;
             }
         }
-    }
-
-    // Fondo del segmentado.
-    QRectF segBg;
-    for (const Hit& h : m_hits)
-        if (h.field == 2) segBg = segBg.isNull() ? h.rect : segBg.united(h.rect);
-    if (!segBg.isNull()) {
-        p.setPen(Qt::NoPen);
-        p.setBrush(tk.raised);
-        p.drawRoundedRect(segBg.adjusted(-2, -2, 2, 2), segBg.height() / 2 + 2, segBg.height() / 2 + 2);
     }
 
     const QFont tagFont = uiPxFont(15, QFont::Medium);
@@ -745,7 +756,7 @@ void FilterPanel::paintEvent(QPaintEvent*) {
             p.setFont(uiPxFont(14, QFont::DemiBold));
             p.setPen(i == m_hover ? tk.text : tk.muted);
             p.drawText(h.rect, Qt::AlignCenter, QStringLiteral("Restablecer"));
-            const int n = m_filter.activeCount();
+            const int n = m_filter.activeCount() - int(m_filter.sort != LibraryFilter::Recent);
             p.setFont(uiPxFont(13, QFont::Normal));
             p.setPen(tk.faint);
             p.drawText(QRectF(m_panel.right() - 114, h.rect.top(), 100, h.rect.height()),
@@ -792,30 +803,18 @@ void FilterPanel::paintEvent(QPaintEvent*) {
             continue;
         }
 
-        const int current = h.field == 0 ? m_filter.kind : h.field == 1 ? m_filter.date : m_filter.sort;
-        const bool on = (h.field == 2 && m_trashView)
-            ? (h.value == 0 ? m_filter.sort != LibraryFilter::Name : m_filter.sort == LibraryFilter::Name)
-            : (current == h.value);
+        const int current = h.field == 0 ? m_filter.kind : h.field == 1 ? m_filter.date
+                          : h.field == 5 ? m_filter.size : m_filter.pages;
+        const bool on = current == h.value;
         const QString label = h.field == 0 ? LibraryFilter::kindLabel(h.value)
                               : h.field == 1 ? LibraryFilter::dateLabel(h.value)
-                                             : sortSegmentLabel(h.value, m_trashView);
-        QColor fg;
-        if (h.field == 2) {
-            if (on) {
-                p.setPen(Qt::NoPen);
-                p.setBrush(QColor(15, 23, 42, m_dark ? 60 : 22));
-                p.drawRoundedRect(h.rect.translated(0, 1), h.rect.height() / 2, h.rect.height() / 2);
-                p.setBrush(sheetColors(m_dark).knob);
-                p.drawRoundedRect(h.rect, h.rect.height() / 2, h.rect.height() / 2);
-            }
-            fg = on ? tk.text : (i == m_hover ? tk.icon : tk.muted);
-        } else {
-            p.setPen(Qt::NoPen);
-            p.setBrush(on ? tk.accent : (i == m_hover ? tk.hover : tk.raised));
-            p.drawRoundedRect(h.rect, h.rect.height() / 2, h.rect.height() / 2);
-            fg = on ? tk.accentFg : tk.icon;
-        }
-        qreal x = h.rect.left() + (h.field == 2 ? 11 : 14);
+                              : h.field == 5 ? LibraryFilter::sizeLabel(h.value)
+                                             : LibraryFilter::pagesLabel(h.value);
+        p.setPen(Qt::NoPen);
+        p.setBrush(on ? tk.accent : (i == m_hover ? tk.hover : tk.raised));
+        p.drawRoundedRect(h.rect, h.rect.height() / 2, h.rect.height() / 2);
+        const QColor fg = on ? tk.accentFg : tk.icon;
+        qreal x = h.rect.left() + 14;
         const QString icon = h.field == 0 ? LibraryFilter::kindIcon(h.value) : QString();
         if (!icon.isEmpty()) {
             paintUiIcon(&p, QRectF(x, h.rect.center().y() - 6, 12, 12), icon, fg);
@@ -855,15 +854,19 @@ void FilterPanel::mousePressEvent(QMouseEvent* e) {
             m_filter.kind = off ? int(LibraryFilter::AllKinds) : h.value;
         } else if (h.field == 1) {
             m_filter.date = h.value;
-        } else if (h.field == 2) {
-            m_filter.sort = h.value;
+        } else if (h.field == 5) {
+            m_filter.size = h.value;
+        } else if (h.field == 6) {
+            m_filter.pages = h.value;
         } else if (h.field == 4) {
             if (m_filter.tagIds.contains(h.tagId))
                 m_filter.tagIds.removeAll(h.tagId);
             else
                 m_filter.tagIds.append(h.tagId);
         } else {
+            const int sort = m_filter.sort; // el orden no es un filtro
             m_filter = LibraryFilter{};
+            m_filter.sort = sort;
         }
         update();
         emit filterChanged(m_filter);

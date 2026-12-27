@@ -11,6 +11,7 @@
 #include <QVector>
 #include <QWidget>
 
+#include <array>
 #include <functional>
 
 class QShortcut;
@@ -30,6 +31,8 @@ class HomeMenu;
 class EditorEdgeMarkCapsule;
 class EditorElementsPanel;
 class EditorExportSheet;
+class EditorPackSheet;
+class EditorSheet;
 class EditorEraserPanel;
 class EditorOptionsBar;
 class EditorPageCapsule;
@@ -75,12 +78,15 @@ public:
 
     void selectTool(ToolType tool);
     void usePen(int index); // en el orden del estuche
+    void linkSettings(EditorSettingsModal* modal); // lo que se cambia en Ajustes llega al editor
     PageNavDirection pageNavDirection() const { return m_pageNavDir; }
     void setPageNavDirection(PageNavDirection dir);
     void openElements(int tab = -1); // EditorElementsPanel::Tab; -1: la última. Si ya está a la vista, la cierra
     void searchElements();
     void closeElements();
     void startInlineRenameActiveTab();
+    void setDockMode(ToolbarDockMode mode);    // dónde va la barra de herramientas
+    void setOptionsMode(ToolbarDockMode mode); // y la de lápices y opciones
     void openSettingsModal(const QString& section = QStringLiteral("lapiz"));
     bool hasModalOpen() const;
     void closeOpenModal();
@@ -110,7 +116,7 @@ public:
     void openPagesViewer(); // todas las páginas a pantalla completa
     // Elegir un documento de la biblioteca; recibe su ruta, o vacío si se eligió «este mismo».
     void openDocPicker(const QRect& anchor, const QString& title, const QString& sameLabel,
-                       const QString& exceptPath, std::function<void(const QString&)> picked);
+                       const QString& exceptPath, std::function<void(const QString&)> picked, bool canCreate = false);
     QRect splitButtonRect() const;
     // Hasta dónde pueden bajar las cápsulas de los dos lados sin tocar una pieza de abajo, y desde dónde estorba el zoom.
     int bottomFreeY() const;
@@ -124,8 +130,10 @@ signals:
     void toolKeysChanged();
     void selectionToOtherSideRequested();
     void homeRequested();
+    void welcomeRequested();
     void renameRequested(const QString& newName);
     void openNotebookInNewTabRequested(const QString& filePath);
+    void newDocumentRequested(finily::DocumentKind kind);
     void switchTabRequested(int index);
     void closeTabRequested(int index);
     void splitViewToggled();
@@ -152,7 +160,6 @@ private:
     void probeSheets();
 #endif
 
-    void setDockMode(ToolbarDockMode mode);
     void setOpenDocsMode(int mode);
     void openDocsPopover(const QRect& anchorRect);
     void applyThemeToAll(bool dark);
@@ -162,9 +169,11 @@ private:
     void openColorPopover(ToolType tool, const QRect& anchorRect);
     void openSelectionColor(const QRect& anchorRect);
     void openPenEditor(const QRect& anchorRect);
+    enum class ColorFor { Tool, Selection, Paper };
+    void applyPickedColor(ColorFor target, ToolType tool, const QColor& color, bool live = false);
     void pickFromSheet(std::function<void(const QColor&)> picked); // gotero: el próximo toque en la hoja
     void openDropdown(QWidget* anchor, const QVector<EditorDropdownItem>& items, std::function<void(int)> cb);
-    void showNewTabMenu(const QRect& anchorRect);
+    void showNewTabMenu(const QRect& anchorRect, bool canCreate = true);
     void showTabMenu(int index, const QPoint& globalPos);
     void showEdgeMarkCapsule(const QPointF& screenPos, const QPointF& worldPos);
 
@@ -187,7 +196,7 @@ private:
     int m_openDocsMode = 0; // 0 = Solo el actual, 1 = Todos
     PageNavDirection m_pageNavDir = PageNavDirection::Horizontal;
     bool m_darkUi = false;
-    bool m_selectionColorMode = false;
+    ColorFor m_colorFor = ColorFor::Tool; // de quién es el color que se está eligiendo
     bool m_writing = false; // hay un texto a medio escribir
     bool m_swallowNextCanvasRelease = false;
     bool m_closingTap = false; // el toque que cerró un menú, mientras no se mueva
@@ -204,6 +213,8 @@ private:
     EditorOptionsBar* m_optionsBar = nullptr;
     QWidget* m_dockHint = nullptr; // dónde quedaría la barra que se está llevando
     EditorPageCapsule* m_pageCapsule = nullptr;
+    void syncPageCapsule(bool split);
+    int m_linkReturnPage = -1; // de dónde se vino al seguir un enlace
 
     EditorColorPopover* m_colorPopover = nullptr;
     EditorSliderPopover* m_sliderPopover = nullptr;
@@ -227,6 +238,9 @@ private:
     ConfirmDialog* m_confirm = nullptr;
     EditorSettingsModal* m_settingsModal = nullptr;
     EditorExportSheet* m_exportSheet = nullptr;
+    EditorPackSheet* m_packSheet = nullptr;
+    std::array<EditorSheet*, 3> sheets() const;
+    bool sheetOpen() const;
 
     QWidget* m_openPopover = nullptr;
     QRect m_openPopoverAnchor;

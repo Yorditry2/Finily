@@ -8,6 +8,8 @@
 #include <QInputMethod>
 #include <QKeyEvent>
 #include <QWindow>
+#else
+#include "ui/welcome/WelcomeWidget.h"
 #endif
 
 #include "ui/ToolShortcuts.h"
@@ -18,8 +20,11 @@
 #include "ui/CanvasWidget.h"
 #include "ui/FloatingToolbar.h"
 #include "ui/HomeScreen.h"
+#include "ui/editor/EditorModals.h"
 #include "ui/home/HomeTheme.h"
 #include "ui/home/HomeMotion.h"
+#include "ui/home/NewBoardSheet.h"
+#include "ui/home/NewNotebookSheet.h"
 #include "ui/SplitReferencePane.h"
 #include "ui/WacomPadListener.h"
 #include "ui/Notices.h"
@@ -155,6 +160,7 @@ void MainWindow::setupHomeConnections() {
         return;
 
     connect(m_homeScreen, &HomeScreen::createDocumentRequested, this, &MainWindow::launchNewDocument);
+    connect(m_homeScreen, &HomeScreen::settingsRequested, this, &MainWindow::openHomeSettings);
 
     connect(m_homeScreen, &HomeScreen::openNotebookRequested, this, [this](const QString& path) {
         if (!openNotebookInTab(path, false))
@@ -277,18 +283,23 @@ void MainWindow::setupToolbarConnections() {
         if (!openNotebookInTab(path, true) && m_toolbar)
             m_toolbar->showToast(tr("No se pudo abrir el cuaderno"));
     });
+    connect(m_toolbar, &FloatingToolbar::newDocumentRequested, this, &MainWindow::createFromEditor);
     connect(m_toolbar, &FloatingToolbar::switchTabRequested, this, &MainWindow::switchToTab);
     connect(m_toolbar, &FloatingToolbar::closeTabRequested, this, &MainWindow::closeTab);
     connect(m_toolbar, &FloatingToolbar::splitViewToggled, this, &MainWindow::toggleSplitView);
     connect(m_toolbar, &FloatingToolbar::openPageInSplitRequested, this, &MainWindow::openPageInSplitView);
     connect(m_toolbar, &FloatingToolbar::selectionToOtherSideRequested, this, &MainWindow::sendSelectionToOtherSide);
     connect(m_toolbar, &FloatingToolbar::exportPageImageRequested, this, &MainWindow::exportCurrentPageImage);
+    connect(m_toolbar, &FloatingToolbar::welcomeRequested, this, [this] {
+        if (saveAndShowHome())
+            showWelcome();
+    });
     connect(m_toolbar, &FloatingToolbar::padActionsChanged, this, &MainWindow::reloadPadActions);
     if (m_canvas) {
         connect(m_canvas, &CanvasWidget::tabletActionTriggered, this, &MainWindow::executeTabletAction);
     }
 
-    connect(m_toolbar, &FloatingToolbar::homeRequested, this, &MainWindow::leaveEditor);
+    connect(m_toolbar, &FloatingToolbar::homeRequested, this, &MainWindow::saveAndShowHome);
 
     connect(m_toolbar, &FloatingToolbar::renameRequested, this, [this](const QString& rawName) {
         if (!m_canvas || !m_toolbar)
@@ -647,6 +658,62 @@ bool MainWindow::openInReusableOrNewTab(const std::function<bool()>& loader) {
     return true;
 }
 
+void MainWindow::createFromEditor(DocumentKind kind) {
+    // Hijas de la ventana, no del editor: así sus atajos (P, Supr, Ctrl+Z…) no llegan a la clase de debajo.
+    const auto prepare = [this](auto* sheet) {
+        connect(sheet, &GlassSheet::closed, this, [this] {
+            if (m_stack->currentWidget() == m_container)
+                m_canvas->setFocus();
+        });
+        using Sheet = std::remove_pointer_t<decltype(sheet)>;
+        connect(sheet, &Sheet::tagCreateRequested, this, [sheet](const QString& name) {
+            if (!LibraryStore::createTag(name).id.isEmpty())
+                sheet->setTags(LibraryStore::listTags());
+        });
+    };
+    const auto open = [](auto* sheet) {
+        const bool dark = savedThemeMode() == ThemeDark;
+        sheet->setFolders(LibraryStore::listAllFoldersTree());
+        sheet->setTags(LibraryStore::listTags());
+        sheet->openCreate({}, homePaletteFor(dark), dark);
+        sheet->setFocus();
+    };
+    if (kind == DocumentKind::Board) {
+        if (!m_boardSheet) {
+            m_boardSheet = new NewBoardSheet(this);
+            prepare(m_boardSheet);
+            connect(m_boardSheet, &NewBoardSheet::boardSubmitted, this, &MainWindow::launchNewDocument);
+        }
+        open(m_boardSheet);
+        return;
+    }
+    if (!m_notebookSheet) {
+        m_notebookSheet = new NewNotebookSheet(this);
+        prepare(m_notebookSheet);
+        connect(m_notebookSheet, &NewNotebookSheet::notebookSubmitted, this, &MainWindow::launchNewDocument);
+    }
+    open(m_notebookSheet);
+}
+
+void MainWindow::openHomeSettings() {
+    if (!m_homeSettings) {
+        m_homeSettings = new EditorSettingsModal(m_homeScreen);
+        m_homeSettings->hide();
+        m_homeSettings->syncFromCanvas(m_canvas);
+        m_toolbar->linkSettings(m_homeSettings);
+        connect(m_homeSettings, &EditorSettingsModal::themeModeChanged, this, [this](int mode) {
+            m_homeScreen->setDarkMode(mode == ThemeDark);
+            m_homeSettings->applyEditorTheme(mode == ThemeDark);
+        });
+        connect(m_homeSettings, &EditorSettingsModal::message, m_homeScreen,
+                [this](const QString& text) { m_homeScreen->showInfoToast(text); });
+        m_homeScreen->installEventFilter(this);
+    }
+    m_homeSettings->setGeometry(m_homeScreen->rect());
+    m_homeSettings->applyEditorTheme(savedThemeMode() == ThemeDark);
+    m_homeSettings->openSection(QStringLiteral("rapida"));
+}
+
 void MainWindow::launchNewDocument(const NewDocumentSpec& spec) {
     if (!m_canvas)
         return;
@@ -958,7 +1025,7 @@ void MainWindow::applyStartupPreference() {
             openNotebookInTab(newest->path, false);
         }
     } else if (behavior == 2) {
-        launchNewDocument(LibraryStore::lastUsedQuickNoteSpec());
+        launchNewDocument(LibraryStore::quickNoteSpec());
     }
 }
 
@@ -1000,21 +1067,63 @@ void MainWindow::showEditorPage() {
     updateWindowTitle();
 }
 
-// Vuelve a la biblioteca con todo guardado: el botón Inicio y el Atrás de Android salen por aquí.
-void MainWindow::leaveEditor() {
+bool MainWindow::saveAndShowHome() {
     if (!m_canvas)
-        return;
+        return false;
     materializeEphemeralTabIfNeeded();
+    bool needsLibraryRefresh = true;
     if (isActiveTabEmptyEphemeral()) {
         discardActiveEphemeralTab();
-    } else if (m_canvas->currentFilePath().isEmpty()) {
+    } else if (!m_canvas->currentFilePath().isEmpty()) {
+        if (m_canvas->hasUnsavedChanges()) {
+            if (!m_canvas->saveToFile(m_canvas->currentFilePath()))
+                return false;
+        } else {
+            needsLibraryRefresh = false;
+        }
+    } else {
         m_canvas->saveAutosave();  // programa el autoguardado
         m_canvas->flushAutosave(); // y lo escribe ya antes de salir
-    } else if (m_canvas->hasUnsavedChanges() && !m_canvas->saveToFile(m_canvas->currentFilePath())) {
-        return;
     }
+    if (needsLibraryRefresh && m_homeScreen)
+        m_homeScreen->refreshLibrary();
     showHomePage();
+    return true;
 }
+
+#ifdef Q_OS_ANDROID
+void MainWindow::showWelcome() {
+    m_welcome = new WelcomeScreen(savedThemeMode() == ThemeDark, this);
+    connect(m_welcome, &WelcomeScreen::themeChosen, this, [this](bool dark) {
+        saveThemeMode(dark ? ThemeDark : ThemeLight);
+        m_homeScreen->setDarkMode(dark);
+    });
+    connect(m_welcome, &WelcomeScreen::finished, this, [this] {
+        playExit(m_welcome);
+        m_welcome->hide();
+        m_welcome->deleteLater();
+    });
+    m_welcome->show();
+    m_welcome->raise();
+}
+#else
+void MainWindow::showWelcome() {
+    if (qobject_cast<welcome::WelcomeWidget*>(m_stack->currentWidget()))
+        return;
+    const Qt::WindowStates previous = windowState();
+    auto* tour = new welcome::WelcomeWidget(m_stack);
+    connect(tour, &welcome::WelcomeWidget::finished, this, [this, tour, previous] {
+        showHomePage();
+        m_stack->removeWidget(tour);
+        tour->deleteLater();
+        setWindowState(previous);
+    });
+    m_stack->addWidget(tour);
+    m_stack->setCurrentWidget(tour);
+    showFullScreen();
+    tour->start();
+}
+#endif
 
 void MainWindow::showHomePage() {
     if (m_canvas)
@@ -1204,8 +1313,6 @@ void MainWindow::showEvent(QShowEvent* event) {
     m_touchInput->onFingersTap = [this](int fingers) {
         executeTabletAction(fingers == 2 ? TabletAction::Undo : TabletAction::Redo);
     };
-    if (WelcomeScreen::pending())
-        showWelcome();
     windowHandle()->installEventFilter(this); // el gesto Atrás
     android::installPen(windowHandle());
     // Qt solo saca el teclado al tocar un campo que ya tenía el foco; aquí muchos se abren con el mismo toque.
@@ -1222,21 +1329,6 @@ void MainWindow::showEvent(QShowEvent* event) {
     });
 }
 
-void MainWindow::showWelcome() {
-    m_welcome = new WelcomeScreen(savedThemeMode() == ThemeDark, this);
-    connect(m_welcome, &WelcomeScreen::themeChosen, this, [this](bool dark) {
-        saveThemeMode(dark ? ThemeDark : ThemeLight);
-        m_homeScreen->setDarkMode(dark);
-    });
-    connect(m_welcome, &WelcomeScreen::finished, this, [this] {
-        playExit(m_welcome);
-        m_welcome->hide();
-        m_welcome->deleteLater();
-    });
-    m_welcome->show();
-    m_welcome->raise();
-}
-
 // Atrás cierra lo que esté abierto; si no hay nada, vuelve a la biblioteca, y desde ahí deja la app.
 void MainWindow::goBack() {
     if (m_welcome && m_welcome->isVisible()) {
@@ -1246,7 +1338,7 @@ void MainWindow::goBack() {
     }
     if (m_stack->currentWidget() == m_container) {
         if (!m_canvas->commitTextEditor() && !m_toolbar->handleEscape())
-            leaveEditor();
+            saveAndShowHome();
         return;
     }
     QWidget* const focus = QApplication::focusWidget();
@@ -1267,8 +1359,14 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
         return true;
     }
 #endif
-    if (watched == m_container && (event->type() == QEvent::Resize || event->type() == QEvent::Show))
+    if (watched == m_container && (event->type() == QEvent::Resize || event->type() == QEvent::Show)) {
         layoutChildren();
+        for (GlassSheet* sheet : {static_cast<GlassSheet*>(m_boardSheet), static_cast<GlassSheet*>(m_notebookSheet)})
+            if (sheet)
+                sheet->repositionOnResize();
+    }
+    if (watched == m_homeScreen && m_homeSettings && event->type() == QEvent::Resize)
+        m_homeSettings->setGeometry(m_homeScreen->rect());
     if (watched == m_canvas && m_splitSync && m_splitActive && !m_splitMirrorQueued
         && (event->type() == QEvent::Wheel || event->type() == QEvent::MouseMove || event->type() == QEvent::TabletMove)) {
         m_splitMirrorQueued = true;

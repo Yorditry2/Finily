@@ -39,10 +39,13 @@ bool CanvasWidget::hitTestTextBody(const TextItem& item, const QPointF& world,
 
 int CanvasWidget::hitTestTextHandle(const TextItem& item, const QPointF& world) const {
     const double zoom = std::max(0.05, m_doc.viewport().zoom);
-    const double tol = 9.0 / zoom;
     const QPolygonF quad = textOrientedQuad(item);
     if (quad.size() != 4)
         return -1;
+    // Dentro de la letra manda la letra: ahí los tiradores se quedan con una franja, más fina cuanto más corta sea.
+    double tol = 9.0 / zoom;
+    if (hitTextBody(item, world, 0.0))
+        tol = std::min(tol, 0.16 * std::min(vecLength(quad[1] - quad[0]), vecLength(quad[3] - quad[0])));
     for (int i = 0; i < 4; ++i) {
         if (pointDistance(quad[i], world) <= tol)
             return i;
@@ -50,9 +53,9 @@ int CanvasWidget::hitTestTextHandle(const TextItem& item, const QPointF& world) 
     if (!item.isLatex) {
         const QPointF leftMid = (quad[0] + quad[3]) * 0.5;
         const QPointF rightMid = (quad[1] + quad[2]) * 0.5;
-        if (pointDistance(leftMid, world) <= tol * 1.5)
+        if (pointDistance(leftMid, world) <= tol * 1.4)
             return 4;
-        if (pointDistance(rightMid, world) <= tol * 1.5)
+        if (pointDistance(rightMid, world) <= tol * 1.4)
             return 5;
     }
     // Tirador de rotación: 22 px por encima del borde superior (screen space).
@@ -281,6 +284,7 @@ bool CanvasWidget::tryBeginTextInput(const QPointF& screen, const QPointF& world
                     m_textStartAngle = std::atan2(world.y() - m_textOriginalQuad.boundingRect().center().y(),
                                                   world.x() - m_textOriginalQuad.boundingRect().center().x());
                     m_textDragStartWorld = world;
+                    m_textTapEdits = false;
                     m_textHandleIndex = handle;
                     m_mode = InteractionMode::TextMove;
                     return true;
@@ -306,6 +310,8 @@ bool CanvasWidget::tryBeginTextInput(const QPointF& screen, const QPointF& world
         const QString hitId = hitItem->id;
         const bool locked = hitItem->locked;
         const QPointF origPos = hitItem->pos;
+        // Un toque sin arrastrar entra a escribir: con Texto siempre; con Seleccionar, si ya estaba elegido.
+        m_textTapEdits = m_tool == ToolType::Text || (m_tool == ToolType::Select && m_selectedTextId == hitId);
         clearSelection();
         m_selectedTextId = hitId;
         if (locked) {
