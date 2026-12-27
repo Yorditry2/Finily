@@ -45,6 +45,7 @@ bool fingerPans(const CanvasWidget& canvas) {
     switch (canvas.tool()) {
     case ToolType::Hand: return true;
     case ToolType::Select:
+    case ToolType::Lasso:
     case ToolType::Text:
     case ToolType::Fill: return false;
     default: return canvas.palmRejectionEnabled();
@@ -276,6 +277,8 @@ void TouchInput::begin(const QPointF& pos) {
             onSheetTouched();
         m_menuTimer.start();
     } else {
+        if (onSheetTouched && !canvas->isInlineTextEditing() && !canvas->hasSelection())
+            onSheetTouched();
         m_onCanvas = false; // aquí el dedo es como el ratón, salvo que enseguida llegue otro dedo
         m_decided = true;
         m_holdTimer.start();

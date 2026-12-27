@@ -18,6 +18,10 @@
 #include <QFontMetricsF>
 #include <QGuiApplication>
 #include <QInputMethod>
+#ifdef Q_OS_ANDROID
+#include <QCoreApplication>
+#include <QJniObject>
+#endif
 #include <QLineEdit>
 #include <QPointF>
 #include <QPolygonF>
@@ -32,6 +36,20 @@
 #include <utility>
 
 namespace finily {
+#ifdef Q_OS_ANDROID
+namespace {
+int androidImeBottomLogicalPx(const QWidget* w) {
+    const QJniObject activity = QNativeInterface::QAndroidApplication::context();
+    if (!activity.isValid())
+        return 0;
+    const jint px = activity.callMethod<jint>("imeBottomInsetPx", "()I");
+    if (px <= 0)
+        return 0;
+    const double dpr = w ? std::max(1.0, w->devicePixelRatioF()) : 1.0;
+    return int(std::ceil(px / dpr));
+}
+} // namespace
+#endif
 
 bool CanvasWidget::hitTestTextBody(const TextItem& item, const QPointF& world,
                                    double tolerance) const {
@@ -44,7 +62,7 @@ int CanvasWidget::hitTestTextHandle(const TextItem& item, const QPointF& world) 
     if (quad.size() != 4)
         return -1;
     // Dentro de la letra manda la letra: ahí los tiradores se quedan con una franja, más fina cuanto más corta sea.
-    double tol = 9.0 / zoom;
+    double tol = (tabletUi() ? 14.0 : 9.0) / zoom;
     if (hitTextBody(item, world, 0.0))
         tol = std::min(tol, 0.16 * std::min(vecLength(quad[1] - quad[0]), vecLength(quad[3] - quad[0])));
     for (int i = 0; i < 4; ++i) {
@@ -82,7 +100,7 @@ void CanvasWidget::openInlineTextEditor(const TextItem& draft,
                                         const QPointF& anchorScreen,
                                         const QString& existingTextId) {
     if (m_textEditor) {
-        finishTextEditor(true);
+        m_textEditor->finish(true, /*hideIme=*/false);
     }
     auto* editor = new InlineTextEditor(this);
     m_textEditor = editor;
@@ -110,6 +128,7 @@ void CanvasWidget::openInlineTextEditor(const TextItem& draft,
     editor->applyColors(draft.color);
 
     const int minW = draft.isLatex ? 260 : 180;
+    editor->minEditorWidth = minW;
     editor->applyWrapMode();
     // Las letras se quedan donde estaban: se descuentan borde (1,5), relleno (6 y 3) y margen del documento (4).
     editor->move(anchorScreen.toPoint() - QPoint(12, 8));
@@ -127,6 +146,10 @@ void CanvasWidget::openInlineTextEditor(const TextItem& draft,
         keepTextEditorInView();
         emit stateChanged();
         update();
+    };
+    editor->onGeometryChanged = [this, editor] {
+        if (m_textEditor == editor && editor->isVisible())
+            keepTextEditorInView();
     };
 
     editor->commit = [this, editor, existingTextId](const QString& rawText) {
@@ -212,12 +235,25 @@ void CanvasWidget::openInlineTextEditor(const TextItem& draft,
 
     editor->show();
     keepTextEditorInView();
-    editor->setFocus(Qt::MouseFocusReason);
     editor->moveCursor(QTextCursor::End);
+    editor->setFocus(Qt::MouseFocusReason);
     if (QInputMethod* im = QGuiApplication::inputMethod()) {
         connect(im, &QInputMethod::keyboardRectangleChanged, editor, [this, editor, im] {
             if (m_textEditor == editor && editor->isVisible() && im->isVisible())
                 keepTextEditorInView();
+        });
+        connect(im, &QInputMethod::visibleChanged, editor, [this, editor, im] {
+            if (m_textEditor == editor && editor->isVisible() && im->isVisible()) {
+                keepTextEditorInView();
+                QTimer::singleShot(180, editor, [this, editor, im] {
+                    if (m_textEditor == editor && editor->isVisible() && im->isVisible())
+                        keepTextEditorInView();
+                });
+                QTimer::singleShot(360, editor, [this, editor, im] {
+                    if (m_textEditor == editor && editor->isVisible() && im->isVisible())
+                        keepTextEditorInView();
+                });
+            }
         });
     }
     invalidateStaticCache();
@@ -240,12 +276,19 @@ void CanvasWidget::keepTextEditorInView() {
             else if (kbTopGlobal > 0 && kbTopGlobal < height())
                 bottomMargin = std::max(bottomMargin, height() - kbTopGlobal + 16);
         }
+#ifdef Q_OS_ANDROID
+        if (bottomMargin == 96) {
+            const int imeH = androidImeBottomLogicalPx(this);
+            if (imeH > 0)
+                bottomMargin = std::max(bottomMargin, imeH + 16);
+        }
+#endif
     }
     const int maxBottom = height() - kTop - 48;
     if (maxBottom > 0)
         bottomMargin = std::min(bottomMargin, maxBottom);
     const QRect box = m_textEditor->geometry();
-    const QPoint shift(-std::clamp(box.right() - (width() - kSide), 0, std::max(0, box.left() - kTop)),
+    const QPoint shift(-std::clamp(box.right() - (width() - kSide), 0, std::max(0, box.left() - kSide)),
                        -std::clamp(box.bottom() - (height() - bottomMargin), 0, std::max(0, box.top() - kTop)));
     if (!shift.isNull()) {
         Viewport& vp = m_doc.viewport();
@@ -256,13 +299,14 @@ void CanvasWidget::keepTextEditorInView() {
         m_textEditor->move(box.topLeft() + (QPointF(vp.x, vp.y) - before).toPoint());
         if (!scrollStaticCacheToViewport())
             invalidateStaticCache();
+        if (auto* im = QGuiApplication::inputMethod())
+            im->update(Qt::ImCursorRectangle);
         update();
     }
     emit inlineTextEditorChanged(true, m_textEditor->geometry());
 }
 
 void CanvasWidget::beginTextEditAt(const QPointF& screen, const QPointF& world) {
-    finishTextEditor(true);
     const auto& texts = m_doc.texts();
     qsizetype hitIdx = -1;
     const double tol = 6.0 / std::max(0.05, m_doc.viewport().zoom);
@@ -273,9 +317,12 @@ void CanvasWidget::beginTextEditAt(const QPointF& screen, const QPointF& world) 
         }
     }
     if (hitIdx < 0) {
+        finishTextEditor(true);
         return;
     }
     const TextItem existing = texts.at(hitIdx);
+    if (m_textEditor)
+        m_textEditor->finish(true, /*hideIme=*/existing.locked);
     clearSelection();
     m_selectedTextId = existing.id;
     if (existing.locked) {

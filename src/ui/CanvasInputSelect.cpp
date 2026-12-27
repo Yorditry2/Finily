@@ -48,8 +48,9 @@ int hitTestImageHandle(const ImageItem& img, const QPointF& world, double zoom) 
     if (h >= 0 && h < 4)
         return h;
     if (!img.locked) {
+        const double turnTol = (tabletUi() ? 18.0 : 12.0) / std::max(0.05, zoom);
         const QPointF rotPt(img.rect.center().x(), img.rect.top() - 28.0 / std::max(0.05, zoom));
-        if (pointDistance(local, rotPt) <= 12.0 / std::max(0.05, zoom))
+        if (pointDistance(local, rotPt) <= turnTol)
             return 4;
     }
     return -1;
@@ -130,8 +131,11 @@ bool CanvasWidget::tryBeginSelectTool(const QPointF& world) {
         return false;
     }
     const double zoom = m_doc.viewport().zoom;
+    const double handleTol = (tabletUi() ? 14.0 : 8.0) / zoom;
+    const double turnTolPx = tabletUi() ? 18.0 : 12.0;
+    const double textTol = (tabletUi() ? 12.0 : 8.0) / zoom;
     if (const auto* selected = std::as_const(*this).findShapeById(m_selectedShapeId)) {
-        const int vertex = hitTestHandle(*selected, world, 8.0 / zoom);
+        const int vertex = hitTestHandle(*selected, world, handleTol);
         if (vertex >= 0) {
             m_shapeDragStartWorld = world;
             startShapeEdit(*selected, InteractionMode::ShapeDragHandle, vertex);
@@ -143,7 +147,7 @@ bool CanvasWidget::tryBeginSelectTool(const QPointF& world) {
             startShapeEdit(*selected, InteractionMode::ShapeScale, side);
             return true;
         }
-        if (canTurnShape(*selected) && pointDistance(world, shapeTurnHandle(*selected, zoom, activeFiniteSheetRect())) * zoom <= 12.0) {
+        if (canTurnShape(*selected) && pointDistance(world, shapeTurnHandle(*selected, zoom, activeFiniteSheetRect())) * zoom <= turnTolPx) {
             m_shapeDragStartWorld = world;
             startShapeEdit(*selected, InteractionMode::ShapeTurn, -1);
             return true;
@@ -199,7 +203,7 @@ bool CanvasWidget::tryBeginSelectTool(const QPointF& world) {
             emit stateChanged();
             return true;
         }
-        if (hitTextBody(t, world, 8.0 / zoom)) {
+        if (hitTextBody(t, world, textTol)) {
             if (!m_touchSelectionActive)
                 return false;
             clearSelection();
@@ -222,7 +226,7 @@ bool CanvasWidget::tryBeginSelectTool(const QPointF& world) {
         }
     }
 
-    const double tolerance = 8.0 / zoom;
+    const double tolerance = (tabletUi() ? 14.0 : 8.0) / zoom;
     const auto& shapes = m_doc.shapes();
     const auto& strokes = m_doc.strokes();
     auto selectShape = [&](const ShapeItem& shape) {

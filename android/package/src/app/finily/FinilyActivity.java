@@ -5,7 +5,9 @@ import android.content.ClipData;
 import android.content.ContentResolver;
 import android.content.Intent;
 import android.database.Cursor;
+import android.graphics.Rect;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -17,6 +19,8 @@ import android.view.Display;
 import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.WindowInsets;
+import android.view.WindowInsetsAnimation;
 import android.view.WindowManager;
 
 import androidx.core.content.FileProvider;
@@ -57,6 +61,7 @@ public class FinilyActivity extends QtActivity {
     private boolean m_touchForwarded = false;
     private boolean m_swallowUntilUp = false;
     private boolean m_recovering = false;
+    private volatile int m_imeBottomInsetPx = 0;
     private File m_library;
     private File m_pendingPhoto;
     // Al apoyar la punta, Android avisa antes de que «salió» del aire: se espera un poco.
@@ -76,6 +81,67 @@ public class FinilyActivity extends QtActivity {
         // Qt no puede recuperar una actividad destruida: se abre de cero y Finily carga lo guardado.
         super.onCreate(null);
         useFastestScreen();
+        installImeInsetTracker();
+    }
+
+    private void installImeInsetTracker() {
+        if (Build.VERSION.SDK_INT < 30)
+            return;
+        final View decor = getWindow().getDecorView();
+        decor.setWindowInsetsAnimationCallback(
+                new WindowInsetsAnimation.Callback(WindowInsetsAnimation.Callback.DISPATCH_MODE_CONTINUE_ON_SUBTREE) {
+                    @Override
+                    public WindowInsets onProgress(WindowInsets insets, List<WindowInsetsAnimation> running) {
+                        m_imeBottomInsetPx = insets.isVisible(WindowInsets.Type.ime())
+                                ? Math.max(0, insets.getInsets(WindowInsets.Type.ime()).bottom)
+                                : 0;
+                        return insets;
+                    }
+
+                    @Override
+                    public void onEnd(WindowInsetsAnimation animation) {
+                        updateImeInsetOnUiThread();
+                    }
+                });
+    }
+
+    private void updateImeInsetOnUiThread() {
+        final View decor = getWindow().getDecorView();
+        if (Build.VERSION.SDK_INT >= 30) {
+            final WindowInsets root = decor.getRootWindowInsets();
+            if (root != null) {
+                m_imeBottomInsetPx = root.isVisible(WindowInsets.Type.ime())
+                        ? Math.max(0, root.getInsets(WindowInsets.Type.ime()).bottom)
+                        : 0;
+                return;
+            }
+        }
+        final Rect visible = new Rect();
+        decor.getWindowVisibleDisplayFrame(visible);
+        final int rootH = decor.getHeight();
+        final int diff = rootH - visible.bottom;
+        m_imeBottomInsetPx = (rootH > 0 && diff > rootH * 0.15f) ? diff : 0;
+    }
+
+    public void refreshImeInset() {
+        m_handler.post(this::updateImeInsetOnUiThread);
+    }
+
+    public int imeBottomInsetPx() {
+        final int current = m_imeBottomInsetPx;
+        if (current == 0)
+            refreshImeInset();
+        return current;
+    }
+
+    private void cancelForwardedTouch(MotionEvent e) {
+        if (!m_touchForwarded)
+            return;
+        final MotionEvent cancel = MotionEvent.obtain(
+                e.getDownTime(), e.getEventTime(), MotionEvent.ACTION_CANCEL, e.getX(), e.getY(), 0);
+        super.dispatchTouchEvent(cancel);
+        cancel.recycle();
+        m_touchForwarded = false;
     }
 
     // Muchas tabletas (Xiaomi, Samsung) dejan las apps a 60 Hz si no piden más: mover la hoja se vería a saltos.
@@ -102,13 +168,7 @@ public class FinilyActivity extends QtActivity {
         }
         if ((index >= 0 || m_penDown) && ready()) {
             m_swallowUntilUp = false;
-            if (m_touchForwarded) {
-                final MotionEvent cancel = MotionEvent.obtain(e);
-                cancel.setAction(MotionEvent.ACTION_CANCEL);
-                super.dispatchTouchEvent(cancel);
-                cancel.recycle();
-                m_touchForwarded = false;
-            }
+            cancelForwardedTouch(e);
             handlePen(e, Math.max(index, 0));
             return true;
         }
@@ -123,10 +183,11 @@ public class FinilyActivity extends QtActivity {
 
     @Override
     protected void onPause() {
+        m_swallowUntilUp = false;
+        m_touchForwarded = false;
+        m_imeBottomInsetPx = 0;
         if (m_penDown) {
             m_penDown = false;
-            m_swallowUntilUp = false;
-            m_touchForwarded = false;
             m_handler.removeCallbacks(m_away);
             if (m_penReady) {
                 refreshOrigin();
@@ -135,6 +196,17 @@ public class FinilyActivity extends QtActivity {
             }
         }
         super.onPause();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (!hasFocus) {
+            m_swallowUntilUp = false;
+            m_touchForwarded = false;
+        } else {
+            refreshImeInset();
+        }
     }
 
     @Override
@@ -149,24 +221,18 @@ public class FinilyActivity extends QtActivity {
         final int action = e.getActionMasked();
         final boolean hover = action == MotionEvent.ACTION_HOVER_ENTER
                 || action == MotionEvent.ACTION_HOVER_MOVE || action == MotionEvent.ACTION_HOVER_EXIT;
-        if (hover && penIndex(e) >= 0 && ready()) {
+        final int idx = hover ? penIndex(e) : -1;
+        if (idx >= 0 && ready()) {
             if (m_penDown)
                 return true;
-            if (action == MotionEvent.ACTION_HOVER_ENTER && m_touchForwarded) {
-                final MotionEvent cancel = MotionEvent.obtain(e);
-                cancel.setAction(MotionEvent.ACTION_CANCEL);
-                super.dispatchTouchEvent(cancel);
-                cancel.recycle();
-                m_touchForwarded = false;
-            }
             m_handler.removeCallbacks(m_away);
             if (action == MotionEvent.ACTION_HOVER_EXIT) {
                 m_handler.postDelayed(m_away, 150);
             } else {
                 refreshOrigin();
-                final boolean eraser = e.getToolType(0) == MotionEvent.TOOL_TYPE_ERASER;
+                final boolean eraser = e.getToolType(idx) == MotionEvent.TOOL_TYPE_ERASER;
                 final int buttons = penButtons(e);
-                sendSample(PEN_HOVER, eraser, buttons, e, 0, -1);
+                sendSample(PEN_HOVER, eraser, buttons, e, idx, -1);
             }
             return true;
         }
