@@ -25,6 +25,7 @@ public:
     void setText(const QString& text);
     void setActive(bool active); // apagado: se ve tenue y no responde
     bool isActive() const { return m_active; }
+    void setDanger(bool danger) { m_danger = danger; update(); }
     void applyEditorTheme(bool dark);
     QSize sizeHint() const override;
 
@@ -42,6 +43,7 @@ protected:
 private:
     QString m_text;
     bool m_accent = false;
+    bool m_danger = false;
     bool m_active = true;
     bool m_hovered = false;
     bool m_pressed = false;
@@ -50,7 +52,7 @@ private:
 
 // Una fila de un formulario. Las seguidas del mismo tipo de grupo comparten tarjeta con separadores finos.
 struct EditorFormRow {
-    enum Kind { Title, Note, Gap, Check, Switch, Link, Segments, Info, Key, Action, Field, Tiles };
+    enum Kind { Title, Note, Gap, Check, Switch, Link, Segments, Info, Key, Action, Field, Tiles, Picture };
     Kind kind = Title;
     QString id = {};
     QString text = {};
@@ -59,7 +61,7 @@ struct EditorFormRow {
     bool enabled = true;
     QStringList options = {}; // Segments y Tiles
     int index = 0;         // lo elegido en Segments y Tiles
-    // Tiles: qué se ve en cada casilla. `value` de Field es lo escrito y `hint`, lo que se lee vacío.
+    // Tiles: qué se ve en cada casilla; Picture: un solo dibujo a todo el ancho. `value` de Field es lo escrito y `hint`, lo que se lee vacío.
     std::function<void(QPainter&, const QRectF&, int, const EditorPalette&)> tile = {};
     QString hint = {};
 };

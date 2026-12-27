@@ -526,6 +526,11 @@ void EditorIconButton::setDanger(bool danger) {
     update();
 }
 
+void EditorIconButton::setRound(bool round) {
+    m_round = round;
+    update();
+}
+
 void EditorIconButton::setIconSizePx(qreal px) {
     m_iconPx = px;
     update();
@@ -548,14 +553,14 @@ void EditorIconButton::paintEvent(QPaintEvent*) {
         p.translate(-r.center());
     }
 
-    const qreal rad = (width() <= 28) ? 8.0 : 9.0;
+    const qreal rad = m_round ? width() * 0.5 : (width() <= 28) ? 8.0 : 9.0;
     if (m_active) {
         p.setPen(Qt::NoPen);
         p.setBrush(m_pal.accent);
         p.drawRoundedRect(r, rad, rad);
-    } else if (m_hovered && m_enabled) {
+    } else if (m_round || (m_hovered && m_enabled)) {
         p.setPen(Qt::NoPen);
-        p.setBrush(m_pal.hover);
+        p.setBrush(!m_round ? m_pal.hover : m_hovered && m_enabled ? m_pal.fill2 : m_pal.fill1);
         p.drawRoundedRect(r, rad, rad);
     }
 
