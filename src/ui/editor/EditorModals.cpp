@@ -5,6 +5,7 @@
 
 #include "core/Utils.h"
 #include "engine/LibraryStore.h"
+#include "engine/MathOcrEngine.h"
 #include "engine/OnnxRuntimeLoader.h"
 #include "engine/PageTemplates.h"
 #include "engine/UserTemplates.h"
@@ -16,6 +17,10 @@
 #include "ui/home/SheetWidgets.h"
 
 #include <QFileInfo>
+#ifdef Q_OS_ANDROID
+#include <QCoreApplication>
+#include <QJniObject>
+#endif
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QKeyEvent>
@@ -91,10 +96,18 @@ constexpr std::array<QuickPattern, 4> kQuickPatterns = {{
     {BackgroundTemplate::Ruled, "Rayas"}, {BackgroundTemplate::Blank, "Lisa"}}};
 constexpr std::array<double, 3> kQuickScales = {0.75, 1.0, 1.5};
 struct QuickSheet { PageFormat format; const char* name; };
-constexpr std::array<QuickSheet, 7> kQuickSheets = {{
-    {PageFormat::A4, "A4"}, {PageFormat::A4Landscape, "A4 horizontal"},
-    {PageFormat::Letter, "Carta"}, {PageFormat::LetterLandscape, "Carta horizontal"},
-    {PageFormat::A5, "A5"}, {PageFormat::A5Landscape, "A5 horizontal"}, {PageFormat::Slide16x9, "16:9"}}};
+const QVector<QuickSheet>& quickSheets() {
+    static const QVector<QuickSheet> all = [] {
+        QVector<QuickSheet> sheets;
+        if (tabletUi()) // la que llena la pantalla
+            sheets = {{PageFormat::Tablet, "Tableta"}, {PageFormat::TabletPortrait, "Tableta de pie"}};
+        return sheets + QVector<QuickSheet>{
+            {PageFormat::A4, "A4"}, {PageFormat::A4Landscape, "A4 horizontal"},
+            {PageFormat::Letter, "Carta"}, {PageFormat::LetterLandscape, "Carta horizontal"},
+            {PageFormat::A5, "A5"}, {PageFormat::A5Landscape, "A5 horizontal"}, {PageFormat::Slide16x9, "16:9"}};
+    }();
+    return all;
+}
 
 // Las plantillas de un cuaderno: las de Finily y, detrás, las propias.
 QVector<UserTemplate> quickTemplates() {
@@ -140,10 +153,14 @@ QColor quickPaper(const NewDocumentSpec& spec) {
 
 // La calculadora necesita un componente aparte (ONNX Runtime): sin él, encenderla no haría nada.
 bool calculatorInstalled() {
+#ifdef Q_OS_ANDROID
+    return kMathOcrIncluded;
+#else
     const QStringList libs = buildOrtLibraryCandidates();
     return std::any_of(libs.cbegin(), libs.cend(), [](const QString& path) {
         return QFileInfo(path).isAbsolute() && QFileInfo::exists(path);
     });
+#endif
 }
 
 } // namespace
@@ -270,9 +287,9 @@ void EditorSettingsModal::onPicked(const QString& id, int index) {
         goBack();
         return;
     } else if (id == QLatin1String("quickKind")) {
-        LibraryStore::setQuickNoteFormat(index == 0 ? PageFormat::Infinite : PageFormat::A4);
+        LibraryStore::setQuickNoteFormat(index == 0 ? PageFormat::Infinite : quickSheets().first().format);
     } else if (id == QLatin1String("quickFormat")) {
-        LibraryStore::setQuickNoteFormat(kQuickSheets[size_t(index)].format);
+        LibraryStore::setQuickNoteFormat(quickSheets().at(index).format);
         goBack();
         return;
     } else if (id == QLatin1String("quickTemplate")) {
@@ -300,8 +317,19 @@ void EditorSettingsModal::onPicked(const QString& id, int index) {
         emit openDocsModeChanged(std::clamp(index, 0, 1));
     } else if (id == QLatin1String("notePlacement")) {
         CanvasWidget::setNotePlacement(NotePlacement(index));
+    } else if (id == QLatin1String("barSeat")) {
+        EditorBar::setFixed(index == 0);
+        emit barsChanged();
+    } else if (id == QLatin1String("barSize")) {
+        EditorBar::setSizeIndex(index);
+        emit barsChanged();
     } else if (!m_canvas) {
         return;
+    } else if (id == QLatin1String("rest")) {
+        SmartGuideOptions options = m_canvas->smartGuideOptions();
+        options.restOnShapes = index > 0;
+        options.restStrength = std::max(0, index - 1);
+        m_canvas->setSmartGuideOptions(options);
     } else if (id == QLatin1String("cursor")) {
         m_canvas->setCursorStyle(int(kPointerOrder[size_t(index)]));
     } else if (id == QLatin1String("cursorSize")) {
@@ -310,6 +338,10 @@ void EditorSettingsModal::onPicked(const QString& id, int index) {
         m_canvas->setStabilizer(kStabilizerPresetValues[size_t(index)]);
     } else if (id == QLatin1String("pressure")) {
         m_canvas->setPressureSensitivity(kPressurePresetValues[size_t(index)]);
+    } else if (id == QLatin1String("hwMode")) {
+        HandwritingBeautifyConfig cfg = m_canvas->handwritingConfig();
+        cfg.mode = (index == 1) ? HandwritingMode::PolishStrokes : HandwritingMode::Font;
+        m_canvas->setHandwritingConfig(cfg);
     }
     rebuild();
 }
@@ -339,9 +371,9 @@ void EditorSettingsModal::applyEditorTheme(bool dark) {
 
 void EditorSettingsModal::layoutBody(const QRect& body) {
     const int nav = body.width() >= 700 ? 216 : 50; // sin sitio, solo los iconos
-    m_nav->setGeometry(14, body.top(), nav, body.height());
+    m_nav->setGeometry(body.left() + 14, body.top(), nav, body.height());
     const int left = 14 + nav + 22;
-    m_form->setGeometry(left, body.top(), body.width() - left, body.height());
+    m_form->setGeometry(body.left() + left, body.top(), body.width() - left, body.height());
 }
 
 void EditorSettingsModal::openSection(const QString& section) {
@@ -416,13 +448,13 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
         const double gap = 9.0 * quick.templateScale;
         if (m_button == QLatin1String("quickSheets")) {
             Row sheets{Row::Tiles, QStringLiteral("quickFormat")};
-            for (int i = 0; i < int(kQuickSheets.size()); ++i) {
-                sheets.options.append(QString::fromUtf8(kQuickSheets[size_t(i)].name));
-                if (kQuickSheets[size_t(i)].format == quick.format)
+            for (int i = 0; i < int(quickSheets().size()); ++i) {
+                sheets.options.append(QString::fromUtf8(quickSheets().at(i).name));
+                if (quickSheets().at(i).format == quick.format)
                     sheets.index = i;
             }
             sheets.tile = [quick, paper, gap](QPainter& p, const QRectF& r, int i, const EditorPalette& pal) {
-                paintQuickSheet(p, r, sheetRectForPageFormat(kQuickSheets[size_t(i)].format).size(), paper, quick.tpl, gap, pal.sep);
+                paintQuickSheet(p, r, sheetRectForPageFormat(quickSheets().at(i).format).size(), paper, quick.tpl, gap, pal.sep);
             };
             rows.append(sheets);
         } else if (m_button == QLatin1String("quickColors")) {
@@ -481,6 +513,16 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
         return rows;
     }
     if (!m_button.isEmpty()) {
+        if (m_button == QLatin1String("hwFont")) {
+            title(QStringLiteral("Fuente de letra bonita"));
+            const HandwritingBeautifyConfig hw = m_canvas ? m_canvas->handwritingConfig() : HandwritingBeautifyConfig{};
+            for (const HandwritingStylePreset& style : kHandwritingStyles) {
+                check(QStringLiteral("hwFont_%1").arg(style.fontIndex),
+                      QString::fromUtf8(style.label),
+                      hw.fontIndex == style.fontIndex);
+            }
+            return rows;
+        }
         const TabletAction now = buttonAction(m_button);
         title(QStringLiteral("Al apretarlo"));
         for (int a = int(TabletAction::None); a <= int(TabletAction::PrevPage); ++a)
@@ -498,6 +540,26 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
                  m_canvas ? stabilizerPresetIndex(m_canvas->stabilizer()) : 1);
         segments(QStringLiteral("pressure"), QStringLiteral("Presión de la pluma"), {QStringLiteral("Suave"), QStringLiteral("Normal"), QStringLiteral("Firme")},
                  m_canvas ? pressurePresetIndex(m_canvas->pressureSensitivity()) : 1);
+        rows.append(Row{Row::Gap});
+        title(QStringLiteral("Letra bonita"));
+        const HandwritingBeautifyConfig hw = m_canvas ? m_canvas->handwritingConfig() : HandwritingBeautifyConfig{};
+        toggle(QStringLiteral("hwAuto"), QStringLiteral("Corregir letra automáticamente"), hw.autoEnabled);
+        segments(QStringLiteral("hwMode"), QStringLiteral("Estilo de corrección"),
+                 {QStringLiteral("Fuente bonita"), QStringLiteral("Pulir trazos")},
+                 hw.mode == HandwritingMode::PolishStrokes ? 1 : 0);
+        if (hw.mode == HandwritingMode::Font) {
+            QString styleLabel = QString::fromUtf8(kHandwritingStyles.front().label);
+            for (const HandwritingStylePreset& style : kHandwritingStyles) {
+                if (style.fontIndex == hw.fontIndex) {
+                    styleLabel = QString::fromUtf8(style.label);
+                    break;
+                }
+            }
+            rows.append({Row::Link, QStringLiteral("hwFont"), QStringLiteral("Tipo de letra"), styleLabel});
+            toggle(QStringLiteral("hwFollow"), QStringLiteral("Seguir el tamaño que escribo"), hw.followWriting);
+            toggle(QStringLiteral("hwSnap"), QStringLiteral("Alinear con los renglones"), hw.snapToPaperLines);
+        }
+        note(QStringLiteral("Toca Aa✨ en la barra para activar o apagar rápido; mantenlo apretado para ajustar."));
 #ifdef Q_OS_ANDROID
         rows.append(Row{Row::Gap});
         rows.append({Row::Link, QStringLiteral("lower"), QStringLiteral("Botón del lápiz"), tabletActionName(buttonAction(QStringLiteral("lower")))});
@@ -540,6 +602,15 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
         segments(QStringLiteral("cursorSize"), QStringLiteral("Tamaño"), {QStringLiteral("Pequeño"), QStringLiteral("Normal"), QStringLiteral("Grande")},
                  m_canvas->cursorSize());
         note(QStringLiteral("Se ve al escribir y al resaltar, siempre del color que uses."));
+        if (tabletUi()) {
+            rows.append(Row{Row::Gap});
+            toggle(QStringLiteral("tabletPointer"), QStringLiteral("Mostrar puntero al escribir"),
+                   m_canvas->tabletPointerVisible());
+            rows.append(Row{Row::Gap});
+            title(QStringLiteral("Modo enfoque"));
+            rows.append({Row::Action, QStringLiteral("present"), QStringLiteral("Iniciar modo enfoque")});
+            note(QStringLiteral("Oculta las barras en la tableta mostrando solo tu hoja y el puntero adaptado a cada herramienta."));
+        }
     } else if (m_section == QLatin1String("rapida")) {
         const NewDocumentSpec quick = LibraryStore::quickNoteSpec();
         const QColor paper = quickPaper(quick);
@@ -558,10 +629,10 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
         segments(QStringLiteral("quickKind"), {}, {QStringLiteral("Pizarra"), QStringLiteral("Cuaderno")}, notebook);
         rows.append(Row{Row::Gap});
         if (notebook) {
-            const auto sheet = std::find_if(kQuickSheets.begin(), kQuickSheets.end(),
+            const auto sheet = std::find_if(quickSheets().cbegin(), quickSheets().cend(),
                                             [&](const QuickSheet& s) { return s.format == quick.format; });
             rows.append({Row::Link, QStringLiteral("quickSheets"), QStringLiteral("Tamaño"),
-                         sheet == kQuickSheets.end() ? QString() : QString::fromUtf8(sheet->name)});
+                         sheet == quickSheets().cend() ? QString() : QString::fromUtf8(sheet->name)});
         }
         const bool last = LibraryStore::quickNoteFollowsLast();
         toggle(QStringLiteral("quickLast"), QStringLiteral("Mismo papel que la última vez"), last);
@@ -586,9 +657,36 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
         segments(QStringLiteral("calcFormat"), QStringLiteral("Resultado"), {QStringLiteral("Fracción"), QStringLiteral("Decimal")},
                  readAppSetting(QStringLiteral("ink/smartCalcFraction"), false).toBool() ? 0 : 1);
         note(QStringLiteral("Con Fracción verás 3/4 o √2/2 cuando el resultado sea exacto."));
+        title(QStringLiteral("Escribir fórmula (LaTeX)"));
+        toggle(QStringLiteral("formulaAuto"), QStringLiteral("Convertir fórmulas automáticamente a LaTeX"),
+               m_canvas && m_canvas->formulaAutoEnabled());
+        note(QStringLiteral("Convierte fórmulas y letras griegas a LaTeX sin interferir con Letra bonita."));
     } else if (m_section == QLatin1String("apariencia")) {
         title(QStringLiteral("Tema"));
         segments(QStringLiteral("theme"), QStringLiteral("Modo"), {QStringLiteral("Claro"), QStringLiteral("Oscuro")}, savedThemeMode());
+        if (tabletUi()) {
+            title(QStringLiteral("Barras"));
+            segments(QStringLiteral("barSize"), QStringLiteral("Tamaño"),
+                     {QStringLiteral("Pequeña"), QStringLiteral("Normal"), QStringLiteral("Grande")}, EditorBar::sizeIndex());
+            segments(QStringLiteral("barSeat"), QStringLiteral("Barras"), {QStringLiteral("Fijas"), QStringLiteral("Flotantes")},
+                     EditorBar::isFixed() ? 0 : 1);
+            toggle(QStringLiteral("moveBars"), QStringLiteral("Mover con el dedo"), !EditorBar::isLocked());
+            toggle(QStringLiteral("hideTop"), QStringLiteral("Esconder la de arriba"),
+                   readAppSetting(QStringLiteral("toolbar/topHidden"), false).toBool());
+            note(QStringLiteral("También se esconde deslizándola hacia arriba. Para que vuelva, desliza la línea hacia abajo."));
+            rows.append(Row{Row::Gap});
+            title(QStringLiteral("Pantalla de Android"));
+            toggle(QStringLiteral("androidImmersive"), QStringLiteral("Ocultar barras de Android"),
+                   readAppSetting(QStringLiteral("android/immersiveBars"), false).toBool());
+            toggle(QStringLiteral("androidPinScreen"), QStringLiteral("Bloquear salida accidental (fijar app)"),
+                   readAppSetting(QStringLiteral("android/lockTask"), false).toBool());
+            note(QStringLiteral("Fijar app bloquea la barra de notificaciones y gestos de salida hasta que desactives esta opción."));
+            rows.append(Row{Row::Gap});
+            title(QStringLiteral("Transmisión (Meet / Zoom)"));
+            toggle(QStringLiteral("streamMode"), QStringLiteral("Optimizar para transmisión"),
+                   m_canvas && m_canvas->streamMode());
+            note(QStringLiteral("Fija el ritmo en 60 Hz, pausa GIFs animados y suaviza el zoom para evitar tirones al compartir pantalla."));
+        }
         title(QStringLiteral("Documentos abiertos"));
         segments(QStringLiteral("openDocs"), QStringLiteral("Mostrar arriba"),
                  {QStringLiteral("Solo el actual"), QStringLiteral("Todos")},
@@ -614,6 +712,14 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
         for (const auto& fixed : kFixed)
             rows.append({Row::Key, {}, QString::fromUtf8(fixed[0]), QString::fromLatin1(fixed[1])});
     } else if (m_section == QLatin1String("avanzado")) {
+        if (tabletUi()) {
+            title(QStringLiteral("Imán entre figuras"));
+            const SmartGuideOptions options = m_canvas ? m_canvas->smartGuideOptions() : SmartGuideOptions{};
+            segments(QStringLiteral("rest"), QStringLiteral("Fuerza"),
+                     {QStringLiteral("No"), QStringLiteral("Suave"), QStringLiteral("Normal"), QStringLiteral("Fuerte")},
+                     options.restOnShapes ? options.restStrength + 1 : 0);
+            note(QStringLiteral("Al mover una figura, se apoya en el lado de otra y toma su inclinación."));
+        }
         title(QStringLiteral("Apuntes de un PDF"));
         segments(QStringLiteral("notePlacement"), QStringLiteral("Hoja de cada apunte"),
                  {QStringLiteral("Automática"), QStringLiteral("Nueva"), QStringLiteral("Compartida")},
@@ -621,6 +727,10 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
         note(QStringLiteral("Automática: cada apunte en su hoja, salvo que quepa en otra y quede sitio para escribir."));
         title(QStringLiteral("Barra de abajo"));
         toggle(QStringLiteral("dimBars"), QStringLiteral("Atenuar cuando no la uses"), EditorBar::dimsWhenIdle());
+#ifdef Q_OS_ANDROID
+        rows.append({Row::Action, QStringLiteral("recover"), QStringLiteral("Recuperar mis cuadernos")});
+        note(QStringLiteral("Si reinstalaste Finily y no los ves. Se abrirá tu carpeta: toca «Usar esta carpeta»."));
+#endif
     }
     return rows;
 }
@@ -653,6 +763,8 @@ void EditorSettingsModal::rebuild(bool keepScroll) {
         name = QStringLiteral("Color");
     else if (m_button == QLatin1String("quickTemplates"))
         name = QStringLiteral("Plantilla");
+    else if (m_button == QLatin1String("hwFont"))
+        name = QStringLiteral("Tipo de letra");
     else if (!m_button.isEmpty())
         name = QStringLiteral("Botón %1 de la tableta").arg(m_button.mid(3).toInt() + 1);
     setSheetTitle(name);
@@ -663,6 +775,19 @@ void EditorSettingsModal::onTapped(const QString& id) {
     if (id == QLatin1String("welcome")) {
         closeSheet();
         emit welcomeRequested();
+    } else if (id == QLatin1String("recover")) {
+        closeSheet();
+        emit recoverRequested();
+    } else if (id == QLatin1String("present")) {
+        closeSheet();
+        emit presentRequested();
+    } else if (id.startsWith(QLatin1String("hwFont_"))) {
+        if (m_canvas) {
+            HandwritingBeautifyConfig cfg = m_canvas->handwritingConfig();
+            cfg.fontIndex = id.mid(7).toInt();
+            m_canvas->setHandwritingConfig(cfg);
+        }
+        goBack();
     } else if (id.startsWith(QLatin1String("act"))) {
         setButtonAction(m_button, TabletAction(id.mid(3).toInt()));
         goBack();
@@ -692,14 +817,51 @@ void EditorSettingsModal::onToggled(const QString& id, bool on) {
     } else if (id == QLatin1String("dimBars")) {
         EditorBar::setDimsWhenIdle(on);
         emit barDimmingChanged();
+    } else if (id == QLatin1String("moveBars")) {
+        EditorBar::setLocked(!on);
+        emit barsChanged();
+    } else if (id == QLatin1String("hideTop")) {
+        writeAppSetting(QStringLiteral("toolbar/topHidden"), on);
+        emit barsChanged();
+    } else if (id == QLatin1String("androidImmersive")) {
+        writeAppSetting(QStringLiteral("android/immersiveBars"), on);
+#ifdef Q_OS_ANDROID
+        if (const QJniObject ctx = QNativeInterface::QAndroidApplication::context(); ctx.isValid())
+            ctx.callMethod<void>("setImmersiveBars", "(Z)V", jboolean(on));
+#endif
+    } else if (id == QLatin1String("androidPinScreen")) {
+        writeAppSetting(QStringLiteral("android/lockTask"), on);
+#ifdef Q_OS_ANDROID
+        if (const QJniObject ctx = QNativeInterface::QAndroidApplication::context(); ctx.isValid())
+            ctx.callMethod<void>("setScreenPinned", "(Z)V", jboolean(on));
+#endif
     }
     if (!m_canvas)
         return;
     if (id == QLatin1String("hold")) m_canvas->setHoldToShapeEnabled(on);
+    else if (id == QLatin1String("streamMode")) m_canvas->setStreamMode(on);
+    else if (id == QLatin1String("tabletPointer")) m_canvas->setTabletPointerVisible(on);
     else if (id == QLatin1String("guides")) m_canvas->setSmartGuidesEnabled(on);
     else if (id == QLatin1String("calc")) m_canvas->setSmartCalcEnabled(on);
+    else if (id == QLatin1String("formulaAuto")) m_canvas->setFormulaAutoEnabled(on);
     else if (id == QLatin1String("eraserTip")) m_canvas->setStylusEraserTipEnabled(on);
     else if (id == QLatin1String("palm")) m_canvas->setPalmRejectionEnabled(on);
+    else if (id == QLatin1String("hwAuto")) {
+        HandwritingBeautifyConfig cfg = m_canvas->handwritingConfig();
+        cfg.autoEnabled = on;
+        m_canvas->setHandwritingConfig(cfg);
+        rebuild();
+    } else if (id == QLatin1String("hwFollow")) {
+        HandwritingBeautifyConfig cfg = m_canvas->handwritingConfig();
+        cfg.followWriting = on;
+        m_canvas->setHandwritingConfig(cfg);
+        rebuild();
+    } else if (id == QLatin1String("hwSnap")) {
+        HandwritingBeautifyConfig cfg = m_canvas->handwritingConfig();
+        cfg.snapToPaperLines = on;
+        m_canvas->setHandwritingConfig(cfg);
+        rebuild();
+    }
 }
 
 bool EditorSettingsModal::event(QEvent* event) {

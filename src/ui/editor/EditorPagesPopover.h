@@ -30,12 +30,16 @@ public:
     // `keep`: el documento cambió con el panel abierto; no se mueve de donde estabas.
     void load(Source source, int maxHeight, bool keep = false);
     void choosePages(int first); // elegir varias para eliminarlas
+    void editTag(int page);      // poner o editar etiqueta / tema de una página
     void applyEditorTheme(bool dark) override;
 
 signals:
     void picked(int page);
     void addRequested(int count); // hojas en blanco después de la actual
     void deleteRequested(const QVector<int>& pages); // en orden
+    void moveRequested(int fromPage, int insertBefore);
+    void markToggled(int page);
+    void renameRequested(int page, const QString& title);
     void menuRequested(int page, const QPoint& globalPos);
     void expandRequested();
     void otherDocumentRequested();
@@ -46,7 +50,7 @@ protected:
 private:
     class List;
     void jump();
-    enum class Foot { Go, Add, Delete }; // la fila de abajo: ir a una página, agregar o eliminar
+    enum class Foot { Go, Add, Delete, Tag }; // la fila de abajo: ir a una página, agregar, eliminar o etiquetar
     void showFoot(Foot foot);
     void showChosen();
     void showCount();
@@ -64,9 +68,15 @@ private:
     EditorIconButton* m_less = nullptr;
     EditorIconButton* m_more = nullptr;
     EditorPillButton* m_addBtn = nullptr;
+    // Etiquetar
+    EditorLineEdit* m_tagEdit = nullptr;
+    EditorPillButton* m_tagSave = nullptr;
+    int m_taggingPage = -1;
     // Eliminar
     EditorPillButton* m_cancel = nullptr;
     EditorPillButton* m_delete = nullptr;
+    void loadStrip(Source source, int height, bool keep);
+    const bool m_strip; // tableta
     int m_count = 1;
     bool m_canExpand = false;
     bool m_canAdd = false;

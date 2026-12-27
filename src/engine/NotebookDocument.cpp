@@ -107,7 +107,8 @@ void NotebookDocument::ensureValidState() {
 
 DocumentSnapshot NotebookDocument::currentSnapshot() const {
     const auto& page = currentPage();
-    return {page.strokes, page.shapes, page.images, page.texts, page.noteAnchors};
+    return {page.strokes, page.shapes, page.images, page.texts, page.noteAnchors,
+            page.layers, page.activeLayerId};
 }
 
 void NotebookDocument::restoreSnapshot(const DocumentSnapshot& snapshot) {
@@ -117,6 +118,8 @@ void NotebookDocument::restoreSnapshot(const DocumentSnapshot& snapshot) {
     page.images = snapshot.images;
     page.texts = snapshot.texts;
     page.noteAnchors = snapshot.noteAnchors;
+    page.layers = snapshot.layers;
+    page.activeLayerId = snapshot.activeLayerId;
     if (m_currentPageIndex == 0)
         m_coverThumbDirty = true;
 }
@@ -126,6 +129,15 @@ void NotebookDocument::setThemeId(ThemeId themeId) {
         return;
     m_themeId = themeId;
     m_customBackground = QColor();
+    ++m_revision;
+    m_coverThumbDirty = true;
+}
+
+void NotebookDocument::setCustomBackground(const QColor& color) {
+    const QColor normalized = color.isValid() ? color : QColor();
+    if (m_customBackground == normalized)
+        return;
+    m_customBackground = normalized;
     ++m_revision;
     m_coverThumbDirty = true;
 }
@@ -152,6 +164,44 @@ bool NotebookDocument::setBackgroundTemplate(BackgroundTemplate tpl) {
     }
     m_coverThumbDirty = true;
     return true;
+}
+
+bool NotebookDocument::setCurrentPageStyle(const QColor& color, BackgroundTemplate tpl) {
+    PageData& page = currentPage();
+    const std::optional<PageBackdrop> nextBackdrop = color.isValid()
+        ? std::optional<PageBackdrop>(PageBackdrop{color, {}, 135.0})
+        : std::nullopt;
+    if (page.backdrop == nextBackdrop && page.background == tpl)
+        return false;
+    pushPageHistory();
+    currentPage().backdrop = nextBackdrop;
+    currentPage().background = tpl;
+    m_coverThumbDirty = true;
+    return true;
+}
+
+void NotebookDocument::clearPageStyleOverrides() {
+    bool any = false;
+    for (const PageData& page : std::as_const(m_pages)) {
+        const bool isPdf = std::any_of(page.images.cbegin(), page.images.cend(),
+                                       [](const ImageItem& item) { return item.isPdfPage; });
+        if (!isPdf && (page.backdrop.has_value() || page.background.has_value())) {
+            any = true;
+            break;
+        }
+    }
+    if (!any)
+        return;
+    pushPageHistory();
+    for (PageData& page : m_pages) {
+        const bool isPdf = std::any_of(page.images.cbegin(), page.images.cend(),
+                                       [](const ImageItem& item) { return item.isPdfPage; });
+        if (!isPdf) {
+            page.backdrop.reset();
+            page.background.reset();
+        }
+    }
+    m_coverThumbDirty = true;
 }
 
 void NotebookDocument::setPageFormat(PageFormat format) {
@@ -563,12 +613,15 @@ NotebookDocument::HistoryRestoreResult NotebookDocument::restoreHistoryEntry(
         reverse.pageIndex = targetIndex;
         reverse.content = {std::move(page.strokes), std::move(page.shapes),
                            std::move(page.images), std::move(page.texts),
-                           std::move(page.noteAnchors)};
+                           std::move(page.noteAnchors), std::move(page.layers),
+                           std::move(page.activeLayerId)};
         page.strokes = std::move(entry.content.strokes);
         page.shapes = std::move(entry.content.shapes);
         page.images = std::move(entry.content.images);
         page.texts = std::move(entry.content.texts);
         page.noteAnchors = std::move(entry.content.noteAnchors);
+        page.layers = std::move(entry.content.layers);
+        page.activeLayerId = std::move(entry.content.activeLayerId);
         if (targetIndex == 0)
             m_coverThumbDirty = true;
     }
@@ -683,7 +736,7 @@ bool NotebookDocument::loadFromFile(const QString& path, DocumentToolSettings* o
         }
     }
 
-    m_pageFormat = pageFormatFromInt(root.value("pageFormat").toInt(int(PageFormat::Infinite)));
+    m_pageFormat = storedPageFormat(root);
     const int docKind = root.value("docKind").toInt(int(DocumentKind::Notebook));
     m_documentKind = (docKind >= int(DocumentKind::Notebook)
                       && docKind <= int(DocumentKind::Presentation))

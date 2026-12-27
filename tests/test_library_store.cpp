@@ -433,7 +433,9 @@ private slots:
         QVERIFY(isValidPageFormat(int(PageFormat::Legal)));
         QVERIFY(isValidPageFormat(int(PageFormat::LegalLandscape)));
         QVERIFY(isValidPageFormat(int(PageFormat::Square)));
-        QVERIFY(!isValidPageFormat(int(PageFormat::Square) + 1));
+        QCOMPARE(sheetRectForPageFormat(PageFormat::Tablet).size(), QSizeF(1280.0, 800.0));
+        QCOMPARE(sheetRectForPageFormat(PageFormat::TabletPortrait).size(), QSizeF(800.0, 1280.0));
+        QVERIFY(!isValidPageFormat(int(PageFormat::TabletPortrait) + 1));
 
         QCOMPARE(sheetRectForPageFormat(PageFormat::A5), QRectF(-280.0, -397.0, 560.0, 794.0));
         QCOMPARE(sheetRectForPageFormat(PageFormat::A5Landscape), QRectF(-397.0, -280.0, 794.0, 560.0));

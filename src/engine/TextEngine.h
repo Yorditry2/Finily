@@ -9,6 +9,8 @@
 #include <QString>
 #include <QVector>
 
+#include <optional>
+
 class QPainter;
 
 namespace finily {
@@ -46,5 +48,12 @@ QPolygonF textOrientedQuad(const TextItem& item);
 
 // Hit-test exacto: transforma worldPt con la rotación inversa antes de probar.
 bool hitTestTextItem(const TextItem& item, const QPointF& worldPt, double toleranceWorld = 6.0);
+
+// Borra únicamente la(s) palabra(s) tocadas dentro de un TextItem no-LaTeX,
+// conservando posición exacta bajo rotación, alineación, wrapWidth, lineHeight y letterSpacing.
+// Devuelve std::nullopt si no se tocó ninguna palabra; vector vacío si se borraron todas.
+std::optional<QVector<TextItem>> eraseTextWordsAt(const TextItem& item,
+                                                  const QPointF& worldPt,
+                                                  double radiusWorld);
 
 } // namespace finily

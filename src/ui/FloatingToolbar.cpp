@@ -6,13 +6,25 @@
 
 #include "core/Utils.h"
 #include "engine/LibraryStore.h"
+#ifdef Q_OS_ANDROID
+#include "platform/AndroidPlatform.h"
+#include <QCoreApplication>
+#include <QJniObject>
+#endif
+#include "platform/AudioSession.h"
 #include "ui/CanvasWidget.h"
 #include "ui/PointerLibrary.h"
+#include "ui/UiIcons.h"
+#include "ui/editor/EditorAudioPanel.h"
+#include "ui/editor/EditorLayersPopover.h"
 #include "ui/editor/EditorChrome.h"
 #include "ui/editor/EditorColorPopover.h"
 #include "ui/editor/EditorEdgeMarkCapsule.h"
 #include "ui/editor/EditorExportSheet.h"
+#include "ui/editor/EditorHandwritingPanel.h"
+#include "ui/editor/EditorMagnifier.h"
 #include "ui/editor/EditorPackSheet.h"
+#include "ui/editor/EditorPaperSheet.h"
 #include "ui/editor/EditorModals.h"
 #include "ui/editor/EditorOptionsBar.h"
 #include "ui/editor/EditorPagesPopover.h"
@@ -58,6 +70,129 @@ QPointF pointerPos(const QEvent* event) {
     return static_cast<const QSinglePointEvent*>(event)->position();
 }
 
+// Cápsula mínima para presentar en tableta: pluma, láser, borrador, cambio de página, contraer y salir.
+class EditorPresentPill : public QWidget {
+public:
+    explicit EditorPresentPill(QWidget* parent = nullptr) : QWidget(parent) {
+        m_pal = editorPaletteFor(false);
+        setCursor(Qt::PointingHandCursor);
+        updateSize();
+        hide();
+    }
+
+    std::function<void(ToolType)> onSelectTool;
+    std::function<void(int)> onPageStep;
+    std::function<void()> onExit;
+    std::function<void()> onLayoutChanged;
+
+    void applyEditorTheme(bool dark) {
+        m_dark = dark;
+        m_pal = editorPaletteFor(dark);
+        update();
+    }
+
+    void syncState(ToolType tool, int page, int totalPages) {
+        m_tool = tool;
+        m_page = page;
+        m_totalPages = std::max(1, totalPages);
+        update();
+    }
+
+    void setCollapsed(bool collapsed) {
+        if (m_collapsed == collapsed)
+            return;
+        m_collapsed = collapsed;
+        updateSize();
+        if (onLayoutChanged)
+            onLayoutChanged();
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        if (m_collapsed) {
+            p.setOpacity(0.42);
+            const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+            p.setPen(QPen(m_pal.sep, 1.0));
+            p.setBrush(m_pal.panel);
+            p.drawEllipse(r);
+            paintUiIcon(&p, r.adjusted(9.0, 9.0, -9.0, -9.0), QStringLiteral("expand"), m_pal.text);
+            return;
+        }
+        const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+        p.setPen(QPen(m_pal.sep, 1.0));
+        p.setBrush(m_pal.panel);
+        p.drawRoundedRect(r, 19.0, 19.0);
+
+        const auto drawBtn = [&](const QRectF& box, const QString& icon, bool active, bool danger = false) {
+            if (active) {
+                p.setPen(Qt::NoPen);
+                p.setBrush(m_pal.selectionBlue);
+                p.drawEllipse(box);
+            }
+            const QColor col = active ? Qt::white : (danger ? m_pal.danger : m_pal.text);
+            paintUiIcon(&p, box.adjusted(6.0, 6.0, -6.0, -6.0), icon, col);
+        };
+        drawBtn(slotRect(0), QStringLiteral("pen"), m_tool == ToolType::Pen || m_tool == ToolType::Ballpoint);
+        drawBtn(slotRect(1), QStringLiteral("laser"), m_tool == ToolType::Laser);
+        drawBtn(slotRect(2), QStringLiteral("er"), m_tool == ToolType::Eraser);
+
+        p.setPen(QPen(m_pal.sep, 1.0));
+        p.drawLine(QPointF(108.0, 9.0), QPointF(108.0, height() - 9.0));
+
+        drawBtn(prevRect(), QStringLiteral("chevL"), false);
+        p.setFont(editorTabularFont(12.0, QFont::DemiBold));
+        p.setPen(m_pal.text2);
+        p.drawText(QRectF(142.0, 0.0, 44.0, height()), Qt::AlignCenter,
+                   QStringLiteral("%1/%2").arg(m_page + 1).arg(m_totalPages));
+        drawBtn(nextRect(), QStringLiteral("chevR"), false);
+
+        p.setPen(QPen(m_pal.sep, 1.0));
+        p.drawLine(QPointF(218.0, 9.0), QPointF(218.0, height() - 9.0));
+
+        drawBtn(collapseRect(), QStringLiteral("minus"), false);
+        drawBtn(exitRect(), QStringLiteral("x"), false, true);
+    }
+
+    void mouseReleaseEvent(QMouseEvent* event) override {
+        if (event->button() != Qt::LeftButton)
+            return;
+        if (m_collapsed) {
+            setCollapsed(false);
+            return;
+        }
+        const QPointF pt = event->position();
+        if (slotRect(0).contains(pt)) { if (onSelectTool) onSelectTool(ToolType::Pen); }
+        else if (slotRect(1).contains(pt)) { if (onSelectTool) onSelectTool(ToolType::Laser); }
+        else if (slotRect(2).contains(pt)) { if (onSelectTool) onSelectTool(ToolType::Eraser); }
+        else if (prevRect().contains(pt)) { if (onPageStep) onPageStep(-1); }
+        else if (nextRect().contains(pt)) { if (onPageStep) onPageStep(1); }
+        else if (collapseRect().contains(pt)) { setCollapsed(true); }
+        else if (exitRect().contains(pt)) { if (onExit) onExit(); }
+    }
+
+    void tabletEvent(QTabletEvent* event) override {
+        event->ignore();
+    }
+
+private:
+    void updateSize() { setFixedSize(m_collapsed ? 36 : 292, m_collapsed ? 36 : 38); }
+    static QRectF slotRect(int i) { return QRectF(8.0 + i * 32.0, 4.0, 30.0, 30.0); }
+    static QRectF prevRect() { return QRectF(112.0, 4.0, 30.0, 30.0); }
+    static QRectF nextRect() { return QRectF(186.0, 4.0, 30.0, 30.0); }
+    static QRectF collapseRect() { return QRectF(224.0, 4.0, 30.0, 30.0); }
+    static QRectF exitRect() { return QRectF(256.0, 4.0, 30.0, 30.0); }
+
+    EditorPalette m_pal;
+    bool m_dark = false;
+    bool m_collapsed = false;
+    ToolType m_tool = ToolType::Pen;
+    int m_page = 0;
+    int m_totalPages = 1;
+};
+
 // El hueco donde caería una barra al soltarla.
 class DockHint : public QWidget {
 public:
@@ -75,10 +210,33 @@ protected:
         p.drawRoundedRect(QRectF(rect()).adjusted(1.0, 1.0, -1.0, -1.0), radius, radius);
     }
 };
+// Lo que queda de la barra de arriba al esconderla: tocarla o deslizarla hacia abajo la trae.
+class TopLine : public QWidget {
+public:
+    explicit TopLine(QWidget* parent) : QWidget(parent) {
+        setFixedSize(160, 24);
+        hide();
+    }
+    std::function<void()> onPulled;
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(0x8B, 0x8B, 0x92));
+        p.drawRoundedRect(QRectF(width() / 2.0 - 22.0, 5.0, 44.0, 4.0), 2.0, 2.0);
+    }
+    void mousePressEvent(QMouseEvent* event) override { event->accept(); }
+    void mouseReleaseEvent(QMouseEvent*) override { onPulled(); }
+};
 } // namespace
 
 // Todo lo que flota deja el mismo hueco hasta el borde.
-constexpr int kEdge = 14;
+int edgeGap() {
+    return !tabletUi() ? 14 : EditorBar::isFixed() ? 0 : 20; // la tableta reserva el borde para sus gestos
+}
+int cardGap() { return std::max(edgeGap(), 10); } // lo que se abre encima nunca toca el borde
 
 FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
     : QWidget(parent),
@@ -89,11 +247,11 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
     setAutoFillBackground(false);
     setMouseTracking(true);
 
-    // Las barras estrenan sitio: herramientas a la izquierda y opciones abajo. Después, donde se dejen.
-    constexpr int kLayout = 9;
+    // Las barras estrenan sitio: herramientas a la izquierda (arriba en la tableta) y opciones abajo. Después, donde se dejen.
+    const int kLayout = tabletUi() ? 10 : 9;
     if (readAppSetting(QStringLiteral("toolbar/layout"), 0).toInt() < kLayout) {
         writeAppSetting(QStringLiteral("toolbar/layout"), kLayout);
-        writeAppSetting(QStringLiteral("toolbar/dockMode"), int(ToolbarDockMode::Left));
+        writeAppSetting(QStringLiteral("toolbar/dockMode"), int(tabletUi() ? ToolbarDockMode::Top : ToolbarDockMode::Left));
         writeAppSetting(QStringLiteral("toolbar/optionsMode"), int(ToolbarDockMode::Float));
     }
     m_dockMode = ToolbarDockMode(std::clamp(readAppSetting(QStringLiteral("toolbar/dockMode"), 1).toInt(), 0, 3));
@@ -109,6 +267,8 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
         connect(m_canvas, &CanvasWidget::pageStructureChanged, this, [this] {
             if (m_pagesViewer && m_pagesViewer->isVisible())
                 m_pagesViewer->syncFromCanvas();
+            if (m_canvas)
+                m_lastTabletZoom = m_canvas->viewport().zoom;
             refreshFromCanvas();
         });
         connect(m_canvas, &CanvasWidget::pdfLinkJumped, this, [this](int fromIdx, int) {
@@ -116,12 +276,36 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
             m_linkReturnPage = m_canvas->noteSourcePage(fromIdx) < 0 ? fromIdx : -1;
             refreshFromCanvas();
         });
+        m_lastTabletZoom = m_canvas->viewport().zoom;
         connect(m_canvas, &CanvasWidget::viewportChanged, this, [this](double zoom) {
             if (m_pageCapsule) {
                 const QSize prev = m_pageCapsule->size();
                 m_pageCapsule->setZoomPercent(std::max(10, qRound(zoom * 100.0)));
                 if (m_pageCapsule->size() != prev)
                     positionAll();
+            }
+            if (tabletUi() && m_zoomPill) {
+                const int pct = std::max(10, qRound(zoom * 100.0));
+                if (m_lastTabletZoom > 0.0 && std::abs(zoom - m_lastTabletZoom) > 0.005) {
+                    m_zoomPill->showBriefly(pct, m_canvas && m_canvas->isZoomLocked());
+                    positionAll();
+                } else if (m_zoomPill->isVisible()) {
+                    m_zoomPill->setState(pct, m_canvas && m_canvas->isZoomLocked());
+                    positionAll();
+                }
+                m_lastTabletZoom = zoom;
+            }
+        });
+        connect(m_canvas, &CanvasWidget::zoomLockChanged, this, [this](bool locked) {
+            if (tabletUi() && m_zoomPill && m_canvas) {
+                m_zoomPill->showBriefly(std::max(10, qRound(m_canvas->viewport().zoom * 100.0)), locked);
+                positionAll();
+            }
+        });
+        connect(m_canvas, &CanvasWidget::zoomBlocked, this, [this] {
+            if (tabletUi() && m_zoomPill && m_canvas) {
+                m_zoomPill->showBriefly(std::max(10, qRound(m_canvas->viewport().zoom * 100.0)), true);
+                positionAll();
             }
         });
         connect(m_canvas, &CanvasWidget::toastRequested, this, [this](const QString& msg) {
@@ -195,6 +379,30 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
     connect(m_topBar, &EditorTopBar::gearRequested, this, [this] {
         openSettingsModal(QStringLiteral("lapiz"));
     });
+    connect(m_topBar, &EditorTopBar::pagesRequested, this, &FloatingToolbar::pagesMenuRequested);
+    connect(m_topBar, &EditorTopBar::magnifierRequested, this, [this] {
+        if (!m_magnifier)
+            return;
+        closeTransientPopovers();
+        if (m_magnifier->isOpen()) {
+            m_magnifier->closeMagnifier();
+        } else {
+            const int activeRight = width() - m_splitRightWidth;
+            const int mw = std::max(320, activeRight - m_splitLeftOffset);
+            const int mh = m_magnifier->preferredHeight(height());
+            const int minY = (m_topBar && !m_topBar->isHidden()) ? (topBarHeight() + 8) : 14;
+            m_magnifier->setGeometry(m_splitLeftOffset, m_magnifier->preferredY(height(), minY, mh), mw, mh);
+            m_magnifier->openAtDefault();
+        }
+        m_topBar->setMagnifierOpen(m_magnifier->isOpen());
+        positionAll();
+    });
+    connect(m_topBar, &EditorTopBar::layersRequested, this, &FloatingToolbar::openLayersPopover);
+    connect(m_topBar, &EditorTopBar::moreRequested, this, &FloatingToolbar::openMoreMenu);
+    connect(m_topBar, &EditorTopBar::swipedUp, this, [this] { setTopHidden(true); });
+    auto* line = new TopLine(this);
+    line->onPulled = [this] { setTopHidden(false); };
+    m_topLine = line;
     connect(m_topBar, &EditorTopBar::tooltipRequested, this,
             [this](const QString& text, const QRect& anchor, bool preferAbove) {
                 if (m_tooltipPill)
@@ -210,6 +418,12 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
     connect(m_toolsBar, &EditorToolsBar::elementsToggled, this, [this] { openElements(); });
     m_optionsBar = new EditorOptionsBar(m_canvas, m_shapesPanel, this);
     m_optionsBar->setObjectName(QStringLiteral("options"));
+    connect(m_toolsBar, &EditorBar::swipedUp, this, [this] { setTopHidden(true); });
+    connect(m_optionsBar, &EditorOptionsBar::toolsRequested, this, [this](const QRect& anchor) {
+        openMenuAt(anchor, EditorToolsBar::toolMenu(m_canvas->tool()), [this](int id) {
+            id == EditorToolsBar::kElementsId ? openElements() : selectTool(ToolType(id));
+        });
+    });
     connectBar(m_toolsBar);
     connectBar(m_optionsBar);
     connect(m_optionsBar, &EditorOptionsBar::message, this, [this](const QString& text) { showToast(text); });
@@ -227,6 +441,14 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
     });
     connect(m_optionsBar, &EditorOptionsBar::eraserPanelRequested, this,
             [this](const QRect& anchor) { openToolPanel(ToolType::Eraser, anchor); });
+    connect(m_optionsBar, &EditorOptionsBar::handwritingPanelRequested, this, [this](const QRect& anchor) {
+        const bool wasOpen = isCardOpen(m_handwritingPanel);
+        closeTransientPopovers();
+        if (wasOpen)
+            return;
+        m_handwritingPanel->syncFromCanvas();
+        showToolCard(m_handwritingPanel, anchor);
+    });
     connect(m_optionsBar, &EditorOptionsBar::figuresRequested, this,
             [this] { openToolPanel(ToolType::Shape, m_optionsBar->itemRect(QStringLiteral("figures"))); });
     connect(m_optionsBar, &EditorOptionsBar::fontsRequested, this, [this](const QRect& anchor) {
@@ -247,6 +469,16 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
     m_dockHint->hide();
 
     m_pageCapsule = new EditorPageCapsule(this);
+    m_zoomPill = new EditorZoomPill(this);
+    connect(m_zoomPill, &EditorZoomPill::fitRequested, this, [this] {
+        if (m_canvas)
+            m_canvas->resetViewport();
+    });
+    connect(m_zoomPill, &EditorZoomPill::lockToggled, this, [this] {
+        if (m_canvas)
+            m_canvas->setZoomLocked(!m_canvas->isZoomLocked());
+    });
+    connect(m_zoomPill, &EditorZoomPill::visibilityChanged, this, &FloatingToolbar::positionAll);
     connect(m_pageCapsule, &EditorPageCapsule::tooltipRequested, this,
             [this](const QString& text, const QRect& anchor, bool preferAbove) {
                 if (m_tooltipPill)
@@ -324,6 +556,11 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
         m_canvas->clearBoard();
         closeTransientPopovers();
         showToast(QStringLiteral("Se borraron las anotaciones de la página"), true);
+    });
+
+    m_handwritingPanel = new EditorHandwritingPanel(m_canvas, this);
+    connect(m_handwritingPanel, &EditorHandwritingPanel::sizeChanged, this, [this, onPanelResized] {
+        onPanelResized(m_handwritingPanel);
     });
 
     m_textPanel = new EditorTextPanel(m_canvas, this);
@@ -425,6 +662,91 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
 
     m_exportSheet = new EditorExportSheet(m_canvas, this);
     connect(m_exportSheet, &EditorExportSheet::message, this, [this](const QString& text) { showToast(text); });
+    m_paperSheet = new EditorPaperSheet(m_canvas, this);
+    connect(m_paperSheet, &EditorPaperSheet::applied, this, [this] { refreshFromCanvas(); });
+    m_magnifierFrame = new MagnifierTargetFrame(this);
+    m_magnifier = new EditorMagnifier(m_canvas, this);
+    m_audioSession = new AudioSession(this);
+    m_audioPill = new EditorAudioPill(m_audioSession, this);
+    m_audioPopover = new EditorAudioPopover(m_audioSession, this);
+    m_layersPopover = new EditorLayersPopover(m_canvas, this);
+    connect(m_audioSession, &AudioSession::errorOccurred, this, [this](const QString& msg) {
+        showToast(msg, false);
+    });
+    connect(m_audioSession, &AudioSession::recordingStateChanged, this, [this] {
+        if (m_audioPill)
+            m_audioPill->syncFromSession();
+        if (m_openPopover == m_audioPopover)
+            placeOpenCard();
+        positionAll();
+    });
+    connect(m_audioSession, &AudioSession::playbackStateChanged, this, [this] {
+        if (m_openPopover == m_audioPopover)
+            placeOpenCard();
+        updateOverlayMask();
+    });
+    connect(m_audioSession, &AudioSession::recordingsChanged, this, [this] {
+        if (m_openPopover == m_audioPopover)
+            placeOpenCard();
+        updateOverlayMask();
+    });
+    connect(m_audioPill, &EditorAudioPill::openPanelRequested, this, [this](const QRect& anchor) {
+        openAudioPanel(anchor);
+    });
+    auto* presentPill = new EditorPresentPill(this);
+    m_presentPill = presentPill;
+    presentPill->onSelectTool = [this](ToolType tool) {
+        if (m_canvas) {
+            m_canvas->setTool(tool);
+            refreshFromCanvas();
+        }
+    };
+    presentPill->onPageStep = [this](int step) {
+        if (m_canvas) {
+            const int target = std::clamp(m_canvas->currentPageIndex() + step, 0, std::max(0, m_canvas->pageCount() - 1));
+            m_canvas->goToPage(target);
+            refreshFromCanvas();
+        }
+    };
+    presentPill->onExit = [this] { setPresentationMode(false); };
+    presentPill->onLayoutChanged = [this] { positionAll(); };
+    connect(m_magnifier, &EditorMagnifier::targetRectChanged, this, [this] {
+        if (m_magnifierFrame && m_canvas)
+            m_magnifierFrame->syncFrom(m_magnifier, m_canvas);
+        updateOverlayMask();
+    });
+    connect(m_magnifier, &EditorMagnifier::heightDragRequested, this, [this](int newHeight) {
+        if (m_magnifier) {
+            m_magnifier->setPreferredHeight(newHeight);
+            positionAll();
+        }
+    });
+    connect(m_magnifier, &EditorMagnifier::positionDragRequested, this, [this](int newY) {
+        if (m_magnifier) {
+            const int minY = (m_topBar && !m_topBar->isHidden()) ? (topBarHeight() + 8) : 14;
+            m_magnifier->setPreferredY(newY, height(), minY);
+            positionAll();
+        }
+    });
+    connect(m_magnifier, &EditorMagnifier::closed, this, [this] {
+        if (m_topBar)
+            m_topBar->setMagnifierOpen(false);
+        if (m_magnifierFrame)
+            m_magnifierFrame->hide();
+        positionAll();
+    });
+    if (m_canvas) {
+        connect(m_canvas, &CanvasWidget::contentRepainted, this, [this] {
+            if (m_magnifier && m_magnifier->isVisible())
+                m_magnifier->refresh();
+        });
+        connect(m_canvas, &CanvasWidget::viewportChanged, this, [this] {
+            if (m_magnifier && m_magnifier->isVisible() && m_magnifierFrame) {
+                m_magnifierFrame->syncFrom(m_magnifier, m_canvas);
+                updateOverlayMask();
+            }
+        });
+    }
     m_packSheet = new EditorPackSheet(this);
     connect(m_packSheet, &EditorPackSheet::message, this, [this](const QString& text) { showToast(text); });
     connect(m_packSheet, &EditorPackSheet::saved, m_elementsPanel, &EditorElementsPanel::showPack);
@@ -455,6 +777,15 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
 
     applyThemeToAll(false);
     refreshFromCanvas();
+#ifdef Q_OS_ANDROID
+    writeAppSetting(QStringLiteral("android/lockTask"), false);
+    const bool savedImmersive = readAppSetting(QStringLiteral("android/immersiveBars"), false).toBool();
+    const bool savedStreamMode = m_canvas && m_canvas->streamMode();
+    if (const QJniObject ctx = QNativeInterface::QAndroidApplication::context(); ctx.isValid()) {
+        ctx.callMethod<void>("setImmersiveBars", "(Z)V", jboolean(savedImmersive));
+        ctx.callMethod<void>("setStreamRefreshCap", "(Z)V", jboolean(savedStreamMode));
+    }
+#endif
 }
 
 void FloatingToolbar::syncPageCapsule(bool split) {
@@ -468,6 +799,7 @@ void FloatingToolbar::syncPageCapsule(bool split) {
 
 void FloatingToolbar::linkSettings(EditorSettingsModal* modal) {
     connect(modal, &EditorSettingsModal::welcomeRequested, this, &FloatingToolbar::welcomeRequested);
+    connect(modal, &EditorSettingsModal::recoverRequested, this, &FloatingToolbar::recoverRequested);
     connect(modal, &EditorSettingsModal::themeModeChanged, this, [this] {
         m_cachedThemeMode = -1; // que se relea el modo guardado ya, sin esperar al temporizador
         refreshFromCanvas();
@@ -479,8 +811,15 @@ void FloatingToolbar::linkSettings(EditorSettingsModal* modal) {
             bar->rest();
         }
     });
+    connect(modal, &EditorSettingsModal::barsChanged, this, [this] {
+        for (EditorBar* bar : std::initializer_list<EditorBar*>{m_toolsBar, m_optionsBar})
+            bar->refreshLook();
+        m_topBar->refreshLook();
+        positionAll();
+    });
     connect(modal, &EditorSettingsModal::padActionsChanged, this, &FloatingToolbar::padActionsChanged);
     connect(modal, &EditorSettingsModal::toolKeysChanged, this, &FloatingToolbar::toolKeysChanged);
+    connect(modal, &EditorSettingsModal::presentRequested, this, [this] { setPresentationMode(true); });
 }
 
 void FloatingToolbar::usePen(int index) {
@@ -531,12 +870,12 @@ ToolbarDockMode FloatingToolbar::sideAt(const QPoint& at) const {
 QRect FloatingToolbar::sideHint(ToolbarDockMode side) const {
     const bool standing = side == ToolbarDockMode::Left || side == ToolbarDockMode::Right;
     const int length = std::min(640, (standing ? height() : width()) - 120);
-    QRect hint(0, 0, standing ? EditorBar::kThick : length, standing ? length : EditorBar::kThick);
+    QRect hint(0, 0, standing ? EditorBar::thick() : length, standing ? length : EditorBar::thick());
     hint.moveCenter(rect().center());
-    if (side == ToolbarDockMode::Left) hint.moveLeft(kEdge);
-    else if (side == ToolbarDockMode::Right) hint.moveRight(width() - kEdge);
-    else if (side == ToolbarDockMode::Top) hint.moveTop(topBarHeight() + 10);
-    else hint.moveBottom(height() - kEdge);
+    if (side == ToolbarDockMode::Left) hint.moveLeft(edgeGap());
+    else if (side == ToolbarDockMode::Right) hint.moveRight(width() - edgeGap());
+    else if (side == ToolbarDockMode::Top) hint.moveTop(topBarHeight() + (EditorBar::isFixed() ? 0 : 10));
+    else hint.moveBottom(height() - edgeGap());
     return hint;
 }
 
@@ -554,8 +893,8 @@ void FloatingToolbar::setOptionsMode(ToolbarDockMode mode) {
     refreshFromCanvas();
 }
 
-std::array<EditorSheet*, 3> FloatingToolbar::sheets() const {
-    return {m_settingsModal, m_exportSheet, m_packSheet};
+std::array<EditorSheet*, 4> FloatingToolbar::sheets() const {
+    return {m_settingsModal, m_exportSheet, m_packSheet, m_paperSheet};
 }
 
 bool FloatingToolbar::sheetOpen() const {
@@ -693,6 +1032,11 @@ void FloatingToolbar::closeOpenModal() {
             m_settingsModal->closeSheet();
         return;
     }
+    if (m_paperSheet && m_paperSheet->isVisible()) {
+        if (!m_paperSheet->goBack())
+            m_paperSheet->closeSheet();
+        return;
+    }
     for (EditorSheet* sheet : sheets())
         if (sheet && sheet->isVisible())
             sheet->closeSheet();
@@ -721,7 +1065,34 @@ bool FloatingToolbar::handleEscape() {
             closeElements();
         return true;
     }
+    if (m_magnifier && m_magnifier->isOpen()) {
+        m_magnifier->closeMagnifier();
+        return true;
+    }
+    if (m_presentMode) {
+        setPresentationMode(false);
+        return true;
+    }
     return false;
+}
+
+void FloatingToolbar::setPresentationMode(bool enabled) {
+    if (!tabletUi()) {
+        m_presentMode = false;
+        return;
+    }
+    if (m_presentMode == enabled)
+        return;
+    m_presentMode = enabled;
+    closeTransientPopovers();
+    closeElements();
+    if (enabled && m_magnifier && m_magnifier->isOpen())
+        m_magnifier->closeMagnifier();
+    if (m_canvas)
+        m_canvas->setPresentationMode(enabled);
+    if (enabled && m_presentPill)
+        static_cast<EditorPresentPill*>(m_presentPill)->setCollapsed(false);
+    positionAll();
 }
 
 void FloatingToolbar::setNotebookTabs(const QVector<TabEntry>& tabs) {
@@ -763,13 +1134,28 @@ void FloatingToolbar::applyThemeToAll(bool dark) {
     m_toolsBar->applyEditorTheme(dark);
     m_optionsBar->applyEditorTheme(dark);
     m_pageCapsule->applyEditorTheme(dark);
+    if (m_zoomPill)
+        m_zoomPill->applyEditorTheme(dark);
     m_colorPopover->applyEditorTheme(dark);
     m_sliderPopover->applyEditorTheme(dark);
     m_penEditor->applyEditorTheme(dark);
     m_eraserPanel->applyEditorTheme(dark);
+    m_handwritingPanel->applyEditorTheme(dark);
     m_textPanel->applyEditorTheme(dark);
     m_shapesPanel->applyEditorTheme(dark);
     m_paperPanel->applyEditorTheme(dark);
+    if (m_magnifier)
+        m_magnifier->applyEditorTheme(dark);
+    if (m_magnifierFrame)
+        m_magnifierFrame->applyEditorTheme(dark);
+    if (m_audioPill)
+        m_audioPill->applyEditorTheme(dark);
+    if (m_audioPopover)
+        m_audioPopover->applyEditorTheme(dark);
+    if (m_layersPopover)
+        m_layersPopover->applyEditorTheme(dark);
+    if (m_presentPill)
+        static_cast<EditorPresentPill*>(m_presentPill)->applyEditorTheme(dark);
     m_elementsPanel->applyEditorTheme(dark);
     if (m_pagesViewer)
         m_pagesViewer->applyEditorTheme(dark);
@@ -802,7 +1188,7 @@ void FloatingToolbar::refreshFromCanvas() {
     // También puede cambiar la herramienta desde el teclado o el lápiz.
     if (m_openPopover && m_optionsBar->tool() != m_canvas->tool()
         && (m_openPopover == m_sliderPopover || m_openPopover == m_penEditor || m_openPopover == m_eraserPanel
-            || m_openPopover == m_shapesPanel || m_openPopover == m_colorPopover))
+            || m_openPopover == m_handwritingPanel || m_openPopover == m_shapesPanel || m_openPopover == m_colorPopover))
         closeTransientPopovers();
     m_topBar->syncFromCanvas(m_canvas);
     m_toolsBar->syncFromCanvas(m_dockMode);
@@ -810,13 +1196,25 @@ void FloatingToolbar::refreshFromCanvas() {
 
     const bool split = m_splitLeftOffset > 0 || m_splitRightWidth > 0;
     syncPageCapsule(split);
+    if (m_audioSession && m_audioSession->isRecordingOrPaused() && m_canvas)
+        m_audioSession->addPageMark(m_canvas->currentPageIndex());
     if (m_openPopover == m_eraserPanel) m_eraserPanel->syncFromCanvas();
+    else if (m_openPopover == m_handwritingPanel) m_handwritingPanel->syncFromCanvas();
     else if (m_openPopover == m_textPanel) m_textPanel->syncFromCanvas();
     else if (m_openPopover == m_shapesPanel) m_shapesPanel->syncFromCanvas();
     else if (m_openPopover == m_paperPanel) m_paperPanel->syncFromCanvas();
+    else if (m_openPopover == m_audioPopover && m_canvas) m_audioPopover->setNotebookContext(m_canvas->currentFilePath(), m_canvas->currentPageIndex());
+    else if (m_openPopover == m_layersPopover && m_layersPopover) {
+        const QSize prev = m_layersPopover->size();
+        m_layersPopover->syncFromCanvas();
+        if (m_layersPopover->size() != prev)
+            placeOpenCard();
+    }
     else if (m_openPopover == m_colorPopover) m_colorPopover->setBarColors(m_canvas->toolPalette(m_colorTargetTool));
 
     m_pagesViewer->syncActivePageOnly();
+    if (m_presentMode && m_presentPill)
+        static_cast<EditorPresentPill*>(m_presentPill)->syncState(m_canvas->tool(), m_canvas->currentPageIndex(), m_canvas->pageCount());
 
     positionAll();
 }
@@ -863,12 +1261,40 @@ void FloatingToolbar::openToolPanel(ToolType tool, const QRect& anchorRect) {
 }
 
 void FloatingToolbar::openPaperPanel(const QRect& anchorRect) {
+    if (tabletUi() && m_paperSheet) {
+        closeTransientPopovers();
+        m_paperSheet->setGeometry(rect());
+        m_paperSheet->openPaper();
+        updateOverlayMask();
+        return;
+    }
     const bool wasOpen = isCardOpen(m_paperPanel);
     closeTransientPopovers();
     if (wasOpen)
         return;
     m_paperPanel->syncFromCanvas();
     showToolCard(m_paperPanel, anchorRect);
+}
+
+void FloatingToolbar::openAudioPanel(const QRect& anchorRect) {
+    const bool wasOpen = isCardOpen(m_audioPopover);
+    closeTransientPopovers();
+    if (wasOpen || !m_audioPopover)
+        return;
+    m_audioPopover->setNotebookContext(m_canvas ? m_canvas->currentFilePath() : QString(),
+                                       m_canvas ? m_canvas->currentPageIndex() : 0);
+    showToolCard(m_audioPopover, anchorRect);
+}
+
+void FloatingToolbar::openLayersPopover(const QRect& anchorRect) {
+    const bool wasOpen = isCardOpen(m_layersPopover);
+    closeTransientPopovers();
+    if (wasOpen || !m_layersPopover)
+        return;
+    m_layersPopover->syncFromCanvas();
+    if (m_topBar)
+        m_topBar->setLayersOpen(true);
+    showToolCard(m_layersPopover, anchorRect);
 }
 
 void FloatingToolbar::openColorPopover(ToolType tool, const QRect& anchorRect) {
@@ -954,8 +1380,8 @@ void FloatingToolbar::closeTransientPopovers() {
     if (std::exchange(m_dropper, {})) // se dejó sin elegir color
         m_toast->dismiss();
     QList<QWidget*> pops = {
-        m_eraserPanel, m_penEditor,
-        m_textPanel, m_shapesPanel, m_paperPanel,
+        m_eraserPanel, m_handwritingPanel, m_penEditor,
+        m_textPanel, m_shapesPanel, m_paperPanel, m_audioPopover, m_layersPopover,
         m_colorPopover, m_sliderPopover, m_edgeMarkCapsule, m_dropdownMenu, m_docsPopover
     };
     const QWidget* focused = QApplication::focusWidget();
@@ -970,6 +1396,8 @@ void FloatingToolbar::closeTransientPopovers() {
     }
     if (m_tooltipPill)
         m_tooltipPill->hideTooltip();
+    if (m_topBar)
+        m_topBar->setLayersOpen(false);
     m_openPopover = nullptr;
     // Si se escribía en un buscador, el teclado vuelve al lienzo (o al texto a medio escribir).
     if (returnFocus && m_canvas) {
@@ -982,14 +1410,20 @@ void FloatingToolbar::closeTransientPopovers() {
 }
 
 void FloatingToolbar::positionFloatingCard(QWidget* card, const QRect& anchorRect) {
+    if (card && card->property("edgeStrip").toBool()) { // las páginas de la tableta
+        card->move(width() - card->width(), height() - card->height());
+        return;
+    }
     if (!card)
         return;
     if (card == m_shapesPanel) {
         placeSidePanel(card);
         return;
     }
-    const int minY = (m_topBar && m_topBar->isVisible()) ? topBarHeight() + 8 : kEdge;
-    QRect free = rect().adjusted(kEdge,minY,-kEdge,-kEdge);
+    const int minY = (m_topBar && m_topBar->isVisible()) ? topBarHeight() + 8 : cardGap();
+    const int maxBottom = height() - m_imeBottomPx - cardGap();
+    QRect free = rect().adjusted(cardGap(),minY,-cardGap(),-cardGap());
+    free.setBottom(std::min(free.bottom(), maxBottom));
     for (EditorBar* dock : {static_cast<EditorBar*>(m_toolsBar), static_cast<EditorBar*>(m_optionsBar)}) {
         if (!dock->isVisible())
             continue;
@@ -1001,18 +1435,18 @@ void FloatingToolbar::positionFloatingCard(QWidget* card, const QRect& anchorRec
         }
     }
     if (card == m_textPanel)
-        m_textPanel->fitHeight(free.height());
+        m_textPanel->fitHeight(std::max(160, free.height()));
 
     // Centrado bajo el botón que lo abrió.
     int x = anchorRect.center().x() - card->width() / 2;
     int y = anchorRect.bottom() + 14;
     // Junto al borde de abajo se abre hacia arriba, para no tapar el botón.
-    if (y + card->height() + kEdge > height() && anchorRect.top() > height() / 2)
+    if (y + card->height() + cardGap() > height() && anchorRect.top() > height() / 2)
         y = anchorRect.top() - card->height() - 14;
     if (card == m_docsPopover && m_topBar && !m_docPicked) {
-        const int dx = std::clamp(std::max(m_topBar->x(), free.left()), kEdge, std::max(kEdge, width() - card->width() - kEdge));
+        const int dx = std::clamp(std::max(m_topBar->x(), free.left()), cardGap(), std::max(cardGap(), width() - card->width() - cardGap()));
         const int dy = std::clamp(m_topBar->geometry().bottom() + 10, minY,
-                                  std::max(minY, height() - card->height() - kEdge));
+                                  std::max(minY, height() - card->height() - cardGap()));
         card->move(dx, dy);
         return;
     }
@@ -1038,20 +1472,20 @@ void FloatingToolbar::positionFloatingCard(QWidget* card, const QRect& anchorRec
     }
     if (free.height() >= card->height())
         y = std::clamp(y, free.top(), free.bottom()-card->height()+1);
-    x = std::clamp(x, kEdge, std::max(kEdge, width() - card->width() - kEdge));
-    y = std::clamp(y, minY, std::max(minY, height() - card->height() - kEdge));
+    x = std::clamp(x, cardGap(), std::max(cardGap(), width() - card->width() - cardGap()));
+    y = std::clamp(y, minY, std::max(minY, maxBottom - card->height()));
     card->move(x, y);
 }
 
 // Panel lateral a todo el alto que dejan libre las barras y el zoom.
 void FloatingToolbar::placeSidePanel(QWidget* panel) {
-    int right = width() - kEdge, top = topBarHeight() + 12;
-    int bottom = m_pageCapsule->isVisible() ? m_pageCapsule->y() - 10 : height() - kEdge;
+    int right = width() - cardGap(), top = topBarHeight() + 12;
+    int bottom = m_pageCapsule->isVisible() ? m_pageCapsule->y() - 10 : height() - cardGap();
     const QPair<EditorBar*, ToolbarDockMode> bars[] = {{m_toolsBar, m_dockMode}, {m_optionsBar, m_optionsMode}};
     for (const auto& [bar, side] : bars)
         if (bar->isVisible() && side == ToolbarDockMode::Right)
             right = std::min(right, bar->x() - 10);
-    const int w = std::min(372, std::max(260, right - kEdge));
+    const int w = std::min(372, std::max(260, right - cardGap()));
     for (const auto& [bar, side] : bars) {
         if (!bar->isVisible() || bar->geometry().right() + 8 <= right - w || bar->x() - 8 >= right)
             continue;
@@ -1060,7 +1494,108 @@ void FloatingToolbar::placeSidePanel(QWidget* panel) {
         else if (side == ToolbarDockMode::Float)
             bottom = std::min(bottom, bar->y() - 10);
     }
-    panel->setGeometry(std::max(kEdge, right - w), top, w, std::max(220, bottom - top));
+    panel->setGeometry(std::max(cardGap(), right - w), top, w, std::max(220, bottom - top));
+}
+
+void FloatingToolbar::setTopHidden(bool hidden) {
+    writeAppSetting(QStringLiteral("toolbar/topHidden"), hidden);
+    closeTransientPopovers();
+    positionAll();
+}
+
+void FloatingToolbar::openMoreMenu(const QRect& anchor) {
+    enum { Photo, Audio, Present, Stream, Paper, Export, Fit, OneSide, Settings };
+    QVector<EditorDropdownItem> items;
+#ifdef Q_OS_ANDROID
+    items.append({Photo, tr("Tomar foto"), {}, QStringLiteral("camera")});
+#endif
+    items.append({Audio, tr("Grabar clase"), {}, QStringLiteral("mic")});
+    if (tabletUi()) {
+        items.append({Present, tr("Modo enfoque"), {}, QStringLiteral("expand")});
+        const bool streamOn = m_canvas && m_canvas->streamMode();
+        items.append({Stream, streamOn ? tr("Transmisión fluida (activa)") : tr("Modo transmisión (Meet)"),
+                      {}, QStringLiteral("refresh")});
+    }
+    items.append({Paper, tr("Papel"), {}, QStringLiteral("paper")});
+    items.append({Export, tr("Exportar"), {}, QStringLiteral("export")});
+    items.append({Fit, tr("Centrar la hoja"), {}, QStringLiteral("expand")});
+    if (m_splitLeftOffset > 0 || m_splitRightWidth > 0)
+        items.append({OneSide, tr("Volver a un solo lado"), {}, QStringLiteral("board")});
+    items.append({Settings, tr("Ajustes"), {}, QStringLiteral("gear"), QStringLiteral("ui"), true});
+    openMenuAt(anchor, items, [this, anchor](int id) {
+        switch (id) {
+        case Photo: takePhotoAction(); break;
+        case Audio: openAudioPanel(anchor); break;
+        case Present: setPresentationMode(true); break;
+        case Stream: {
+            if (!m_canvas)
+                break;
+            const bool next = !m_canvas->streamMode();
+            m_canvas->setStreamMode(next);
+            showToast(next ? tr("Modo transmisión activado (60 Hz)")
+                           : tr("Modo transmisión desactivado"));
+            break;
+        }
+        case Paper: openPaperPanel(anchor); break;
+        case Export: exportPdfDialog(); break;
+        case Fit: m_canvas->resetViewport(); break;
+        case OneSide: emit splitViewToggled(); break;
+        default: openSettingsModal(QStringLiteral("lapiz")); break;
+        }
+    });
+}
+
+void FloatingToolbar::takePhotoAction() {
+#ifdef Q_OS_ANDROID
+    closeTransientPopovers();
+    QPointer<FloatingToolbar> guard(this);
+    finily::android::takePhoto([guard](const QString& path) {
+        if (!guard) {
+            if (!path.isEmpty())
+                QFile::remove(path);
+            return;
+        }
+        if (path.isEmpty()) {
+            guard->showToast(tr("No se pudo abrir la cámara"));
+            return;
+        }
+        if (guard->m_canvas)
+            guard->m_canvas->importImageFile(path);
+        QFile::remove(path);
+        guard->refreshFromCanvas();
+    });
+#endif
+}
+
+// Pegadas al borde: cada una con las esquinas de su lado, o las dos sobre una franja si van arriba o apiladas.
+void FloatingToolbar::seatBars() {
+    m_strips.clear();
+    const bool fixed = EditorBar::isFixed(), stacked = m_dockMode == ToolbarDockMode::Float && m_optionsMode == ToolbarDockMode::Float;
+    for (EditorBar* bar : {static_cast<EditorBar*>(m_toolsBar), static_cast<EditorBar*>(m_optionsBar)}) {
+        const ToolbarDockMode mode = bar == m_toolsBar ? m_dockMode : m_optionsMode;
+        const bool strip = fixed && (mode == ToolbarDockMode::Top || (stacked && mode == ToolbarDockMode::Float));
+        bar->setSeat(!fixed ? EditorBar::Seat::Loose : strip ? EditorBar::Seat::Strip : EditorBar::Seat::Edge);
+        if (strip && bar->isVisible() && bar->y() >= topBarHeight())
+            m_strips.append(QRect(0, bar->y(), width(), bar->height()));
+    }
+    if (tabletUi() && m_canvas) {
+        int top = topBarHeight();
+        for (EditorBar* bar : {static_cast<EditorBar*>(m_toolsBar), static_cast<EditorBar*>(m_optionsBar)})
+            if (bar->isVisible() && (bar == m_toolsBar ? m_dockMode : m_optionsMode) == ToolbarDockMode::Top)
+                top = std::max(top, bar->geometry().bottom() + 1);
+        m_canvas->setBarMargins(top + (fixed || top == 0 ? 0 : 8), height() - bottomFreeY() + (fixed ? 0 : 4));
+    }
+}
+
+void FloatingToolbar::paintEvent(QPaintEvent*) {
+    if (m_strips.isEmpty())
+        return;
+    QPainter p(this);
+    const EditorPalette& pal = m_topBar->palette();
+    for (const QRect& strip : std::as_const(m_strips)) {
+        p.fillRect(strip, pal.surfaceSolid);
+        p.fillRect(QRect(0, strip.y() > height() / 2 ? strip.top() : strip.bottom(), width(), 1), pal.border);
+    }
 }
 
 void FloatingToolbar::positionAll() {
@@ -1069,20 +1604,68 @@ void FloatingToolbar::positionAll() {
     if (W <= 0 || H <= 0)
         return;
 
-    m_topBar->setGeometry(kEdge - 1, kEdge - 1, W - 2 * kEdge + 2, 50);
-    const QRect gap = m_topBar->freeSpan();
-    m_topBar->show();
+    if (m_presentMode && tabletUi()) {
+        m_strips.clear();
+        for (QWidget* w : {static_cast<QWidget*>(m_topBar), m_topLine,
+                           static_cast<QWidget*>(m_toolsBar), static_cast<QWidget*>(m_optionsBar),
+                           static_cast<QWidget*>(m_pageCapsule), static_cast<QWidget*>(m_zoomPill),
+                           static_cast<QWidget*>(m_audioPill), static_cast<QWidget*>(m_magnifier),
+                           static_cast<QWidget*>(m_magnifierFrame), static_cast<QWidget*>(m_elementsPanel),
+                           static_cast<QWidget*>(m_pagesViewer)}) {
+            if (w && w->isVisible())
+                w->hide();
+        }
+        if (m_canvas)
+            m_canvas->setBarMargins(0, 0);
+        if (m_presentPill) {
+            if (m_canvas)
+                static_cast<EditorPresentPill*>(m_presentPill)->syncState(m_canvas->tool(), m_canvas->currentPageIndex(), m_canvas->pageCount());
+            m_presentPill->move(std::max(10, W - m_presentPill->width() - 14),
+                                std::max(10, H - m_presentPill->height() - 14));
+            m_presentPill->show();
+            m_presentPill->raise();
+        }
+        m_toast->setArea(rect());
+        if (m_confirm->isVisible())
+            m_confirm->setGeometry(rect());
+        for (EditorSheet* sheet : sheets())
+            if (sheet->isVisible())
+                sheet->setGeometry(rect());
+        updateOverlayMask();
+        if (const int h = topBarHeight(); h != m_lastTopBarHeight) {
+            m_lastTopBarHeight = h;
+            emit topBarHeightChanged();
+        }
+        return;
+    }
+    if (m_presentPill && m_presentPill->isVisible())
+        m_presentPill->hide();
+
+    const bool fixed = EditorBar::isFixed();
+    const bool topHidden = tabletUi() && readAppSetting(QStringLiteral("toolbar/topHidden"), false).toBool();
+    if (fixed)
+        m_topBar->setGeometry(0, 0, W, 50);
+    else
+        m_topBar->setGeometry(edgeGap() - 1, edgeGap() - 1, W - 2 * edgeGap() + 2, 50);
+    m_topBar->setVisible(!topHidden);
+    m_topLine->setVisible(topHidden);
+    m_topLine->move((W - m_topLine->width()) / 2, 0);
+    const QRect gap = topHidden ? QRect() : m_topBar->freeSpan();
+    const bool toolsAway = topHidden && m_dockMode == ToolbarDockMode::Top; // se van con la fila de arriba
+    m_optionsBar->setToolButton(toolsAway);
+    const int space = fixed ? 0 : 10; // entre una barra y otra
     const int activeLeft = m_splitLeftOffset;
     const int activeRight = std::max(activeLeft + 260, W - m_splitRightWidth);
     // Reservar el lateral configurado aunque se oculte la segunda pieza.
-    const int left = kEdge + (m_dockMode == ToolbarDockMode::Left || m_optionsMode == ToolbarDockMode::Left ? EditorBar::kThick + 10 : 0);
-    const int right = W - kEdge - (m_dockMode == ToolbarDockMode::Right || m_optionsMode == ToolbarDockMode::Right ? EditorBar::kThick + 10 : 0);
-    const int start = topBarHeight() + 10 + (m_canvas ? std::max(0,m_canvas->y()) : 0);
-    int sideTop = start, rightEdge = activeRight - kEdge;
+    const int left = edgeGap() + (m_dockMode == ToolbarDockMode::Left || m_optionsMode == ToolbarDockMode::Left ? EditorBar::thick() + 10 : 0);
+    const int right = W - edgeGap() - (m_dockMode == ToolbarDockMode::Right || m_optionsMode == ToolbarDockMode::Right ? EditorBar::thick() + 10 : 0);
+    const int start = (topHidden ? 14 : topBarHeight() + space) + (m_canvas ? std::max(0,m_canvas->y()) : 0);
+    int sideTop = start, rightEdge = activeRight - edgeGap();
     const bool split = m_splitLeftOffset > 0 || m_splitRightWidth > 0;
     if (m_canvas)
         syncPageCapsule(split);
-    const bool showPgCap = m_canvas
+    // En la tableta el zoom va con los dedos y las páginas, arriba; solo sale si hay a dónde volver.
+    const bool showPgCap = m_canvas && (!tabletUi() || split || m_pageCapsule->hasReturnPage())
         && !(m_pagesViewer && m_pagesViewer->isVisible());
 
     // 1) Colocar primero las piezas horizontales (Arriba / Abajo) para que la cápsula
@@ -1091,35 +1674,42 @@ void FloatingToolbar::positionAll() {
         if (side == ToolbarDockMode::Left || side == ToolbarDockMode::Right)
             return;
         dock->fitLength(std::max(1, right - left));
-        if (dock->isEmpty()) {
+        if (dock->isEmpty() || (toolsAway && dock == m_toolsBar)) {
             dock->hide();
             return;
         }
         const bool top = side == ToolbarDockMode::Top;
         const int centered = (W - dock->width()) / 2;
         int x = std::clamp(centered, left, std::max(left, right - dock->width()));
-        int y = top ? start : H - kEdge - dock->height() - offset;
+        int y = top ? start : H - edgeGap() - dock->height() - offset;
         if (top && offset) {
-            y = m_toolsBar->geometry().bottom() + 10;
-        } else if (top && !gap.isEmpty()) {
-            const int first = kEdge + gap.left() + 10;
-            const int last = kEdge + gap.right() - 9 - dock->width();
+            y = toolsAway ? start : std::max(start, m_toolsBar->geometry().bottom() + 1 + (fixed ? 0 : 9));
+        } else if (top && !gap.isEmpty() && !(tabletUi() && dock == m_optionsBar)) { // los lápices, debajo
+            const int first = edgeGap() + gap.left() + 10;
+            const int last = edgeGap() + gap.right() - 9 - dock->width();
             if (first <= centered && centered <= last) { // si no cabe centrada, baja a la fila siguiente
                 x = centered;
-                y = kEdge + (tokens::size::Bar - dock->height()) / 2;
+                y = edgeGap() + (tokens::size::Bar - dock->height()) / 2;
             }
         }
         dock->move(x, y);
-        if (top) sideTop = std::max(start, y + dock->height() + 10);
+        if (top) sideTop = std::max(start, y + dock->height() + space);
         dock->show();
     };
     placeHoriz(m_toolsBar, m_dockMode, 0);
-    placeHoriz(m_optionsBar, m_optionsMode, m_optionsMode == m_dockMode ? EditorBar::kThick + 8 : 0);
+    placeHoriz(m_optionsBar, m_optionsMode, m_optionsMode == m_dockMode ? EditorBar::thick() + (fixed ? 0 : 8) : 0);
+    if (m_imeBottomPx > 0 && m_optionsBar->isVisible() && m_optionsMode == ToolbarDockMode::Float) {
+        if (QWidget* fw = QApplication::focusWidget(); fw && m_optionsBar->isAncestorOf(fw)) {
+            const int liftedY = std::min(m_optionsBar->y(),
+                                         std::max(start, H - m_imeBottomPx - m_optionsBar->height() - 10));
+            m_optionsBar->move(m_optionsBar->x(), liftedY);
+        }
+    }
 
     // 2) Colocar la cápsula inferior derecha (páginas + zoom), subiéndola si tocaría una pieza en Abajo.
     if (showPgCap) {
-        const int px = std::max(kEdge, W - kEdge - m_pageCapsule->width());
-        int py = H - kEdge - m_pageCapsule->height();
+        const int px = std::max(edgeGap(), W - edgeGap() - m_pageCapsule->width());
+        int py = H - edgeGap() - m_pageCapsule->height();
         for (int pass = 0; pass < 3; ++pass) {
             bool moved = false;
             for (EditorBar* dock : {static_cast<EditorBar*>(m_toolsBar), static_cast<EditorBar*>(m_optionsBar)}) {
@@ -1143,25 +1733,25 @@ void FloatingToolbar::positionAll() {
 
     // 3) Colocar las piezas verticales (Izquierda / Derecha) respetando siempre la cápsula inferior derecha
     //    con una cota independiente de si la segunda pieza está oculta en la herramienta actual.
-    const int capPx = std::max(kEdge, W - kEdge - m_pageCapsule->width());
+    const int capPx = std::max(edgeGap(), W - edgeGap() - m_pageCapsule->width());
     const bool bottomMayLiftCap = showPgCap
         && (m_dockMode == ToolbarDockMode::Float || m_optionsMode == ToolbarDockMode::Float)
         && (W / 2 + 550 > capPx); // media barra de las más largas
     const int reservedCapY = bottomMayLiftCap
-        ? std::min(m_pageCapsule->y(), H - kEdge - EditorBar::kThick - 10 - m_pageCapsule->height())
+        ? std::min(m_pageCapsule->y(), H - edgeGap() - EditorBar::thick() - 10 - m_pageCapsule->height())
         : m_pageCapsule->y();
     auto placeVert = [&](EditorBar* dock, ToolbarDockMode side, int offset) {
         if (side != ToolbarDockMode::Left && side != ToolbarDockMode::Right)
             return;
         const int bottomLimit = (side == ToolbarDockMode::Right && m_pageCapsule->isVisible())
             ? (reservedCapY - 10)
-            : (H - kEdge);
+            : (H - edgeGap());
         dock->fitLength(std::max(1, bottomLimit - start));
         if (dock->isEmpty()) {
             dock->hide();
             return;
         }
-        const int in = kEdge + offset;
+        const int in = edgeGap() + offset;
         dock->move(side == ToolbarDockMode::Left ? in : W - in - dock->width(),
                    std::clamp((H - dock->height()) / 2, start, std::max(start, bottomLimit - dock->height())));
         if (side == ToolbarDockMode::Right)
@@ -1169,20 +1759,73 @@ void FloatingToolbar::positionAll() {
         dock->show();
     };
     placeVert(m_toolsBar, m_dockMode, 0);
-    placeVert(m_optionsBar, m_optionsMode, m_optionsMode == m_dockMode ? EditorBar::kThick + 8 : 0);
+    placeVert(m_optionsBar, m_optionsMode, m_optionsMode == m_dockMode ? EditorBar::thick() + (fixed ? 0 : 8) : 0);
 
     if (m_elementsPanel->isVisible())
         placeSidePanel(m_elementsPanel);
     if (m_pagesViewer && m_pagesViewer->isVisible())
         m_pagesViewer->setGeometry(rect());
 
+    const int topPillY = topHidden ? 24 : std::max(topBarHeight() + (fixed ? 8 : 16), sideTop + 4);
+    if (m_audioPill && m_audioSession && m_audioSession->isRecordingOrPaused()) {
+        if (sheetOpen() || (m_pagesViewer && m_pagesViewer->isVisible())) {
+            m_audioPill->hide();
+        } else {
+            m_audioPill->move((W - m_audioPill->width()) / 2, topPillY);
+            m_audioPill->show();
+            m_audioPill->raise();
+        }
+    } else if (m_audioPill && m_audioPill->isVisible()) {
+        m_audioPill->hide();
+    }
+
+    if (m_zoomPill) {
+        if (!tabletUi() || sheetOpen() || (m_pagesViewer && m_pagesViewer->isVisible())) {
+            if (m_zoomPill->isVisible())
+                m_zoomPill->hide();
+        } else if (m_zoomPill->isVisible()) {
+            const int zTop = (m_audioPill && m_audioPill->isVisible())
+                ? (m_audioPill->geometry().bottom() + 8)
+                : topPillY;
+            m_zoomPill->move((W - m_zoomPill->width()) / 2, zTop);
+            m_zoomPill->raise();
+        }
+    }
+
+    if (m_magnifier && m_magnifier->isOpen()) {
+        const bool blocked = sheetOpen() || (m_pagesViewer && m_pagesViewer->isVisible());
+        if (blocked) {
+            m_magnifier->hide();
+            if (m_magnifierFrame)
+                m_magnifierFrame->hide();
+        } else {
+            const int mw = std::max(320, activeRight - m_splitLeftOffset);
+            const int mh = m_magnifier->preferredHeight(H);
+            const int my = m_magnifier->preferredY(H, start, mh);
+            m_magnifier->setGeometry(m_splitLeftOffset, my, mw, mh);
+            m_magnifier->show();
+            m_magnifier->raise();
+            if (m_magnifierFrame && m_canvas) {
+                m_magnifierFrame->syncFrom(m_magnifier, m_canvas);
+                m_magnifierFrame->raise();
+            }
+            for (EditorBar* dock : {static_cast<EditorBar*>(m_toolsBar), static_cast<EditorBar*>(m_optionsBar)}) {
+                const ToolbarDockMode mode = (dock == m_toolsBar) ? m_dockMode : m_optionsMode;
+                if (mode == ToolbarDockMode::Float && dock->isVisible() && dock->geometry().intersects(m_magnifier->geometry()))
+                    dock->move(dock->x(), std::max(start, m_magnifier->y() - dock->height() - 10));
+            }
+        }
+    } else if (m_magnifierFrame && m_magnifierFrame->isVisible()) {
+        m_magnifierFrame->hide();
+    }
+
     if (m_openPopover && m_openPopover->isVisible()) {
         positionFloatingCard(m_openPopover, m_openPopoverAnchor);
     }
 
     // Abajo del todo, a la altura del zoom; por encima si ahí ya hay barras o la ventana es estrecha.
-    const bool busy = m_splitLeftOffset > 0 || m_splitRightWidth > 0 || W < 1260 || bottomFreeY() < H - kEdge;
-    const int toastBottom = busy ? std::min(H - kEdge - tokens::size::Bar, bottomFreeY()) : H;
+    const bool busy = m_splitLeftOffset > 0 || m_splitRightWidth > 0 || W < 1260 || bottomFreeY() < H - edgeGap();
+    const int toastBottom = busy ? std::min(H - edgeGap() - tokens::size::Bar, bottomFreeY()) : H;
     m_toast->setArea(QRect(m_splitLeftOffset, 0, activeRight - m_splitLeftOffset, toastBottom));
     if (m_confirm->isVisible())
         m_confirm->setGeometry(rect());
@@ -1190,6 +1833,7 @@ void FloatingToolbar::positionAll() {
         if (sheet->isVisible())
             sheet->setGeometry(rect());
 
+    seatBars();
     updateOverlayMask();
     if (const int h = topBarHeight(); h != m_lastTopBarHeight) {
         m_lastTopBarHeight = h;
@@ -1207,21 +1851,29 @@ void FloatingToolbar::updateOverlayMask() {
         m_confirm->isVisible() || m_dropdownMenu->isVisible() || m_sheetMenu->isVisible();
 
     QRegion region;
+    for (const QRect& strip : std::as_const(m_strips))
+        region += strip;
     if (fullCover) {
         region = QRegion(rect());
     } else {
         for (QWidget* w : {static_cast<QWidget*>(m_topBar),
                            static_cast<QWidget*>(m_toolsBar), static_cast<QWidget*>(m_optionsBar),
                            static_cast<QWidget*>(m_pageCapsule),
+                           static_cast<QWidget*>(m_zoomPill),
+                           static_cast<QWidget*>(m_audioPill),
+                           m_presentPill,
+                           static_cast<QWidget*>(m_magnifier),
+                           static_cast<QWidget*>(m_magnifierFrame),
                            static_cast<QWidget*>(m_tooltipPill),
                            static_cast<QWidget*>(m_toast),
                            static_cast<QWidget*>(m_elementsPanel),
-                           m_dockHint}) {
+                           m_topLine, m_dockHint}) {
             if (w && w->isVisibleTo(this)) {
                 const QPoint tl = (w->parentWidget() == this) ? w->pos() : w->mapTo(this, QPoint(0, 0));
-                if (w == m_toolsBar || w == m_optionsBar || w == m_pageCapsule) {
+                const auto* bar = qobject_cast<EditorBar*>(w);
+                if ((bar && bar->seat() == EditorBar::Seat::Loose) || w == m_pageCapsule || w == m_zoomPill || w == m_audioPill || w == m_presentPill) {
                     const QRect exp = QRect(tl, w->size()).adjusted(-2, -2, 2, 2);
-                    const int rad = std::clamp(int(std::lround((w == m_pageCapsule ? 25.0 : std::min(w->width(), w->height()) * 0.5))) + 2,
+                    const int rad = std::clamp(int(std::lround((w == m_pageCapsule ? 25.0 : (w == m_zoomPill || w == m_audioPill || w == m_presentPill) ? 19.0 : std::min(w->width(), w->height()) * 0.5))) + 2,
                                                0, std::min(exp.width(), exp.height()) / 2);
                     const int d = rad * 2;
                     region += QRegion(exp.left() + rad, exp.top(), std::max(0, exp.width() - d), exp.height());
@@ -1232,7 +1884,7 @@ void FloatingToolbar::updateOverlayMask() {
                     region += QRegion(QRect(exp.right() - d + 1, exp.bottom() - d + 1, d, d), QRegion::Ellipse);
                     continue;
                 }
-                if (w == m_topBar && !w->mask().isEmpty()) {
+                if ((w == m_topBar || w == m_magnifierFrame) && !w->mask().isEmpty()) {
                     region += w->mask().translated(tl);
                     continue;
                 }
@@ -1407,7 +2059,8 @@ bool FloatingToolbar::eventFilter(QObject* watched, QEvent* event) {
         if (event->type() == QEvent::Resize) {
             positionAll();
         } else if (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::TabletPress) {
-            const bool anyPop = (m_openPopover && m_openPopover->isVisible())
+            // Con la tira de páginas abierta se sigue escribiendo.
+            const bool anyPop = (m_openPopover && m_openPopover->isVisible() && !m_openPopover->property("edgeStrip").toBool())
                 || (m_edgeMarkCapsule && m_edgeMarkCapsule->isVisible());
             if (anyPop) {
                 closeTransientPopovers();
@@ -1766,12 +2419,23 @@ QRect FloatingToolbar::splitButtonRect() const {
 }
 
 int FloatingToolbar::bottomFreeY() const {
-    int y = height() - kEdge;
+    int y = height() - edgeGap();
+    if (m_magnifier && m_magnifier->isVisible() && m_magnifier->geometry().bottom() >= height() - 40)
+        y = std::min(y, m_magnifier->y() - 10);
     if (m_dockMode == ToolbarDockMode::Float && m_toolsBar->isVisible())
         y = std::min(y, m_toolsBar->y() - 10);
     if (m_optionsMode == ToolbarDockMode::Float && m_optionsBar->isVisible())
         y = std::min(y, m_optionsBar->y() - 10);
     return y;
+}
+
+void FloatingToolbar::setImeBottomInset(int px) {
+    const int next = std::max(0, px);
+    if (m_imeBottomPx == next)
+        return;
+    m_imeBottomPx = next;
+    if (isVisible())
+        positionAll();
 }
 
 int FloatingToolbar::zoomCapsuleLeft() const {

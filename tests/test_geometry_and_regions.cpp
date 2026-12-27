@@ -1,3 +1,4 @@
+#include "engine/LassoEngine.h"
 #include "TestHelpers.h"
 #include "core/ShapeProtocols.h"
 #include "core/Types.h"
@@ -19,6 +20,50 @@ class TestGeometryAndRegions : public QObject {
     Q_OBJECT
 
 private slots:
+    // Un bloque cerca de la hipotenusa toma su inclinación y queda tocándola; lejos, ni se entera.
+    void shapesRestOnTheSidesOfOthers() {
+        ShapeItem ramp;
+        ramp.id = "rampa";
+        ramp.kind = ShapeKind::Triangle;
+        ramp.vertices = {QPointF(0, 0), QPointF(400, 300), QPointF(0, 300)};
+        const QPointF n(0.6, -0.8); // hacia fuera de la hipotenusa
+        const auto check = [&](ShapeItem item, bool turns) {
+            const QPointF at = QPointF(200, 150) + n * 48.0;
+            translateShape(item, at - shapeGeometryBounds(item).center());
+            const auto rest = restOnShapes(item, {ramp, item}, 1.0, 1);
+            QVERIFY(rest.has_value());
+            QCOMPARE(std::abs(rest->angle) > 0.1, turns);
+            const QPointF center = shapeGeometryBounds(item).center();
+            QVector<ShapeItem> all{item};
+            QVector<Stroke> none;
+            if (turns)
+                rotateSelection(none, all, {}, {item.id}, center, rest->angle);
+            translateShape(all[0], rest->delta);
+            // Ya apoyada: no pide girar ni moverse más.
+            const auto again = restOnShapes(all[0], {ramp, all[0]}, 1.0, 1);
+            QVERIFY(again.has_value());
+            QVERIFY(std::abs(again->angle) < 1e-3);
+            QVERIFY(std::abs(QPointF::dotProduct(again->delta, n)) < 0.2);
+            translateShape(item, n * 200.0);
+            QVERIFY(!restOnShapes(item, {ramp, item}, 1.0, 2).has_value());
+        };
+        ShapeItem block;
+        block.id = "bloque";
+        block.kind = ShapeKind::Rectangle;
+        block.vertices = {QPointF(0, 0), QPointF(100, 80)};
+        check(block, true);
+        ShapeItem ball;
+        ball.id = "bola";
+        ball.kind = ShapeKind::Circle;
+        ball.vertices = {QPointF(0, 0), QPointF(40, 0)};
+        check(ball, false);
+        ShapeItem wedge;
+        wedge.id = "cuña";
+        wedge.kind = ShapeKind::Triangle;
+        wedge.vertices = {QPointF(0, 0), QPointF(90, 0), QPointF(45, 80)};
+        check(wedge, true);
+    }
+
     void eraseShapePartiallyFreeCut() {
         ShapeItem line;
         line.id = "l1";
@@ -1233,6 +1278,32 @@ private slots:
         applyHandleDrag(t, 1, {140, 20});
         QCOMPARE(t.vertices, (QVector<QPointF>{{0, 0}, {140, 20}, {30, 80}}));
         QVERIFY(canTurnShape(t));
+    }
+
+    void freehandTrianglesStayScaleneWithFreeVertices() {
+        Stroke stroke;
+        stroke.tool = ToolType::Pen;
+        stroke.size = 2.4;
+        const QVector<QPointF> corners = {{55, 10}, {110, 120}, {0, 120}, {55, 10}};
+        for (int s = 0; s + 1 < corners.size(); ++s) {
+            for (int i = 0; i < 8; ++i) {
+                const double t = double(i) / 8.0;
+                const QPointF p = corners[s] + (corners[s + 1] - corners[s]) * t;
+                stroke.points.push_back({p.x(), p.y(), 0.5, s * 32 + i * 4, 0.0, 0.0});
+            }
+        }
+        stroke.points.push_back({corners.back().x(), corners.back().y(), 0.5, 100, 0.0, 0.0});
+
+        auto result = recognizeFreehandShape(stroke);
+        QVERIFY(result.has_value());
+        QCOMPARE(result->kind, ShapeKind::Triangle);
+        QCOMPARE(result->shapeVariant, 0);
+        const QPointF origV1 = result->vertices[1];
+        const QPointF origV2 = result->vertices[2];
+        applyHandleDrag(*result, 0, {20, 30});
+        QCOMPARE(result->vertices[0], QPointF(20, 30));
+        QCOMPARE(result->vertices[1], origV1);
+        QCOMPARE(result->vertices[2], origV2);
     }
 
     // El deslizador va y vuelve sin perderse y sube siempre, en todos los estilos.

@@ -85,6 +85,8 @@ struct SelectionStyle {
 // Dónde va un apunte nuevo: en su hoja salvo que quepa holgado en otra, siempre en la suya o con los demás.
 enum class NotePlacement { Auto = 0, OwnPage, Together };
 
+struct ShapeRest;
+
 class CanvasWidget : public QWidget {
     Q_OBJECT
 
@@ -194,6 +196,7 @@ public:
 
     bool isInlineTextEditing() const;
     void focusInlineTextEditor();
+    void keepTextEditorInView();
     QPointF lastHoverScreenPos() const {
         return m_hasHoverScreenPos ? m_lastHoverScreenPos : QPointF(rect().center());
     }
@@ -225,6 +228,34 @@ public:
     QVector<QColor> toolPalette(ToolType tool) const;
     int activeColorIndex(ToolType tool) const;
     void setToolColorIndex(ToolType tool, int idx);
+    // Con el dedo: al llegar al final la hoja cede un poco y vuelve sola al soltar.
+    void touchScroll(const QPointF& delta) { scrollBy(delta, true); }
+    void panByScreenDelta(const QPointF& delta) { scrollBy(delta, false); }
+    bool canFingerManipulateSelectionAt(const QPointF& canvasPos) const;
+    bool touchTapAt(const QPointF& canvasPos);
+    void setTouchSelectionActive(bool active);
+    bool presentationMode() const { return m_presentationMode; }
+    void setPresentationMode(bool enabled);
+    bool tabletPointerVisible() const { return m_tabletPointerVisible; }
+    void setTabletPointerVisible(bool visible);
+    bool streamMode() const { return m_streamMode; }
+    void setStreamMode(bool enabled);
+
+    // Capas por página (retrocompatible: vacío = una sola capa implícita).
+    QVector<PageLayer> currentLayers() const;
+    QString activeLayerId() const;
+    void setActiveLayer(const QString& layerId);
+    QString addLayer(const QString& name = {});
+    bool removeLayer(const QString& layerId);
+    bool renameLayer(const QString& layerId, const QString& name);
+    bool setLayerVisible(const QString& layerId, bool visible);
+    bool setLayerLocked(const QString& layerId, bool locked);
+    bool setLayerOpacity(const QString& layerId, double opacity);
+    bool moveLayer(int fromIndex, int toIndex);
+    bool mergeLayerDown(const QString& layerId);
+    int layerItemCount(const QString& layerId) const;
+    void releasePull();
+    bool isPulled() const { return !m_pullShown.isNull(); }
     void setCustomSwatchColor(ToolType tool, const QColor& color, bool live = false);
     void setToolPalette(ToolType tool, const QVector<QColor>& palette);
 
@@ -249,6 +280,18 @@ public:
     void setFountainFlickEnabled(bool enabled);
     bool smartCalcEnabled() const { return m_smartCalcEnabled; }
     void setSmartCalcEnabled(bool enabled);
+    bool formulaAutoEnabled() const { return m_formulaAutoEnabled; }
+    void setFormulaAutoEnabled(bool enabled);
+    void clearPendingFormula();
+    void flushPendingFormula();
+    qsizetype pendingFormulaStrokeCount() const { return m_formulaPendingStrokeIds.size(); }
+    HandwritingBeautifyConfig handwritingConfig() const { return m_hwConfig; }
+    void setHandwritingConfig(const HandwritingBeautifyConfig& config);
+    bool beautifySelectedStrokes();
+    void clearPendingHandwriting();
+    void flushPendingHandwritingParagraph();
+    qsizetype pendingHandwritingStrokeCount() const { return m_hwPendingStrokeIds.size(); }
+    double currentPaperLineStepWorld() const;
     bool highlighterDrawBehindInk() const { return m_hlDrawBehindInk; }
     void setHighlighterDrawBehindInk(bool behind);
     bool highlighterStraightenOnRelease() const { return m_hlStraightenOnRelease; }
@@ -295,6 +338,19 @@ public:
     void startImageCrop();
     void finishImageCrop(bool apply);
     bool isCroppingImage() const { return !m_cropImageId.isEmpty(); }
+    QPointF worldToScreen(const QPointF& world) const;
+    QRectF currentSheetWorldRect() const;
+    uint64_t contentRevision() const { return m_doc.revision(); }
+    void setMagnifierWatching(bool on);
+    void renderWorldRegion(QPainter& p, const QRectF& worldRect, const QRectF& targetRect,
+                           bool includeActive = true) const;
+    void renderWorldActiveOverlay(QPainter& p, const QRectF& worldRect, const QRectF& targetRect) const;
+    void magnifierPress(const QPointF& worldPos, double pressure, double tiltX, double tiltY, quint64 ts,
+                        bool isHardwarePen, bool isEraserTip, Qt::MouseButton button, Qt::KeyboardModifiers mods);
+    void magnifierMove(const QPointF& worldPos, double pressure, double tiltX, double tiltY, quint64 ts,
+                       bool isHardwarePen, bool isEraserTip, Qt::KeyboardModifiers mods);
+    void magnifierRelease(const QPointF& worldPos, Qt::KeyboardModifiers mods);
+    QRectF lastFinishedStrokeBounds() const;
     InlineTextState inlineTextState() const;
     bool setInlineTextStyle(int familyIdx, double fontSize, bool bold, bool italic);
     bool isPresentationDocument() const;
@@ -319,7 +375,15 @@ public:
     PressureCurve pressureCurve() const { return m_pressureCurve; }
     ThemeId themeId() const { return m_doc.themeId(); }
     QColor customBackground() const { return m_doc.customBackground(); }
-    QColor paperColor() const { return effectiveThemeConfig(themeId(), customBackground()).background; }
+    QColor paperColor() const {
+        if (const auto& b = m_doc.currentPage().backdrop; b && b->isValid())
+            return b->solidColor;
+        return effectiveThemeConfig(themeId(), customBackground()).background;
+    }
+    bool currentPageHasCustomStyle() const {
+        const auto& page = m_doc.currentPage();
+        return (page.backdrop && page.backdrop->isValid()) || page.background.has_value();
+    }
     BackgroundTemplate backgroundTemplate() const { return m_doc.currentTemplate(); }
     BackgroundTemplate defaultBackgroundTemplate() const { return m_doc.defaultTemplate(); }
     double templateScale() const { return m_doc.templateScale(); }
@@ -376,6 +440,8 @@ public:
     void setBackgroundTemplate(BackgroundTemplate tpl);
     void setTemplateScale(double scale);
     void setPageFormat(PageFormat format);
+    void applyPaperStyle(const QColor& color, BackgroundTemplate tpl, double templateScale,
+                         PageFormat format, bool currentPageOnly);
 
     // Shape, polyline, lasso, image & PDF actions
     void stampCongruenceMarkAt(const QPointF& worldPos, const QString& markSpec);
@@ -401,6 +467,11 @@ public:
     QStringList selectedLatexAlternatives() const;
     QString selectedLatexText() const;
     void applySelectedLatexAlternative(const QString& newLatex);
+    QStringList selectedTextAlternatives() const;
+    QString selectedPlainText() const;
+    void applySelectedTextAlternative(const QString& newText);
+    bool selectedTextIsHandwriting() const;
+    void applyHandwritingStyleToSelectedText(int fontIndex);
     void runSmartCalcIfEquals();
     void startNextPendingSmartCalc();
     void clearSelection();
@@ -420,6 +491,9 @@ public:
     void zoomIn();
     void zoomOut();
     void resetViewport();
+    bool isZoomLocked() const { return m_zoomLocked; }
+    void setZoomLocked(bool locked);
+    void setBarMargins(double top, double bottom); // tableta: lo que ocupan las barras
     bool isBoardPage() const; // sin hoja: pizarra infinita
     QRectF visibleWorldRect() const;
     void fitDrawing(const QRectF& world); // en una pizarra, encuadra lo dibujado en esa zona
@@ -500,10 +574,13 @@ signals:
     void noteAnchorMenuRequested(const QPoint& globalPosition, const QString& anchorId);
     void edgeMarkMenuRequested(const QPointF& screenPos, const QPointF& worldPos);
     void viewportChanged(double zoom);
+    void zoomLockChanged(bool locked);
+    void zoomBlocked();
     void toastRequested(const QString& message);
     void pdfLinkJumped(int fromPageIndex, int toPageIndex);
     void tabletActionTriggered(TabletAction action, const QPointF& screenPos);
     void inlineTextEditorChanged(bool active, const QRect& screenRect);
+    void contentRepainted();
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -567,7 +644,6 @@ private:
     void releaseIdleMemory();
     QTimer* m_idleMemoryTimer = nullptr;
     void finishTextEditor(bool accept);
-    void keepTextEditorInView();
     NotebookDocument::DocumentToolSettings toolSettingsForDocument() const;
     void applyDocumentToolSettings(const NotebookDocument::DocumentToolSettings& settings);
     bool preparePageChange();
@@ -595,7 +671,7 @@ private:
     void updateCursorShape();
     QSet<QString> selectedItemIds() const;
     void cloneObjects(const DocumentSnapshot& source, const QSet<QString>& selection,
-                      const QPointF& offset, bool multiple);
+                      const QPointF& offset, bool multiple, bool toActiveLayer = false);
     void expandLassoSelection(const QString& seed = {});
     QRectF lassoSelectionBounds() const;
     void changeSelectionGroup(bool group);
@@ -652,6 +728,10 @@ private:
     void eraseArea();
     void eraseMedia(const QPointF& world, bool area);
     void applyEraseAt(const QPointF& worldPos, bool trimToIntersections = false);
+    bool removeCalcResultsForStrokes(const QSet<QString>& removedStrokeIds,
+                                     QRectF* erasedArea = nullptr);
+    void reconcilePendingAutoInk(const QVector<Stroke>* strokesBeforeErase, bool restartTimers);
+    std::optional<ShapeRest> restWhenMoved(const ShapeItem& shape, const QPointF& delta) const;
     void updateLinkedPreview(const QVector<ShapeItem>& original, const QSet<QString>& edited);
     void triggerHoldToShape();
     ShapeItem* findShapeById(const QString& id);
@@ -661,6 +741,17 @@ private:
     void animateViewport(const Viewport& target);
     void animateZoom(double factor);
     void clampFiniteViewport();
+    void scrollBy(const QPointF& delta, bool elastic);
+    void showPull();      // mueve la hoja a donde toca según m_pull
+    void showZoomed();    // mientras cambia el zoom; al parar se dibuja nítido
+    bool canStretchCache() const;
+    QRectF stretchedCacheRect() const; // dónde cae lo guardado con el zoom de ahora
+    void paintStretchedCache(QPainter& p);
+    void showScrolled();  // pinta lo desplazado aprovechando la caché
+    QPointF m_pull;       // cuánto tira el dedo más allá del tope
+    QPointF m_pullShown;  // lo que cede la hoja
+    Viewport m_pullView;  // la vista con ese tirón: si cambió por otro lado, el tirón ya no cuenta
+    QVariantAnimation* m_pullBack = nullptr;
     bool matchesLastFit(const Viewport& vp) const;
     void rememberFit();
     void keepViewportCenterOnResize(const QSize& oldAvail, const QSize& newAvail);
@@ -672,6 +763,7 @@ private:
     void clearEraserCursor();
     void updateEraserCursor(const QPointF& world, bool visible);
     QRect laserTrailScreenRect() const;
+    QRect shapeScreenDirtyRect(const ShapeItem& shape) const;
     void updateLaserDirtyRect();
     bool appendStrokeToStaticCache(const Stroke& stroke);
     QRect shapePulseRect() const;
@@ -748,8 +840,52 @@ private:
     uint64_t m_latexOcrAltEpoch = 0;
     QHash<QString, QStringList> m_latexOcrAlternatives;
     QStringList m_latexOcrAltOrder;
+    uint64_t m_hwOcrAltEpoch = 0;
+    QHash<QString, QStringList> m_hwOcrAlternatives;
+    QStringList m_hwOcrAltOrder;
     QTimer* m_ocrIdleUnloadTimer = nullptr;
     void touchOcrIdleTimer();
+    void runHandwritingBeautify(const QSet<QString>& ids, bool isAuto);
+    void runFormulaToLatex(const QSet<QString>& ids, bool isAuto);
+
+    bool m_formulaAutoEnabled = false;
+    QVector<QString> m_formulaPendingStrokeIds;
+    QRectF m_formulaPendingBounds;
+    uint64_t m_formulaPendingEpoch = 0;
+    int m_formulaPendingPage = -1;
+    QTimer* m_formulaAutoTimer = nullptr;
+    QSet<QString> m_pendingFormulaIds;
+
+    HandwritingBeautifyConfig m_hwConfig;
+    QVector<QString> m_hwPendingStrokeIds;
+    QRectF m_hwPendingBounds;
+    uint64_t m_hwPendingEpoch = 0;
+    int m_hwPendingPage = -1;
+    QTimer* m_hwAutoTimer = nullptr;
+    bool m_hwBusy = false;
+    bool m_hwOcrUnavailableNotified = false;
+    QSet<QString> m_pendingHwManualIds;
+
+    struct HandwritingTransition {
+        bool active = false;
+        bool isStrokeMorph = false;
+        double progress = 0.0;
+        QVector<Stroke> fromStrokes;
+        QVector<Stroke> toStrokes;
+        QSet<QString> hiddenTextIds;
+        QSet<QString> hiddenStrokeIds;
+        QRectF worldBounds;
+    };
+    HandwritingTransition m_hwTransition;
+    QVariantAnimation* m_hwTransitionAnim = nullptr;
+    void startHandwritingFontTransition(QVector<Stroke> fromStrokes,
+                                        const QSet<QString>& newTextIds,
+                                        const QRectF& worldBounds);
+    void startHandwritingMorphTransition(QVector<Stroke> fromStrokes,
+                                         QVector<Stroke> toStrokes,
+                                         const QRectF& worldBounds);
+    void finishHandwritingTransition(bool applyRepaint);
+    QRect hwTransitionScreenRect() const;
 
     // Active tool & styling
     ToolType m_tool = ToolType::Pen;
@@ -1023,14 +1159,28 @@ private:
     std::function<bool(int)> m_notesPageInSplit;
     std::function<void()> m_cropToOtherSide;
     bool m_touchSelectionActive = false;
+    bool m_presentationMode = false;
+    bool m_tabletPointerVisible = false;
+    bool m_streamMode = false;
+    QRect m_lastShapeDirtyRect;
+    QRect m_lastLassoDirtyRect;
 
     // Composición de un cuadro (área `dirty`, lógica) sobre `p`: la comparten el camino raster
     // (paintEvent) y el GPU (GpuCanvasSurface compone en su espejo CPU y sube el rect sucio).
     struct PaintTraceScope;
     void composeFrame(QPainter& p, const QRect& dirty);
+    bool m_magnifierWatching = false;
     void setupGpuCanvas();
     void fallbackToRaster(const QString& reason);
     GpuCanvasSurface* m_gpuSurface = nullptr; // null = raster
+
+    void ensureLayersMaterialized();
+    QString itemLayerKey(const QString& layerId) const;
+    bool isLayerVisible(const QString& layerId) const;
+    bool isLayerEditable(const QString& layerId) const;
+    double layerOpacity(const QString& layerId) const;
+    bool isActiveLayerEditable() const;
+    void pruneSelectionForHiddenOrLockedLayers();
 
     // Dual-layer backing cache for <0.5ms live drawing latency
     QImage m_staticCache;
@@ -1060,6 +1210,9 @@ private:
     void ensureMoveLayer(const QPoint& shift, const QSize& pixels, double dpr);
     QRect m_staticStaleRect; // trozo de m_staticCache por repintar, en píxeles físicos
     quint64 m_staticRebuilds = 0;
+    double m_staticRebuildMs = 0.0; // lo que tardó la última vez en este equipo
+    bool m_zooming = false;
+    bool m_zoomLocked = false;
 };
 
 } // namespace finily

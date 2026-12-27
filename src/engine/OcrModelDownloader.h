@@ -17,7 +17,8 @@ namespace finily {
 
 enum class OcrModelPack {
     Math,
-    Handwriting
+    Handwriting,
+    TextLatin
 };
 
 struct OcrModelFileSpec {
@@ -25,6 +26,7 @@ struct OcrModelFileSpec {
     QString localFileName;
     qint64 sizeBytes = 0;
     QString sha256;
+    QString directUrl; // Vacío = descarga desde baseReleaseUrl()/assetName
 };
 
 // Descarga bajo demanda de modelos ONNX desde el release oficial `ocr-models-v1`
@@ -37,6 +39,7 @@ public:
     static OcrModelDownloader& instance();
 
     static QString baseReleaseUrl();
+    static bool isTrustedModelUrl(const QUrl& url);
     static QString targetDirForPack(OcrModelPack pack);
     static QVector<OcrModelFileSpec> filesForPack(OcrModelPack pack);
 

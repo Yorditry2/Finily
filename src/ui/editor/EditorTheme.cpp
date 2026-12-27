@@ -356,6 +356,10 @@ void EditorGlassCard::paintCard(QPainter& p) const {
     p.setRenderHint(QPainter::Antialiasing, true);
     p.setBrush(m_grouped ? m_pal.grouped : m_pal.panel);
     p.setPen(QPen(m_pal.border, 1.0));
+    if (m_radius <= 0.0) { // a pantalla completa no hay borde que marcar
+        p.fillRect(rect(), p.brush());
+        return;
+    }
     p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), m_radius, m_radius);
 }
 
@@ -1127,6 +1131,12 @@ void EditorScrollView::leaveEvent(QEvent*) {
         m_hover = -1;
         update();
     }
+}
+
+void EditorScrollView::cancelScrollDrag() {
+    m_pressed = false;
+    m_dragging = false;
+    m_velocity = 0.0;
 }
 
 void EditorScrollView::tabletEvent(QTabletEvent* e) {

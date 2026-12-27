@@ -1633,6 +1633,72 @@ private slots:
             QCOMPARE(render(zoom), oneByOne);
         }
     }
+
+    void allPenTipsShareConsistentNominalWidth() {
+        auto measureWidth = [](PenTip tip, double size, bool vertical, double tiltDeg, double zoom) {
+            Stroke s;
+            s.tool = ToolType::Pen;
+            s.tipStyle = int(tip);
+            s.size = size;
+            s.color = Qt::white;
+            s.hasHardwarePressure = true;
+            s.pressureSensitivity = 0.7;
+            s.downstrokeContrast = true;
+            const double tx = tiltDeg / std::sqrt(2.0);
+            const double ty = tiltDeg / std::sqrt(2.0);
+            for (int i = 0; i <= 30; ++i) {
+                const double d = 10.0 + double(i) * 3.0;
+                s.points.push_back({vertical ? 50.0 : d,
+                                    vertical ? d : 50.0,
+                                    0.55, qint64(i) * 8, tx, ty});
+            }
+            const int dim = int(std::ceil(120.0 * zoom));
+            QImage img(dim, dim, QImage::Format_ARGB32_Premultiplied);
+            img.fill(Qt::transparent);
+            {
+                QPainter p(&img);
+                p.scale(zoom, zoom);
+                drawStroke(p, s, false);
+            }
+            const int mid = int(std::lround(55.0 * zoom));
+            double sum = 0.0;
+            if (vertical) {
+                for (int x = 0; x < img.width(); ++x)
+                    sum += qAlpha(img.pixel(x, mid)) / 255.0;
+            } else {
+                for (int y = 0; y < img.height(); ++y)
+                    sum += qAlpha(img.pixel(mid, y)) / 255.0;
+            }
+            return sum / zoom;
+        };
+
+        const double fountainH = measureWidth(PenTip::Fountain, 4.0, false, 0.0, 1.0);
+        const double ballpointH = measureWidth(PenTip::Ballpoint, 4.0, false, 0.0, 1.0);
+        const double pencil30H = measureWidth(PenTip::Pencil, 4.0, false, 30.0, 1.0);
+        const double calligV = measureWidth(PenTip::Calligraphy, 4.0, true, 0.0, 1.0);
+        const double calligH = measureWidth(PenTip::Calligraphy, 4.0, false, 0.0, 1.0);
+        const double calligMean = 0.5 * (calligV + calligH);
+
+        qInfo() << "nominal width @4.0:" << "fountain=" << fountainH
+                << "ballpoint=" << ballpointH << "pencil30=" << pencil30H
+                << "calligV=" << calligV << "calligH=" << calligH << "calligMean=" << calligMean;
+
+        QVERIFY2(ballpointH >= fountainH * 0.72 && ballpointH <= fountainH * 1.25,
+                 qPrintable(QString("ballpoint=%1 fountain=%2").arg(ballpointH).arg(fountainH)));
+        QVERIFY2(pencil30H >= fountainH * 0.65 && pencil30H <= fountainH * 1.25,
+                 qPrintable(QString("pencil30=%1 fountain=%2").arg(pencil30H).arg(fountainH)));
+        QVERIFY2(calligMean >= fountainH * 0.60 && calligMean <= fountainH * 1.30,
+                 qPrintable(QString("calligMean=%1 fountain=%2").arg(calligMean).arg(fountainH)));
+        QVERIFY2(calligV <= fountainH * 1.45,
+                 qPrintable(QString("calligV=%1 fountain=%2 (still bloated!)").arg(calligV).arg(fountainH)));
+
+        // Fine stroke 0.35 at 600% zoom must render cleanly and visibly thinner than 1.0.
+        const double fine035 = measureWidth(PenTip::Fountain, 0.35, false, 0.0, 6.0);
+        const double fine100 = measureWidth(PenTip::Fountain, 1.0, false, 0.0, 6.0);
+        QVERIFY(fine035 > 0.15);
+        QVERIFY2(fine035 < fine100 * 0.55,
+                 qPrintable(QString("fine035=%1 fine100=%2").arg(fine035).arg(fine100)));
+    }
 };
 
 QTEST_MAIN(TestInkAndLive)

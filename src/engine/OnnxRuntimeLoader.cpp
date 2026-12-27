@@ -94,6 +94,12 @@ bool ortCheck(const OrtApi* api, OrtStatus* status, QString* errorOut) {
 QStringList buildOrtLibraryCandidates() {
     QStringList candidates;
 
+#ifdef Q_OS_ANDROID
+    // En Android 10+ (W^X / targetSdk 35), libonnxruntime.so va empaquetada en nativeLibraryDir.
+    candidates << QStringLiteral("libonnxruntime.so")
+               << QStringLiteral("onnxruntime");
+#endif
+
     // 1) Variable de entorno explícita FINILY_ONNXRUNTIME_LIB
     const QString envPath = qEnvironmentVariable("FINILY_ONNXRUNTIME_LIB").trimmed();
     if (!envPath.isEmpty()) {

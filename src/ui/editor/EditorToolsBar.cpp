@@ -56,6 +56,21 @@ QString EditorToolsBar::toolKeyName(ToolType tool) {
     return {};
 }
 
+QVector<EditorDropdownItem> EditorToolsBar::toolMenu(ToolType now) {
+    QVector<EditorDropdownItem> items;
+    for (const ToolSpec& spec : kBarTools) {
+        if (spec.tool == ToolType::Laser)
+            items.append({kElementsId, tr("Elementos"), {}, kElements});
+        EditorDropdownItem item{int(spec.tool), {}, {}, QString::fromLatin1(spec.icon)};
+        for (const auto& tool : shortcuts::kTools)
+            if (QLatin1String(tool.id) == QLatin1String(spec.shortcut))
+                item.label = QString::fromUtf8(tool.name);
+        item.checked = spec.tool == barToolFor(now);
+        items.append(item);
+    }
+    return items;
+}
+
 void EditorToolsBar::setElementsOpen(bool open) {
     if (std::exchange(m_elementsOpen, open) != open)
         rebuild(side());

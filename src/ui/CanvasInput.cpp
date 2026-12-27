@@ -9,6 +9,7 @@
 #include "engine/LiveStroke.h"
 #include "engine/PdfEngine.h"
 #include "engine/PdfPageCache.h"
+#include "engine/SmartCalc.h"
 #include "engine/SmartGuides.h"
 #include "engine/TextEngine.h"
 
@@ -16,6 +17,7 @@
 #include <QDebug>
 #include <QFontMetricsF>
 #include <QGuiApplication>
+#include <QInputMethod>
 #include <QLineEdit>
 #include <QPointF>
 #include <QPolygonF>
@@ -154,6 +156,8 @@ void CanvasWidget::cancelInteraction() {
     clearEraserCursor();
     m_liveInk.reset(m_liveInkLayer);
     m_lastLiveDirtyRect = {};
+    m_lastShapeDirtyRect = {};
+    m_lastLassoDirtyRect = {};
     m_hasActiveStroke = false;
     m_hasActiveShape = false;
     m_holdSnappedToShape = false;
@@ -181,36 +185,75 @@ void CanvasWidget::beginInput(const QPointF& screenPos,
     if (m_mode != InteractionMode::None) {
         return;
     }
+    if (m_pullBack && m_pullBack->state() == QAbstractAnimation::Running)
+        m_pullBack->setCurrentTime(m_pullBack->duration()); // la hoja no se mueve bajo el lápiz
     if (m_zoomAnimation->state() == QAbstractAnimation::Running) {
         m_zoomAnimation->stop();
         invalidateStaticCache();
     }
-    clearPenCursor();
+    const QPointF world = screenToWorld(screenPos);
+    const bool showPenOnDown = tabletUi() && (m_tabletPointerVisible || m_presentationMode)
+        && isHardwarePen && !isEraserTip && !m_spaceHeld
+        && (m_tool == ToolType::Pen || m_tool == ToolType::Ballpoint
+            || m_tool == ToolType::Highlighter || m_tool == ToolType::Laser
+            || m_tool == ToolType::Shape || m_tool == ToolType::Polyline
+            || m_tool == ToolType::Text || m_presentationMode);
+    if (showPenOnDown)
+        updatePenCursor(world, true);
+    else
+        clearPenCursor();
     clearEraserCursor();
     const bool hadTextEditorOpen = (m_textEditor != nullptr)
-        || (m_textEditorClosedMs > 0 && (nowMs() - m_textEditorClosedMs) < 120);
-    setFocus(Qt::MouseFocusReason);
-    finishTextEditor(true);
+        || (m_textEditorClosedMs > 0 && (nowMs() - m_textEditorClosedMs) < 180);
+    const bool mayOpenTextEditor = !hadTextEditorOpen && !isEraserTip && !m_spaceHeld
+        && button == Qt::LeftButton && m_tool == ToolType::Text;
+    const double textHitTol = (tabletUi() ? 12.0 : 8.0) / std::max(0.05, m_doc.viewport().zoom);
+    const QString activeEditorId = m_textEditor ? m_textEditor->editingId : QString();
+    const bool hitExistingText = hadTextEditorOpen && m_tool == ToolType::Text
+        && button == Qt::LeftButton
+        && std::any_of(m_doc.texts().cbegin(), m_doc.texts().cend(),
+                       [&](const TextItem& item) { return hitTextBody(item, world, textHitTol); });
+    const bool hitOtherExistingText = hadTextEditorOpen && m_tool == ToolType::Text
+        && button == Qt::LeftButton
+        && std::any_of(m_doc.texts().cbegin(), m_doc.texts().cend(), [&](const TextItem& item) {
+               return item.id != activeEditorId && hitTextBody(item, world, textHitTol);
+           });
+    if (m_textEditor)
+        m_textEditor->finish(true, /*hideIme=*/!hitOtherExistingText);
+    if (!mayOpenTextEditor && !hasFocus())
+        setFocus(Qt::MouseFocusReason);
     m_rightClickPending = false;
     m_rightClickAnchorId.clear();
     if (m_polylineActive && button == Qt::RightButton) {
         finishActivePolyline();
         return;
     }
-    const QPointF world = screenToWorld(screenPos);
     if (hadTextEditorOpen && m_tool == ToolType::Text && button == Qt::LeftButton) {
-        const double tol = 8.0 / std::max(0.05, m_doc.viewport().zoom);
-        const bool hitExisting = std::any_of(
-            m_doc.texts().cbegin(), m_doc.texts().cend(),
-            [&](const TextItem& item) { return hitTextBody(item, world, tol); });
-        if (!hitExisting) {
+        if (!hitExistingText) {
+            if (!hasFocus())
+                setFocus(Qt::MouseFocusReason);
+            if (auto* im = QGuiApplication::inputMethod(); im && im->isVisible())
+                im->hide();
             clearSelection();
             emit stateChanged();
             update();
             return;
         }
     }
+    if (m_touchSelectionActive && !isHardwarePen && !isEraserTip && !m_spaceHeld && button == Qt::LeftButton) {
+        m_activeGuides.clear();
+        if (isCroppingImage()) {
+            beginCropDrag(world);
+            return;
+        }
+        tryBeginSelectTool(world);
+        return;
+    }
     if ((isEraserTip || m_tool == ToolType::Eraser) && button == Qt::LeftButton) {
+        if (m_hwAutoTimer)
+            m_hwAutoTimer->stop();
+        if (m_formulaAutoTimer)
+            m_formulaAutoTimer->stop();
         if (m_polylineActive) {
             cancelActivePolyline();
         }
@@ -269,6 +312,10 @@ void CanvasWidget::beginInput(const QPointF& screenPos,
         return;
     }
     if (m_tool == ToolType::Fill) {
+        if (!isActiveLayerEditable()) {
+            emit toastRequested(tr("La capa activa está oculta o bloqueada"));
+            return;
+        }
         beginFillAt(world);
         return;
     }
@@ -285,6 +332,10 @@ void CanvasWidget::beginInput(const QPointF& screenPos,
         return;
     }
     if (m_tool == ToolType::Select || m_tool == ToolType::Lasso || m_tool == ToolType::Text) {
+        return;
+    }
+    if (!isActiveLayerEditable()) {
+        emit toastRequested(tr("La capa activa está oculta o bloqueada"));
         return;
     }
 
@@ -349,11 +400,7 @@ void CanvasWidget::movePan(const QPointF& screen) {
     clampFiniteViewport();
     if (m_viewportSettleTimer)
         m_viewportSettleTimer->stop();
-    if (scrollStaticCacheToViewport()) {
-        update();
-    } else {
-        invalidateStaticCache();
-    }
+    showScrolled();
 }
 
 void CanvasWidget::updateHoverCursors(const QPointF& world, bool eraser, Qt::KeyboardModifiers mods) {
@@ -419,7 +466,10 @@ void CanvasWidget::updateHoverCursors(const QPointF& world, bool eraser, Qt::Key
     }
     const bool showPen = !eraser && !m_spaceHeld
         && (m_tool == ToolType::Pen || m_tool == ToolType::Ballpoint
-            || m_tool == ToolType::Highlighter || m_tool == ToolType::Laser);
+            || m_tool == ToolType::Highlighter || m_tool == ToolType::Laser
+            || (tabletUi() && (m_tabletPointerVisible || m_presentationMode)
+                && (m_tool == ToolType::Shape || m_tool == ToolType::Polyline
+                    || m_tool == ToolType::Text || m_presentationMode)));
     updatePenCursor(world, showPen);
     updateEraserCursor(world, eraser || (m_tool == ToolType::Eraser));
 }
@@ -584,13 +634,18 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
         const auto& images = m_doc.images();
         const LassoTargetFilter filter =
             (m_tool == ToolType::Lasso) ? m_lassoFilter : LassoTargetFilter{};
-        // La capa base queda fuera del lazo: el profe encierra solo sus anotaciones.
+        // La capa base y las capas ocultas/bloqueadas quedan fuera del lazo.
+        QVector<Stroke> selectableStrokes;
+        for (const auto& stroke : strokes) {
+            if (isLayerEditable(stroke.layerId))
+                selectableStrokes.append(stroke);
+        }
         QVector<ShapeItem> selectableShapes;
         for (const auto& shape : shapes) {
-            if (!shape.baseLayer)
+            if (!shape.baseLayer && isLayerEditable(shape.layerId))
                 selectableShapes.append(shape);
         }
-        selectByLasso(m_lassoPolygon, strokes, selectableShapes,
+        selectByLasso(m_lassoPolygon, selectableStrokes, selectableShapes,
                       m_selectedStrokeIds, m_selectedShapeIds, filter);
         // Un arco no se mueve sin su figura: se descolocaba del vértice.
         for (const auto& shape : shapes) {
@@ -602,7 +657,7 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
             const bool isRectSelect = (m_tool == ToolType::Select || m_touchSelectionActive);
             const QRectF selR = m_lassoPolygon.boundingRect();
             for (const auto& text : texts) {
-                if (text.baseLayer)
+                if (text.baseLayer || !isLayerEditable(text.layerId))
                     continue;
                 const QRectF tb = text.bounds.isEmpty() ? textBounds(text) : text.bounds;
                 const QPolygonF tQuad = textOrientedQuad(text);
@@ -616,7 +671,7 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
                 }
             }
             for (const auto& image : images) {
-                if (image.isPdfPage || image.baseLayer)
+                if (image.isPdfPage || image.baseLayer || !isLayerEditable(image.layerId))
                     continue;
                 if (isRectSelect ? image.rect.intersects(selR)
                                  : m_lassoPolygon.containsPoint(image.rect.center(), Qt::OddEvenFill)) {
@@ -626,21 +681,65 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
         }
         expandLassoSelection();
         if (!hasLassoSelection()) {
-            const double tapTol = 8.0 / zoom;
+            const double tapTol = (tabletUi() ? 14.0 : 8.0) / zoom;
+            const auto unrotateImgPt = [](const ImageItem& img, const QPointF& pt) {
+                if (std::abs(img.rotationDeg) <= 1e-3)
+                    return pt;
+                const QPointF c = img.rect.center();
+                const double rad = qDegreesToRadians(-img.rotationDeg);
+                const QPointF d = pt - c;
+                return QPointF(c.x() + d.x() * std::cos(rad) - d.y() * std::sin(rad),
+                               c.y() + d.x() * std::sin(rad) + d.y() * std::cos(rad));
+            };
             if (filter.shapes) {
+                const ShapeItem* hit = nullptr;
                 for (auto it = shapes.crbegin(); it != shapes.crend(); ++it) {
-                    if (!it->baseLayer && it->kind != ShapeKind::ShadedRegion
+                    if (!it->baseLayer && isLayerEditable(it->layerId)
+                        && it->kind != ShapeKind::ShadedRegion
                         && hitTestShape(*it, world, tapTol)) {
-                        m_selectedShapeId = it->id;
+                        hit = &*it;
+                        break;
+                    }
+                }
+                if (!hit) {
+                    for (const bool shading : {false, true}) {
+                        for (auto it = shapes.crbegin(); it != shapes.crend(); ++it) {
+                            if (!it->baseLayer && isLayerEditable(it->layerId)
+                                && (it->kind == ShapeKind::ShadedRegion) == shading
+                                && containsShapeInterior(*it, world)) {
+                                hit = &*it;
+                                break;
+                            }
+                        }
+                        if (hit)
+                            break;
+                    }
+                }
+                if (hit) {
+                    if (!hit->groupId.isEmpty() || !hit->shadeBoundary.isEmpty())
+                        expandLassoSelection(hit->id);
+                    else
+                        m_selectedShapeId = hit->id;
+                }
+            }
+            if (filter.ink && !hasLassoSelection() && m_selectedShapeId.isEmpty()) {
+                for (auto it = strokes.crbegin(); it != strokes.crend(); ++it) {
+                    if (isLayerEditable(it->layerId) && hitTestStroke(*it, world, tapTol)) {
+                        m_selectedStrokeIds.insert(it->id);
+                        expandLassoSelection();
                         break;
                     }
                 }
             }
-            if (filter.images && m_selectedShapeId.isEmpty()) {
+            if (filter.images && !hasLassoSelection() && m_selectedShapeId.isEmpty()) {
                 for (qsizetype i = images.size(); i-- > 0;) {
-                    if (!images.at(i).isPdfPage && !images.at(i).baseLayer
-                        && images.at(i).rect.contains(world)) {
-                        m_selectedImageId = images.at(i).id;
+                    const auto& img = images.at(i);
+                    if (!img.isPdfPage && !img.baseLayer && isLayerEditable(img.layerId)
+                        && img.rect.contains(unrotateImgPt(img, world))) {
+                        if (!img.groupId.isEmpty())
+                            expandLassoSelection(img.id);
+                        else
+                            m_selectedImageId = img.id;
                         break;
                     }
                 }
@@ -793,8 +892,12 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
             update();
         }
         if (m_erasedAnything) {
+            reconcilePendingAutoInk(&m_snapshotBeforeErase.strokes,
+                                    /*restartTimers=*/(m_tool != ToolType::Eraser));
             pushUndoSnapshot(m_snapshotBeforeErase);
             documentChanged = true;
+        } else if (m_tool != ToolType::Eraser) {
+            reconcilePendingAutoInk(nullptr, /*restartTimers=*/true);
         }
         m_snapshotBeforeErase = {};
         m_erasedAnything = false;
@@ -872,9 +975,38 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
         }
         documentChanged = true;
         m_doc.appendStrokeWithUndo(m_activeStroke);
+        if (m_hwConfig.autoEnabled && !m_holdSnappedToShape && m_hwAutoTimer
+            && (m_activeStroke.tool == ToolType::Pen || m_activeStroke.tool == ToolType::Ballpoint)) {
+            if (m_hwPendingEpoch != m_doc.sessionEpoch() || m_hwPendingPage != m_doc.currentPageIndex()) {
+                m_hwPendingStrokeIds.clear();
+                m_hwPendingBounds = {};
+                m_hwPendingEpoch = m_doc.sessionEpoch();
+                m_hwPendingPage = m_doc.currentPageIndex();
+            }
+            m_hwPendingStrokeIds.append(m_activeStroke.id);
+            m_hwPendingBounds = m_hwPendingBounds.isEmpty()
+                ? m_activeStroke.bounds
+                : m_hwPendingBounds.united(m_activeStroke.bounds);
+            m_hwAutoTimer->start(750);
+        }
         if (m_smartCalcEnabled
             && (m_activeStroke.tool == ToolType::Pen || m_activeStroke.tool == ToolType::Ballpoint)) {
             runSmartCalcIfEquals();
+        }
+        if (m_formulaAutoEnabled && !m_holdSnappedToShape && m_formulaAutoTimer
+            && (m_activeStroke.tool == ToolType::Pen || m_activeStroke.tool == ToolType::Ballpoint)) {
+            if (m_formulaPendingEpoch != m_doc.sessionEpoch()
+                || m_formulaPendingPage != m_doc.currentPageIndex()) {
+                m_formulaPendingStrokeIds.clear();
+                m_formulaPendingBounds = {};
+                m_formulaPendingEpoch = m_doc.sessionEpoch();
+                m_formulaPendingPage = m_doc.currentPageIndex();
+            }
+            m_formulaPendingStrokeIds.append(m_activeStroke.id);
+            m_formulaPendingBounds = m_formulaPendingBounds.isEmpty()
+                ? m_activeStroke.bounds
+                : m_formulaPendingBounds.united(m_activeStroke.bounds);
+            m_formulaAutoTimer->start(800);
         }
         m_hasActiveStroke = false;
         skipFullRepaint = appendStrokeToStaticCache(m_activeStroke);
@@ -886,6 +1018,8 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
 
     m_mode = InteractionMode::None;
     dropInteractionSnapshots();
+    m_lastShapeDirtyRect = {};
+    m_lastLassoDirtyRect = {};
     m_idleMemoryTimer->start(); // la calma se cuenta desde el último trazo, no entre dos letras
     m_linkedPreview = false;
     m_activeGuides.clear();

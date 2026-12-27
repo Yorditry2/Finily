@@ -21,9 +21,13 @@ constexpr int kLowerButton = 1;
 constexpr int kUpperButton = 2;
 
 std::atomic<bool> g_ready{false};
+std::atomic<int> g_imeBottomPx{0};
 QWindow* g_window = nullptr;
 QPointingDevice* g_pen = nullptr;
 QPointingDevice* g_eraser = nullptr;
+std::function<void(const Recovery&)> g_recovery;
+std::function<void(const QString&)> g_photoReady;
+std::function<void(int)> g_imeChanged;
 
 QPointingDevice* makeDevice(const QString& name, qint64 id, QPointingDevice::PointerType type) {
     using Cap = QInputDevice::Capability;
@@ -41,7 +45,11 @@ void installPen(QWindow* window) {
     g_pen = makeDevice(QStringLiteral("Finily pen"), 0xF1, QPointingDevice::PointerType::Pen);
     g_eraser = makeDevice(QStringLiteral("Finily eraser"), 0xF2, QPointingDevice::PointerType::Eraser);
     g_ready = true;
-    QObject::connect(qApp, &QCoreApplication::aboutToQuit, qApp, [] { g_ready = false; });
+    QObject::connect(qApp, &QCoreApplication::aboutToQuit, qApp, [] {
+        g_ready = false;
+        g_imeBottomPx = 0;
+        g_imeChanged = {};
+    });
 }
 
 QString publicDirectory(const char* type) {
@@ -66,12 +74,75 @@ bool installPackage(const QString& path) {
                                          QJniObject::fromString(path).object<jstring>());
 }
 
+void recoverLibrary(const QString& library, std::function<void(const Recovery&)> progress) {
+    g_recovery = std::move(progress);
+    QNativeInterface::QAndroidApplication::runOnAndroidMainThread([library] {
+        QJniObject activity = QNativeInterface::QAndroidApplication::context();
+        if (activity.isValid())
+            activity.callMethod<void>("recoverLibrary", "(Ljava/lang/String;)V",
+                                      QJniObject::fromString(library).object<jstring>());
+    });
+}
+
+void takePhoto(std::function<void(const QString& path)> onReady) {
+    g_photoReady = std::move(onReady);
+    QNativeInterface::QAndroidApplication::runOnAndroidMainThread([] {
+        QJniObject activity = QNativeInterface::QAndroidApplication::context();
+        const bool ok = activity.isValid() && activity.callMethod<jboolean>("takePhoto", "()Z");
+        if (!ok && g_ready) {
+            QMetaObject::invokeMethod(qApp, [] {
+                if (auto cb = std::exchange(g_photoReady, {}))
+                    cb(QString());
+            }, Qt::QueuedConnection);
+        }
+    });
+}
+
+void setImeInsetCallback(std::function<void(int bottomPx)> onChanged) {
+    g_imeChanged = std::move(onChanged);
+}
+
+int imeBottomInsetPx() {
+    return g_imeBottomPx.load();
+}
+
 } // namespace finily::android
 
 using namespace finily::android;
 
 extern "C" JNIEXPORT jboolean JNICALL Java_app_finily_FinilyActivity_penReady(JNIEnv*, jclass) {
     return g_ready;
+}
+
+extern "C" JNIEXPORT void JNICALL Java_app_finily_FinilyActivity_recovery(JNIEnv*, jclass, jint phase, jint notebooks,
+                                                                          jint failed) {
+    if (!g_ready)
+        return;
+    QMetaObject::invokeMethod(qApp, [r = Recovery{Recovery::Phase(phase), notebooks, failed}] {
+        if (g_recovery)
+            g_recovery(r);
+    }, Qt::QueuedConnection);
+}
+
+extern "C" JNIEXPORT void JNICALL Java_app_finily_FinilyActivity_photoTaken(JNIEnv*, jclass, jstring jpath) {
+    if (!g_ready)
+        return;
+    const QString path = jpath ? QJniObject(jpath).toString() : QString();
+    QMetaObject::invokeMethod(qApp, [path] {
+        if (auto cb = std::exchange(g_photoReady, {}))
+            cb(path);
+    }, Qt::QueuedConnection);
+}
+
+extern "C" JNIEXPORT void JNICALL Java_app_finily_FinilyActivity_imeInsetChanged(JNIEnv*, jclass, jint bottomPx) {
+    const int px = std::max(0, int(bottomPx));
+    g_imeBottomPx.store(px);
+    if (!g_ready)
+        return;
+    QMetaObject::invokeMethod(qApp, [px] {
+        if (g_imeChanged)
+            g_imeChanged(px);
+    }, Qt::QueuedConnection);
 }
 
 // Corre en el hilo de Android: la cola de eventos de Qt admite otros hilos y conserva el orden.

@@ -97,8 +97,11 @@ void CanvasWidget::afterPageLoaded(bool structureChanged) {
         m_viewportSettleTimer->stop();
     cancelPendingInkPacing();
     stopShapePulse();
+    finishHandwritingTransition(false);
     clearPenCursor();
     m_holdTimer->stop();
+    clearPendingHandwriting();
+    clearPendingFormula();
     m_laserTimer->stop();
     m_laserLines.clear();
     m_lastFillId.clear();
@@ -368,9 +371,29 @@ void CanvasWidget::undo() {
         cancelActivePolyline();
         return;
     }
+    const QVector<QString> savedHwIds = m_hwPendingStrokeIds;
+    const QRectF savedHwBounds = m_hwPendingBounds;
+    const uint64_t savedHwEpoch = m_hwPendingEpoch;
+    const int savedHwPage = m_hwPendingPage;
+    const QVector<QString> savedFormulaIds = m_formulaPendingStrokeIds;
+    const QRectF savedFormulaBounds = m_formulaPendingBounds;
+    const uint64_t savedFormulaEpoch = m_formulaPendingEpoch;
+    const int savedFormulaPage = m_formulaPendingPage;
     const auto res = m_doc.undo();
-    if (res.applied)
+    if (res.applied) {
         afterPageLoaded(res.structureChanged);
+        if (!res.structureChanged && (!savedHwIds.isEmpty() || !savedFormulaIds.isEmpty())) {
+            m_hwPendingStrokeIds = savedHwIds;
+            m_hwPendingBounds = savedHwBounds;
+            m_hwPendingEpoch = savedHwEpoch;
+            m_hwPendingPage = savedHwPage;
+            m_formulaPendingStrokeIds = savedFormulaIds;
+            m_formulaPendingBounds = savedFormulaBounds;
+            m_formulaPendingEpoch = savedFormulaEpoch;
+            m_formulaPendingPage = savedFormulaPage;
+            reconcilePendingAutoInk(nullptr, /*restartTimers=*/(m_tool == ToolType::Pen || m_tool == ToolType::Ballpoint));
+        }
+    }
 }
 
 void CanvasWidget::redo() {
@@ -386,6 +409,9 @@ void CanvasWidget::clearBoard() {
     if (m_mode != InteractionMode::None)
         return;
     finishTextEditor(true);
+    clearPendingHandwriting();
+    clearPendingFormula();
+    finishHandwritingTransition(false);
     if (m_polylineActive)
         cancelActivePolyline();
     const DocumentSnapshot before = currentSnapshot();
@@ -665,7 +691,7 @@ QImage CanvasWidget::renderCurrentPageImage(const QSize& targetSize) const {
     const PageFormat fmt = m_doc.pageFormat();
     const bool landscape = (fmt == PageFormat::A4Landscape || fmt == PageFormat::Slide16x9
                             || fmt == PageFormat::A5Landscape || fmt == PageFormat::LetterLandscape
-                            || fmt == PageFormat::LegalLandscape);
+                            || fmt == PageFormat::LegalLandscape || fmt == PageFormat::Tablet);
     const QSize sz = targetSize.isEmpty() ? (landscape ? QSize(2260, 1600) : QSize(1600, 2260)) : targetSize;
     return pageThumbnail(m_doc.currentPageIndex(), sz);
 }

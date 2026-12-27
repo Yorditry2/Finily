@@ -30,12 +30,42 @@
 #include <utility>
 
 namespace finily {
+namespace {
+
+QPointF unrotateLassoImagePoint(const ImageItem& img, const QPointF& world) {
+    if (std::abs(img.rotationDeg) <= 1e-3)
+        return world;
+    const QPointF c = img.rect.center();
+    const double rad = qDegreesToRadians(-img.rotationDeg);
+    const QPointF d = world - c;
+    return QPointF(c.x() + d.x() * std::cos(rad) - d.y() * std::sin(rad),
+                   c.y() + d.x() * std::sin(rad) + d.y() * std::cos(rad));
+}
+
+int hitTestLassoImageHandle(const ImageItem& img, const QPointF& world, double zoom) {
+    const QPointF local = unrotateLassoImagePoint(img, world);
+    const int h = hitTestLassoHandle(img.rect, local, zoom);
+    if (h >= 0 && h < 4)
+        return h;
+    if (!img.locked) {
+        const double turnTol = (tabletUi() ? 18.0 : 12.0) / std::max(0.05, zoom);
+        const QPointF rotPt(img.rect.center().x(), img.rect.top() - 28.0 / std::max(0.05, zoom));
+        if (pointDistance(local, rotPt) <= turnTol)
+            return 4;
+    }
+    return -1;
+}
+
+} // namespace
 
 bool CanvasWidget::tryBeginLassoTool(const QPointF& world) {
     if (m_tool != ToolType::Lasso) {
         return false;
     }
     const double zoom = m_doc.viewport().zoom;
+    const double handleTol = (tabletUi() ? 14.0 : 8.0) / zoom;
+    const double turnTolPx = tabletUi() ? 18.0 : 12.0;
+    const double textTol = (tabletUi() ? 12.0 : 8.0) / zoom;
     if (hasLassoSelection()) {
         const int handle = hitTestLassoHandle(m_lassoBounds, world, zoom);
         if (handle >= 0) {
@@ -49,35 +79,64 @@ bool CanvasWidget::tryBeginLassoTool(const QPointF& world) {
             return true;
         }
     }
+    if (m_lassoFilter.shapes && !m_selectedShapeId.isEmpty()) {
+        if (const auto* selected = std::as_const(*this).findShapeById(m_selectedShapeId);
+            selected && !selected->baseLayer && isLayerEditable(selected->layerId)) {
+            const int vertex = hitTestHandle(*selected, world, handleTol);
+            if (vertex >= 0) {
+                m_shapeDragStartWorld = world;
+                startShapeEdit(*selected, InteractionMode::ShapeDragHandle, vertex);
+                return true;
+            }
+            const int side = hitTestResizeHandle(*selected, world, zoom);
+            if (side >= 0) {
+                m_shapeDragStartWorld = world;
+                startShapeEdit(*selected, InteractionMode::ShapeScale, side);
+                return true;
+            }
+            if (canTurnShape(*selected)
+                && pointDistance(world, shapeTurnHandle(*selected, zoom, activeFiniteSheetRect())) * zoom <= turnTolPx) {
+                m_shapeDragStartWorld = world;
+                startShapeEdit(*selected, InteractionMode::ShapeTurn, -1);
+                return true;
+            }
+            if (hitTestShape(*selected, world, handleTol) || containsShapeInterior(*selected, world)) {
+                m_shapeDragStartWorld = world;
+                startShapeEdit(*selected, InteractionMode::ShapeMove);
+                return true;
+            }
+        }
+    }
     if (m_lassoFilter.ink) {
         const auto& texts = m_doc.texts();
         for (qsizetype i = texts.size(); i-- > 0;) {
-            // La capa base de la diapositiva nunca es arrastrada por el lazo.
-            if (!texts.at(i).baseLayer && hitTextBody(texts.at(i), world, 8.0 / zoom)) {
+            const auto& t = texts.at(i);
+            // La capa base y las capas ocultas/bloqueadas nunca son arrastradas por el lazo.
+            if (t.baseLayer || !isLayerEditable(t.layerId))
+                continue;
+            if (t.id == m_selectedTextId && !t.locked && hitTestTextHandle(t, world) >= 0)
                 return false;
-            }
+            if (hitTextBody(t, world, textTol))
+                return false;
         }
     }
     if (m_lassoFilter.images) {
         for (const auto& image : m_doc.images()) {
-            if (image.id == m_selectedImageId && !image.isPdfPage) {
-                const int handle = hitTestLassoHandle(image.rect, world, zoom);
-                if ((handle >= 0 && handle < 4) || image.rect.contains(world)) {
+            if (image.id == m_selectedImageId && !image.isPdfPage && isLayerEditable(image.layerId)) {
+                const int handle = hitTestLassoImageHandle(image, world, zoom);
+                if (handle >= 0 || image.rect.contains(unrotateLassoImagePoint(image, world))) {
                     m_imageDragStartWorld = world;
-                    startImageEdit(image, (handle >= 0 && handle < 4) ? handle : -1);
+                    startImageEdit(image, handle);
                     return true;
                 }
             }
         }
     }
-    if (hasLassoSelection() && m_lassoBounds.contains(world)) {
-        startSelectionTransform(-1, world);
-        return true;
-    }
     clearSelection();
     m_mode = InteractionMode::LassoDraw;
     m_lassoRectOrigin = world;
     m_lassoPolygon.append(world);
+    m_lastLassoDirtyRect = {};
     update();
     return true;
 }
@@ -90,7 +149,21 @@ void CanvasWidget::moveLassoDraw(const QPointF& world) {
                || pointDistance(world, m_lassoPolygon.back()) * m_doc.viewport().zoom > 1.0) {
         m_lassoPolygon.append(world);
     }
-    update();
+    const Viewport& vp = m_doc.viewport();
+    const QRectF wb = m_lassoPolygon.boundingRect();
+    const QPointF offset(vp.x, vp.y);
+    const QRect next = wb.isNull()
+        ? QRect()
+        : QRectF(wb.topLeft() * vp.zoom + offset, wb.bottomRight() * vp.zoom + offset)
+              .toAlignedRect()
+              .adjusted(-14, -14, 14, 14)
+              .intersected(rect());
+    const QRect dirty = m_lastLassoDirtyRect.isEmpty() ? next : m_lastLassoDirtyRect.united(next);
+    m_lastLassoDirtyRect = next;
+    if (dirty.isEmpty())
+        update();
+    else
+        requestInkUpdate(dirty);
 }
 
 void CanvasWidget::moveLassoTransform(const QPointF& world) {

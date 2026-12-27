@@ -7,13 +7,19 @@
 #include <QElapsedTimer>
 #include <QFocusEvent>
 #include <QFontMetricsF>
+#include <QGuiApplication>
+#include <QInputMethod>
+#include <QInputMethodEvent>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPlainTextEdit>
 #include <QRegularExpression>
+#include <QTabletEvent>
 #include <QTextBlock>
 #include <QTextOption>
+#include <QTimer>
+#include <QWheelEvent>
 
 #include <algorithm>
 #include <cmath>
@@ -41,6 +47,9 @@ public:
         setLineWrapMode(QPlainTextEdit::NoWrap);
         setTabChangesFocus(false);
         setMouseTracking(true);
+        setAttribute(Qt::WA_InputMethodEnabled, true);
+        setInputMethodHints(Qt::ImhMultiLine);
+        openedClock.start();
         // El recuadro siempre es tan alto como el texto: nada se desplaza ni se esconde.
         for (QScrollBar* bar : {verticalScrollBar(), horizontalScrollBar()})
             connect(bar, &QScrollBar::valueChanged, bar, [bar] { bar->setValue(0); });
@@ -55,9 +64,11 @@ public:
     double origWrapWidth = 0.0;
     QString origText;
     QString editingId; // id del TextItem existente que se edita (vacío si es nuevo)
+    int minEditorWidth = 180;
     std::function<void(const QString&)> commit;
     std::function<void()> onClosed;
     std::function<void()> onStyleChanged;
+    std::function<void()> onGeometryChanged;
 
     QString text() const { return toPlainText(); }
     void setText(const QString& s) { setPlainText(s); }
@@ -86,10 +97,20 @@ public:
         }
     }
 
-    void adjustSizeToText(int minW = 180) {
+    // Con las letras de la tableta el alto no es entero y al último renglón le faltaría un píxel.
+    static double lineHeight(const QFontMetricsF& fm) {
+        return tabletUi() ? std::ceil(fm.lineSpacing()) : fm.lineSpacing();
+    }
+
+    void adjustSizeToText(int minW = -1) {
+        if (minW > 0)
+            minEditorWidth = minW;
+        const int effectiveMinW = minEditorWidth;
         const QFontMetricsF fm(font());
         if (draft.wrapWidth > 0.0) {
-            setFixedWidth(wrapWidthPx());
+            const int targetWrapW = wrapWidthPx();
+            if (width() != targetWrapW)
+                setFixedWidth(targetWrapW);
             document()->setTextWidth(std::max(24.0, double(viewport()->width())));
             int visualLines = 0;
             for (QTextBlock blk = document()->begin(); blk.isValid(); blk = blk.next()) {
@@ -97,18 +118,26 @@ public:
                 visualLines += (lay && lay->lineCount() > 0) ? lay->lineCount() : 1;
             }
             const int lineCount = std::max(1, visualLines);
-            const int targetH = std::max(32, int(std::ceil(fm.lineSpacing() * lineCount)) + 20);
-            resize(width(), targetH);
+            const int targetH = std::max(32, int(std::ceil(lineHeight(fm) * lineCount)) + 20);
+            if (targetH != height())
+                resize(width(), targetH);
             return;
         }
-        const QStringList lines = toPlainText().split(QLatin1Char('\n'));
+        QStringList lines = toPlainText().split(QLatin1Char('\n'));
+        if (!preeditText.isEmpty() && !lines.isEmpty()) {
+            const QTextCursor c = textCursor();
+            const int blkNum = std::clamp(c.blockNumber(), 0, int(lines.size()) - 1);
+            const int col = std::clamp(c.positionInBlock(), 0, int(lines[blkNum].size()));
+            lines[blkNum].insert(col, preeditText);
+        }
         qreal maxW = 0.0;
         for (const QString& ln : lines)
             maxW = std::max(maxW, fm.horizontalAdvance(ln));
         const int lineCount = std::max(1, int(lines.size()));
-        const int targetH = std::max(32, int(std::ceil(fm.lineSpacing() * lineCount)) + 20);
-        const int targetW = std::max(minW, int(std::ceil(maxW)) + 30);
-        resize(targetW, targetH);
+        const int targetH = std::max(32, int(std::ceil(lineHeight(fm) * lineCount)) + 20);
+        const int targetW = std::max(effectiveMinW, int(std::ceil(maxW)) + 30);
+        if (targetW != width() || targetH != height())
+            resize(targetW, targetH);
     }
 
     void applyTextStyle(double zoom, const QColor& textColor) {
@@ -129,12 +158,31 @@ public:
             .arg(textColor.name(), kMarkBlue.name()));
     }
 
-    void finish(bool accept) {
+    void finish(bool accept, bool hideIme = true) {
         if (done)
             return;
         done = true;
-        const auto value = toPlainText();
+        penTracking = false;
+        QString value;
+        if (accept) {
+            if (auto* im = QGuiApplication::inputMethod())
+                im->commit();
+            value = toPlainText();
+            if (!preeditText.isEmpty()) {
+                value = effectivePlainText();
+                preeditText.clear();
+            }
+        } else {
+            if (auto* im = QGuiApplication::inputMethod())
+                im->reset();
+            preeditText.clear();
+        }
         hide();
+        QWidget* focus = QApplication::focusWidget();
+        if (hideIme && (!focus || focus == this || focus == parentWidget())) {
+            if (auto* im = QGuiApplication::inputMethod())
+                im->hide();
+        }
         if (accept && commit)
             commit(value);
         if (onClosed)
@@ -210,6 +258,12 @@ protected:
     }
 
     bool event(QEvent* event) override {
+        if (event->type() == QEvent::RequestSoftwareInputPanel) {
+            if (QInputMethod* im = QGuiApplication::inputMethod(); im && im->isVisible()) {
+                event->accept();
+                return true;
+            }
+        }
         if (event->type() == QEvent::ShortcutOverride) {
             const auto* ke = static_cast<QKeyEvent*>(event);
             const auto k = ke->key();
@@ -245,17 +299,96 @@ protected:
         detectListPrefix();
     }
 
+    void inputMethodEvent(QInputMethodEvent* event) override {
+        preeditText = event->preeditString();
+        const QSize before = size();
+        QPlainTextEdit::inputMethodEvent(event);
+        if (!done) {
+            if (!event->commitString().isEmpty())
+                detectListPrefix();
+            adjustSizeToText();
+            if (size() != before && onGeometryChanged)
+                onGeometryChanged();
+        }
+    }
+
+    void wheelEvent(QWheelEvent* event) override {
+        event->accept();
+    }
+
+    void tabletEvent(QTabletEvent* event) override {
+        switch (event->type()) {
+        case QEvent::TabletPress:
+            penTracking = true;
+            if (!hasFocus())
+                setFocus(Qt::MouseFocusReason);
+            setTextCursor(cursorForPosition(viewport()->mapFrom(this, event->position().toPoint())));
+            if (QInputMethod* im = QGuiApplication::inputMethod(); im && !im->isVisible())
+                im->show();
+            event->accept();
+            return;
+        case QEvent::TabletMove:
+            if (penTracking && event->buttons().testFlag(Qt::LeftButton)) {
+                QTextCursor c = textCursor();
+                const QTextCursor hit =
+                    cursorForPosition(viewport()->mapFrom(this, event->position().toPoint()));
+                c.setPosition(hit.position(), QTextCursor::KeepAnchor);
+                setTextCursor(c);
+                event->accept();
+                return;
+            }
+            event->ignore();
+            return;
+        case QEvent::TabletRelease:
+            if (penTracking) {
+                penTracking = false;
+                event->accept();
+                return;
+            }
+            // Deja pasar el release del toque de apertura hacia CanvasWidget para limpiar m_tabletTipDown/m_tabletActive.
+            event->ignore();
+            return;
+        default:
+            event->ignore();
+            return;
+        }
+    }
+
     void focusOutEvent(QFocusEvent* event) override {
         QPlainTextEdit::focusOutEvent(event);
+        // Ignorar pérdidas transitorias provocadas por el teclado virtual/IME o popups en Android.
+        if (event->reason() == Qt::ActiveWindowFocusReason
+            || event->reason() == Qt::PopupFocusReason) {
+            return;
+        }
         // No cerrar el editor si el foco pasa a un campo de la barra/popover (ej. #HEX de color).
-        if (QWidget* next = QApplication::focusWidget()) {
+        QWidget* next = QApplication::focusWidget();
+        if (next) {
             if (next != this && next != parentWidget() && next->window() == window())
                 return;
+        } else {
+            if (openedClock.isValid() && openedClock.elapsed() < 450) {
+                QTimer::singleShot(0, this, [this] {
+                    if (!done && isVisible() && !QApplication::focusWidget())
+                        setFocus(Qt::OtherFocusReason);
+                });
+            }
+            return;
         }
         finish(true);
     }
 
 private:
+    QString effectivePlainText() const {
+        const QString base = toPlainText();
+        if (preeditText.isEmpty())
+            return base;
+        const QTextCursor c = textCursor();
+        const int start = std::clamp(std::min(c.selectionStart(), c.selectionEnd()), 0, int(base.size()));
+        const int end = std::clamp(std::max(c.selectionStart(), c.selectionEnd()), start, int(base.size()));
+        return base.left(start) + preeditText + base.mid(end);
+    }
+
     // Escribir "- ", "* " o "1. " al iniciar línea activa la lista sin estorbar
     // la edición normal: se retira el prefijo tecleado y lo aplica el motor.
     void detectListPrefix() {
@@ -278,10 +411,13 @@ private:
     }
 
     bool done = false;
+    bool penTracking = false;
     bool wrapHandleActive = false;
     bool wrapHandleHovered = false;
     double wrapHandleStartX = 0.0;
     double wrapStartWidth = 0.0;
+    QString preeditText;
+    QElapsedTimer openedClock;
 };
 
 // Los ángulos de una figura elegida se dibujan con ella, encima de la hoja guardada.

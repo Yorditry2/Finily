@@ -5,7 +5,6 @@
 #include "ui/Motion.h"
 #include "ui/TouchInput.h"
 #include "ui/WelcomeScreen.h"
-#include <QInputMethod>
 #include <QKeyEvent>
 #include <QWindow>
 #else
@@ -21,6 +20,8 @@
 #include "ui/FloatingToolbar.h"
 #include "ui/HomeScreen.h"
 #include "ui/editor/EditorModals.h"
+#include "ui/editor/EditorSheet.h"
+#include "ui/home/GlassSheet.h"
 #include "ui/home/HomeTheme.h"
 #include "ui/home/HomeMotion.h"
 #include "ui/home/NewBoardSheet.h"
@@ -41,14 +42,18 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QInputMethod>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QKeySequence>
 #include <QLineEdit>
 #include <QMetaObject>
 #include <QMouseEvent>
+#include <QPlainTextEdit>
 #include <QPointer>
 #include <QProcess>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QShortcut>
 #include <QStackedWidget>
 #include <QStandardPaths>
@@ -58,6 +63,7 @@
 #include <QWindow>
 
 #include <algorithm>
+#include <cmath>
 
 
 namespace finily {
@@ -85,7 +91,7 @@ MainWindow::MainWindow() {
 #endif
     resize(1360, 840);
 #ifndef Q_OS_ANDROID // ahí la ventana es siempre la pantalla entera
-    setMinimumSize(960, 640);
+    setMinimumSize(tabletUi() ? QSize(560, 480) : QSize(960, 640)); // de pie o en media pantalla
 #endif
 
     setupEditorPage();
@@ -294,6 +300,12 @@ void MainWindow::setupToolbarConnections() {
         if (saveAndShowHome())
             showWelcome();
     });
+#ifdef Q_OS_ANDROID
+    connect(m_toolbar, &FloatingToolbar::recoverRequested, this, [this] {
+        if (saveAndShowHome())
+            m_homeScreen->recoverNotebooks();
+    });
+#endif
     connect(m_toolbar, &FloatingToolbar::padActionsChanged, this, &MainWindow::reloadPadActions);
     if (m_canvas) {
         connect(m_canvas, &CanvasWidget::tabletActionTriggered, this, &MainWindow::executeTabletAction);
@@ -505,6 +517,11 @@ void MainWindow::setupUpdateCallbacks() {
 
     QTimer::singleShot(3000, this, [this] {
         if (m_updater)
+            m_updater->checkForUpdates(false);
+    });
+    // En una tableta la app sigue viva días enteros: también se mira al volver a ella.
+    connect(qApp, &QGuiApplication::applicationStateChanged, m_updater, [this](Qt::ApplicationState state) {
+        if (tabletUi() && state == Qt::ApplicationActive && !m_availableUpdate.valid)
             m_updater->checkForUpdates(false);
     });
 }
@@ -1303,6 +1320,63 @@ void MainWindow::closeEvent(QCloseEvent* event) {
     event->accept();
 }
 
+void MainWindow::applyImeBottomInset(int logicalPx) {
+    m_imeLogicalInset = std::max(0, logicalPx);
+    QWidget* fw = QApplication::focusWidget();
+    if (m_imeShiftedPopover && (m_imeLogicalInset == 0 || !fw || !m_imeShiftedPopover->isAncestorOf(fw))) {
+        m_imeShiftedPopover->move(m_imePopoverOrigPos);
+        m_imeShiftedPopover.clear();
+    }
+    for (GlassSheet* sheet : findChildren<GlassSheet*>()) {
+        if (sheet)
+            sheet->setImeBottomInset(sheet->isVisible() ? m_imeLogicalInset : 0);
+    }
+    for (EditorSheet* sheet : findChildren<EditorSheet*>()) {
+        if (sheet)
+            sheet->setImeBottomInset(sheet->isVisible() ? m_imeLogicalInset : 0);
+    }
+    if (m_toolbar)
+        m_toolbar->setImeBottomInset(m_imeLogicalInset);
+    if (m_canvas && m_canvas->isInlineTextEditing())
+        m_canvas->keepTextEditorInView();
+
+    if (m_imeLogicalInset <= 0 || !fw || (m_canvas && m_canvas->isAncestorOf(fw)))
+        return;
+    if (!qobject_cast<QLineEdit*>(fw) && !qobject_cast<QPlainTextEdit*>(fw))
+        return;
+
+    const int safeBottom = height() - m_imeLogicalInset - 16;
+    for (QWidget* w = fw->parentWidget(); w && w != this; w = w->parentWidget()) {
+        if (auto* sa = qobject_cast<QScrollArea*>(w)) {
+            sa->ensureWidgetVisible(fw, 12, 24);
+            const int bottomAfter = fw->mapTo(this, QPoint(0, fw->height())).y();
+            if (bottomAfter > safeBottom && sa->verticalScrollBar())
+                sa->verticalScrollBar()->setValue(sa->verticalScrollBar()->value() + (bottomAfter - safeBottom));
+            break;
+        }
+    }
+
+    const int fwBottom = fw->mapTo(this, QPoint(0, fw->height())).y();
+    if (fwBottom <= safeBottom)
+        return;
+    for (QWidget* w = fw->parentWidget(); w && w != this; w = w->parentWidget()) {
+        QWidget* p = w->parentWidget();
+        if (p != this && p != m_homeScreen)
+            continue;
+        if (qobject_cast<GlassSheet*>(w) || qobject_cast<EditorSheet*>(w)
+            || w == m_stack || w == m_container || w == m_toolbar || w == m_homeScreen)
+            break;
+        if (m_imeShiftedPopover != w) {
+            if (m_imeShiftedPopover)
+                m_imeShiftedPopover->move(m_imePopoverOrigPos);
+            m_imeShiftedPopover = w;
+            m_imePopoverOrigPos = w->pos();
+        }
+        w->move(w->x(), std::max(12, w->y() - (fwBottom - safeBottom)));
+        break;
+    }
+}
+
 #ifdef Q_OS_ANDROID
 void MainWindow::showEvent(QShowEvent* event) {
     QMainWindow::showEvent(event);
@@ -1315,11 +1389,37 @@ void MainWindow::showEvent(QShowEvent* event) {
     };
     windowHandle()->installEventFilter(this); // el gesto Atrás
     android::installPen(windowHandle());
+    android::setImeInsetCallback([this](int bottomPx) {
+        const int logical = bottomPx > 0
+            ? int(std::ceil(bottomPx / std::max(1.0, devicePixelRatioF())))
+            : 0;
+        applyImeBottomInset(logical);
+    });
     // Qt solo saca el teclado al tocar un campo que ya tenía el foco; aquí muchos se abren con el mismo toque.
-    connect(qApp, &QGuiApplication::focusObjectChanged, this, [](QObject* focus) {
+    connect(qApp, &QGuiApplication::focusObjectChanged, this, [this](QObject* focus) {
         if (focus && QInputMethod::queryFocusObject(Qt::ImEnabled, {}).toBool())
             QTimer::singleShot(0, focus, [] { QGuiApplication::inputMethod()->show(); });
+        QTimer::singleShot(0, this, [this] {
+            const int px = m_imeLogicalInset > 0
+                ? m_imeLogicalInset
+                : int(std::ceil(android::imeBottomInsetPx() / std::max(1.0, devicePixelRatioF())));
+            if (px > 0)
+                applyImeBottomInset(px);
+        });
     });
+    if (QInputMethod* im = QGuiApplication::inputMethod()) {
+        connect(im, &QInputMethod::visibleChanged, this, [this, im] {
+            if (!im->isVisible() && android::imeBottomInsetPx() == 0) {
+                applyImeBottomInset(0);
+            } else if (im->isVisible()) {
+                const int px = m_imeLogicalInset > 0
+                    ? m_imeLogicalInset
+                    : int(std::ceil(android::imeBottomInsetPx() / std::max(1.0, devicePixelRatioF())));
+                if (px > 0)
+                    applyImeBottomInset(px);
+            }
+        });
+    }
     // Android puede cerrar la app en cualquier momento cuando no se ve, y sin avisar: se guarda al salir de ella.
     connect(qApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
         if (state == Qt::ApplicationSuspended || state == Qt::ApplicationHidden)

@@ -7,10 +7,12 @@
 #include "engine/InkEngine.h"
 #include "engine/LassoEngine.h"
 #include "engine/LiveStroke.h"
+#include "engine/MathOcrEngine.h"
 #include "engine/PdfEngine.h"
 #include "engine/PdfPageCache.h"
 #include "engine/SmartGuides.h"
 #include "engine/TextEngine.h"
+#include "engine/TextOcrEngine.h"
 
 #include <QDateTime>
 #include <QDebug>
@@ -24,9 +26,11 @@
 #include <QtMath>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <numbers>
 #include <optional>
+#include <thread>
 #include <utility>
 
 namespace finily {
@@ -35,6 +39,29 @@ namespace {
 constexpr std::array<double, 3> kSteadinessSigmaWorld = {0.55, 1.15, 2.25};
 constexpr std::array<double, 3> kMouseSteadinessSigmaPx = {2.4, 4.8, 8.0};
 constexpr double kMouseMinStepPx = 2.2;
+
+void prewarmOcrIfNeeded(bool wantText, bool wantMath) {
+    if (wantText) {
+        static std::atomic<bool> s_textWarming{false};
+        auto& textOcr = TextOcrEngine::instance();
+        if (!textOcr.isModelLoaded() && textOcr.isModelReady() && !s_textWarming.exchange(true)) {
+            std::thread([] {
+                TextOcrEngine::instance().loadModel();
+                s_textWarming.store(false, std::memory_order_release);
+            }).detach();
+        }
+    }
+    if (wantMath) {
+        static std::atomic<bool> s_mathWarming{false};
+        auto& mathOcr = MathOcrEngine::instance();
+        if (!mathOcr.isModelLoaded() && mathOcr.isModelReady() && !s_mathWarming.exchange(true)) {
+            std::thread([] {
+                MathOcrEngine::instance().loadModel();
+                s_mathWarming.store(false, std::memory_order_release);
+            }).detach();
+        }
+    }
+}
 
 } // namespace
 
@@ -45,6 +72,33 @@ void CanvasWidget::beginFreehandStroke(const QPointF& world,
                                        bool hardware,
                                        Qt::KeyboardModifiers mods) {
     Q_UNUSED(mods);
+    if (m_hwAutoTimer)
+        m_hwAutoTimer->stop();
+    if (m_formulaAutoTimer)
+        m_formulaAutoTimer->stop();
+    prewarmOcrIfNeeded(m_hwConfig.autoEnabled && m_hwConfig.mode == HandwritingMode::Font,
+                       m_formulaAutoEnabled || m_smartCalcEnabled);
+    const double worldPerPx = 1.0 / std::max(0.2, m_doc.viewport().zoom);
+    if (m_hwConfig.autoEnabled && !m_hwPendingStrokeIds.isEmpty()
+        && m_hwPendingEpoch == m_doc.sessionEpoch()
+        && m_hwPendingPage == m_doc.currentPageIndex()) {
+        const double dy = std::max({0.0, m_hwPendingBounds.top() - world.y(), world.y() - m_hwPendingBounds.bottom()});
+        const double dx = std::max({0.0, m_hwPendingBounds.left() - world.x(), world.x() - m_hwPendingBounds.right()});
+        if (dy > std::max(140.0 * worldPerPx, m_hwPendingBounds.height() * 1.8)
+            || dx > std::max(260.0 * worldPerPx, m_hwPendingBounds.width() * 1.5)) {
+            flushPendingHandwritingParagraph();
+        }
+    }
+    if (m_formulaAutoEnabled && !m_formulaPendingStrokeIds.isEmpty()
+        && m_formulaPendingEpoch == m_doc.sessionEpoch()
+        && m_formulaPendingPage == m_doc.currentPageIndex()) {
+        const double dy = std::max({0.0, m_formulaPendingBounds.top() - world.y(), world.y() - m_formulaPendingBounds.bottom()});
+        const double dx = std::max({0.0, m_formulaPendingBounds.left() - world.x(), world.x() - m_formulaPendingBounds.right()});
+        if (dy > std::max(150.0 * worldPerPx, m_formulaPendingBounds.height() * 1.9)
+            || dx > std::max(280.0 * worldPerPx, m_formulaPendingBounds.width() * 1.6)) {
+            flushPendingFormula();
+        }
+    }
     // Sin selección que quitar la caché sigue valiendo: redibujar todo aquí era el tirón
     // que se notaba en el primer punto de cada trazo.
     if (staticCacheCurrent() && !hasSelection() && m_lassoPolygon.isEmpty()) {
@@ -72,6 +126,7 @@ void CanvasWidget::beginFreehandStroke(const QPointF& world,
     m_inkSmoother.reset(sigmaScreen / zoom, radius, minStepPx / zoom);
     m_activeStroke = {};
     m_activeStroke.id = freshId();
+    m_activeStroke.layerId = activeLayerId();
     m_activeStroke.tool = m_tool;
     m_activeStroke.color = m_color;
     m_activeStroke.size = m_size;

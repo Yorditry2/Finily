@@ -114,6 +114,7 @@ class EditorTopBar : public EditorGlassCard {
 public:
     explicit EditorTopBar(QWidget* parent = nullptr);
 
+    void refreshLook() { rebuildHits(); update(); } // cambió el tamaño o el modo de las barras
     void setOpenDocsMode(int mode); // 0 = Solo el actual (título + menú), 1 = Todos (pestañas)
     int openDocsMode() const { return m_openDocsMode; }
 
@@ -123,6 +124,8 @@ public:
     QRect titleButtonRect() const;
     QRect splitButtonRect() const;
     void setSplitViewOpen(bool open);
+    void setMagnifierOpen(bool open);
+    void setLayersOpen(bool open);
     void syncFromCanvas(CanvasWidget* canvas);
     void applyEditorTheme(bool dark) override;
 
@@ -147,12 +150,18 @@ signals:
     void splitViewToggled();
     void exportRequested(const QRect& anchorRect);
     void gearRequested();
+    void pagesRequested(const QRect& anchorRect); // tableta
+    void layersRequested(const QRect& anchorRect); // tableta
+    void magnifierRequested();
+    void moreRequested(const QRect& anchorRect);
+    void swipedUp(); // tableta: esconderla
     void tooltipRequested(const QString& text, const QRect& anchorInParent, bool preferAbove = false);
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
     void paintEvent(QPaintEvent* event) override;
+    void paintBar(QPainter& p);
     void mouseMoveEvent(QMouseEvent* event) override;
     void leaveEvent(QEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
@@ -164,7 +173,7 @@ private:
     enum class HitKind {
         None, Home, TitleMenu, Tab, TabClose, NewTab,
         WinMinimize, WinMaximize, WinClose,
-        Undo, Redo, Paper, Split, Export, Gear
+        Undo, Redo, Paper, Split, Export, Gear, Magnifier, Layers, Pages, More
     };
     struct HitItem {
         QRectF rect;
@@ -190,12 +199,15 @@ private:
     QPointF m_tabPressPos;
 
     bool m_splitViewOpen = false;
+    bool m_magnifierOpen = false;
+    bool m_layersOpen = false;
     bool m_canUndo = false;
     bool m_canRedo = false;
 
     EditorLineEdit* m_renameEdit = nullptr;
     int m_renamingTab = -1;
     bool m_skipRelease = false;
+    QPointF m_pressPos;
 };
 
 // Menú desplegable del título del documento (documentos abiertos + crear o abrir otro).
@@ -268,6 +280,7 @@ public:
     void setPageInfo(int current, int count, bool splitView = false);
     void setZoomPercent(int percent);
     void setReturnPage(int pageIndex);
+    bool hasReturnPage() const { return m_returnPage >= 0; }
     void applyEditorTheme(bool dark) override;
 
 signals:
@@ -305,6 +318,40 @@ private:
     QVector<Zone> m_zones;
     qreal m_sepX = -1.0;
     int m_hoverIdx = -1;
+};
+
+// Píldora temporal de zoom en tableta (Apple HIG): % + centrar + bloquear zoom.
+class EditorZoomPill : public EditorGlassCard {
+    Q_OBJECT
+
+public:
+    explicit EditorZoomPill(QWidget* parent = nullptr);
+
+    void showBriefly(int percent, bool locked);
+    void setState(int percent, bool locked);
+    void hideNow();
+    void applyEditorTheme(bool dark) override;
+
+signals:
+    void fitRequested();
+    void lockToggled();
+    void visibilityChanged();
+
+protected:
+    void paintEvent(QPaintEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
+    void leaveEvent(QEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
+
+private:
+    void updateGeometryForText();
+    QRectF fitRect() const;
+    QRectF lockRect() const;
+
+    int m_percent = 100;
+    bool m_locked = false;
+    int m_hoverZone = 0; // 0 ninguno, 1 ajustar, 2 candado
+    QTimer* m_hideTimer = nullptr;
 };
 
 } // namespace finily

@@ -1,5 +1,11 @@
 cmake_minimum_required(VERSION 3.20)
-project(finily VERSION 0.6.4 LANGUAGES CXX)
+project(finily VERSION 0.7.0 LANGUAGES CXX)
+# «prueba4» da 0.6.3-prueba4: quien la tenga recibirá el aviso cuando salga la 0.6.3.
+set(FINILY_PRERELEASE "" CACHE STRING "Nombre de la versión de prueba; vacío en las publicadas")
+set(FINILY_FULL_VERSION "${PROJECT_VERSION}")
+if(FINILY_PRERELEASE)
+    string(APPEND FINILY_FULL_VERSION "-${FINILY_PRERELEASE}")
+endif()
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type (Release, RelWithDebInfo, Debug)" FORCE)
@@ -57,6 +63,8 @@ add_library(finily_engine STATIC
     src/engine/RegionGeometry.cpp
     src/engine/LassoEngine.h
     src/engine/LassoEngine.cpp
+    src/engine/HandwritingRefiner.h
+    src/engine/HandwritingRefiner.cpp
     src/engine/PdfEngine.h
     src/engine/PdfEngine.cpp
     src/engine/PdfImport.h
@@ -87,10 +95,18 @@ add_library(finily_engine STATIC
     src/engine/OcrModelDownloader.cpp
     src/engine/MathOcrEngine.h
     src/engine/MathOcrEngine.cpp
+    src/engine/TextOcrEngine.h
+    src/engine/TextOcrEngine.cpp
+    src/engine/SpanishTextCorrector.h
+    src/engine/SpanishTextCorrector.cpp
     src/engine/MathEvaluator.h
     src/engine/MathEvaluator.cpp
     src/engine/SmartCalc.h
     src/engine/SmartCalc.cpp
+    src/engine/AudioNotesStore.h
+    src/engine/AudioNotesStore.cpp
+    src/platform/AudioSession.h
+    src/platform/AudioSession.cpp
 )
 
 if(ANDROID)
@@ -183,6 +199,8 @@ set(FINILY_APP_SOURCES
     src/ui/editor/EditorChrome.cpp
     src/ui/editor/EditorToolPanels.h
     src/ui/editor/EditorToolPanels.cpp
+    src/ui/editor/EditorHandwritingPanel.h
+    src/ui/editor/EditorHandwritingPanel.cpp
     src/ui/editor/EditorShapePanels.cpp
     src/ui/editor/EditorSidePanels.h
     src/ui/editor/EditorSidePanels.cpp
@@ -205,6 +223,14 @@ set(FINILY_APP_SOURCES
     src/ui/editor/EditorPackSheet.cpp
     src/ui/editor/EditorExportSheet.h
     src/ui/editor/EditorExportSheet.cpp
+    src/ui/editor/EditorMagnifier.h
+    src/ui/editor/EditorMagnifier.cpp
+    src/ui/editor/EditorAudioPanel.h
+    src/ui/editor/EditorAudioPanel.cpp
+    src/ui/editor/EditorLayersPopover.h
+    src/ui/editor/EditorLayersPopover.cpp
+    src/ui/editor/EditorPaperSheet.h
+    src/ui/editor/EditorPaperSheet.cpp
     src/ui/editor/EditorModals.h
     src/ui/editor/EditorModals.cpp
     src/ui/UiIcons.h
@@ -273,7 +299,7 @@ target_link_libraries(finily PRIVATE finily_engine Qt6::Widgets)
 find_package(Qt6 REQUIRED COMPONENTS OpenGL OpenGLWidgets)
 target_link_libraries(finily PRIVATE Qt6::OpenGL Qt6::OpenGLWidgets)
 target_compile_definitions(finily PRIVATE FINILY_HAS_GPU_CANVAS=1)
-target_compile_definitions(finily PRIVATE FINILY_VERSION="${PROJECT_VERSION}")
+target_compile_definitions(finily PRIVATE FINILY_VERSION="${FINILY_FULL_VERSION}")
 
 # Las fuentes viven en finily_engine para que tanto la app como las suites de
 # ctest (QT_QPA_PLATFORM=offscreen) encuentren :/resources/fonts/*.ttf.
@@ -290,6 +316,13 @@ qt_add_resources(finily_engine "finily_fonts"
         resources/fonts/PlusJakartaSans.ttf
         resources/fonts/Kalam.ttf
         resources/fonts/STIXTwoText.ttf
+        resources/fonts/PatrickHand.ttf
+        resources/fonts/DancingScript.ttf
+)
+qt_add_resources(finily_engine "finily_lexicon"
+    PREFIX "/"
+    FILES
+        resources/lexicon/es_common.txt
 )
 file(GLOB FINILY_ICON_FILES RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/*/*.svg")
@@ -369,6 +402,7 @@ if(FINILY_BUILD_TESTS)
     finily_add_test(test_text_and_slides tests/test_text_and_slides.cpp)
     finily_add_test(test_math_render tests/test_math_render.cpp)
     finily_add_test(test_math_ocr tests/test_math_ocr.cpp)
+    finily_add_test(test_handwriting_engine tests/test_handwriting_engine.cpp)
     finily_add_test(test_math_eval tests/test_math_eval.cpp)
     finily_add_test(test_smart_calc tests/test_smart_calc.cpp)
     finily_add_test(test_library_store tests/test_library_store.cpp)

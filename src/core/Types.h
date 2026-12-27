@@ -166,6 +166,35 @@ enum class LaserMode {
     Trail = 1
 };
 
+enum class HandwritingMode : int {
+    Font = 0,          // Convierte a fuente manuscrita (estilo StarNote)
+    PolishStrokes = 1  // Conserva y pule los trazos propios (geométrico, 0 MB IA)
+};
+
+struct HandwritingStylePreset {
+    int fontIndex = 10;
+    const char* label = "";
+};
+
+inline constexpr std::array<HandwritingStylePreset, 5> kHandwritingStyles = {{
+    {10, "Redonda"},
+    {8, "Cuaderno"},
+    {1, "Cursiva"},
+    {11, "Caligráfica"},
+    {0, "Limpia"},
+}};
+
+struct HandwritingBeautifyConfig {
+    bool autoEnabled = false;
+    HandwritingMode mode = HandwritingMode::Font;
+    int fontIndex = 10;              // 10 = Patrick Hand (Redonda)
+    bool followWriting = true;       // Tamaño y espaciado siguen la escritura
+    double uniformFontSize = 24.0;   // [12.0 .. 72.0] cuando followWriting == false
+    double uniformLineHeight = 1.22; // [0.95 .. 2.00] cuando followWriting == false
+    bool snapToPaperLines = true;    // Alinear a líneas del papel (rayado/cuadrícula)
+    bool operator==(const HandwritingBeautifyConfig&) const = default;
+};
+
 struct AutoShapeOptions {
     bool line = true;
     bool curve = true;
@@ -194,6 +223,8 @@ struct SmartGuideOptions {
     bool snapKeyPoints = true;
     bool orthoPerpGuides = true;
     bool alignXY = true;
+    bool restOnShapes = false; // una figura se apoya en los lados de otra y toma su inclinación
+    int restStrength = 1;      // 0 suave, 1 normal, 2 fuerte
     bool operator==(const SmartGuideOptions&) const = default;
 };
 
@@ -285,7 +316,9 @@ enum class PageFormat {
     LetterLandscape = 7,
     Legal = 8,
     LegalLandscape = 9,
-    Square = 10
+    Square = 10,
+    Tablet = 11, // llena una tableta 16:10
+    TabletPortrait = 12
 };
 
 enum class ThemeId {
@@ -359,6 +392,14 @@ struct ThemeConfig {
     bool isDark;
 };
 
+struct PageLayer {
+    QString id;
+    QString name;
+    bool visible = true;
+    bool locked = false;
+    double opacity = 1.0;
+};
+
 struct Stroke {
     QString id;
     ToolType tool = ToolType::Pen;
@@ -375,6 +416,7 @@ struct Stroke {
     QVector<StrokePoint> points;
     QRectF bounds;
     QString groupId;
+    QString layerId;
     mutable QPainterPath cachedPath;
     mutable QPointF cachedOrigin;
     mutable quint64 cachedShapeHash = 0;
@@ -430,6 +472,7 @@ struct ShapeItem {
     bool fromShapeTool = false; // true = creado desde herramienta Figuras (p.ej. Rectángulo con relleno configurable)
     QColor fillColor;           // Relleno propio del Rectángulo de Figuras (inválido = sin relleno)
     double fillOpacity = 0.22;  // Opacidad del relleno propio [0.05..1.0]
+    QString layerId;
 };
 
 enum class SmartGuideKind : uint8_t {
@@ -474,6 +517,7 @@ struct ImageItem {
     // PNG con el que se abrió, para guardarlo tal cual; solo vale mientras pngKey sea image.cacheKey().
     QByteArray pngBytes;
     qint64 pngKey = 0;
+    QString layerId;
 };
 
 struct TextItem {
@@ -502,6 +546,7 @@ struct TextItem {
     bool isLatex = false;        // true = renderizado vectorial TeX (MathRenderEngine)
     bool isCalcResult = false;   // true = resultado automático de la calculadora inteligente
     QStringList calcSourceStrokeIds; // Trazos de la expresión y del "=" que generaron este resultado
+    QString layerId;
 };
 
 // Marcador de apunte enlazado (① en la lámina origen ↔ ① · ↩ Volver en la hoja de apuntes).
@@ -522,12 +567,15 @@ struct DocumentSnapshot {
     QVector<ImageItem> images;
     QVector<TextItem> texts;
     QVector<NoteAnchor> noteAnchors;
+    QVector<PageLayer> layers;
+    QString activeLayerId;
 };
 
 struct Viewport {
     double x = 0.0;     // Screen X offset: screenX = worldX * zoom + x
     double y = 0.0;     // Screen Y offset: screenY = worldY * zoom + y
     double zoom = 1.0;  // [0.2, 20.0]
+    bool operator==(const Viewport&) const = default;
 };
 
 struct PageData {
@@ -544,6 +592,8 @@ struct PageData {
     QVector<NoteAnchor> noteAnchors;      // Pines ① y enlaces de retorno ↩
     QString notesSourcePageId;            // Si esta página es hoja de apuntes de otra, su PageData::id
     QRectF notesSheetRect;                // Tamaño fijo de hoja (igual al PDF origen) para que no sea pizarra infinita
+    QVector<PageLayer> layers;            // Vacío = una única capa implícita (retrocompatible)
+    QString activeLayerId;
 };
 
 struct NotebookSession {

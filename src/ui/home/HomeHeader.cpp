@@ -514,8 +514,8 @@ QString HomeHeader::searchText() const {
     return m_top->edit()->text();
 }
 
-QRect HomeHeader::newButtonGeometry() const {
-    return m_newBtn->geometry();
+QWidget* HomeHeader::newButton() const {
+    return m_newBtn;
 }
 
 void HomeHeader::setSearchScope(const QString& name) {

@@ -7,13 +7,13 @@ namespace finily {
 namespace {
 
 // --- Umbrales de detección del "=" ---
-constexpr double kStraightnessRatio = 0.22;   // desviación máxima / longitud (sin los extremos)
-constexpr double kStraightnessSlackPx = 2.0;  // tolerancia absoluta extra (px de pantalla)
+constexpr double kStraightnessRatio = 0.25;   // desviación máxima / longitud (sin los extremos)
+constexpr double kStraightnessSlackPx = 2.5;  // tolerancia absoluta extra (px de pantalla)
 constexpr double kEndTrimRatio = 0.15;        // ganchos: se ignora el 15 % de puntos de cada extremo
 constexpr double kMinStrokeLength = 6.0;      // px de pantalla
 constexpr double kMaxAngleDeg = 26.0;         // inclinación máxima respecto a la horizontal
 constexpr double kMaxAngleDiffDeg = 18.0;     // diferencia máxima de inclinación entre ambas barras
-constexpr double kMinLengthRatio = 0.38;      // longitud corta / longitud larga
+constexpr double kMinLengthRatio = 0.32;      // longitud corta / longitud larga
 constexpr double kMinOverlapRatio = 0.40;     // solape horizontal / ancho del trazo más corto
 constexpr double kMinGapRatio = 0.08;         // separación vertical / longitud media
 constexpr double kMaxGapRatio = 1.45;         // separación vertical / longitud media
@@ -24,7 +24,7 @@ constexpr qint64 kMaxStartDelayMs = 2500;     // retardo máximo entre trazos
 constexpr double kBandHeightFactor = 3.5;     // alto inicial = 3.5 x alto del "="
 constexpr double kBandMinHeight = 48.0;       // ... con mínimo de 48 px de pantalla
 constexpr double kBandExpansion = 0.25;       // banda ampliada un 25 % (fracciones/exponentes)
-constexpr double kMaxGapLineHeights = 2.0;    // hueco horizontal máximo en alturas de línea
+constexpr double kMaxGapLineHeights = 2.4;    // hueco horizontal máximo en alturas de línea
 constexpr double kMinLineHeight = 10.0;       // altura de línea mínima (px de pantalla)
 constexpr int kHeightSampleCount = 6;         // trazos usados para estimar la altura inicial
 
@@ -349,6 +349,89 @@ CalcExpressionGroup groupExpressionLeftOf(const QVector<Stroke>& strokes,
     }
     if (accepted.isEmpty())
         return group;
+
+    // Construir lista de trazos candidatos adicionales (mismo lado izquierdo del '=')
+    // para recuperar numeradores/denominadores altos y puntos de 'i'/'j' o tildes.
+    QVector<Candidate> extras;
+    for (const Stroke& stroke : strokes) {
+        if (!isCalcInkTool(stroke.tool) || blocked.contains(stroke.id) || accepted.contains(stroke.id))
+            continue;
+        StrokeGeometry g;
+        if (!geometryOf(stroke, g, /*allowDot=*/true))
+            continue;
+        if (g.raw.right() >= eqCenterX)
+            continue;
+        extras.append({&stroke, g.raw, g.height});
+    }
+
+    // Pasada A: barras de fracción aceptadas atraen su numerador/denominador alineado en X.
+    bool addedAny = true;
+    while (addedAny) {
+        addedAny = false;
+        QVector<QRectF> bars;
+        for (const Stroke& stroke : strokes) {
+            if (!accepted.contains(stroke.id))
+                continue;
+            StrokeGeometry g;
+            if (!geometryOf(stroke, g, /*allowDot=*/true))
+                continue;
+            if (g.raw.width() >= std::max(12.0 * px, 2.2 * g.raw.height()))
+                bars.append(g.raw);
+        }
+        if (bars.isEmpty())
+            break;
+        for (const Candidate& e : extras) {
+            if (accepted.contains(e.stroke->id))
+                continue;
+            for (const QRectF& bar : bars) {
+                const bool xAligned = (e.rect.right() >= bar.left() - 6.0 * px)
+                                   && (e.rect.left() <= bar.right() + 6.0 * px);
+                if (!xAligned)
+                    continue;
+                const double reach = std::clamp(bar.width() * 1.4,
+                                                2.2 * initialLineHeight,
+                                                4.5 * initialLineHeight);
+                const double vGap = std::max({0.0, e.rect.top() - bar.bottom(), bar.top() - e.rect.bottom()});
+                if (vGap <= reach) {
+                    accepted.insert(e.stroke->id);
+                    acceptedHeights.append(e.height);
+                    const QRectF padded = e.rect.adjusted(-e.stroke->size, -e.stroke->size,
+                                                          e.stroke->size, e.stroke->size);
+                    united = united | padded;
+                    addedAny = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    // Pasada B: puntos/acentos pequeños justo encima de trazos aceptados (p. ej. punto de 'i' en sin(30)).
+    QVector<QRectF> acceptedRaw;
+    for (const Stroke& stroke : strokes) {
+        if (!accepted.contains(stroke.id))
+            continue;
+        StrokeGeometry g;
+        if (geometryOf(stroke, g, /*allowDot=*/true))
+            acceptedRaw.append(g.raw);
+    }
+    for (const Candidate& e : extras) {
+        if (accepted.contains(e.stroke->id))
+            continue;
+        if (std::max(e.rect.width(), e.rect.height()) > 0.45 * initialLineHeight)
+            continue;
+        const double dotCx = e.rect.center().x();
+        for (const QRectF& sRect : acceptedRaw) {
+            if (dotCx >= sRect.left() - 4.0 * px && dotCx <= sRect.right() + 4.0 * px
+                && sRect.top() >= e.rect.bottom() - 0.35 * initialLineHeight
+                && (sRect.top() - e.rect.bottom()) <= 0.75 * initialLineHeight) {
+                accepted.insert(e.stroke->id);
+                const QRectF padded = e.rect.adjusted(-e.stroke->size, -e.stroke->size,
+                                                      e.stroke->size, e.stroke->size);
+                united = united | padded;
+                break;
+            }
+        }
+    }
 
     group.found = true;
     group.strokeIds = accepted;

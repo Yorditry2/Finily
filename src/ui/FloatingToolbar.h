@@ -20,9 +20,13 @@ class QLineEdit;
 
 namespace finily {
 
+class AudioSession;
 class CanvasWidget;
 class ConfirmDialog;
 class Toast;
+class EditorAudioPill;
+class EditorAudioPopover;
+class EditorLayersPopover;
 class EditorColorPopover;
 class EditorBar;
 class EditorDocsPopover;
@@ -31,11 +35,16 @@ class HomeMenu;
 class EditorEdgeMarkCapsule;
 class EditorElementsPanel;
 class EditorExportSheet;
+class EditorMagnifier;
 class EditorPackSheet;
+class EditorPaperSheet;
 class EditorSheet;
+class MagnifierTargetFrame;
 class EditorEraserPanel;
+class EditorHandwritingPanel;
 class EditorOptionsBar;
 class EditorPageCapsule;
+class EditorZoomPill;
 class EditorPagesViewer;
 class EditorPaperPanel;
 class EditorPenEditor;
@@ -92,10 +101,13 @@ public:
     void closeOpenModal();
     void closeTransientPopovers();
     bool handleEscape();
+    void setPresentationMode(bool enabled);
+    bool presentationMode() const { return m_presentMode; }
 
     void importPdfDialog();
     void exportPdfDialog();
     void insertImageDialog();
+    void takePhotoAction();
 
     void newDocumentAction();
     void openNotebookDialog();
@@ -108,6 +120,7 @@ public:
     void setUpdateAvailable(const QString& version);
     void setSplitViewOpen(bool open);
     void setSplitBounds(int leftOffsetPx, int rightWidthPx);
+    void setImeBottomInset(int px);
     int topBarHeight() const;
     bool isDarkUi() const { return m_darkUi; }
     // Menú o tarjeta de la vista dividida, colgados de una zona del contenedor.
@@ -133,6 +146,7 @@ signals:
     void selectionToOtherSideRequested();
     void homeRequested();
     void welcomeRequested();
+    void recoverRequested();
     void renameRequested(const QString& newName);
     void openNotebookInNewTabRequested(const QString& filePath);
     void newDocumentRequested(finily::DocumentKind kind);
@@ -153,6 +167,7 @@ public slots:
 protected:
     void resizeEvent(QResizeEvent* event) override;
     void showEvent(QShowEvent* event) override;
+    void paintEvent(QPaintEvent* event) override;
     void tabletEvent(QTabletEvent* event) override;
     void followPointer(QEvent* event);
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -167,6 +182,8 @@ private:
     void applyThemeToAll(bool dark);
     void openToolPanel(ToolType tool, const QRect& anchorRect);
     void openPaperPanel(const QRect& anchorRect);
+    void openAudioPanel(const QRect& anchorRect);
+    void openLayersPopover(const QRect& anchorRect);
     void showSheetMenu(const QPoint& globalPos, const QPointF& world);
     void openColorPopover(ToolType tool, const QRect& anchorRect);
     void openSelectionColor(const QRect& anchorRect);
@@ -187,6 +204,11 @@ private:
     ToolbarDockMode sideAt(const QPoint& at) const;
     QRect sideHint(ToolbarDockMode side) const;
     void positionAll();
+    void seatBars();
+    void setTopHidden(bool hidden);
+    void openMoreMenu(const QRect& anchor);
+    QVector<QRect> m_strips; // fondo de borde a borde bajo las barras pegadas
+    QWidget* m_topLine = nullptr;
     void placeSidePanel(QWidget* panel);
     QPointF panelDropPoint(const QWidget* panel, int nth) const;
     void positionFloatingCard(QWidget* card, const QRect& anchorRect);
@@ -215,6 +237,8 @@ private:
     EditorOptionsBar* m_optionsBar = nullptr;
     QWidget* m_dockHint = nullptr; // dónde quedaría la barra que se está llevando
     EditorPageCapsule* m_pageCapsule = nullptr;
+    EditorZoomPill* m_zoomPill = nullptr;
+    double m_lastTabletZoom = -1.0;
     void syncPageCapsule(bool split);
     int m_linkReturnPage = -1; // de dónde se vino al seguir un enlace
 
@@ -222,6 +246,7 @@ private:
     EditorSliderPopover* m_sliderPopover = nullptr;
     EditorPenEditor* m_penEditor = nullptr;
     EditorEraserPanel* m_eraserPanel = nullptr;
+    EditorHandwritingPanel* m_handwritingPanel = nullptr;
     EditorTextPanel* m_textPanel = nullptr;
     EditorShapesPanel* m_shapesPanel = nullptr;
     EditorPaperPanel* m_paperPanel = nullptr;
@@ -241,11 +266,21 @@ private:
     EditorSettingsModal* m_settingsModal = nullptr;
     EditorExportSheet* m_exportSheet = nullptr;
     EditorPackSheet* m_packSheet = nullptr;
-    std::array<EditorSheet*, 3> sheets() const;
+    EditorPaperSheet* m_paperSheet = nullptr;
+    EditorMagnifier* m_magnifier = nullptr;
+    MagnifierTargetFrame* m_magnifierFrame = nullptr;
+    AudioSession* m_audioSession = nullptr;
+    EditorAudioPill* m_audioPill = nullptr;
+    EditorAudioPopover* m_audioPopover = nullptr;
+    EditorLayersPopover* m_layersPopover = nullptr;
+    QWidget* m_presentPill = nullptr;
+    bool m_presentMode = false;
+    std::array<EditorSheet*, 4> sheets() const;
     bool sheetOpen() const;
 
     QWidget* m_openPopover = nullptr;
     QRect m_openPopoverAnchor;
+    int m_imeBottomPx = 0;
     QRegion m_lastOverlayMask;
     QVector<QPointer<EditorGlassCard>> m_glassCards;
     QElapsedTimer m_themeSettingTimer;

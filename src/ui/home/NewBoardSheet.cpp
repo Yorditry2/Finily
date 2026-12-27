@@ -17,8 +17,9 @@
 namespace finily {
 namespace {
 
-constexpr int kCardW = 880, kCardH = 470;
-constexpr int kOptionsW = 386;
+const int kCardW = tabletUi() ? 1000 : 880;
+constexpr int kCardH = 470;
+const int kOptionsW = tabletUi() ? 430 : 386;
 
 const QVector<QColor>& quickBoardColors() {
     static const QVector<QColor> kColors = {
@@ -41,7 +42,12 @@ const QStringList& quickBoardNames() {
 // La pizarra tal como quedará, a lo ancho de la hoja.
 class BoardPreview : public SheetPiece {
 public:
-    explicit BoardPreview(QWidget* parent) : SheetPiece(parent) { setFixedSize(400, 271); }
+    explicit BoardPreview(QWidget* parent) : SheetPiece(parent) {
+        setMinimumSize(180, 122);
+        setMaximumSize(400, 271);
+        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    }
+    QSize sizeHint() const override { return {400, 271}; }
     void setLook(const QColor& paper, BackgroundTemplate tpl) {
         m_paper = paper;
         m_tpl = tpl;
@@ -52,14 +58,21 @@ protected:
     void paintEvent(QPaintEvent*) override {
         QPainter p(this);
         begin(p);
-        const QRectF board(rect());
+        constexpr qreal kRatio = 400.0 / 271.0;
+        qreal bw = width();
+        qreal bh = bw / kRatio;
+        if (bh > height()) {
+            bh = height();
+            bw = bh * kRatio;
+        }
+        const QRectF board((width() - bw) * 0.5, (height() - bh) * 0.5, bw, bh);
         QPainterPath clip;
         clip.addRoundedRect(board, 20, 20);
         p.fillPath(clip, m_paper);
         p.save();
         p.setClipPath(clip);
         p.setOpacity(0.6);
-        paintPattern(p, board, m_tpl, 20.6, isDarkPaper(m_paper));
+        paintPattern(p, board, m_tpl, 20.6 * (bw / 400.0), isDarkPaper(m_paper));
         p.restore();
         p.setPen(QPen(m_dark ? QColor(255, 255, 255, 40) : QColor(0, 0, 0, 26), 1.0));
         p.setBrush(Qt::NoBrush);
@@ -79,11 +92,11 @@ NewBoardSheet::NewBoardSheet(QWidget* parent)
     row->setSpacing(36);
     bodyLayout()->addLayout(row, 1);
     auto* left = new QVBoxLayout;
-    left->setSpacing(26);
+    left->setSpacing(18);
     row->addLayout(left, 1);
     m_preview = new BoardPreview(cardWidget());
     left->addStretch();
-    left->addWidget(m_preview);
+    left->addWidget(m_preview, 1);
     m_nameEdit = makeSheetName(QStringLiteral("Nombre de la pizarra"), cardWidget());
     connect(m_nameEdit, &QLineEdit::returnPressed, this, [this] { onConfirmed(); });
     m_nameEdit->setFixedWidth(290);

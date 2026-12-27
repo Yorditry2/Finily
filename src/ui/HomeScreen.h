@@ -65,6 +65,9 @@ public:
     void startPdfImport(const QString& pdfPath, const QString& folderRelativePath, const QString& name = {},
                         const QStringList& tagIds = {});
     void openPdfSheet(const QString& folder, const QString& pdfPath = {});
+#ifdef Q_OS_ANDROID
+    void recoverNotebooks(); // los de una instalación anterior, que Android dejó de mostrar
+#endif
     void showErrorToast(const QString& text);
     void showInfoToast(const QString& text, const QString& icon = QStringLiteral("check"));
 
@@ -198,6 +201,7 @@ private:
     void applyTheme();
     void updateHeaderAndEmptyState();
     void relayoutGrid();
+    void placeFirstRunHint();
     void syncToastArea();
     void placeDropZone();
 
@@ -246,6 +250,7 @@ private:
     LibraryFilter m_filter;
     bool m_searchWhole = false;
     bool m_libraryEmpty = false;
+    bool m_noDocuments = false;
     QVector<FolderCard*> m_folderCards;
     QVector<NotebookCard*> m_cards;
     QVector<TrashCard*> m_trashCards;

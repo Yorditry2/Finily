@@ -19,6 +19,9 @@ bool canTurnShape(const ShapeItem& shape);
 // Giro (radianes) atraído a los múltiplos de «step», medidos por el lado más largo de la figura.
 double steadyTurn(const ShapeItem& shape, double angle, double step, double pull);
 void translateShape(ShapeItem& shape,const QPointF& delta);
+// Apoya la figura en el lado más cercano de otra: qué girar (sobre su centro) y qué mover para que quede tocándolo.
+struct ShapeRest { double angle = 0.0; QPointF delta; QPointF a, b; };
+std::optional<ShapeRest> restOnShapes(const ShapeItem& shape,const QVector<ShapeItem>& shapes,double zoom,int strength);
 void scaleShape(ShapeItem& shape, QPointF anchor, double scaleX, double scaleY);
 QRectF shapeGeometryBounds(const ShapeItem& shape);
 bool containsShapeInterior(const ShapeItem& shape, QPointF point);

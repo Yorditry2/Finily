@@ -108,11 +108,14 @@ public:
     void setThemeId(ThemeId themeId);
 
     const QColor& customBackground() const { return m_customBackground; }
+    void setCustomBackground(const QColor& color);
 
     BackgroundTemplate defaultTemplate() const { return m_defaultTemplate; }
     BackgroundTemplate pageTemplate(int index) const;
     BackgroundTemplate currentTemplate() const;
     bool setBackgroundTemplate(BackgroundTemplate tpl);
+    bool setCurrentPageStyle(const QColor& color, BackgroundTemplate tpl);
+    void clearPageStyleOverrides();
 
     PageFormat pageFormat() const { return m_pageFormat; }
     void setPageFormat(PageFormat format);

@@ -252,8 +252,13 @@ UpdateManager::~UpdateManager() {
 }
 
 QString UpdateManager::defaultManifestUrl() {
+#ifdef Q_OS_ANDROID // la tableta tiene sus propias versiones, aparte de las de PC
+    return QStringLiteral(
+        "https://github.com/Yorditry2/Finily/releases/download/tableta/update-manifest.json");
+#else
     return QStringLiteral(
         "https://github.com/Yorditry2/Finily/releases/latest/download/update-manifest.json");
+#endif
 }
 
 QString UpdateManager::updatesCacheDir() {
@@ -368,12 +373,7 @@ void UpdateManager::checkForUpdates(bool manual) {
         st->setValue(QStringLiteral("updates/lastCheckUtc"), QDateTime::currentSecsSinceEpoch());
 
         const QString currentVersion = QCoreApplication::applicationVersion();
-#ifdef Q_OS_ANDROID // una versión que solo salió para PC no se anuncia en la tableta
-        const bool forThisDevice = !parsed->installerUrl.isEmpty();
-#else
-        constexpr bool forThisDevice = true;
-#endif
-        if (forThisDevice && isNewerVersion(parsed->version, currentVersion)) {
+        if (isNewerVersion(parsed->version, currentVersion)) {
             const QString skipped =
                 st->value(QStringLiteral("updates/skippedVersion")).toString().trimmed();
             if (!manual && !skipped.isEmpty() && skipped == parsed->version)

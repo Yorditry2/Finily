@@ -703,9 +703,9 @@ void SplitReferencePane::clampView() {
     }
     if (sheet.isEmpty())
         return;
-    constexpr double side = 72.0, top = 108.0, bottom = 72.0;
+    const auto [side, top, bottom] = sheetMargins();
     const double z = m_vp.zoom;
-    if (sheet.width() * z <= width() - side * 2.0) {
+    if (sheet.width() * z <= width() - side * 2.0 + 0.5) {
         m_vp.x = width() / 2.0 - sheet.center().x() * z;
     } else {
         const double a = side - sheet.left() * z, b = width() - side - sheet.right() * z;
@@ -904,20 +904,18 @@ void SplitReferencePane::rebuildCache(const QVector<QRectF>& strips) {
         const BackgroundTemplate tpl = pg->background.value_or(lk.tpl);
         const double tplScale = lk.templateScale;
 
+        const bool hasBackdrop = pg->backdrop && pg->backdrop->isValid();
+        const ThemeConfig pageTheme = hasBackdrop ? effectiveThemeConfig(theme.id, pg->backdrop->solidColor) : theme;
+
         if (!hasPdf && !sheet.isEmpty()) {
             p.save();
             p.setRenderHint(QPainter::Antialiasing, true);
             p.fillRect(sheet, theme.background);
-            if (pg->backdrop && pg->backdrop->isValid())
+            if (hasBackdrop)
                 drawPageBackdrop(p, sheet, *pg->backdrop);
-            const bool lightBackdrop = pg->backdrop && pg->backdrop->isValid()
-                && pg->backdrop->solidColor.lightness() > 140;
-            const ThemeConfig& gridTheme = (lightBackdrop && theme.isDark)
-                ? getThemeConfig(ThemeId::PaperLight)
-                : theme;
             p.save();
             p.setClipRect(sheet, Qt::IntersectClip);
-            drawBackgroundTemplate(p, tpl, gridTheme, vp, sheet.intersected(visible), tplScale, sheet);
+            drawBackgroundTemplate(p, tpl, pageTheme, vp, sheet.intersected(visible), tplScale, sheet);
             p.restore();
             p.setPen(QPen(theme.isDark ? QColor(255, 255, 255, 38) : QColor(15, 23, 42, 36), 1.2 / vp.zoom));
             p.setBrush(Qt::NoBrush);
@@ -926,7 +924,9 @@ void SplitReferencePane::rebuildCache(const QVector<QRectF>& strips) {
             p.setClipRect(sheet, Qt::IntersectClip);
         } else if (!hasPdf) {
             p.fillRect(visible, theme.background);
-            drawBackgroundTemplate(p, tpl, theme, vp, visible, tplScale);
+            if (hasBackdrop)
+                drawPageBackdrop(p, visible, *pg->backdrop);
+            drawBackgroundTemplate(p, tpl, pageTheme, vp, visible, tplScale);
         }
 
         p.setRenderHint(QPainter::SmoothPixmapTransform, true);

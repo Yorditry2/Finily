@@ -33,11 +33,13 @@ private slots:
     }
 
     void bundledFontsAreRegistered() {
-        QCOMPARE(finily::bundledFonts().size(), 10);
+        QCOMPARE(finily::bundledFonts().size(), 12);
         QCOMPARE(finily::bundledFonts().first().index, 0);
-        QCOMPARE(finily::bundledFonts().last().index, 9);
+        QCOMPARE(finily::bundledFonts().last().index, 11);
         QVERIFY(QFile::exists(QStringLiteral(":/resources/fonts/InterVariable.ttf")));
         QVERIFY(QFile::exists(QStringLiteral(":/resources/fonts/STIXTwoText.ttf")));
+        QVERIFY(QFile::exists(QStringLiteral(":/resources/fonts/PatrickHand.ttf")));
+        QVERIFY(QFile::exists(QStringLiteral(":/resources/fonts/DancingScript.ttf")));
         const QFont font = finily::makeCatalogFont(3, 24.0, true, false);
         QVERIFY(font.pixelSize() > 0);
         QVERIFY(font.bold());
@@ -262,6 +264,98 @@ private slots:
             loaded.value(QStringLiteral("pages")).toArray().at(0).toObject());
         QCOMPARE(restored.texts.size(), 1);
         QVERIFY(std::abs(restored.texts.first().fontSize - 0.65) < 1e-6);
+    }
+
+    void eraseTextWordsAtPartialRotatedWrappedAligned() {
+        // 1) Línea simple: borrar palabra final, intermedia e inicial.
+        {
+            TextItem item;
+            item.id = QStringLiteral("s1");
+            item.pos = QPointF(40, 60);
+            item.text = QStringLiteral("hola ¿cómo estás?");
+            item.fontSize = 24.0;
+            item.bounds = computeTextWorldBounds(item);
+            const QRectF b = item.bounds;
+
+            // Borrar fuera -> nullopt.
+            QVERIFY(!eraseTextWordsAt(item, b.bottomRight() + QPointF(50, 50), 8.0).has_value());
+
+            // Borrar palabra final ("estás?").
+            const auto tailErased = eraseTextWordsAt(item, QPointF(b.right() - 12.0, b.center().y()), 6.0);
+            QVERIFY(tailErased.has_value());
+            QCOMPARE(tailErased->size(), 1);
+            QCOMPARE(tailErased->first().text, QStringLiteral("hola ¿cómo"));
+
+            // Borrar palabra intermedia ("¿cómo").
+            const auto midErased = eraseTextWordsAt(item, QPointF(b.center().x(), b.center().y()), 6.0);
+            QVERIFY(midErased.has_value());
+            QCOMPARE(midErased->size(), 2);
+            QCOMPARE(midErased->at(0).text, QStringLiteral("hola"));
+            QCOMPARE(midErased->at(1).text, QStringLiteral("estás?"));
+            QVERIFY(midErased->at(1).pos.x() > midErased->at(0).bounds.right());
+
+            // Borrar palabra inicial ("hola").
+            const auto headErased = eraseTextWordsAt(item, QPointF(b.left() + 10.0, b.center().y()), 6.0);
+            QVERIFY(headErased.has_value());
+            QCOMPARE(headErased->size(), 1);
+            QCOMPARE(headErased->first().text, QStringLiteral("¿cómo estás?"));
+            QVERIFY(headErased->first().pos.x() > item.pos.x());
+
+            // Borrar todo -> vector vacío.
+            const auto allErased = eraseTextWordsAt(item, b.center(), b.width());
+            QVERIFY(allErased.has_value());
+            QVERIFY(allErased->isEmpty());
+        }
+
+        // 2) Multilínea con fusión limpia cuando solo queda un tramo desde x=0.
+        {
+            TextItem item;
+            item.id = QStringLiteral("m1");
+            item.pos = QPointF(20, 30);
+            item.text = QStringLiteral("hola\n¿cómo estás?");
+            item.fontSize = 24.0;
+            item.lineHeight = 1.4;
+            item.letterSpacing = 6.0;
+            const TextLayoutResult lay = layoutTextItem(item);
+            QCOMPARE(lay.lines.size(), 2);
+            const QPointF hitWorld = item.pos + QPointF(lay.lines[1].lineRect.right() - 10.0,
+                                                        lay.lines[1].lineRect.center().y());
+            const auto res = eraseTextWordsAt(item, hitWorld, 6.0);
+            QVERIFY(res.has_value());
+            QCOMPARE(res->size(), 1);
+            QCOMPARE(res->first().text, QStringLiteral("hola\n¿cómo"));
+            QCOMPARE(res->first().lineHeight, 1.4);
+            QCOMPARE(res->first().letterSpacing, 6.0);
+        }
+
+        // 3) Texto rotado 35° y centrado con wrapWidth.
+        {
+            TextItem item;
+            item.id = QStringLiteral("r1");
+            item.pos = QPointF(150, 180);
+            item.text = QStringLiteral("uno dos tres cuatro cinco");
+            item.fontSize = 22.0;
+            item.wrapWidth = 140.0;
+            item.align = TextAlign::Center;
+            item.rotationDeg = 35.0;
+            item.bounds = computeTextWorldBounds(item);
+            const TextLayoutResult lay = layoutTextItem(item);
+            QVERIFY(lay.lines.size() >= 2);
+            const QPointF localHit = lay.lines[0].lineRect.center();
+            const double rad = qDegreesToRadians(item.rotationDeg);
+            const QPointF d = localHit - lay.localCenter;
+            const QPointF worldHit = item.pos + lay.localCenter
+                                   + QPointF(d.x() * std::cos(rad) - d.y() * std::sin(rad),
+                                             d.x() * std::sin(rad) + d.y() * std::cos(rad));
+            const auto res = eraseTextWordsAt(item, worldHit, 5.0);
+            QVERIFY(res.has_value());
+            QVERIFY(!res->isEmpty());
+            for (const auto& p : *res) {
+                QVERIFY(std::abs(p.rotationDeg - 35.0) < 1e-6);
+                QCOMPARE(p.wrapWidth, 0.0);
+                QCOMPARE(p.align, TextAlign::Left);
+            }
+        }
     }
 };
 

@@ -622,8 +622,7 @@ NewDocumentSpec LibraryStore::quickNoteSpec() {
     spec.title = defaultQuickNoteTitle();
     spec.theme = static_cast<ThemeId>(themeInt);
     const int format = settings->value(QStringLiteral("home/quickFormat"), int(PageFormat::Infinite)).toInt();
-    spec.format = format > int(PageFormat::Infinite) && format <= int(PageFormat::Square)
-        ? static_cast<PageFormat>(format) : PageFormat::Infinite;
+    spec.format = pageFormatFromInt(format);
     spec.tpl = isQuickNoteTemplate(tplInt, spec.format) ? static_cast<BackgroundTemplate>(tplInt) : BackgroundTemplate::Dots;
     spec.templateScale = clampTemplateScale(settings->value(from + QStringLiteral("TemplateScale"), 1.0).toDouble());
     spec.customBackground = QColor(settings->value(from + QStringLiteral("Paper")).toString());

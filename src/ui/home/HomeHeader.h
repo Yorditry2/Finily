@@ -79,7 +79,7 @@ public:
     void setScroll(int y); // el título pequeño aparece cuando el grande se va
 
     QString searchText() const;
-    QRect newButtonGeometry() const; // en coordenadas de la cabecera
+    QWidget* newButton() const;
     // Ficha de ámbito dentro del buscador («Apuntes ×»); vacío = toda la biblioteca.
     void setSearchScope(const QString& name);
     void openSearch();

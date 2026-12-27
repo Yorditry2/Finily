@@ -340,8 +340,8 @@ void EditorExportSheet::layoutBody(const QRect& body) {
     m_stack->setVisible(wide && m_range != Custom);
     m_picker->setVisible(wide && m_range == Custom);
     for (QWidget* side : {static_cast<QWidget*>(m_stack), static_cast<QWidget*>(m_picker)})
-        side->setGeometry(22, body.top() + 4, std::max(10, split - 21), body.height() - 22);
-    m_form->setGeometry(wide ? split + 23 : 22, body.top() + 6, body.width() - (wide ? split + 33 : 22), body.height() - 6);
+        side->setGeometry(body.left() + 22, body.top() + 4, std::max(10, split - 21), body.height() - 22);
+    m_form->setGeometry(body.left() + (wide ? split + 23 : 22), body.top() + 6, body.width() - (wide ? split + 33 : 22), body.height() - 6);
 }
 
 bool EditorExportSheet::hasMarkedPages() const {

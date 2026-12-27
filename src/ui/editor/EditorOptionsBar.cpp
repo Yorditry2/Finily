@@ -1,9 +1,12 @@
 #include "ui/ToolShortcuts.h"
 #include "ui/editor/EditorOptionsBar.h"
 
+#include "ui/editor/EditorToolsBar.h"
+
 #include "core/FontCatalog.h"
 #include "core/Utils.h"
 #include "engine/GeometryEngine.h"
+#include "engine/MathOcrEngine.h"
 #include "ui/UiIcons.h"
 #include "ui/editor/EditorPenDrawing.h"
 #include "ui/editor/EditorToolPanels.h"
@@ -23,7 +26,7 @@ namespace finily {
 namespace {
 const QString kCaseKeys[2] = {QStringLiteral("pen/case"), QStringLiteral("pen/caseMarkers")};
 const QString kUsingKeys[2] = {QStringLiteral("pen/caseUsing"), QStringLiteral("pen/caseMarkersUsing")};
-constexpr qreal kPenLength = 36.0, kPenLow = 15.0, kPenHigh = 2.0;
+const qreal kPenLength = tabletUi() ? 34.0 : 36.0, kPenLow = tabletUi() ? 11.0 : 15.0, kPenHigh = tabletUi() ? 4.0 : 2.0;
 
 bool sameToTheEye(const QColor& a, const QColor& b) {
     return std::abs(a.red() - b.red()) < 9 && std::abs(a.green() - b.green()) < 9 && std::abs(a.blue() - b.blue()) < 9;
@@ -94,12 +97,14 @@ EditorOptionsBar::EditorOptionsBar(CanvasWidget* canvas, EditorShapesPanel* shap
         edit->hide();
         return edit;
     };
-    m_size = field(3);
+    m_size = field(5);
     m_function = field(80);
     m_label = field(12);
     connect(m_size, &QLineEdit::editingFinished, this, [this] {
         bool ok = false;
-        const int size = m_size->text().toInt(&ok);
+        QString s = m_size->text().trimmed();
+        s.replace(u',', u'.');
+        const double size = s.toDouble(&ok);
         if (m_size->isModified() && ok)
             pickTextSize(size);
         m_size->setModified(false);
@@ -130,7 +135,7 @@ EditorOptionsBar::EditorOptionsBar(CanvasWidget* canvas, EditorShapesPanel* shap
         m_liftAnim[size_t(i)] = new QVariantAnimation(this);
         m_liftAnim[size_t(i)]->setDuration(tokens::motion::Slide);
         m_liftAnim[size_t(i)]->setEasingCurve(tokens::motion::easeOut());
-        connect(m_liftAnim[size_t(i)], &QVariantAnimation::valueChanged, this, qOverload<>(&QWidget::update));
+        connect(m_liftAnim[size_t(i)], &QVariantAnimation::valueChanged, this, [this] { update(); });
     }
     m_saveCase = new QTimer(this);
     m_saveCase->setSingleShot(true);
@@ -296,7 +301,8 @@ EditorOptionsBar::Items EditorOptionsBar::penItems(bool roomy) {
                     lift = m_liftAnim[k]->currentValue().toReal();
             const qreal top = kPenLow + (kPenHigh - kPenLow) * lift - (hovered && !on ? 3.0 : 0.0);
             QPainterPath card;
-            card.addRoundedRect(QRectF(rect()).adjusted(1.0, 1.0, -1.0, -1.0), cornerRadius() - 1.0, cornerRadius() - 1.0);
+            const qreal round = seat() == Seat::Loose ? cornerRadius() / scale() - 1.0 : 0.0; // se pinta a escala
+            card.addRoundedRect(QRectF(QPointF(), QSizeF(size()) / scale()).adjusted(1.0, 1.0, -1.0, -1.0), round, round);
             p.setClipPath(card);
             // La punta mira a la hoja: hacia arriba o, con la barra de pie, hacia dentro.
             p.translate(r.center());
@@ -304,7 +310,7 @@ EditorOptionsBar::Items EditorOptionsBar::penItems(bool roomy) {
                 p.rotate(90.0);
             else if (side() == ToolbarDockMode::Right)
                 p.rotate(-90.0);
-            p.translate(-15.0, -kThick * 0.5 + top);
+            p.translate(-15.0, -inner() * 0.5 + top);
             paintInkPreset(p, pen, ink, m_dark);
         };
         it.tap = [this, i](const QRect&) {
@@ -544,7 +550,24 @@ EditorOptionsBar::Items EditorOptionsBar::shades(std::optional<ShadePattern> now
 
 // ---------------- Según la herramienta ----------------
 
+void EditorOptionsBar::setToolButton(bool shown) {
+    if (std::exchange(m_toolButton, shown) != shown)
+        rebuild(side());
+}
+
 QVector<EditorBar::Item> EditorOptionsBar::build(bool roomy) {
+    Items items = toolItems(roomy);
+    if (!m_toolButton)
+        return items;
+    Item tools = icon(QStringLiteral("tools"), EditorToolsBar::toolKeyName(m_canvas->tool()), tr("Herramientas"), true, {});
+    tools.tap = [this](const QRect& anchor) { emit toolsRequested(anchor); };
+    if (!items.isEmpty())
+        items.first().newGroup = true;
+    items.prepend(tools);
+    return items;
+}
+
+EditorOptionsBar::Items EditorOptionsBar::toolItems(bool roomy) {
     m_widthKey.clear();
     if (m_canvas->isDrawingPolyline()) {
         return {chip(QStringLiteral("finish"), QStringLiteral("check"), tr("Terminar"), true, [this] { m_canvas->finishActivePolyline(false); }),
@@ -565,6 +588,49 @@ QVector<EditorBar::Item> EditorOptionsBar::build(bool roomy) {
         addGroup(items, penItems(roomy));
         addGroup(items, widthDots());
         addGroup(items, toolColors());
+        if (m_tool == ToolType::Pen) {
+            const bool hwOn = m_canvas->handwritingConfig().autoEnabled;
+            const QString hwTip = shortcuts::kKeyboard
+                ? tr("Letra bonita · clic derecho para configurar")
+                : tr("Letra bonita · mantén apretado para configurar");
+            Item hw = icon(QStringLiteral("handwriting"), {}, hwTip, hwOn, {});
+            hw.paint = [this, hwOn](QPainter& p, const QRectF& r, bool) {
+                const QColor ink = hwOn ? m_pal.selectionBlue : m_pal.text2;
+                p.setPen(ink);
+                p.setFont(editorFont(13.5, QFont::DemiBold));
+                p.drawText(r.adjusted(-1.0, 2.0, 0.0, 0.0), Qt::AlignCenter, QStringLiteral("Aa"));
+                // Destello compacto arriba a la derecha.
+                const QPointF sp(r.right() - 7.5, r.top() + 8.5);
+                QPainterPath star;
+                star.moveTo(sp.x(), sp.y() - 4.0);
+                star.quadTo(sp.x(), sp.y(), sp.x() + 4.0, sp.y());
+                star.quadTo(sp.x(), sp.y(), sp.x(), sp.y() + 4.0);
+                star.quadTo(sp.x(), sp.y(), sp.x() - 4.0, sp.y());
+                star.quadTo(sp.x(), sp.y(), sp.x(), sp.y() - 4.0);
+                p.setPen(Qt::NoPen);
+                p.setBrush(ink);
+                p.drawPath(star);
+            };
+            hw.tap = [this, hwOn](const QRect&) {
+                emit popoversShouldClose();
+                HandwritingBeautifyConfig cfg = m_canvas->handwritingConfig();
+                cfg.autoEnabled = !hwOn;
+                m_canvas->setHandwritingConfig(cfg);
+            };
+            hw.menu = [this](const QRect& anchor) { emit handwritingPanelRequested(anchor); };
+            Items aiTools{hw};
+            if (kMathOcrIncluded) {
+                const bool fmOn = m_canvas->formulaAutoEnabled();
+                Item fm = icon(QStringLiteral("formulaAuto"), {}, tr("Escribir fórmula (LaTeX)"), fmOn,
+                               [this, fmOn] { m_canvas->setFormulaAutoEnabled(!fmOn); });
+                fm.paint = [this, fmOn](QPainter& p, const QRectF& r, bool) {
+                    paintUiIcon(&p, QRectF(r.center() - QPointF(11.0, 11.0), QSizeF(22.0, 22.0)),
+                                QStringLiteral("sigma"), fmOn ? m_pal.selectionBlue : m_pal.text2);
+                };
+                aiTools.append(fm);
+            }
+            addGroup(items, aiTools);
+        }
         break;
     case ToolType::Eraser: return eraserItems(roomy);
     case ToolType::Fill: return fillItems(roomy);
@@ -722,7 +788,7 @@ EditorOptionsBar::Items EditorOptionsBar::pointItems(bool) {
 
 void EditorOptionsBar::pickTextSize(double size) {
     const InlineTextState now = m_canvas->inlineTextState();
-    m_canvas->setInlineTextStyle(now.fontFamilyIndex, std::clamp(size, now.isLatex ? 14.0 : 10.0, 180.0), now.bold, now.italic);
+    m_canvas->setInlineTextStyle(now.fontFamilyIndex, std::clamp(size, now.isLatex ? 6.0 : 2.0, 200.0), now.bold, now.italic);
 }
 
 EditorOptionsBar::Items EditorOptionsBar::textItems(bool roomy, bool formula) {
@@ -748,14 +814,28 @@ EditorOptionsBar::Items EditorOptionsBar::textItems(bool roomy, bool formula) {
         letter.tap = [this](const QRect& anchor) { emit fontsRequested(anchor); };
         addGroup(items, {letter});
     }
-    const auto step = [this, by = formula ? 3.0 : 2.0](int sign) {
+    const auto step = [this, formula](int sign) {
         Item it = icon(sign < 0 ? QStringLiteral("smaller") : QStringLiteral("bigger"), sign < 0 ? QStringLiteral("minus") : QStringLiteral("plus"),
                        sign < 0 ? tr("Más pequeña") : tr("Más grande"), false,
-                       [this, by, sign] { pickTextSize(m_canvas->inlineTextState().fontSize + sign * by); });
+                       [this, formula, sign] {
+                           const double cur = m_canvas->inlineTextState().fontSize;
+                           double by = 2.0;
+                           if (formula) {
+                               by = (cur < 12.0 || (sign < 0 && cur <= 12.0)) ? 1.0 : 3.0;
+                           } else if (cur < 6.0 || (sign < 0 && cur <= 6.0)) {
+                               by = 0.5;
+                           } else if (cur < 12.0 || (sign < 0 && cur <= 12.0)) {
+                               by = 1.0;
+                           }
+                           pickTextSize(cur + sign * by);
+                       });
         it.repeats = true;
         return it;
     };
-    addGroup(items, {step(-1), typed(m_size, 44.0, QString::number(qRound(now.fontSize))), step(1)});
+    const QString sizeLabel = (now.fontSize < 10.0 && std::abs(now.fontSize - std::round(now.fontSize)) > 0.05)
+        ? QString::number(now.fontSize, 'f', 1)
+        : QString::number(qRound(now.fontSize));
+    addGroup(items, {step(-1), typed(m_size, 44.0, sizeLabel), step(1)});
     if (!formula) {
         addGroup(items, {icon(QStringLiteral("bold"), QStringLiteral("bold"), tr("Negrita"), now.bold, [this] {
                              const InlineTextState t = m_canvas->inlineTextState();

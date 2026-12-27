@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/Types.h"
+#include "core/Utils.h"
 #include "ui/editor/EditorTheme.h"
 #include "ui/editor/LiveSlide.h"
 
@@ -20,7 +21,22 @@ class EditorBar : public EditorGlassCard {
     Q_OBJECT
 
 public:
-    static constexpr int kThick = 60;
+    static constexpr int kThick = 60; // por dentro siempre mide esto; se pinta y se toca a escala
+    static int inner() { return tabletUi() ? 50 : kThick; } // en la tableta, más delgada
+
+    static int sizeIndex(); // 0 pequeña, 1 normal, 2 grande
+    static void setSizeIndex(int index);
+    static qreal scale();
+    static int thick(); // en pantalla
+    static bool isLocked(); // sin asa: no se arrastra
+    static void setLocked(bool locked);
+    static bool isFixed(); // tableta: pegadas al borde en vez de separadas
+    static void setFixed(bool fixed);
+    // Suelta; pegada a su borde; o encima de una franja que ya pinta el fondo.
+    enum class Seat { Loose, Edge, Strip };
+    void setSeat(Seat seat);
+    Seat seat() const { return m_seat; }
+    void refreshLook(); // cambió el tamaño o si está fija
 
     explicit EditorBar(QWidget* parent = nullptr);
 
@@ -44,6 +60,7 @@ signals:
     void tooltipRequested(const QString& text, const QRect& anchorInParent, bool above, bool beside);
     void moving(const QPoint& at);
     void docked(const QPoint& at); // se soltó aquí (en el padre)
+    void swipedUp(); // en la fila de arriba, para esconderla
 
 protected:
     enum class Look {
@@ -92,11 +109,14 @@ private:
     int indexAt(const QPointF& pos) const;
     QRect anchorOf(const Item& item) const;
     QRectF gripRect() const;
+    qreal gripLength() const;
     void slideTo(const QPointF& pos, bool finished);
     void setHover(int index);
     qreal lengthOf(const QVector<Item>& items) const;
     void moveKnob();
     void paintBar(QPainter& p);
+    void paintBack(QPainter& p) const;
+    Seat m_seat = Seat::Loose;
     void setResting(bool resting);
     void setStrength(qreal strength);
 
@@ -109,9 +129,11 @@ private:
     int m_slide = -1;
     bool m_gripped = false;
     bool m_moving = false;
+    bool m_longPressed = false;
     QPointF m_pressPos;
     LiveSlide m_live;
     QTimer* m_repeat = nullptr;
+    QTimer* m_longPress = nullptr;
     QTimer* m_restTimer = nullptr;
     QVariantAnimation* m_strengthAnim = nullptr;
     qreal m_strength = 1.0; // 1: se ve entera

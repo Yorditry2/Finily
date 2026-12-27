@@ -453,6 +453,7 @@ void HomeScreen::buildLayout() {
     m_emptyState->hide();
     m_firstRunHint = new FirstRunHint(this);
     m_firstRunHint->hide();
+    m_header->newButton()->installEventFilter(this);
     m_filterPanel = new FilterPanel(this);
     connect(m_filterPanel, &FilterPanel::filterChanged, this, &HomeScreen::setLibraryFilter);
 
@@ -951,7 +952,8 @@ void HomeScreen::refreshLibrary() {
         return rel.isEmpty() ? QStringLiteral("Documentos")
                              : QString(rel).replace(QLatin1Char('/'), QStringLiteral(" › "));
     };
-    m_libraryEmpty = allDocs.isEmpty() && m_allFolders.isEmpty();
+    m_noDocuments = allDocs.isEmpty();
+    m_libraryEmpty = m_noDocuments && m_allFolders.isEmpty();
 
     QVector<FolderMeta> folders;
     QVector<NotebookMeta> visibleDocs;
@@ -1382,6 +1384,13 @@ void HomeScreen::configureEmptyState(int totalVisible) {
         setLibraryFilter(clean);
     };
     const QString folderName = QFileInfo(m_currentFolder).fileName().toHtmlEscaped();
+    // Sin ningún documento, quizá los de antes siguen en la tableta (ver recoverNotebooks).
+    QVector<EmptyStateView::Action> recover;
+#ifdef Q_OS_ANDROID
+    if (m_noDocuments)
+        recover.append({QStringLiteral("Recuperar mis cuadernos"), [this] { recoverNotebooks(); }});
+#endif
+    const QString recoverHint = QStringLiteral("¿Ya usabas Finily? Recupera lo tuyo y toca «Usar esta carpeta».");
     if (isSearching()) {
         const QString q = m_header->searchText().trimmed();
         QStringList limits;
@@ -1441,7 +1450,8 @@ void HomeScreen::configureEmptyState(int totalVisible) {
     } else if (m_viewMode == ViewMode::Folder) {
         m_emptyState->setContent(
             QStringLiteral("folder"), QStringLiteral("%1 está vacía").arg(QFileInfo(m_currentFolder).fileName()),
-            QStringLiteral("Arrastra documentos hasta aquí o usa <b>+&nbsp;Nuevo</b>: lo que crees se guardará en esta carpeta."));
+            QStringLiteral("Arrastra documentos hasta aquí o usa <b>+&nbsp;Nuevo</b>: lo que crees se guardará en esta carpeta."),
+            recover);
     } else if (m_viewMode == ViewMode::FoldersRoot) {
         m_emptyState->setContent(
             QStringLiteral("folder"), QStringLiteral("Aún no tienes carpetas"),
@@ -1451,10 +1461,13 @@ void HomeScreen::configureEmptyState(int totalVisible) {
                                  shortcuts::kKeyboard
                                      ? QStringLiteral("Crea tu primera pizarra o cuaderno con <b>+&nbsp;Nuevo</b>, abre una nota "
                                                       "rápida con <kbd>Ctrl&nbsp;N</kbd> o suelta aquí un PDF.")
-                                     : QStringLiteral("Crea tu primera pizarra o cuaderno con <b>+&nbsp;Nuevo</b>."));
+                                     : QStringLiteral("Crea tu primera pizarra o cuaderno con <b>+&nbsp;Nuevo</b>. ") + recoverHint,
+                                 recover);
     } else {
         m_emptyState->setContent(QStringLiteral("library"), QStringLiteral("No hay documentos aquí"),
-                                 QStringLiteral("Lo que abras o crees con <b>+&nbsp;Nuevo</b> aparecerá en esta vista."));
+                                 recover.isEmpty() ? QStringLiteral("Lo que abras o crees con <b>+&nbsp;Nuevo</b> aparecerá en esta vista.")
+                                                   : recoverHint,
+                                 recover);
     }
 }
 
@@ -1614,17 +1627,23 @@ void HomeScreen::relayoutGrid() {
 
     m_newNote->setVisible(newNote);
     m_gridContent->setMinimumHeight(y + 24);
-    if (m_firstRunHint && m_firstRunHint->isVisible()) {
-        const QRect a = newButtonRect();
-        m_firstRunHint->move(a.center().x() - m_firstRunHint->width() + 4, a.bottom() + 6);
-        m_firstRunHint->raise();
-    }
+    placeFirstRunHint();
     if (m_emptyState && !m_emptyState->isHidden()) {
         const int h = m_emptyState->preferredHeight();
-        const int avail = m_scroll->viewport()->height();
+        // Al girar la tableta, la vista interior aún puede tener el alto anterior.
+        const int avail = tabletUi() ? m_scroll->height() : m_scroll->viewport()->height();
         m_emptyState->setGeometry(0, std::max(top + 40, (avail - h) / 2), std::max(0, contentWidth), h);
         m_gridContent->setMinimumHeight(m_emptyState->geometry().bottom() + 24);
     }
+}
+
+// La flecha sigue al botón «Nuevo», que se coloca después que la lista.
+void HomeScreen::placeFirstRunHint() {
+    if (!m_firstRunHint || (tabletUi() ? m_firstRunHint->isHidden() : !m_firstRunHint->isVisible()))
+        return;
+    const QRect a = newButtonRect();
+    m_firstRunHint->move(a.center().x() - m_firstRunHint->width() + 4, a.bottom() + 6);
+    m_firstRunHint->raise();
 }
 
 // ------------------------------------------------------------ selección y arrastre
@@ -1990,6 +2009,8 @@ bool HomeScreen::eventFilter(QObject* watched, QEvent* event) {
         }
     }
 
+    if (tabletUi() && watched == m_header->newButton() && (event->type() == QEvent::Move || event->type() == QEvent::Resize))
+        placeFirstRunHint();
     if (watched == m_scroll && event->type() == QEvent::Resize)
         relayoutGrid(); // enseguida: si no, el primer dibujo sale con el ancho anterior
 
@@ -2044,8 +2065,8 @@ bool HomeScreen::eventFilter(QObject* watched, QEvent* event) {
 }
 
 QRect HomeScreen::newButtonRect() const {
-    const QRect r = m_header->newButtonGeometry();
-    return QRect(m_header->mapTo(this, r.topLeft()), r.size());
+    const QWidget* button = m_header->newButton();
+    return QRect(button->mapTo(this, QPoint(0, 0)), button->size());
 }
 
 void HomeScreen::openCreateMenu() {

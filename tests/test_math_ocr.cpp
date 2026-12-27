@@ -372,6 +372,8 @@ private slots:
     }
 
     void ocrModelDownloaderSpecsAreTrusted() {
+        QVERIFY(kMathOcrIncluded);
+        QVERIFY(!MathOcrEngine::defaultModelDir().isEmpty());
         for (const OcrModelPack pack : {OcrModelPack::Math, OcrModelPack::Handwriting}) {
             const auto files = OcrModelDownloader::filesForPack(pack);
             QVERIFY(!files.isEmpty());
@@ -594,11 +596,14 @@ private slots:
         }
 
         // 12) Descarga y recarga segura de sesiones
+        QVERIFY(engine.isModelLoaded());
         engine.unloadModel();
+        QVERIFY(!engine.isModelLoaded());
         QString badErr;
         QVERIFY(!engine.loadModel(QStringLiteral("/tmp/nonexistent_finily_math_model_dir_xyz"), &badErr));
         QVERIFY(!badErr.isEmpty());
         QVERIFY2(engine.loadModel({}, &loadErr), qPrintable(loadErr));
+        QVERIFY(engine.isModelLoaded());
     }
 
     void phiThetaConfusablesAndLargeMathSegmentation() {

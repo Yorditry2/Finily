@@ -11,6 +11,7 @@
 #include "engine/InkEngine.h"
 #include "engine/MathOcrEngine.h"
 #include "engine/OcrModelDownloader.h"
+#include "engine/TextOcrEngine.h"
 #include "ui/editor/EditorTheme.h"
 
 #include <QClipboard>
@@ -27,6 +28,10 @@
 #include <QTabletEvent>
 #include <QUrl>
 #include <QWheelEvent>
+#ifdef Q_OS_ANDROID
+#include <QCoreApplication>
+#include <QJniObject>
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -231,19 +236,45 @@ CanvasWidget::CanvasWidget(QWidget* parent)
                 }
             });
 
-    // Descarga automática del modelo ONNX (LaTeX) tras 8 min sin usar OCR
-    // para liberar RAM en sesiones largas; se recarga solo al volver a usarlo.
+    // Descarga automática de modelos ONNX (LaTeX y escritura) tras 5 min sin usar OCR
+    // para liberar RAM en sesiones largas; se recargan solos al volver a usarlos.
     m_ocrIdleUnloadTimer = new QTimer(this);
     m_ocrIdleUnloadTimer->setSingleShot(true);
-    m_ocrIdleUnloadTimer->setInterval(8 * 60 * 1000);
+    m_ocrIdleUnloadTimer->setInterval(5 * 60 * 1000);
     connect(m_ocrIdleUnloadTimer, &QTimer::timeout, this, [this] {
-        if (m_mathOcrBusy || !m_pendingSmartCalcs.isEmpty()) {
+        if (m_mathOcrBusy || m_hwBusy || !m_pendingSmartCalcs.isEmpty()) {
             m_ocrIdleUnloadTimer->start();
             return;
         }
         std::thread([] {
             MathOcrEngine::instance().unloadModel();
+            TextOcrEngine::instance().unloadModel();
         }).detach();
+    });
+
+    m_hwAutoTimer = new QTimer(this);
+    m_hwAutoTimer->setSingleShot(true);
+    m_hwAutoTimer->setInterval(1150);
+    connect(m_hwAutoTimer, &QTimer::timeout, this, [this] {
+        if (m_tool == ToolType::Eraser || m_tool == ToolType::Hand)
+            return;
+        if (m_mode != InteractionMode::None) {
+            m_hwAutoTimer->start(400);
+            return;
+        }
+        flushPendingHandwritingParagraph();
+    });
+    m_formulaAutoTimer = new QTimer(this);
+    m_formulaAutoTimer->setSingleShot(true);
+    m_formulaAutoTimer->setInterval(1250);
+    connect(m_formulaAutoTimer, &QTimer::timeout, this, [this] {
+        if (m_tool == ToolType::Eraser || m_tool == ToolType::Hand)
+            return;
+        if (m_mode != InteractionMode::None) {
+            m_formulaAutoTimer->start(400);
+            return;
+        }
+        flushPendingFormula();
     });
     setFocusPolicy(Qt::StrongFocus);
     m_inkTraceEnabled = qEnvironmentVariableIntValue("FINILY_INK_TRACE") != 0;
@@ -257,7 +288,10 @@ CanvasWidget::CanvasWidget(QWidget* parent)
     m_viewportSettleTimer = new QTimer(this);
     m_viewportSettleTimer->setSingleShot(true);
     m_viewportSettleTimer->setInterval(90);
-    connect(m_viewportSettleTimer, &QTimer::timeout, this, &CanvasWidget::invalidateStaticCache);
+    connect(m_viewportSettleTimer, &QTimer::timeout, this, [this] {
+        if (m_zooming || !staticCacheCurrent())
+            invalidateStaticCache();
+    });
 
     m_idleMemoryTimer = new QTimer(this);
     m_idleMemoryTimer->setSingleShot(true);
@@ -270,7 +304,7 @@ CanvasWidget::CanvasWidget(QWidget* parent)
     connect(m_holdTimer, &QTimer::timeout, this, &CanvasWidget::triggerHoldToShape);
 
     m_laserTimer = new QTimer(this);
-    m_laserTimer->setInterval(25);
+    m_laserTimer->setInterval(16);
     connect(m_laserTimer, &QTimer::timeout, this, &CanvasWidget::tickLaser);
 
     m_zoomAnimation = new QVariantAnimation(this);
@@ -286,7 +320,7 @@ CanvasWidget::CanvasWidget(QWidget* parent)
             m_zoomStart.zoom + (m_zoomTarget.zoom - m_zoomStart.zoom) * t
         };
         emit viewportChanged(m_doc.viewport().zoom);
-        invalidateStaticCache();
+        showZoomed();
     });
     connect(m_zoomAnimation, &QVariantAnimation::finished, this, &CanvasWidget::invalidateStaticCache);
 
@@ -299,6 +333,22 @@ CanvasWidget::CanvasWidget(QWidget* parent)
                 m_shapePulseAlpha = value.toDouble();
                 update(shapePulseRect());
             });
+
+    m_hwTransitionAnim = new QVariantAnimation(this);
+    m_hwTransitionAnim->setDuration(220);
+    m_hwTransitionAnim->setEasingCurve(QEasingCurve::OutCubic);
+    m_hwTransitionAnim->setStartValue(0.0);
+    m_hwTransitionAnim->setEndValue(1.0);
+    connect(m_hwTransitionAnim, &QVariantAnimation::valueChanged, this,
+            [this](const QVariant& value) {
+                m_hwTransition.progress = value.toDouble();
+                const QRect dirty = hwTransitionScreenRect();
+                if (!dirty.isEmpty())
+                    update(dirty);
+            });
+    connect(m_hwTransitionAnim, &QVariantAnimation::finished, this, [this] {
+        finishHandwritingTransition(true);
+    });
 
     // Autoguardado diferido: se agrupan los cambios y se escribe 3.5 s después
     // del último, nunca en mitad de un trazo (evita picos continuos en clase/Meet). Si no hay
@@ -332,33 +382,54 @@ CanvasWidget::CanvasWidget(QWidget* parent)
     auto& ocrDownloader = OcrModelDownloader::instance();
     connect(&ocrDownloader, &OcrModelDownloader::downloadStarted, this, [this](OcrModelPack pack) {
         if (pack == OcrModelPack::Math)
-            emit toastRequested(QStringLiteral("Descargando modelo matemático (primera vez)…"));
+            emit toastRequested(QStringLiteral("Descargando modelo matemático (114 MB, primera vez)…"));
+        else if (pack == OcrModelPack::TextLatin)
+            emit toastRequested(QStringLiteral("Descargando motor de letra bonita (7,5 MB)…"));
     });
     connect(&ocrDownloader, &OcrModelDownloader::downloadProgress, this,
             [this](OcrModelPack pack, int percent, qint64 /*received*/, qint64 /*total*/) {
                 if (pack == OcrModelPack::Math)
                     emit toastRequested(QStringLiteral("Descargando modelo matemático (%1%)…").arg(percent));
+                else if (pack == OcrModelPack::TextLatin)
+                    emit toastRequested(QStringLiteral("Descargando motor de letra bonita (%1%)…").arg(percent));
             });
     connect(&ocrDownloader, &OcrModelDownloader::downloadFinished, this, [this](OcrModelPack pack) {
         if (pack == OcrModelPack::Math) {
             const bool runPending = m_pendingMathOcrAfterDownload;
             m_pendingMathOcrAfterDownload = false;
+            const QSet<QString> pendingFormula = std::exchange(m_pendingFormulaIds, {});
             m_smartCalcOcrWarningShown = false;
             emit toastRequested(QStringLiteral("Modelo matemático listo ✓"));
-            if (runPending && m_mode == InteractionMode::None && !m_selectedStrokeIds.isEmpty())
+            if (!pendingFormula.isEmpty() && m_mode == InteractionMode::None)
+                runFormulaToLatex(pendingFormula, false);
+            else if (runPending && m_mode == InteractionMode::None && !m_selectedStrokeIds.isEmpty())
                 convertSelectionToLatex();
+        } else if (pack == OcrModelPack::TextLatin) {
+            const QSet<QString> pending = std::exchange(m_pendingHwManualIds, {});
+            emit toastRequested(QStringLiteral("Motor de letra bonita listo ✓"));
+            emit stateChanged();
+            if (!pending.isEmpty() && m_mode == InteractionMode::None)
+                runHandwritingBeautify(pending, false);
         }
     });
     connect(&ocrDownloader, &OcrModelDownloader::downloadFailed, this,
             [this](OcrModelPack pack, const QString& error) {
                 if (pack == OcrModelPack::Math) {
                     m_pendingMathOcrAfterDownload = false;
+                    m_pendingFormulaIds.clear();
                     emit toastRequested(QStringLiteral("Error al descargar modelo OCR: ") + error);
+                } else if (pack == OcrModelPack::TextLatin) {
+                    m_pendingHwManualIds.clear();
+                    emit toastRequested(QStringLiteral("No se pudo descargar el motor de letra bonita: ") + error);
+                    emit stateChanged();
                 }
             });
 }
 
 CanvasWidget::~CanvasWidget() {
+    if (m_hwTransitionAnim)
+        m_hwTransitionAnim->stop();
+    m_hwTransition = {};
     m_alive->store(false);
     finishTextEditor(false);
     m_autosaveTimer->stop();
@@ -390,6 +461,17 @@ void CanvasWidget::setTool(ToolType tool) {
     if (tool != m_tool)
         m_lastFillId.clear();
     m_tool = tool;
+    if (tool == ToolType::Eraser || tool == ToolType::Hand) {
+        if (m_hwAutoTimer)
+            m_hwAutoTimer->stop();
+        if (m_formulaAutoTimer)
+            m_formulaAutoTimer->stop();
+    } else if (tool == ToolType::Pen || tool == ToolType::Ballpoint) {
+        reconcilePendingAutoInk(nullptr, /*restartTimers=*/true);
+    } else {
+        clearPendingHandwriting();
+        clearPendingFormula();
+    }
     restoreInkOwner();
     syncActiveToolFromBank();
     if (tool == ToolType::Polyline && m_linePattern == LinePattern::Dimension)
@@ -747,6 +829,8 @@ void CanvasWidget::setHighlighterOpacity(double opacity) {
 }
 
 bool CanvasWidget::isCurrentSheetDark() const {
+    if (const auto& b = m_doc.currentPage().backdrop; b && b->isValid())
+        return (0.299 * b->solidColor.red() + 0.587 * b->solidColor.green() + 0.114 * b->solidColor.blue()) < 140.0;
     return effectiveThemeConfig(m_doc.themeId(), m_doc.customBackground()).isDark;
 }
 
@@ -949,6 +1033,20 @@ void CanvasWidget::loadToolBanksAndSettings() {
     m_tipPredictionEnabled = true;
     m_fountainFlickEnabled = true;
     m_smartCalcEnabled = settings->value(QStringLiteral("ink/smartCalc"), false).toBool();
+    m_formulaAutoEnabled = settings->value(QStringLiteral("ink/formulaAuto"), false).toBool();
+    m_hwConfig.autoEnabled = settings->value(QStringLiteral("handwriting/autoEnabled"), false).toBool();
+    if (m_hwConfig.autoEnabled && m_formulaAutoEnabled) {
+        m_formulaAutoEnabled = false;
+        settings->setValue(QStringLiteral("ink/formulaAuto"), false);
+    }
+    m_hwConfig.mode = settings->value(QStringLiteral("handwriting/mode"), 0).toInt() == 1
+        ? HandwritingMode::PolishStrokes
+        : HandwritingMode::Font;
+    m_hwConfig.fontIndex = std::clamp(settings->value(QStringLiteral("handwriting/fontIndex"), 10).toInt(), 0, 11);
+    m_hwConfig.followWriting = settings->value(QStringLiteral("handwriting/followWriting"), true).toBool();
+    m_hwConfig.uniformFontSize = std::clamp(settings->value(QStringLiteral("handwriting/uniformFontSize"), 24.0).toDouble(), 12.0, 72.0);
+    m_hwConfig.uniformLineHeight = std::clamp(settings->value(QStringLiteral("handwriting/uniformLineHeight"), 1.22).toDouble(), 0.95, 2.0);
+    m_hwConfig.snapToPaperLines = settings->value(QStringLiteral("handwriting/snapToPaperLines"), true).toBool();
     m_highlighterTip = 1;
     m_highlighterSnapToText = settings->value(QStringLiteral("ink/highlighterSnapToText"), true).toBool();
     m_hlDrawBehindInk = true;
@@ -1026,6 +1124,8 @@ void CanvasWidget::loadToolBanksAndSettings() {
     m_smartGuideOptions.snapKeyPoints = settings->value(QStringLiteral("smartGuide/snapKeyPoints"), true).toBool();
     m_smartGuideOptions.orthoPerpGuides = settings->value(QStringLiteral("smartGuide/orthoPerpGuides"), true).toBool();
     m_smartGuideOptions.alignXY = settings->value(QStringLiteral("smartGuide/alignXY"), true).toBool();
+    m_smartGuideOptions.restOnShapes = settings->value(QStringLiteral("smartGuide/restOnShapes"), false).toBool();
+    m_smartGuideOptions.restStrength = std::clamp(settings->value(QStringLiteral("smartGuide/restStrength"), 1).toInt(), 0, 2);
     m_smartGuidesEnabled = m_smartGuideOptions.enabled;
 
     auto readTabletAction = [&](const QString& key, TabletAction def) {
@@ -1046,6 +1146,12 @@ void CanvasWidget::loadToolBanksAndSettings() {
         ? settings->value(QStringLiteral("tablet/palmRejection"), true).toBool()
         : settings->value(QStringLiteral("ink/palmRejection"), true).toBool();
     m_palmRejectionEnabled = palmDef;
+    m_tabletPointerVisible = settings->value(QStringLiteral("tablet/showPointer"), false).toBool();
+    m_streamMode = settings->value(QStringLiteral("render/streamMode"), false).toBool();
+    if (qgetenv("FINILY_INK_PACING").isEmpty())
+        m_inkFramePacing = tabletUi() || m_streamMode;
+    if (m_laserTimer)
+        m_laserTimer->setInterval(m_streamMode ? 33 : 16);
     m_contactFilterLevel =
         std::clamp(settings->value(QStringLiteral("tablet/contactFilter"), 1).toInt(), 0, 2);
 
@@ -1259,6 +1365,8 @@ void CanvasWidget::setSmartGuideOptions(const SmartGuideOptions& opts) {
     settings->setValue(QStringLiteral("smartGuide/snapKeyPoints"), opts.snapKeyPoints);
     settings->setValue(QStringLiteral("smartGuide/orthoPerpGuides"), opts.orthoPerpGuides);
     settings->setValue(QStringLiteral("smartGuide/alignXY"), opts.alignXY);
+    settings->setValue(QStringLiteral("smartGuide/restOnShapes"), opts.restOnShapes);
+    settings->setValue(QStringLiteral("smartGuide/restStrength"), opts.restStrength);
     if (!opts.enabled)
         m_activeGuides.clear();
     update();
@@ -1287,6 +1395,64 @@ void CanvasWidget::setSmartCalcEnabled(bool enabled) {
     m_smartCalcEnabled = enabled;
     writeAppSetting(QStringLiteral("ink/smartCalc"), enabled);
     emit stateChanged();
+}
+
+void CanvasWidget::setFormulaAutoEnabled(bool enabled) {
+    if (m_formulaAutoEnabled == enabled)
+        return;
+    m_formulaAutoEnabled = enabled;
+    writeAppSetting(QStringLiteral("ink/formulaAuto"), enabled);
+    if (enabled) {
+        if (m_hwConfig.autoEnabled) {
+            m_hwConfig.autoEnabled = false;
+            clearPendingHandwriting();
+            writeAppSetting(QStringLiteral("handwriting/autoEnabled"), false);
+        }
+        auto& ocr = MathOcrEngine::instance();
+        QString err;
+        if (ocr.isRuntimeAvailable(&err) && !ocr.isModelReady()) {
+            auto& downloader = OcrModelDownloader::instance();
+            if (!downloader.isDownloading(OcrModelPack::Math))
+                downloader.ensureModelDownloaded(OcrModelPack::Math);
+        }
+    } else {
+        clearPendingFormula();
+    }
+    emit stateChanged();
+}
+
+void CanvasWidget::setHandwritingConfig(const HandwritingBeautifyConfig& config) {
+    HandwritingBeautifyConfig sanitized = config;
+    sanitized.fontIndex = std::clamp(sanitized.fontIndex, 0, 11);
+    sanitized.uniformFontSize = std::clamp(sanitized.uniformFontSize, 12.0, 72.0);
+    sanitized.uniformLineHeight = std::clamp(sanitized.uniformLineHeight, 0.95, 2.0);
+    if (m_hwConfig == sanitized)
+        return;
+    m_hwConfig = sanitized;
+    if (m_hwConfig.autoEnabled && m_formulaAutoEnabled) {
+        m_formulaAutoEnabled = false;
+        clearPendingFormula();
+        writeAppSetting(QStringLiteral("ink/formulaAuto"), false);
+    }
+    if (!m_hwConfig.autoEnabled)
+        clearPendingHandwriting();
+    writeAppSetting(QStringLiteral("handwriting/autoEnabled"), m_hwConfig.autoEnabled);
+    writeAppSetting(QStringLiteral("handwriting/mode"), int(m_hwConfig.mode));
+    writeAppSetting(QStringLiteral("handwriting/fontIndex"), m_hwConfig.fontIndex);
+    writeAppSetting(QStringLiteral("handwriting/followWriting"), m_hwConfig.followWriting);
+    writeAppSetting(QStringLiteral("handwriting/uniformFontSize"), m_hwConfig.uniformFontSize);
+    writeAppSetting(QStringLiteral("handwriting/uniformLineHeight"), m_hwConfig.uniformLineHeight);
+    writeAppSetting(QStringLiteral("handwriting/snapToPaperLines"), m_hwConfig.snapToPaperLines);
+    emit stateChanged();
+}
+
+double CanvasWidget::currentPaperLineStepWorld() const {
+    const BackgroundTemplate tpl = m_doc.currentTemplate();
+    if (tpl != BackgroundTemplate::Ruled && tpl != BackgroundTemplate::Grid
+        && tpl != BackgroundTemplate::Cornell && tpl != BackgroundTemplate::School) {
+        return 0.0;
+    }
+    return std::clamp(32.0 * m_doc.templateScale(), 12.0, 96.0);
 }
 
 void CanvasWidget::touchOcrIdleTimer() {
@@ -1347,6 +1513,462 @@ void CanvasWidget::setPalmRejectionEnabled(bool enabled) {
     m_palmRejectionEnabled = enabled;
     writeAppSetting(QStringLiteral("tablet/palmRejection"), enabled);
     emit stateChanged();
+}
+
+void CanvasWidget::setPresentationMode(bool enabled) {
+    if (m_presentationMode == enabled)
+        return;
+    m_presentationMode = enabled;
+    if (enabled)
+        clearSelection();
+    else if (!m_tabletPointerVisible)
+        clearPenCursor();
+    updateCursorShape();
+    update();
+    emit stateChanged();
+}
+
+void CanvasWidget::setTabletPointerVisible(bool visible) {
+    if (m_tabletPointerVisible == visible)
+        return;
+    m_tabletPointerVisible = visible;
+    writeAppSetting(QStringLiteral("tablet/showPointer"), visible);
+    if (!visible && !m_presentationMode)
+        clearPenCursor();
+    updateCursorShape();
+    update();
+    emit stateChanged();
+}
+
+void CanvasWidget::setStreamMode(bool enabled) {
+    if (m_streamMode == enabled)
+        return;
+    m_streamMode = enabled;
+    writeAppSetting(QStringLiteral("render/streamMode"), enabled);
+    if (qgetenv("FINILY_INK_PACING").isEmpty())
+        m_inkFramePacing = tabletUi() || m_streamMode;
+    if (m_laserTimer)
+        m_laserTimer->setInterval(m_streamMode ? 33 : 16);
+    m_animatedSyncRev = 0;
+    m_animatedSyncPage = -1;
+    syncAnimatedImagePlayers();
+#ifdef Q_OS_ANDROID
+    if (const QJniObject ctx = QNativeInterface::QAndroidApplication::context(); ctx.isValid())
+        ctx.callMethod<void>("setStreamRefreshCap", "(Z)V", jboolean(enabled));
+#endif
+    emit stateChanged();
+    update();
+}
+
+// ---------------- Capas por página ----------------
+
+QVector<PageLayer> CanvasWidget::currentLayers() const {
+    const auto& layers = m_doc.currentPage().layers;
+    if (layers.isEmpty())
+        return {PageLayer{QString(), tr("Capa 1"), true, false, 1.0}};
+    return layers;
+}
+
+void CanvasWidget::ensureLayersMaterialized() {
+    auto& page = m_doc.currentPage();
+    if (!page.layers.isEmpty())
+        return;
+    page.layers.append(PageLayer{QStringLiteral("layer_0"), tr("Capa 1"), true, false, 1.0});
+    page.activeLayerId = QStringLiteral("layer_0");
+}
+
+QString CanvasWidget::itemLayerKey(const QString& layerId) const {
+    const auto& layers = m_doc.currentPage().layers;
+    if (layers.isEmpty())
+        return QString();
+    if (!layerId.isEmpty()) {
+        for (const auto& l : layers) {
+            if (l.id == layerId)
+                return layerId;
+        }
+    }
+    return layers.first().id;
+}
+
+QString CanvasWidget::activeLayerId() const {
+    const auto& page = m_doc.currentPage();
+    if (page.layers.isEmpty())
+        return QString();
+    if (!page.activeLayerId.isEmpty()) {
+        for (const auto& l : page.layers) {
+            if (l.id == page.activeLayerId)
+                return page.activeLayerId;
+        }
+    }
+    return page.layers.first().id;
+}
+
+void CanvasWidget::setActiveLayer(const QString& layerId) {
+    auto& page = m_doc.currentPage();
+    if (page.layers.isEmpty())
+        return;
+    for (const auto& l : page.layers) {
+        if (l.id == layerId) {
+            if (page.activeLayerId != layerId) {
+                page.activeLayerId = layerId;
+                emit stateChanged();
+            }
+            return;
+        }
+    }
+}
+
+bool CanvasWidget::isLayerVisible(const QString& layerId) const {
+    const auto& layers = m_doc.currentPage().layers;
+    if (layers.isEmpty())
+        return true;
+    const QString key = itemLayerKey(layerId);
+    for (const auto& l : layers) {
+        if (l.id == key)
+            return l.visible;
+    }
+    return true;
+}
+
+bool CanvasWidget::isLayerEditable(const QString& layerId) const {
+    const auto& layers = m_doc.currentPage().layers;
+    if (layers.isEmpty())
+        return true;
+    const QString key = itemLayerKey(layerId);
+    for (const auto& l : layers) {
+        if (l.id == key)
+            return l.visible && !l.locked;
+    }
+    return true;
+}
+
+double CanvasWidget::layerOpacity(const QString& layerId) const {
+    const auto& layers = m_doc.currentPage().layers;
+    if (layers.isEmpty())
+        return 1.0;
+    const QString key = itemLayerKey(layerId);
+    for (const auto& l : layers) {
+        if (l.id == key)
+            return std::clamp(l.opacity, 0.05, 1.0);
+    }
+    return 1.0;
+}
+
+bool CanvasWidget::isActiveLayerEditable() const {
+    return isLayerEditable(activeLayerId());
+}
+
+void CanvasWidget::pruneSelectionForHiddenOrLockedLayers() {
+    if (!m_selectedShapeId.isEmpty()) {
+        if (const auto* s = findShapeById(m_selectedShapeId); !s || !isLayerEditable(s->layerId))
+            m_selectedShapeId.clear();
+    }
+    if (!m_selectedImageId.isEmpty()) {
+        bool keep = false;
+        for (const auto& img : m_doc.images()) {
+            if (img.id == m_selectedImageId && isLayerEditable(img.layerId)) {
+                keep = true;
+                break;
+            }
+        }
+        if (!keep)
+            m_selectedImageId.clear();
+    }
+    if (!m_selectedTextId.isEmpty()) {
+        bool keep = false;
+        for (const auto& t : m_doc.texts()) {
+            if (t.id == m_selectedTextId && isLayerEditable(t.layerId)) {
+                keep = true;
+                break;
+            }
+        }
+        if (!keep)
+            m_selectedTextId.clear();
+    }
+    m_selectedStrokeIds.removeIf([&](const QString& id) {
+        for (const auto& st : m_doc.strokes())
+            if (st.id == id)
+                return !isLayerEditable(st.layerId);
+        return true;
+    });
+    m_selectedShapeIds.removeIf([&](const QString& id) {
+        for (const auto& sh : m_doc.shapes())
+            if (sh.id == id)
+                return !isLayerEditable(sh.layerId);
+        return true;
+    });
+    m_selectedTextIds.removeIf([&](const QString& id) {
+        for (const auto& t : m_doc.texts())
+            if (t.id == id)
+                return !isLayerEditable(t.layerId);
+        return true;
+    });
+    m_selectedImageIds.removeIf([&](const QString& id) {
+        for (const auto& img : m_doc.images())
+            if (img.id == id)
+                return !isLayerEditable(img.layerId);
+        return true;
+    });
+    if (hasLassoSelection())
+        m_lassoBounds = lassoSelectionBounds();
+    else
+        m_lassoBounds = QRectF();
+}
+
+QString CanvasWidget::addLayer(const QString& name) {
+    pushUndoSnapshot(currentSnapshot());
+    ensureLayersMaterialized();
+    auto& page = m_doc.currentPage();
+    PageLayer layer;
+    layer.id = freshId();
+    const QString cleaned = name.trimmed().left(48);
+    layer.name = cleaned.isEmpty() ? tr("Capa %1").arg(page.layers.size() + 1) : cleaned;
+    layer.visible = true;
+    layer.locked = false;
+    layer.opacity = 1.0;
+    page.layers.append(layer);
+    page.activeLayerId = layer.id;
+    invalidateStaticCache();
+    saveAutosave();
+    emit stateChanged();
+    update();
+    return layer.id;
+}
+
+bool CanvasWidget::removeLayer(const QString& layerId) {
+    auto& page = m_doc.currentPage();
+    if (page.layers.size() <= 1)
+        return false;
+    qsizetype idx = -1;
+    for (qsizetype i = 0; i < page.layers.size(); ++i) {
+        if (page.layers.at(i).id == layerId) {
+            idx = i;
+            break;
+        }
+    }
+    if (idx < 0)
+        return false;
+    pushUndoSnapshot(currentSnapshot());
+    const QString fallbackId = (idx == 0) ? page.layers.at(1).id : page.layers.first().id;
+    // Remap orphaned items before deleting so only this layer's items disappear.
+    for (auto& st : page.strokes)
+        if (itemLayerKey(st.layerId) != layerId)
+            st.layerId = itemLayerKey(st.layerId);
+    for (auto& sh : page.shapes)
+        if (itemLayerKey(sh.layerId) != layerId)
+            sh.layerId = itemLayerKey(sh.layerId);
+    for (auto& img : page.images)
+        if (!img.isPdfPage && itemLayerKey(img.layerId) != layerId)
+            img.layerId = itemLayerKey(img.layerId);
+    for (auto& t : page.texts)
+        if (itemLayerKey(t.layerId) != layerId)
+            t.layerId = itemLayerKey(t.layerId);
+
+    page.strokes.removeIf([&](const Stroke& st) { return itemLayerKey(st.layerId) == layerId; });
+    page.shapes.removeIf([&](const ShapeItem& sh) { return itemLayerKey(sh.layerId) == layerId; });
+    page.images.removeIf([&](const ImageItem& img) { return !img.isPdfPage && itemLayerKey(img.layerId) == layerId; });
+    page.texts.removeIf([&](const TextItem& t) { return itemLayerKey(t.layerId) == layerId; });
+    page.layers.removeAt(idx);
+    if (page.activeLayerId == layerId)
+        page.activeLayerId = (idx > 0 && idx - 1 < page.layers.size()) ? page.layers.at(idx - 1).id : fallbackId;
+    pruneSelectionForHiddenOrLockedLayers();
+    invalidateStaticCache();
+    saveAutosave();
+    emit stateChanged();
+    update();
+    return true;
+}
+
+bool CanvasWidget::renameLayer(const QString& layerId, const QString& name) {
+    const QString cleaned = name.trimmed().left(48);
+    if (cleaned.isEmpty())
+        return false;
+    auto& page = m_doc.currentPage();
+    if (page.layers.isEmpty()) {
+        if (!layerId.isEmpty())
+            return false;
+        pushUndoSnapshot(currentSnapshot());
+        ensureLayersMaterialized();
+        page.layers[0].name = cleaned;
+        saveAutosave();
+        emit stateChanged();
+        return true;
+    }
+    for (auto& l : page.layers) {
+        if (l.id == layerId) {
+            if (l.name == cleaned)
+                return false;
+            pushUndoSnapshot(currentSnapshot());
+            l.name = cleaned;
+            saveAutosave();
+            emit stateChanged();
+            return true;
+        }
+    }
+    return false;
+}
+
+bool CanvasWidget::setLayerVisible(const QString& layerId, bool visible) {
+    auto& page = m_doc.currentPage();
+    if (page.layers.isEmpty()) {
+        if (!layerId.isEmpty() || visible)
+            return false;
+        pushUndoSnapshot(currentSnapshot());
+        ensureLayersMaterialized();
+        page.layers[0].visible = false;
+        pruneSelectionForHiddenOrLockedLayers();
+        invalidateStaticCache();
+        saveAutosave();
+        emit stateChanged();
+        update();
+        return true;
+    }
+    for (auto& l : page.layers) {
+        if (l.id == layerId) {
+            if (l.visible == visible)
+                return false;
+            pushUndoSnapshot(currentSnapshot());
+            l.visible = visible;
+            pruneSelectionForHiddenOrLockedLayers();
+            invalidateStaticCache();
+            saveAutosave();
+            emit stateChanged();
+            update();
+            return true;
+        }
+    }
+    return false;
+}
+
+bool CanvasWidget::setLayerLocked(const QString& layerId, bool locked) {
+    auto& page = m_doc.currentPage();
+    if (page.layers.isEmpty()) {
+        if (!layerId.isEmpty() || !locked)
+            return false;
+        pushUndoSnapshot(currentSnapshot());
+        ensureLayersMaterialized();
+        page.layers[0].locked = true;
+        pruneSelectionForHiddenOrLockedLayers();
+        saveAutosave();
+        emit stateChanged();
+        update();
+        return true;
+    }
+    for (auto& l : page.layers) {
+        if (l.id == layerId) {
+            if (l.locked == locked)
+                return false;
+            pushUndoSnapshot(currentSnapshot());
+            l.locked = locked;
+            pruneSelectionForHiddenOrLockedLayers();
+            saveAutosave();
+            emit stateChanged();
+            update();
+            return true;
+        }
+    }
+    return false;
+}
+
+bool CanvasWidget::setLayerOpacity(const QString& layerId, double opacity) {
+    const double clamped = std::clamp(opacity, 0.05, 1.0);
+    auto& page = m_doc.currentPage();
+    if (page.layers.isEmpty()) {
+        if (!layerId.isEmpty() || std::abs(clamped - 1.0) < 1e-3)
+            return false;
+        ensureLayersMaterialized();
+        page.layers[0].opacity = clamped;
+        invalidateStaticCache();
+        saveAutosave();
+        emit stateChanged();
+        update();
+        return true;
+    }
+    for (auto& l : page.layers) {
+        if (l.id == layerId) {
+            if (std::abs(l.opacity - clamped) < 1e-3)
+                return false;
+            l.opacity = clamped;
+            invalidateStaticCache();
+            saveAutosave();
+            emit stateChanged();
+            update();
+            return true;
+        }
+    }
+    return false;
+}
+
+bool CanvasWidget::moveLayer(int fromIndex, int toIndex) {
+    auto& page = m_doc.currentPage();
+    const int n = int(page.layers.size());
+    if (n <= 1 || fromIndex < 0 || fromIndex >= n || toIndex < 0 || toIndex >= n || fromIndex == toIndex)
+        return false;
+    pushUndoSnapshot(currentSnapshot());
+    const QString oldBase = page.layers.first().id;
+    // Materialize empty layerId onto oldBase before reordering so items stay in their layer.
+    for (auto& st : page.strokes)
+        if (st.layerId.isEmpty()) st.layerId = oldBase;
+    for (auto& sh : page.shapes)
+        if (sh.layerId.isEmpty()) sh.layerId = oldBase;
+    for (auto& img : page.images)
+        if (!img.isPdfPage && img.layerId.isEmpty()) img.layerId = oldBase;
+    for (auto& t : page.texts)
+        if (t.layerId.isEmpty()) t.layerId = oldBase;
+    page.layers.move(fromIndex, toIndex);
+    invalidateStaticCache();
+    saveAutosave();
+    emit stateChanged();
+    update();
+    return true;
+}
+
+bool CanvasWidget::mergeLayerDown(const QString& layerId) {
+    auto& page = m_doc.currentPage();
+    if (page.layers.size() <= 1)
+        return false;
+    qsizetype idx = -1;
+    for (qsizetype i = 0; i < page.layers.size(); ++i) {
+        if (page.layers.at(i).id == layerId) {
+            idx = i;
+            break;
+        }
+    }
+    if (idx <= 0)
+        return false;
+    pushUndoSnapshot(currentSnapshot());
+    const QString belowId = page.layers.at(idx - 1).id;
+    for (auto& st : page.strokes)
+        if (itemLayerKey(st.layerId) == layerId) st.layerId = belowId;
+    for (auto& sh : page.shapes)
+        if (itemLayerKey(sh.layerId) == layerId) sh.layerId = belowId;
+    for (auto& img : page.images)
+        if (!img.isPdfPage && itemLayerKey(img.layerId) == layerId) img.layerId = belowId;
+    for (auto& t : page.texts)
+        if (itemLayerKey(t.layerId) == layerId) t.layerId = belowId;
+    page.layers.removeAt(idx);
+    if (page.activeLayerId == layerId)
+        page.activeLayerId = belowId;
+    pruneSelectionForHiddenOrLockedLayers();
+    invalidateStaticCache();
+    saveAutosave();
+    emit stateChanged();
+    update();
+    return true;
+}
+
+int CanvasWidget::layerItemCount(const QString& layerId) const {
+    const auto& page = m_doc.currentPage();
+    int count = 0;
+    for (const auto& st : page.strokes)
+        if (itemLayerKey(st.layerId) == layerId) ++count;
+    for (const auto& sh : page.shapes)
+        if (itemLayerKey(sh.layerId) == layerId) ++count;
+    for (const auto& img : page.images)
+        if (!img.isPdfPage && itemLayerKey(img.layerId) == layerId) ++count;
+    for (const auto& t : page.texts)
+        if (itemLayerKey(t.layerId) == layerId) ++count;
+    return count;
 }
 
 void CanvasWidget::setStylusOnlyNavigation(bool enabled) {
@@ -1471,6 +2093,25 @@ void CanvasWidget::rememberFit() {
     m_hasLastFit = true;
 }
 
+void CanvasWidget::setBarMargins(double top, double bottom) {
+    SheetMargins& margins = tabletSheetMargins();
+    if (margins.top == top && margins.bottom == bottom)
+        return;
+    const QRectF sheet = activeFiniteSheetRect();
+    Viewport& vp = m_doc.viewport();
+    // Con la hoja arriba del todo, sigue pegada a la barra.
+    const bool atTop = !sheet.isEmpty() && vp.y + sheet.top() * vp.zoom >= margins.top - 1.0;
+    margins.top = top;
+    margins.bottom = bottom;
+    if (sheet.isEmpty())
+        return;
+    if (atTop)
+        vp.y = top - sheet.top() * vp.zoom;
+    clampFiniteViewport();
+    invalidateStaticCache();
+    update();
+}
+
 void CanvasWidget::clampFiniteViewport() {
     if (width() <= 0 || height() <= 0)
         return;
@@ -1479,21 +2120,15 @@ void CanvasWidget::clampFiniteViewport() {
         return;
 
     Viewport& vp = m_doc.viewport();
-    constexpr double marginX = 72.0;
-    constexpr double marginTop = 108.0;    // Deja el borde superior libre bajo la barra (84 px)
-    constexpr double marginBottom = 72.0;
+    const auto [marginX, marginTop, marginBottom] = sheetMargins();
     constexpr double centerShiftY = kEditorCenterShiftY;
-    const double availW = std::max(240.0, width() - marginX * 2.0 - 12.0);
-    const double availH = std::max(200.0, height() - (marginTop + marginBottom));
-    Q_UNUSED(availW);
-    Q_UNUSED(availH);
     // Se puede alejar libremente (la hoja queda centrada); antes el mínimo era "ajustar a pantalla".
     vp.zoom = std::clamp(vp.zoom, 0.2, 20.0);
 
     const double sheetW = sheet.width() * vp.zoom;
     const double sheetH = sheet.height() * vp.zoom;
 
-    if (sheetW <= width() - marginX * 2.0) {
+    if (sheetW <= width() - marginX * 2.0 + 0.5) {
         vp.x = width() / 2.0 - sheet.center().x() * vp.zoom;
     } else {
         const double maxX = marginX - sheet.left() * vp.zoom;
@@ -1502,12 +2137,51 @@ void CanvasWidget::clampFiniteViewport() {
     }
 
     if (sheetH <= height() - (marginTop + marginBottom)) {
-        vp.y = height() / 2.0 + centerShiftY - sheet.center().y() * vp.zoom;
+        // En la tableta, en medio de lo que dejan libre las barras.
+        const double middle = tabletUi() ? (marginTop + height() - marginBottom) / 2.0 : height() / 2.0 + centerShiftY;
+        vp.y = middle - sheet.center().y() * vp.zoom;
     } else {
         const double maxY = marginTop - sheet.top() * vp.zoom;
         const double minY = (height() - marginBottom) - sheet.bottom() * vp.zoom;
         vp.y = std::clamp(vp.y, std::min(minY, maxY), std::max(minY, maxY));
     }
+}
+
+void CanvasWidget::applyPaperStyle(const QColor& color, BackgroundTemplate tpl, double templateScale,
+                                   PageFormat format, bool currentPageOnly) {
+    if (!preparePageChange())
+        return;
+    clearPenCursor();
+    if (currentPageOnly) {
+        m_doc.setCurrentPageStyle(color.isValid() ? color : effectiveThemeConfig(m_doc.themeId(), m_doc.customBackground()).background, tpl);
+    } else {
+        m_doc.clearPageStyleOverrides();
+        if (color.isValid())
+            m_doc.setCustomBackground(color);
+        m_doc.setBackgroundTemplate(tpl);
+    }
+    const double clampedScale = clampTemplateScale(templateScale);
+    if (std::abs(m_doc.templateScale() - clampedScale) >= 1e-4) {
+        m_doc.setTemplateScale(clampedScale);
+        writeAppSetting(QStringLiteral("ink/templateScale"), clampedScale);
+    }
+    bool formatChanged = false;
+    if (isValidPageFormat(int(format)) && m_doc.pageFormat() != format) {
+        m_doc.setPageFormat(format);
+        formatChanged = true;
+        m_zoomAnimation->stop();
+        if (format != PageFormat::Infinite) {
+            m_doc.viewport() = fittedSheetViewport(format, size());
+            clampFiniteViewport();
+        }
+    }
+    refreshActiveColorFromTheme();
+    invalidateStaticCache();
+    saveAutosave();
+    emit pageStructureChanged();
+    emit stateChanged();
+    if (formatChanged)
+        emit viewportChanged(m_doc.viewport().zoom);
 }
 
 void CanvasWidget::setPageFormat(PageFormat format) {
@@ -1534,9 +2208,53 @@ QPointF CanvasWidget::screenToWorld(const QPointF& p) const {
     return {(p.x() - vp.x) / vp.zoom, (p.y() - vp.y) / vp.zoom};
 }
 
+QPointF CanvasWidget::worldToScreen(const QPointF& world) const {
+    const Viewport& vp = m_doc.viewport();
+    return {world.x() * vp.zoom + vp.x, world.y() * vp.zoom + vp.y};
+}
+
+QRectF CanvasWidget::currentSheetWorldRect() const {
+    const QRectF finite = activeFiniteSheetRect();
+    if (!finite.isEmpty())
+        return finite;
+    return QRectF(screenToWorld(QPointF(0.0, 0.0)), screenToWorld(QPointF(double(width()), double(height()))));
+}
+
+void CanvasWidget::setMagnifierWatching(bool on) {
+    m_magnifierWatching = on;
+}
+
+void CanvasWidget::magnifierPress(const QPointF& worldPos, double pressure, double tiltX, double tiltY, quint64 ts,
+                                  bool isHardwarePen, bool isEraserTip, Qt::MouseButton button, Qt::KeyboardModifiers mods) {
+    m_inputEventTs = ts;
+    beginInput(worldToScreen(worldPos), pressure, tiltX, tiltY, isHardwarePen, isEraserTip, button, mods);
+    if (m_magnifierWatching)
+        emit contentRepainted();
+}
+
+void CanvasWidget::magnifierMove(const QPointF& worldPos, double pressure, double tiltX, double tiltY, quint64 ts,
+                                 bool isHardwarePen, bool isEraserTip, Qt::KeyboardModifiers mods) {
+    m_inputEventTs = ts;
+    moveInput(worldToScreen(worldPos), pressure, tiltX, tiltY, isHardwarePen, isEraserTip, mods);
+}
+
+void CanvasWidget::magnifierRelease(const QPointF& worldPos, Qt::KeyboardModifiers mods) {
+    endInput(worldToScreen(worldPos), mods);
+    if (m_magnifierWatching)
+        emit contentRepainted();
+}
+
+QRectF CanvasWidget::lastFinishedStrokeBounds() const {
+    return m_doc.strokes().isEmpty() ? QRectF() : m_doc.strokes().constLast().bounds;
+}
+
 void CanvasWidget::zoomByFactor(double factor, const QPointF& anchor) {
     if (!isFinite(factor) || factor <= 0.0)
         return;
+    if (m_zoomLocked) {
+        emit zoomBlocked();
+        return;
+    }
     m_zoomAnimation->stop();
     clearPenCursor();
     const auto world = screenToWorld(anchor);
@@ -1545,10 +2263,22 @@ void CanvasWidget::zoomByFactor(double factor, const QPointF& anchor) {
     vp.x = anchor.x() - world.x() * vp.zoom;
     vp.y = anchor.y() - world.y() * vp.zoom;
     clampFiniteViewport();
-    if (m_viewportSettleTimer)
-        m_viewportSettleTimer->stop();
-    invalidateStaticCache();
+    showZoomed();
     emit viewportChanged(vp.zoom);
+}
+
+void CanvasWidget::showZoomed() {
+    if (!tabletUi() && !m_streamMode) { // el PC dibuja nítido cada paso salvo en modo transmisión
+        m_viewportSettleTimer->stop();
+        invalidateStaticCache();
+        return;
+    }
+    m_zooming = true;
+    m_viewportSettleTimer->start(m_streamMode ? 150 : 90);
+    if (m_streamMode)
+        requestInkUpdate(rect());
+    else
+        update();
 }
 
 void CanvasWidget::animateViewport(const Viewport& target) {
@@ -1560,6 +2290,10 @@ void CanvasWidget::animateViewport(const Viewport& target) {
 }
 
 void CanvasWidget::animateZoom(double factor) {
+    if (m_zoomLocked) {
+        emit zoomBlocked();
+        return;
+    }
     const QPointF anchor = rect().center();
     const Viewport base = m_zoomAnimation->state() == QAbstractAnimation::Running
         ? m_zoomTarget
@@ -1574,6 +2308,14 @@ void CanvasWidget::animateZoom(double factor) {
         m_doc.viewport() = base;
     }
     animateViewport(target);
+}
+
+void CanvasWidget::setZoomLocked(bool locked) {
+    if (m_zoomLocked == locked)
+        return;
+    m_zoomLocked = locked;
+    emit zoomLockChanged(locked);
+    emit stateChanged();
 }
 
 void CanvasWidget::zoomIn() {
@@ -1995,6 +2737,14 @@ void CanvasWidget::tabletEvent(QTabletEvent* event) {
             updateCursorShape();
             return;
         }
+        if (tabletUi() && !useEraser) {
+            const bool showPen = (m_tabletPointerVisible || m_presentationMode) && !m_spaceHeld
+                && (m_tool == ToolType::Pen || m_tool == ToolType::Ballpoint
+                    || m_tool == ToolType::Highlighter || m_tool == ToolType::Laser
+                    || m_tool == ToolType::Shape || m_tool == ToolType::Polyline
+                    || m_tool == ToolType::Text || m_presentationMode);
+            updatePenCursor(screenToWorld(event->position()), showPen);
+        }
         moveInput(event->position(), event->pressure(), event->xTilt(), event->yTilt(),
                   true, useEraser, event->modifiers());
         return;
@@ -2232,7 +2982,6 @@ void CanvasWidget::wheelEvent(QWheelEvent* event) {
         zoomByFactor(std::exp(delta * 0.0015), event->position());
         return;
     }
-    clearPenCursor();
     QPointF scrollDelta;
     if (!event->pixelDelta().isNull()) {
         scrollDelta = QPointF(event->pixelDelta());
@@ -2243,23 +2992,102 @@ void CanvasWidget::wheelEvent(QWheelEvent* event) {
         else
             scrollDelta = QPointF(angle.x() * 1.2, angle.y() * 1.2);
     }
-    if (scrollDelta.isNull())
+    scrollBy(scrollDelta, false);
+}
+
+void CanvasWidget::scrollBy(const QPointF& delta, bool elastic) {
+    if (delta.isNull() || m_mode != InteractionMode::None)
         return;
+    if (m_textEditor)
+        finishTextEditor(true);
+    if (m_zoomAnimation->state() == QAbstractAnimation::Running) {
+        m_zoomAnimation->stop();
+        invalidateStaticCache();
+    }
+    if (m_pullBack)
+        m_pullBack->stop();
+    clearPenCursor();
     Viewport& vp = m_doc.viewport();
-    vp.x += scrollDelta.x();
-    vp.y += scrollDelta.y();
+    if (vp != m_pullView)
+        m_pull = m_pullShown = {};
+    // Dónde estaría la hoja sin tope, y cuánto se pasa.
+    const QPointF free = QPointF(vp.x, vp.y) - m_pullShown + m_pull + delta;
+    vp.x = free.x();
+    vp.y = free.y();
     clampFiniteViewport();
-    if (scrollStaticCacheToViewport()) {
+    m_pullShown = {};
+    m_pull = elastic ? free - QPointF(vp.x, vp.y) : QPointF();
+    if (activeFiniteSheetRect().width() * vp.zoom <= width() - sheetMargins().side * 2.0 + 0.5)
+        m_pull.setX(0.0); // si cabe de ancho, no baila de lado
+    showPull();
+    showScrolled();
+}
+
+void CanvasWidget::showPull() {
+    // Cuanto más se tira, menos cede: nunca pasa de la mitad de la pantalla.
+    const auto give = [](double pull, double size) {
+        const double soft = (1.0 - 1.0 / (std::abs(pull) * 0.55 / std::max(1.0, size) + 1.0)) * size;
+        return std::round(std::copysign(soft, pull)); // píxeles enteros: la caché se desplaza sin redibujar
+    };
+    const QPointF next(give(m_pull.x(), width()), give(m_pull.y(), height()));
+    Viewport& vp = m_doc.viewport();
+    vp.x += next.x() - m_pullShown.x();
+    vp.y += next.y() - m_pullShown.y();
+    m_pullShown = next;
+    m_pullView = vp;
+}
+
+void CanvasWidget::releasePull() {
+    if (m_pullShown.isNull() || (m_pullBack && m_pullBack->state() == QAbstractAnimation::Running))
+        return;
+    if (!m_pullBack) {
+        m_pullBack = new QVariantAnimation(this);
+        m_pullBack->setDuration(420);
+        m_pullBack->setEasingCurve(QEasingCurve::OutCubic);
+        connect(m_pullBack, &QVariantAnimation::valueChanged, this, [this](const QVariant& v) {
+            if (m_doc.viewport() != m_pullView) { // otro mandó en la vista: no estorbar
+                m_pull = m_pullShown = {};
+                m_pullBack->stop();
+                return;
+            }
+            m_pull = v.toPointF();
+            showPull();
+            showScrolled();
+        });
+    }
+    m_pullBack->setStartValue(m_pull);
+    m_pullBack->setEndValue(QPointF());
+    m_pullBack->start();
+}
+
+void CanvasWidget::showScrolled() {
+    if (m_zooming) { // al pellizcar también se arrastra
+        showZoomed();
+        return;
+    }
+    const double dpr = devicePixelRatioF();
+    const QSize pixels(qCeil(width() * dpr), qCeil(height() * dpr));
+    const Viewport& vp = m_doc.viewport();
+    const bool canShift = !m_staticCacheDirty && !m_staticCache.isNull()
+        && m_staticCache.size() == pixels && m_staticCache.devicePixelRatio() == dpr
+        && m_cacheViewport.zoom > 0.0 && std::abs(vp.zoom - m_cacheViewport.zoom) < 1e-9
+        && m_hlBackground.isNull() && m_hlInk.isNull()
+        && !m_hasActiveStroke && !m_hasActiveShape;
+    if (canShift) {
         if (m_viewportSettleTimer) {
-            const bool hasFractionalRemainder =
-                std::abs(vp.x - m_cacheViewport.x) > 1e-3
-                || std::abs(vp.y - m_cacheViewport.y) > 1e-3;
-            if (hasFractionalRemainder)
-                m_viewportSettleTimer->start(90);
+            const double dx = (vp.x - m_cacheViewport.x) * dpr;
+            const double dy = (vp.y - m_cacheViewport.y) * dpr;
+            const bool hasFractional = std::abs(dx - std::round(dx)) > 1e-3
+                                    || std::abs(dy - std::round(dy)) > 1e-3;
+            if (hasFractional)
+                m_viewportSettleTimer->start(m_streamMode ? 150 : 90);
             else
                 m_viewportSettleTimer->stop();
         }
-        update();
+        if (m_streamMode)
+            requestInkUpdate(rect());
+        else
+            update();
     } else {
         if (m_viewportSettleTimer)
             m_viewportSettleTimer->stop();

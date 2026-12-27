@@ -9,16 +9,21 @@
 #include <QPointF>
 #include <QPointer>
 #include <QTimer>
+#include <QVariantAnimation>
 #include <QVector>
 
 #include <functional>
 #include <utility>
 
+class QScrollArea;
+class QScrollBar;
 class QTouchEvent;
 class QWidget;
 class QWindow;
 
 namespace finily {
+
+class CanvasWidget;
 
 // Dedos en pantallas táctiles, todo en un solo sitio. Recibe los toques antes que los widgets y los
 // convierte en lo que ya entienden: rueda (desplazar), Ctrl+rueda (pellizcar) y ratón (tocar y arrastrar).
@@ -42,6 +47,9 @@ private:
     void moveTwo(const QPointF& a, const QPointF& b);
     void finish(const QPointF& pos);
     void cancel();
+    void clearTouchSelection();
+    bool penBlocksCanvas(const CanvasWidget* canvas) const;
+    void cancelCanvasPalm(bool restoreViewport);
     void watchTap(const QTouchEvent& event);
     bool finishTap();
     void pressMouse(Qt::MouseButton button);
@@ -51,14 +59,22 @@ private:
     bool sendWheel(const QPoint& pixels, int zoom, const QPointF& pos);
     QPointF releaseSpeed() const;
     void coast();
+    void scrollList(QScrollArea* area, QScrollBar* bar, int dy);
+    void showListPull();
+    bool isPulled() const;
+    void releasePull();
 
     QWidget* m_root;
     QWindow* m_window;
     QPointer<QWidget> m_target;
     Mode m_mode = Mode::Idle;
     bool m_onCanvas = false;
+    bool m_onTextInput = false;
+    bool m_allowFingerTapSelect = false;
+    QPointer<CanvasWidget> m_touchSelectCanvas;
     bool m_decided = false;   // ya se sabe si este dedo desplaza o arrastra
     bool m_penDown = false;
+    bool m_penInProximity = false;
     QPointF m_start, m_last;
     QPointF m_carry;          // lo que queda por debajo de un píxel
     double m_spread = 0.0;    // separación de los dos dedos
@@ -70,7 +86,10 @@ private:
     bool m_tapPossible = false;
     ulong m_tapStart = 0;
     Viewport m_tapView;             // la hoja antes del toque: los dedos siempre resbalan un poco
-    QElapsedTimer m_clock, m_sincePen, m_sincePenNear;
+    QElapsedTimer m_clock, m_sincePen, m_sincePenNear, m_sincePenLeave, m_touchBeginClock;
+    QPointer<QScrollArea> m_list; // la lista de la que se tira más allá del tope
+    double m_listPull = 0.0;
+    QVariantAnimation m_listBack;
     QTimer m_holdTimer, m_menuTimer, m_coastTimer;
 };
 
