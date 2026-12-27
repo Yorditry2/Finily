@@ -2788,6 +2788,46 @@ private slots:
         QCOMPARE(moveSpy.count(), 1);
         QCOMPARE(moveSpy.first().at(0).toInt(), 0);
         QCOMPARE(moveSpy.first().at(1).toInt(), 3);
+
+        QSignalSpy tagSpy(&pop, &EditorPagesPopover::renameRequested);
+        pop.editTag(1);
+        EditorLineEdit* tagEdit = nullptr;
+        for (EditorLineEdit* le : pop.findChildren<EditorLineEdit*>()) {
+            if (le->placeholderText().contains(QStringLiteral("Etiqueta"))) {
+                tagEdit = le;
+                break;
+            }
+        }
+        QVERIFY(tagEdit);
+        QVERIFY(tagEdit->isVisibleTo(&pop));
+        tagEdit->setText(QStringLiteral("Derivadas"));
+        emit tagEdit->returnPressed();
+        QCOMPARE(tagSpy.count(), 1);
+        QCOMPARE(tagSpy.first().at(0).toInt(), 1);
+        QCOMPARE(tagSpy.first().at(1).toString(), QStringLiteral("Derivadas"));
+
+        QSignalSpy markSpy(&pop, &EditorPagesPopover::markToggled);
+        emit pop.markToggled(1);
+        QCOMPARE(markSpy.count(), 1);
+        QCOMPARE(markSpy.first().first().toInt(), 1);
+
+        // El wheelEvent debe ignorarse mientras la lista tiene una hoja levantada (para que TouchInput no corte el arrastre).
+        auto* list = pop.findChild<EditorScrollView*>();
+        QVERIFY(list);
+        pop.show();
+        QTest::qWait(20);
+        QMouseEvent press(QEvent::MouseButtonPress, QPointF(120, 60), list->mapToGlobal(QPointF(120, 60)),
+                          Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(list, &press);
+        QTest::qWait(260);
+        QWheelEvent wheel(QPointF(120, 60), list->mapToGlobal(QPointF(120, 60)), QPoint(0, 30), QPoint(0, 120),
+                          Qt::NoButton, Qt::NoModifier, Qt::ScrollUpdate, false);
+        wheel.setAccepted(true);
+        QApplication::sendEvent(list, &wheel);
+        QVERIFY(!wheel.isAccepted());
+        QMouseEvent release(QEvent::MouseButtonRelease, QPointF(120, 60), list->mapToGlobal(QPointF(120, 60)),
+                            Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(list, &release);
     }
 
     void paperStyleSinglePageVsWholeNotebook() {
@@ -2827,9 +2867,14 @@ private slots:
         QCOMPARE(c.backgroundTemplate(), BackgroundTemplate::Grid);
 
         EditorPaperSheet paperSheet(&c);
-        paperSheet.resize(960, 680);
+        paperSheet.resize(980, 680);
         paperSheet.openPaper();
         QVERIFY(paperSheet.isVisible());
+        for (EditorSegControl* seg : paperSheet.findChildren<EditorSegControl*>()) {
+            if (seg->isVisibleTo(&paperSheet) && seg->currentIndex() >= 0) {
+                seg->setCurrentIndex(1);
+            }
+        }
         paperSheet.closeSheet();
         QVERIFY(!paperSheet.isVisible());
     }

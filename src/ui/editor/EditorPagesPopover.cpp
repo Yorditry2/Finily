@@ -9,6 +9,7 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QTimer>
+#include <QWheelEvent>
 
 #include <algorithm>
 #include <cmath>
@@ -16,7 +17,7 @@
 namespace finily {
 
 namespace {
-void paintMiniRibbon(QPainter& p, const QPointF& at) {
+void paintRibbon(QPainter& p, const QPointF& at, bool filled, const QColor& strokeColor) {
     QPainterPath path;
     path.moveTo(at);
     path.lineTo(at + QPointF(12.0, 0.0));
@@ -24,8 +25,13 @@ void paintMiniRibbon(QPainter& p, const QPointF& at) {
     path.lineTo(at + QPointF(6.0, 13.0));
     path.lineTo(at + QPointF(0.0, 17.0));
     path.closeSubpath();
-    p.setPen(Qt::NoPen);
-    p.setBrush(QColor(QStringLiteral("#FF3B30")));
+    if (filled) {
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(QStringLiteral("#FF3B30")));
+    } else {
+        p.setPen(QPen(strokeColor, 1.3, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.setBrush(QColor(255, 255, 255, 110));
+    }
     p.drawPath(path);
 }
 } // namespace
@@ -34,11 +40,11 @@ class EditorPagesPopover::List : public EditorScrollView {
 public:
     explicit List(QWidget* parent) : EditorScrollView(parent), m_thumbs(this) {
         m_thumbs.setBudgetKb(10 * 1024);
-        // La lista gestiona su propia pulsación larga para poder arrastrar y reordenar sin que TouchInput corte el gesto.
+        // La pulsación larga aquí SOLO levanta la hoja para reordenar; el menú vive en el botón ⋯.
         setProperty("longPressMenu", false);
         connect(&m_thumbs, &PageThumbs::ready, this, qOverload<>(&QWidget::update));
         m_holdTimer.setSingleShot(true);
-        m_holdTimer.setInterval(300);
+        m_holdTimer.setInterval(200);
         connect(&m_holdTimer, &QTimer::timeout, this, [this] {
             if (m_candPage < 0 || m_index || m_choosing || !m_src.canAdd)
                 return;
@@ -70,6 +76,8 @@ public:
     std::function<void(int)> onPicked;
     std::function<void(int, const QPoint&)> onMenu;
     std::function<void(int fromPage, int insertBefore)> onMove;
+    std::function<void(int)> onMark;
+    std::function<void(int)> onTag;
     std::function<void()> onChosen; // cambió lo elegido para eliminar
 
     void load(Source source) {
@@ -84,7 +92,7 @@ public:
         buildRows();
     }
 
-    qreal pagesHeight() const { return (m_src.count + cols() - 1) / cols() * lineH() + 10.0; }
+    qreal pagesHeight() const { return (m_src.count + cols() - 1) / cols() * lineH() + 12.0; }
 
     void showIndex(bool index, bool keep = false) {
         cancelDrag();
@@ -136,16 +144,22 @@ protected:
         QString title;
         int page = -1; // -1: título de grupo
         int last = -1; // hasta dónde llega el tema
+        bool marked = false;
         QRectF box;
     };
+    enum Zone { ZoneThumb = 0, ZoneRibbon = 1, ZoneMore = 2, ZoneLabel = 3, kZoneStride = 4 };
     static constexpr qreal kPadX = 4.0, kGap = 9.0, kBar = 6.0; // sitio para la barra de desplazamiento
 
     int cols() const { return tabletUi() ? 1 : m_aspect < 1.0 ? 4 : 3; }
     qreal cellW() const { return (width() - 2.0 * kPadX - kBar - (cols() - 1) * kGap) / cols(); }
-    qreal lineH() const { return cellW() / m_aspect + 4.0 + 18.0 + (tabletUi() ? 14.0 : 10.0); }
+    qreal lineH() const { return cellW() / m_aspect + (tabletUi() ? 42.0 : 34.0); }
     QRectF cell(int i) const {
         return {kPadX + (i % cols()) * (cellW() + kGap), 10.0 + (i / cols()) * lineH(), cellW(), cellW() / m_aspect};
     }
+    static QRectF ribbonRect(const QRectF& c) { return QRectF(c.right() - 28.0, c.top(), 28.0, 28.0); }
+    static QRectF moreRect(const QRectF& c) { return QRectF(c.right() - 30.0, c.bottom() + 2.0, 30.0, 28.0); }
+    static QRectF labelRect(const QRectF& c) { return QRectF(c.left(), c.bottom() + 2.0, std::max(10.0, c.width() - 32.0), 26.0); }
+
     double aspectOf(const PageData& page) const {
         for (const ImageItem& image : page.images)
             if (image.isPdfPage && image.rect.height() > 1.0)
@@ -188,9 +202,9 @@ protected:
     void buildRows() {
         m_rows.clear();
         qreal y = 0.0;
-        const auto add = [&](const QString& title, int page, int last) {
+        const auto add = [&](const QString& title, int page, int last, bool marked = false) {
             const qreal h = page < 0 ? 34.0 : 48.0;
-            m_rows.append({title, page, last, QRectF(0.0, y, width(), h)});
+            m_rows.append({title, page, last, marked, QRectF(0.0, y, width(), h)});
             y += h;
         };
         QList<int> starts = m_src.topics.topic.keys();
@@ -199,37 +213,108 @@ protected:
             const int from = starts.at(i), to = (i + 1 < starts.size() ? starts.at(i + 1) : m_src.count) - 1;
             const QString title = m_src.topics.topic.value(from);
             if (title != kNotesTopic) {
-                add(title, from, to);
+                const PageData* pg = m_src.page(from);
+                add(title, from, to, pg && pg->marked);
                 continue;
             }
             add(title, -1, -1);
-            for (int p = from; p <= to; ++p)
-                add(m_src.topics.sub.value(p, QStringLiteral("Página %1").arg(p + 1)), p, p);
+            for (int p = from; p <= to; ++p) {
+                const PageData* pg = m_src.page(p);
+                add(m_src.topics.sub.value(p, QStringLiteral("Página %1").arg(p + 1)), p, p, pg && pg->marked);
+            }
         }
+        QVector<int> markedPages;
+        for (int i = 0; i < m_src.count; ++i) {
+            if (const PageData* pg = m_src.page(i); pg && pg->marked)
+                markedPages.append(i);
+        }
+        if (!markedPages.isEmpty()) {
+            add(QStringLiteral("Marcadas"), -1, -1);
+            for (int p : markedPages) {
+                const PageData* pg = m_src.page(p);
+                const QString title = (pg && !pg->title.trimmed().isEmpty())
+                    ? pg->title.trimmed()
+                    : QStringLiteral("Página %1").arg(p + 1);
+                add(title, p, p, true);
+            }
+        }
+    }
+
+    int hitCodeAt(const QPointF& pos) const {
+        if (m_index) {
+            for (int i = 0; i < m_rows.size(); ++i)
+                if (m_rows.at(i).page >= 0 && m_rows.at(i).box.contains(pos))
+                    return i * kZoneStride;
+            return -1;
+        }
+        for (int i = 0; i < m_src.count; ++i) {
+            const QRectF c = cell(i);
+            if (!c.adjusted(-kGap / 2, 0.0, kGap / 2, 30.0).contains(pos))
+                continue;
+            if (m_choosing)
+                return i * kZoneStride;
+            if (m_src.canAdd && ribbonRect(c).contains(pos))
+                return i * kZoneStride + ZoneRibbon;
+            if (m_src.canAdd && moreRect(c).contains(pos))
+                return i * kZoneStride + ZoneMore;
+            if (m_src.canAdd && labelRect(c).contains(pos))
+                return i * kZoneStride + ZoneLabel;
+            return i * kZoneStride + ZoneThumb;
+        }
+        return -1;
     }
 
     int itemAt(const QPointF& pos) const override {
-        const int n = m_index ? int(m_rows.size()) : m_src.count;
-        for (int i = 0; i < n; ++i)
-            if (m_index ? m_rows.at(i).page >= 0 && m_rows.at(i).box.contains(pos)
-                        : cell(i).adjusted(-kGap / 2, 0.0, kGap / 2, 27.0).contains(pos))
-                return i;
-        return -1;
-    }
-    void itemTapped(int i) override {
-        if (!m_choosing) {
-            onPicked(m_index ? m_rows.at(i).page : i);
-            return;
-        }
-        if (!m_chosen.remove(i))
-            m_chosen.insert(i);
-        update();
-        onChosen();
+        return hitCodeAt(pos);
     }
 
-    void itemMenu(int i) override {
-        if (!m_choosing && m_src.canAdd)
-            onMenu(m_index ? m_rows.at(i).page : i, m_pressAt);
+    void itemTapped(int code) override {
+        if (code < 0)
+            return;
+        const int i = code / kZoneStride;
+        const int zone = code % kZoneStride;
+        if (m_index) {
+            onPicked(m_rows.at(i).page);
+            return;
+        }
+        if (m_choosing) {
+            if (!m_chosen.remove(i))
+                m_chosen.insert(i);
+            update();
+            onChosen();
+            return;
+        }
+        if (zone == ZoneRibbon) {
+            if (onMark)
+                onMark(i);
+            return;
+        }
+        if (zone == ZoneMore) {
+            if (onMenu)
+                onMenu(i, mapToGlobal(moreRect(cell(i)).translated(0.0, -offset()).center().toPoint()));
+            return;
+        }
+        if (zone == ZoneLabel) {
+            if (onTag)
+                onTag(i);
+            return;
+        }
+        onPicked(i);
+    }
+
+    void itemMenu(int code) override {
+        if (code < 0 || m_choosing || !m_src.canAdd)
+            return;
+        const int i = code / kZoneStride;
+        onMenu(m_index ? m_rows.at(i).page : i, m_pressAt);
+    }
+
+    void wheelEvent(QWheelEvent* e) override {
+        if (m_lifted) {
+            e->ignore(); // Evita que TouchInput cambie de Mode::Mouse a Mode::Scroll al arrastrar una hoja levantada
+            return;
+        }
+        EditorScrollView::wheelEvent(e);
     }
 
     void mousePressEvent(QMouseEvent* e) override {
@@ -237,9 +322,11 @@ protected:
         m_pressPos = e->position();
         m_candPage = -1;
         if (e->button() == Qt::LeftButton && !m_index && !m_choosing && m_src.canAdd) {
-            m_candPage = itemAt(m_pressPos + QPointF(0.0, offset()));
-            if (m_candPage >= 0)
+            const int code = hitCodeAt(m_pressPos + QPointF(0.0, offset()));
+            if (code >= 0 && (code % kZoneStride) == ZoneThumb) {
+                m_candPage = code / kZoneStride;
                 m_holdTimer.start();
+            }
         }
         EditorScrollView::mousePressEvent(e);
     }
@@ -249,7 +336,7 @@ protected:
         if (m_lifted) {
             m_dragPos = pos;
             if (!m_reordering && m_src.count > 1
-                && std::hypot(pos.x() - m_pressPos.x(), pos.y() - m_pressPos.y()) > 10.0) {
+                && std::hypot(pos.x() - m_pressPos.x(), pos.y() - m_pressPos.y()) > 4.0) {
                 m_reordering = true;
                 m_edgeScroll.start();
             }
@@ -272,16 +359,12 @@ protected:
             const bool moved = m_reordering;
             const int page = m_dragPage;
             const int target = m_dropBefore;
-            const QPoint menuAt = m_pressAt;
             cancelDrag();
             update();
             e->accept();
-            if (moved) {
-                if (onMove && page >= 0 && target >= 0 && target != page && target != page + 1)
-                    onMove(page, target);
-            } else if (page >= 0 && onMenu) {
-                onMenu(page, menuAt);
-            }
+            // Soltar sin arrastrar nunca abre el menú: el menú es exclusivo del botón ⋯ (o clic derecho).
+            if (moved && onMove && page >= 0 && target >= 0 && target != page && target != page + 1)
+                onMove(page, target);
             return;
         }
         m_holdTimer.stop();
@@ -320,8 +403,8 @@ protected:
         p.setRenderHint(QPainter::Antialiasing, true);
         if (cols() == 1) {
             const qreal y = m_dropBefore <= 0 ? cell(0).top() - 6.0
-                          : m_dropBefore >= m_src.count ? cell(m_src.count - 1).bottom() + 26.0
-                          : 0.5 * (cell(m_dropBefore - 1).bottom() + 24.0 + cell(m_dropBefore).top());
+                          : m_dropBefore >= m_src.count ? cell(m_src.count - 1).bottom() + 34.0
+                          : 0.5 * (cell(m_dropBefore - 1).bottom() + 30.0 + cell(m_dropBefore).top());
             const qreal x0 = kPadX + 4.0;
             const qreal x1 = x0 + cellW() - 8.0;
             p.setPen(QPen(m_pal.selectionBlue, 3.0, Qt::SolidLine, Qt::RoundCap));
@@ -345,9 +428,11 @@ protected:
             paintIndex(p, visible);
             return;
         }
+        const int hoverItem = m_hover >= 0 ? m_hover / kZoneStride : -1;
+        const int hoverZone = m_hover >= 0 ? m_hover % kZoneStride : -1;
         for (int i = 0; i < m_src.count; ++i) {
             QRectF c = cell(i);
-            if (!c.adjusted(0.0, -8.0, 0.0, 32.0).intersects(visible))
+            if (!c.adjusted(0.0, -8.0, 0.0, 36.0).intersects(visible))
                 continue;
             const bool isDragged = m_lifted && i == m_dragPage;
             p.save();
@@ -357,10 +442,13 @@ protected:
                 c.translate(0.0, -3.0);
             paintThumb(p, c, i, 7.0);
             const PageData* page = m_src.page(i);
-            if (page && page->marked)
-                paintMiniRibbon(p, QPointF(c.right() - 19.0, c.top() - 1.0));
+            const bool marked = page && page->marked;
+            if (!m_choosing && m_src.canAdd && (marked || tabletUi() || hoverItem == i)) {
+                paintRibbon(p, QPointF(c.right() - 20.0, c.top() - 1.0), marked,
+                            m_dark ? QColor(255, 255, 255, 130) : QColor(15, 23, 42, 110));
+            }
             const bool on = m_choosing ? m_chosen.contains(i) : (i == m_src.current || isDragged);
-            if (on || i == m_hover) {
+            if (on || hoverItem == i) {
                 const qreal w = on ? 2.5 : 2.0;
                 p.setPen(QPen(on ? m_pal.selectionBlue : m_pal.fill2, w));
                 p.setBrush(Qt::NoBrush);
@@ -374,13 +462,40 @@ protected:
                 paintUiIcon(&p, mark.adjusted(4.0, 4.0, -4.0, -4.0), QStringLiteral("check"), Qt::white);
                 p.setBrush(Qt::NoBrush);
             }
-            p.setFont(editorTabularFont(13.0, on ? QFont::DemiBold : QFont::Medium));
-            p.setPen(on ? m_pal.selectionBlue : m_pal.text2);
-            QString label = QString::number(i + 1);
-            if (tabletUi() && page && !page->title.trimmed().isEmpty())
-                label = QStringLiteral("%1 · %2").arg(i + 1).arg(page->title.trimmed());
-            const QRectF cap(c.left(), c.bottom() + 4.0, c.width(), 18.0);
-            p.drawText(cap, Qt::AlignCenter, p.fontMetrics().elidedText(label, Qt::ElideRight, int(cap.width())));
+
+            if (!m_choosing && m_src.canAdd) {
+                const QRectF lRect = labelRect(c);
+                const QRectF mRect = moreRect(c);
+                const QString title = page ? page->title.trimmed() : QString();
+                p.setFont(editorTabularFont(13.0, on ? QFont::DemiBold : QFont::Medium));
+                p.setPen(on ? m_pal.selectionBlue : m_pal.text2);
+                const QString num = QString::number(i + 1);
+                const qreal numW = p.fontMetrics().horizontalAdvance(num);
+                p.drawText(lRect, Qt::AlignLeft | Qt::AlignVCenter, num);
+                if (!title.isEmpty()) {
+                    const QRectF tRect = lRect.adjusted(numW + 4.0, 0.0, -2.0, 0.0);
+                    p.setFont(editorFont(12.5, on ? QFont::DemiBold : QFont::Medium));
+                    p.setPen(on ? m_pal.text : m_pal.text2);
+                    p.drawText(tRect, Qt::AlignLeft | Qt::AlignVCenter,
+                               p.fontMetrics().elidedText(QStringLiteral("· %1").arg(title), Qt::ElideRight, int(tRect.width())));
+                } else if (tabletUi() && i == m_src.current) {
+                    const QRectF tRect = lRect.adjusted(numW + 5.0, 0.0, -2.0, 0.0);
+                    p.setFont(editorFont(12.0, QFont::Medium));
+                    p.setPen(m_pal.text2);
+                    p.drawText(tRect, Qt::AlignLeft | Qt::AlignVCenter, QStringLiteral("· + Etiqueta"));
+                }
+                if (hoverItem == i && hoverZone == ZoneMore) {
+                    p.setPen(Qt::NoPen);
+                    p.setBrush(m_pal.fill2);
+                    p.drawRoundedRect(mRect.adjusted(2.0, 2.0, -2.0, -2.0), 8.0, 8.0);
+                }
+                paintUiIcon(&p, QRectF(mRect.center() - QPointF(8.0, 8.0), QSizeF(16.0, 16.0)),
+                            QStringLiteral("more"), m_pal.text2);
+            } else {
+                p.setFont(editorTabularFont(13.0, on ? QFont::DemiBold : QFont::Medium));
+                p.setPen(on ? m_pal.selectionBlue : m_pal.text2);
+                p.drawText(QRectF(c.left(), c.bottom() + 4.0, c.width(), 18.0), Qt::AlignCenter, QString::number(i + 1));
+            }
             p.restore();
         }
         if (m_reordering && m_dragPage >= 0 && m_dragPage < m_src.count) {
@@ -405,16 +520,17 @@ protected:
 
     void paintIndex(QPainter& p, const QRectF& visible) {
         if (m_rows.isEmpty()) {
-            p.setFont(editorFont(15.0, QFont::Medium));
+            p.setFont(editorFont(14.0, QFont::Medium));
             p.setPen(m_pal.text2);
-            p.drawText(QRectF(12.0, 36.0, width() - 24.0, 80.0), Qt::AlignHCenter | Qt::AlignTop | Qt::TextWordWrap,
-                       QStringLiteral("Ponle nombre a una página en la vista grande y aparecerá aquí."));
+            p.drawText(QRectF(14.0, 36.0, width() - 28.0, 96.0), Qt::AlignHCenter | Qt::AlignTop | Qt::TextWordWrap,
+                       QStringLiteral("Toca ⋯ o «+ Etiqueta» en una página para añadir un tema o marcador y aparecerá aquí."));
             return;
         }
         const bool strip = tabletUi();
         const qreal thumbW = strip ? 48.0 : 58.0;
         const qreal thumbH = strip ? 32.0 : 34.0;
         const qreal textX = strip ? 62.0 : 76.0;
+        const int hoverRow = m_hover >= 0 ? m_hover / kZoneStride : -1;
         for (int i = 0; i < m_rows.size(); ++i) {
             const Row& row = m_rows.at(i);
             const QRectF& r = row.box;
@@ -427,12 +543,15 @@ protected:
                 continue;
             }
             const bool on = m_src.current >= row.page && m_src.current <= row.last;
-            if (on || i == m_hover) {
+            if (on || i == hoverRow) {
                 p.setPen(Qt::NoPen);
                 p.setBrush(on ? m_pal.fill2 : m_pal.fill1);
                 p.drawRoundedRect(r, 14.0, 14.0);
             }
-            paintThumb(p, QRectF(6.0, r.center().y() - thumbH * 0.5, thumbW, thumbH), row.page, 6.0);
+            const QRectF thumbBox(6.0, r.center().y() - thumbH * 0.5, thumbW, thumbH);
+            paintThumb(p, thumbBox, row.page, 6.0);
+            if (row.marked)
+                paintRibbon(p, QPointF(thumbBox.right() - 13.0, thumbBox.top() - 1.0), true, Qt::transparent);
             p.setFont(editorTabularFont(13.0, on ? QFont::DemiBold : QFont::Medium));
             p.setPen(m_pal.text2);
             const QString number = QString::number(row.page + 1);
@@ -475,6 +594,8 @@ EditorPagesPopover::EditorPagesPopover(QWidget* parent)
     m_list->onPicked = [this](int page) { emit picked(page); };
     m_list->onMenu = [this](int page, const QPoint& at) { emit menuRequested(page, at); };
     m_list->onMove = [this](int from, int before) { emit moveRequested(from, before); };
+    m_list->onMark = [this](int page) { emit markToggled(page); };
+    m_list->onTag = [this](int page) { editTag(page); };
     m_list->onChosen = [this] { showChosen(); };
     m_seg = new EditorSegControl(this);
     m_seg->setFixedHeight(m_strip ? 38 : 40);
@@ -528,6 +649,20 @@ EditorPagesPopover::EditorPagesPopover(QWidget* parent)
     connect(m_number, &QLineEdit::returnPressed, this, add);
     connect(m_addBtn, &EditorPillButton::clicked, this, add);
 
+    m_tagEdit = new EditorLineEdit(this);
+    m_tagEdit->setFixedHeight(40);
+    m_tagEdit->setPlaceholderText(tr("Etiqueta o tema"));
+    m_tagEdit->setFont(editorFont(14.5, QFont::Medium));
+    m_tagSave = new EditorPillButton(tr("Guardar"), true, this);
+    const auto saveTag = [this] {
+        if (m_taggingPage >= 0)
+            emit renameRequested(m_taggingPage, m_tagEdit->text().trimmed());
+        m_taggingPage = -1;
+        showFoot(Foot::Go);
+    };
+    connect(m_tagEdit, &QLineEdit::returnPressed, this, saveTag);
+    connect(m_tagSave, &EditorPillButton::clicked, this, saveTag);
+
     m_cancel = new EditorPillButton(tr("Cancelar"), false, this);
     connect(m_cancel, &EditorPillButton::clicked, this, [this] { showFoot(Foot::Go); });
     m_delete = new EditorPillButton({}, false, this);
@@ -544,9 +679,12 @@ void EditorPagesPopover::applyEditorTheme(bool dark) {
     m_number->setStyleSheet(QStringLiteral("QLineEdit { background: %1; color: %2; border: none; border-radius: 20px;"
                                            " padding: 0 40px; selection-background-color: rgba(10,132,255,0.24); selection-color: %2; }")
                                 .arg(m_pal.fill1.name(QColor::HexArgb), m_pal.text.name()));
+    m_tagEdit->setStyleSheet(QStringLiteral("QLineEdit { background: %1; color: %2; border: none; border-radius: 20px;"
+                                            " padding: 0 14px; selection-background-color: rgba(10,132,255,0.24); selection-color: %2; }")
+                                 .arg(m_pal.fill1.name(QColor::HexArgb), m_pal.text.name()));
     for (EditorIconButton* button : {m_expandBtn, m_trash, m_add, m_back, m_less, m_more})
         button->applyEditorTheme(dark);
-    for (EditorPillButton* button : {m_addBtn, m_cancel, m_delete})
+    for (EditorPillButton* button : {m_addBtn, m_tagSave, m_cancel, m_delete})
         button->applyEditorTheme(dark);
 }
 
@@ -581,13 +719,15 @@ void EditorPagesPopover::load(Source source, int maxHeight, bool keep) {
     m_less->move(m_number->x(), y);
     m_more->move(m_number->x() + 108, y);
     m_addBtn->setGeometry(x + 204, y, w - 204, 40);
+    m_tagEdit->setGeometry(x + 48, y, w - 156, 40);
+    m_tagSave->setGeometry(x + w - 100, y, 100, 40);
     m_cancel->setGeometry(x, y, 112, 40);
     m_edit->clear();
     showFoot(Foot::Go);
     m_list->showIndex(m_seg->currentIndex() == 1, keep);
 }
 
-// Tableta: barra lateral derecha estilo iPadOS con Páginas / Índice, expandir, agregar varias y arrastrar.
+// Tableta: barra lateral derecha estilo iPadOS con Páginas / Índice, expandir, agregar varias, etiquetas y arrastre puro.
 void EditorPagesPopover::loadStrip(Source source, int height, bool keep) {
     constexpr int w = 260, x = 10, foot = 56;
     const bool showExpand = m_canExpand || source.canChangeDocument;
@@ -614,13 +754,23 @@ void EditorPagesPopover::choosePages(int first) {
     showChosen();
 }
 
+void EditorPagesPopover::editTag(int page) {
+    if (page < 0 || page >= m_count)
+        return;
+    m_taggingPage = page;
+    m_tagEdit->clear();
+    showFoot(Foot::Tag);
+    m_tagEdit->setFocus();
+    m_tagEdit->selectAll();
+}
+
 void EditorPagesPopover::showFoot(Foot foot) {
-    const bool go = foot == Foot::Go, add = foot == Foot::Add, remove = foot == Foot::Delete;
+    const bool go = foot == Foot::Go, add = foot == Foot::Add, remove = foot == Foot::Delete, tag = foot == Foot::Tag;
     m_list->setChoosing(false);
     m_edit->setVisible(go && !m_strip);
     if (m_strip) {
         const int x = 10;
-        const int footH = (add || remove) ? 104 : 56;
+        const int footH = (add || remove || tag) ? 104 : 56;
         m_list->setGeometry(x, 54, width() - 2 * x, std::max(80, height() - 54 - footH));
         if (m_count > 1) {
             m_trash->move(width() / 2 - 50, height() - 48);
@@ -635,14 +785,19 @@ void EditorPagesPopover::showFoot(Foot foot) {
         m_less->move(m_number->x(), row1Y);
         m_more->move(m_number->geometry().right() - 39, row1Y);
         m_addBtn->setGeometry(x, row2Y, width() - 2 * x, 40);
+        m_tagEdit->setGeometry(x + 48, row1Y, width() - 2 * x - 48, 40);
+        m_tagSave->setGeometry(x, row2Y, width() - 2 * x, 40);
         m_delete->setGeometry(x, row1Y, width() - 2 * x, 40);
         m_cancel->setGeometry(x, row2Y, width() - 2 * x, 40);
     }
     m_trash->setVisible(go && m_canAdd && m_count > 1); // la única página no se elimina
     m_add->setVisible(go && m_canAdd);
-    for (QWidget* w : {static_cast<QWidget*>(m_back), static_cast<QWidget*>(m_number), static_cast<QWidget*>(m_less),
+    m_back->setVisible(add || tag);
+    for (QWidget* w : {static_cast<QWidget*>(m_number), static_cast<QWidget*>(m_less),
                        static_cast<QWidget*>(m_more), static_cast<QWidget*>(m_addBtn)})
         w->setVisible(add);
+    m_tagEdit->setVisible(tag);
+    m_tagSave->setVisible(tag);
     m_cancel->setVisible(remove);
     m_delete->setVisible(remove);
     if (add) {

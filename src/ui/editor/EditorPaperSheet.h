@@ -11,10 +11,11 @@ namespace finily {
 
 class CanvasWidget;
 class EditorColorPopover;
-class PaperLivePreview;
+class PaperGalleryView;
 
-// Diseñador de papel a pantalla completa / hoja grande estilo iPadOS:
-// vista previa en vivo con la tinta real en caché a la izquierda y controles a la derecha.
+// Diseñador de papel estilo galería Apple / Finily:
+// cuadrícula 4×2 con vista previa en vivo de tu tinta real adaptada a fondos claros/oscuros,
+// seguido de controles segmentados de trama, milimetraje, alcance, orientación y tamaño.
 class EditorPaperSheet : public EditorSheet {
     Q_OBJECT
 
@@ -34,23 +35,32 @@ protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
-    void rebuild(bool keepScroll = true);
-    void updatePreview();
-    void onTapped(const QString& id);
-    void onPicked(const QString& id, int index);
+    void syncGallery();
+    void syncDockControls();
+    void rebuildSubForm(bool keepScroll = false);
+    void onSubTapped(const QString& id);
+    void onSubPicked(const QString& id, int index);
+    void onGalleryCardPicked(int cardIndex);
     void openCustomColor();
     void importUserTemplate();
     void setSubView(const QString& subView);
 
     QPointer<CanvasWidget> m_canvas;
-    PaperLivePreview* m_preview = nullptr;
+    PaperGalleryView* m_gallery = nullptr;
+    EditorSegControl* m_tplSeg = nullptr;
+    EditorSegControl* m_mmSeg = nullptr;
+    EditorSegControl* m_scopeSeg = nullptr;
+    EditorSegControl* m_orientSeg = nullptr;
+    EditorPillButton* m_formatBtn = nullptr;
     EditorForm* m_form = nullptr;
     EditorPillButton* m_backBtn = nullptr;
     EditorColorPopover* m_colors = nullptr;
 
     QString m_subView;
     bool m_currentPageOnly = false;
+    bool m_usingCustomColor = false;
     QColor m_color{QStringLiteral("#FFFFFF")};
+    QColor m_customColor{QStringLiteral("#FEF3C7")};
     BackgroundTemplate m_tpl = BackgroundTemplate::Grid;
     double m_scale = 1.0;
     PageFormat m_format = PageFormat::A4;

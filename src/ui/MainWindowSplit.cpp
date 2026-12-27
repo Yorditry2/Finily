@@ -649,6 +649,18 @@ void MainWindow::openSplitPages(int side, const QRect& anchor) {
                 m_toolbar->showToast(tr("Página movida"), true);
             }
         });
+        connect(m_pagesPopover, &EditorPagesPopover::markToggled, this, [this](int page) {
+            if (!isCanvasSide(m_pagesSide) || page < 0 || page >= m_canvas->pageCount())
+                return;
+            m_canvas->setPageMarked(page, !m_canvas->pageMarked(page));
+            loadPagesPopover(true);
+        });
+        connect(m_pagesPopover, &EditorPagesPopover::renameRequested, this, [this](int page, const QString& title) {
+            if (!isCanvasSide(m_pagesSide) || page < 0 || page >= m_canvas->pageCount())
+                return;
+            m_canvas->setPageTitle(page, title);
+            loadPagesPopover(true);
+        });
         connect(m_pagesPopover, &EditorPagesPopover::menuRequested, this, &MainWindow::openPopoverPageMenu);
         // Eliminar, duplicar o deshacer con el panel abierto: se pone al día sin moverse de donde estabas.
         connect(m_canvas, &CanvasWidget::pageStructureChanged, m_pagesPopover, [this] {
@@ -696,29 +708,33 @@ void MainWindow::deletePagesFromPopover(const QVector<int>& pages) {
 
 void MainWindow::openPopoverPageMenu(int page, const QPoint& globalPos) {
     const bool several = m_canvas->pageCount() > 1;
+    const bool marked = m_canvas->pageMarked(page);
     QVector<EditorDropdownItem> items = {
-        {1, tr("Nueva página debajo"), {}, QStringLiteral("plus")},
+        {10, tr("Etiquetar página"), {}, QStringLiteral("tag")},
+        {11, marked ? tr("Quitar marcador") : tr("Marcar página"), {}, QStringLiteral( "star-on")},
+        {1, tr("Nueva página debajo"), {}, QStringLiteral("plus"), QStringLiteral("ui"), true},
         {2, tr("Duplicar"), {}, QStringLiteral("copy")},
         {3, tr("Elegir varias"), {}, QStringLiteral("pages"), QStringLiteral("ui"), false, false, false, several},
         {4, tr("Eliminar página %1").arg(page + 1), {}, QStringLiteral("trash"), QStringLiteral("ui"), true, true, false, several}};
-    if (tabletUi()) {
-        items.insert(3, {5, tr("Mover arriba"), {}, QStringLiteral("chevU"), QStringLiteral("ui"), false, false, false, page > 0});
-        items.insert(4, {6, tr("Mover abajo"), {}, QStringLiteral("chevD"), QStringLiteral("ui"), false, false, false, page + 1 < m_canvas->pageCount()});
-    }
-    m_toolbar->openMenuOver(QRect(m_toolbar->mapFromGlobal(globalPos), QSize(1, 1)), items, [this, page](int id) {
+    items[1].iconName = marked ? QStringLiteral("star-on") : QStringLiteral("star");
+    m_toolbar->openMenuOver(QRect(m_toolbar->mapFromGlobal(globalPos), QSize(1, 1)), items, [this, page, marked](int id) {
         if (page >= m_canvas->pageCount())
             return;
+        if (id == 10) {
+            m_pagesPopover->editTag(page);
+            return;
+        }
+        if (id == 11) {
+            m_canvas->setPageMarked(page, !marked);
+            loadPagesPopover(true);
+            return;
+        }
         if (id == 3) {
             m_pagesPopover->choosePages(page);
             return;
         }
         if (id == 4) {
             deletePagesFromPopover({page});
-            return;
-        }
-        if (id == 5 || id == 6) {
-            m_canvas->movePages({page}, id == 5 ? page - 1 : page + 2);
-            loadPagesPopover(true);
             return;
         }
         // Se sigue en la página que se estaba viendo.
