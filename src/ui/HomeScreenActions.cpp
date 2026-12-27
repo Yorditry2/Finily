@@ -1024,7 +1024,11 @@ void HomeScreen::exportNotebooksToPdf(const QStringList& paths) {
         return;
     int exported = 0;
     for (const QString& p : paths) {
-        const QString out = QDir(destDir).filePath(QFileInfo(p).completeBaseName() + QStringLiteral(".pdf"));
+        // No se pisa nada que ya estuviera en la carpeta.
+        const QString base = QFileInfo(p).completeBaseName();
+        QString out = QDir(destDir).filePath(base + QStringLiteral(".pdf"));
+        for (int copy = 2; QFileInfo::exists(out); ++copy)
+            out = QDir(destDir).filePath(QStringLiteral("%1 (%2).pdf").arg(base).arg(copy));
         if (LibraryStore::exportNotebookToPdf(p, out))
             ++exported;
     }

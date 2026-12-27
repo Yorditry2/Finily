@@ -91,12 +91,14 @@ TouchInput::TouchInput(QWidget* root)
         m_mode = Mode::Ignored;
         sendMouse(QEvent::MouseButtonPress, m_start, Qt::RightButton, Qt::RightButton);
         sendMouse(QEvent::MouseButtonRelease, m_start, Qt::RightButton, Qt::NoButton);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
         if (!m_target || qobject_cast<CanvasWidget*>(m_target.data()))
             return;
-        // Qt solo añade este aviso a los clics que llegan del sistema; carpetas y etiquetas esperan por él.
+        // Desde Qt 6.8 este aviso solo acompaña a los clics que llegan del sistema; carpetas y etiquetas esperan por él.
         QContextMenuEvent e(QContextMenuEvent::Mouse, m_target->mapFrom(m_root, m_start.toPoint()),
                             m_window->mapToGlobal(m_start.toPoint()));
         QCoreApplication::sendEvent(m_target, &e);
+#endif
     });
     m_coastTimer.setInterval(kFrameMs);
     m_coastTimer.setTimerType(Qt::PreciseTimer);
