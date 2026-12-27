@@ -51,6 +51,7 @@ public:
     // Abre un archivo recibido por CLI (.finily o .pdf) y va directo al editor;
     // si no hay archivo válido, arranca limpio en la pantalla de inicio.
     void openInitialFile(const QString& path);
+    void applyImeBottomInset(int logicalPx);
 #ifdef FINILY_DEV_SNAPSHOTS
     void snapshotSplit(const QString& path); // abre la vista dividida con ese archivo al lado
 #endif
@@ -203,6 +204,9 @@ private:
     std::array<TabletAction, 4> m_padActions{
         TabletAction::Undo, TabletAction::Redo, TabletAction::Lasso, TabletAction::LastWriteTool};
     WacomPadListener* m_padListener = nullptr;
+    int m_imeLogicalInset = 0;
+    QPointer<QWidget> m_imeShiftedPopover;
+    QPoint m_imePopoverOrigPos;
 };
 
 } // namespace finily

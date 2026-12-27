@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(finily VERSION 0.6.4 LANGUAGES CXX)
+project(finily VERSION 0.6.5 LANGUAGES CXX)
 # «prueba4» da 0.6.3-prueba4: quien la tenga recibirá el aviso cuando salga la 0.6.3.
 set(FINILY_PRERELEASE "" CACHE STRING "Nombre de la versión de prueba; vacío en las publicadas")
 set(FINILY_FULL_VERSION "${PROJECT_VERSION}")

@@ -196,6 +196,7 @@ public:
 
     bool isInlineTextEditing() const;
     void focusInlineTextEditor();
+    void keepTextEditorInView();
     QPointF lastHoverScreenPos() const {
         return m_hasHoverScreenPos ? m_lastHoverScreenPos : QPointF(rect().center());
     }
@@ -339,8 +340,11 @@ public:
     bool isCroppingImage() const { return !m_cropImageId.isEmpty(); }
     QPointF worldToScreen(const QPointF& world) const;
     QRectF currentSheetWorldRect() const;
+    uint64_t contentRevision() const { return m_doc.revision(); }
     void setMagnifierWatching(bool on);
-    void renderWorldRegion(QPainter& p, const QRectF& worldRect, const QRectF& targetRect) const;
+    void renderWorldRegion(QPainter& p, const QRectF& worldRect, const QRectF& targetRect,
+                           bool includeActive = true) const;
+    void renderWorldActiveOverlay(QPainter& p, const QRectF& worldRect, const QRectF& targetRect) const;
     void magnifierPress(const QPointF& worldPos, double pressure, double tiltX, double tiltY, quint64 ts,
                         bool isHardwarePen, bool isEraserTip, Qt::MouseButton button, Qt::KeyboardModifiers mods);
     void magnifierMove(const QPointF& worldPos, double pressure, double tiltX, double tiltY, quint64 ts,
@@ -640,7 +644,6 @@ private:
     void releaseIdleMemory();
     QTimer* m_idleMemoryTimer = nullptr;
     void finishTextEditor(bool accept);
-    void keepTextEditorInView();
     NotebookDocument::DocumentToolSettings toolSettingsForDocument() const;
     void applyDocumentToolSettings(const NotebookDocument::DocumentToolSettings& settings);
     bool preparePageChange();

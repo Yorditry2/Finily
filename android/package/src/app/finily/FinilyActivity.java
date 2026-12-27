@@ -66,6 +66,9 @@ public class FinilyActivity extends QtActivity {
     private boolean m_immersiveBars = false;
     private boolean m_streamRefreshCap = false;
     private volatile int m_imeBottomInsetPx = 0;
+    private int m_lastNotifiedImePx = -1;
+    private boolean m_imeVisibleBeforeAnim = false;
+    private org.qtproject.qt.android.FinilyImeBridge m_imeBridge;
     private File m_library;
     private File m_pendingPhoto;
     // Al apoyar la punta, Android avisa antes de que «salió» del aire: se espera un poco.
@@ -79,11 +82,13 @@ public class FinilyActivity extends QtActivity {
                                 float x, float y, float pressure, float tilt, float orientation);
     static native void recovery(int phase, int notebooks, int failed);
     static native void photoTaken(String path);
+    static native void imeInsetChanged(int bottomPx);
 
     @Override
     public void onCreate(Bundle state) {
         // Qt no puede recuperar una actividad destruida: se abre de cero y Finily carga lo guardado.
         super.onCreate(null);
+        m_imeBridge = org.qtproject.qt.android.FinilyImeBridge.install(this);
         useFastestScreen();
         installImeInsetTracker();
         m_handler.post(this::updateGestureExclusion);
@@ -158,12 +163,37 @@ public class FinilyActivity extends QtActivity {
         });
     }
 
+    private void notifyImeInset(int bottomPx) {
+        final int clamped = Math.max(0, bottomPx);
+        m_imeBottomInsetPx = clamped;
+        if (ready() && clamped != m_lastNotifiedImePx) {
+            m_lastNotifiedImePx = clamped;
+            imeInsetChanged(clamped);
+        }
+    }
+
     private void installImeInsetTracker() {
         if (Build.VERSION.SDK_INT < 30)
             return;
         final View decor = getWindow().getDecorView();
         decor.setWindowInsetsAnimationCallback(
                 new WindowInsetsAnimation.Callback(WindowInsetsAnimation.Callback.DISPATCH_MODE_CONTINUE_ON_SUBTREE) {
+                    @Override
+                    public void onPrepare(WindowInsetsAnimation animation) {
+                        if ((animation.getTypeMask() & WindowInsets.Type.ime()) != 0) {
+                            final WindowInsets root = decor.getRootWindowInsets();
+                            m_imeVisibleBeforeAnim = root != null && root.isVisible(WindowInsets.Type.ime());
+                        }
+                    }
+
+                    @Override
+                    public WindowInsetsAnimation.Bounds onStart(
+                            WindowInsetsAnimation animation, WindowInsetsAnimation.Bounds bounds) {
+                        if ((animation.getTypeMask() & WindowInsets.Type.ime()) != 0 && !m_imeVisibleBeforeAnim)
+                            notifyImeInset(bounds.getUpperBound().bottom);
+                        return bounds;
+                    }
+
                     @Override
                     public WindowInsets onProgress(WindowInsets insets, List<WindowInsetsAnimation> running) {
                         m_imeBottomInsetPx = insets.isVisible(WindowInsets.Type.ime())
@@ -186,9 +216,9 @@ public class FinilyActivity extends QtActivity {
         if (Build.VERSION.SDK_INT >= 30) {
             final WindowInsets root = decor.getRootWindowInsets();
             if (root != null) {
-                m_imeBottomInsetPx = root.isVisible(WindowInsets.Type.ime())
+                notifyImeInset(root.isVisible(WindowInsets.Type.ime())
                         ? Math.max(0, root.getInsets(WindowInsets.Type.ime()).bottom)
-                        : 0;
+                        : 0);
                 return;
             }
         }
@@ -196,7 +226,7 @@ public class FinilyActivity extends QtActivity {
         decor.getWindowVisibleDisplayFrame(visible);
         final int rootH = decor.getHeight();
         final int diff = rootH - visible.bottom;
-        m_imeBottomInsetPx = (rootH > 0 && diff > rootH * 0.15f) ? diff : 0;
+        notifyImeInset((rootH > 0 && diff > rootH * 0.15f) ? diff : 0);
     }
 
     public void refreshImeInset() {
@@ -287,7 +317,7 @@ public class FinilyActivity extends QtActivity {
     protected void onPause() {
         m_swallowUntilUp = false;
         m_touchForwarded = false;
-        m_imeBottomInsetPx = 0;
+        notifyImeInset(0);
         if (m_penDown) {
             m_penDown = false;
             m_handler.removeCallbacks(m_away);
@@ -315,6 +345,10 @@ public class FinilyActivity extends QtActivity {
 
     @Override
     protected void onDestroy() {
+        if (m_imeBridge != null) {
+            m_imeBridge.uninstall();
+            m_imeBridge = null;
+        }
         m_penReady = false;
         m_contentView = null;
         super.onDestroy();

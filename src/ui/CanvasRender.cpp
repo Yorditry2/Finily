@@ -1942,7 +1942,8 @@ QRect CanvasWidget::shapePulseRect() const {
         .toAlignedRect();
 }
 
-void CanvasWidget::renderWorldRegion(QPainter& p, const QRectF& worldRect, const QRectF& targetRect) const {
+void CanvasWidget::renderWorldRegion(QPainter& p, const QRectF& worldRect, const QRectF& targetRect,
+                                     bool includeActive) const {
     if (worldRect.isEmpty() || targetRect.isEmpty() || worldRect.width() <= 1e-3 || worldRect.height() <= 1e-3)
         return;
     const ThemeConfig theme = effectiveThemeConfig(m_doc.themeId(), m_doc.customBackground());
@@ -2025,10 +2026,12 @@ void CanvasWidget::renderWorldRegion(QPainter& p, const QRectF& worldRect, const
         for (const auto& stroke : m_doc.strokes())
             if (stroke.tool != ToolType::Highlighter && stroke.bounds.intersects(cull))
                 drawStroke(p, stroke, lightHlBg);
-        if (m_hasActiveStroke && !m_activeStroke.points.isEmpty())
-            drawStroke(p, m_activeStroke, lightHlBg);
-        if (m_hasActiveShape)
-            drawShape(p, m_activeShape);
+        if (includeActive) {
+            if (m_hasActiveStroke && !m_activeStroke.points.isEmpty())
+                drawStroke(p, m_activeStroke, lightHlBg);
+            if (m_hasActiveShape)
+                drawShape(p, m_activeShape);
+        }
         for (const auto& item : m_doc.texts())
             if (item.bounds.isEmpty() || item.bounds.intersects(cull))
                 drawTextItem(p, item);
@@ -2054,13 +2057,75 @@ void CanvasWidget::renderWorldRegion(QPainter& p, const QRectF& worldRect, const
             for (const auto& stroke : m_doc.strokes())
                 if (stroke.tool != ToolType::Highlighter && itemLayerKey(stroke.layerId) == layer.id && stroke.bounds.intersects(cull))
                     drawStroke(p, stroke, lightHlBg);
-            if (m_hasActiveStroke && !m_activeStroke.points.isEmpty() && itemLayerKey(m_activeStroke.layerId) == layer.id)
-                drawStroke(p, m_activeStroke, lightHlBg);
-            if (m_hasActiveShape && itemLayerKey(m_activeShape.layerId) == layer.id)
-                drawShape(p, m_activeShape);
+            if (includeActive) {
+                if (m_hasActiveStroke && !m_activeStroke.points.isEmpty() && itemLayerKey(m_activeStroke.layerId) == layer.id)
+                    drawStroke(p, m_activeStroke, lightHlBg);
+                if (m_hasActiveShape && itemLayerKey(m_activeShape.layerId) == layer.id)
+                    drawShape(p, m_activeShape);
+            }
             for (const auto& item : m_doc.texts())
                 if (itemLayerKey(item.layerId) == layer.id && (item.bounds.isEmpty() || item.bounds.intersects(cull)))
                     drawTextItem(p, item);
+            p.restore();
+        }
+    }
+    p.restore();
+}
+
+void CanvasWidget::renderWorldActiveOverlay(QPainter& p, const QRectF& worldRect, const QRectF& targetRect) const {
+    if ((!m_hasActiveStroke || m_activeStroke.points.isEmpty()) && !m_hasActiveShape)
+        return;
+    if (worldRect.isEmpty() || targetRect.isEmpty() || worldRect.width() <= 1e-3 || worldRect.height() <= 1e-3)
+        return;
+    const ThemeConfig theme = effectiveThemeConfig(m_doc.themeId(), m_doc.customBackground());
+    const bool hasPdfPage = hasPdfBackground(m_doc.images());
+    const QRectF& pageSheet = m_doc.currentPage().notesSheetRect;
+    const QRectF sheet = hasPdfPage ? QRectF()
+        : (!pageSheet.isEmpty() ? pageSheet : sheetRectForPageFormat(m_doc.pageFormat()));
+    const auto& backdrop = m_doc.currentPage().backdrop;
+    const bool hasBackdrop = backdrop && backdrop->isValid();
+    const ThemeConfig pageTheme = hasBackdrop ? effectiveThemeConfig(theme.id, backdrop->solidColor) : theme;
+    const bool lightHlBg = !pageTheme.isDark || hasPdfPage;
+    const double sx = targetRect.width() / worldRect.width();
+    const double sy = targetRect.height() / worldRect.height();
+
+    p.save();
+    p.setClipRect(targetRect, Qt::IntersectClip);
+    p.translate(targetRect.left(), targetRect.top());
+    p.scale(sx, sy);
+    p.translate(-worldRect.left(), -worldRect.top());
+    if (!sheet.isEmpty())
+        p.setClipRect(sheet, Qt::IntersectClip);
+
+    const auto& pageLayers = m_doc.currentPage().layers;
+    const auto layerOpacityFor = [&](const QString& layerId) -> double {
+        if (pageLayers.isEmpty())
+            return 1.0;
+        const QString key = itemLayerKey(layerId);
+        for (const auto& layer : pageLayers) {
+            if (layer.id == key)
+                return layer.visible ? std::clamp(layer.opacity, 0.05, 1.0) : 0.0;
+        }
+        return 1.0;
+    };
+
+    if (m_hasActiveShape) {
+        const double alpha = layerOpacityFor(m_activeShape.layerId);
+        if (alpha > 0.0) {
+            p.save();
+            if (alpha < 0.999)
+                p.setOpacity(p.opacity() * alpha);
+            drawShape(p, m_activeShape);
+            p.restore();
+        }
+    }
+    if (m_hasActiveStroke && !m_activeStroke.points.isEmpty()) {
+        const double alpha = layerOpacityFor(m_activeStroke.layerId);
+        if (alpha > 0.0) {
+            p.save();
+            if (alpha < 0.999)
+                p.setOpacity(p.opacity() * alpha);
+            drawStroke(p, m_activeStroke, lightHlBg);
             p.restore();
         }
     }

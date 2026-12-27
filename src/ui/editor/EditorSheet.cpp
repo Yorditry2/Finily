@@ -594,7 +594,19 @@ void EditorSheet::openSheet() {
     });
 }
 
+void EditorSheet::setImeBottomInset(int px) {
+    const int next = std::max(0, px);
+    if (m_imeBottomPx == next)
+        return;
+    m_imeBottomPx = next;
+    if (isVisible()) {
+        layoutCard();
+        update();
+    }
+}
+
 void EditorSheet::closeSheet() {
+    m_imeBottomPx = 0;
     playExit(this);
     hide();
     emit closed();
@@ -619,13 +631,14 @@ void EditorSheet::layoutCard() {
         if (m_cancelBtn)
             m_cancelBtn->move(18, 12);
         m_actionBtn->move(width() - 18 - m_actionBtn->width(), 12);
-        layoutBody(QRect(left, kHeader, w, height() - kHeader));
+        layoutBody(QRect(left, kHeader, w, std::max(200, height() - kHeader - m_imeBottomPx)));
         return;
     }
+    const int availH = std::max(240, height() - m_imeBottomPx);
     const QSize s(std::min(m_size.width(), std::max(320, width() - 24)),
-                  std::min(m_size.height(), std::max(300, height() - 110)));
+                  std::min(m_size.height(), std::max(220, availH - 32)));
     m_card->setFixedSize(s);
-    m_card->move((width() - s.width()) / 2, (height() - s.height()) / 2);
+    m_card->move((width() - s.width()) / 2, std::max(12, (availH - s.height()) / 2));
     if (m_cancelBtn)
         m_cancelBtn->move(12, 12);
     m_actionBtn->move(s.width() - 12 - m_actionBtn->width(), 12);

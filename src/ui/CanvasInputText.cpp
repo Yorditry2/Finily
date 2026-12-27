@@ -256,6 +256,12 @@ void CanvasWidget::openInlineTextEditor(const TextItem& draft,
             }
         });
     }
+#ifdef Q_OS_ANDROID
+    QTimer::singleShot(250, editor, [this, editor] {
+        if (m_textEditor == editor && editor->isVisible())
+            keepTextEditorInView();
+    });
+#endif
     invalidateStaticCache();
     update();
 }
@@ -276,14 +282,14 @@ void CanvasWidget::keepTextEditorInView() {
             else if (kbTopGlobal > 0 && kbTopGlobal < height())
                 bottomMargin = std::max(bottomMargin, height() - kbTopGlobal + 16);
         }
-#ifdef Q_OS_ANDROID
-        if (bottomMargin == 96) {
-            const int imeH = androidImeBottomLogicalPx(this);
-            if (imeH > 0)
-                bottomMargin = std::max(bottomMargin, imeH + 16);
-        }
-#endif
     }
+#ifdef Q_OS_ANDROID
+    if (bottomMargin == 96) {
+        const int imeH = androidImeBottomLogicalPx(this);
+        if (imeH > 0)
+            bottomMargin = std::max(bottomMargin, imeH + 16);
+    }
+#endif
     const int maxBottom = height() - kTop - 48;
     if (maxBottom > 0)
         bottomMargin = std::min(bottomMargin, maxBottom);

@@ -28,5 +28,8 @@ struct Recovery {
 void recoverLibrary(const QString& library, std::function<void(const Recovery&)> progress);
 // Abre la cámara del sistema; devuelve la ruta temporal del archivo o cadena vacía si no se pudo abrir.
 void takePhoto(std::function<void(const QString& path)> onReady);
+// Alto actual del teclado virtual en píxeles físicos y aviso cuando cambia.
+void setImeInsetCallback(std::function<void(int bottomPx)> onChanged);
+int imeBottomInsetPx();
 
 } // namespace finily::android

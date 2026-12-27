@@ -263,12 +263,6 @@ protected:
                 event->accept();
                 return true;
             }
-#ifdef Q_OS_ANDROID
-            if (openedClock.isValid() && openedClock.elapsed() < 250) {
-                event->accept();
-                return true;
-            }
-#endif
         }
         if (event->type() == QEvent::ShortcutOverride) {
             const auto* ke = static_cast<QKeyEvent*>(event);

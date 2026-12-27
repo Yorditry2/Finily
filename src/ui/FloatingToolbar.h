@@ -120,6 +120,7 @@ public:
     void setUpdateAvailable(const QString& version);
     void setSplitViewOpen(bool open);
     void setSplitBounds(int leftOffsetPx, int rightWidthPx);
+    void setImeBottomInset(int px);
     int topBarHeight() const;
     bool isDarkUi() const { return m_darkUi; }
     // Menú o tarjeta de la vista dividida, colgados de una zona del contenedor.
@@ -279,6 +280,7 @@ private:
 
     QWidget* m_openPopover = nullptr;
     QRect m_openPopoverAnchor;
+    int m_imeBottomPx = 0;
     QRegion m_lastOverlayMask;
     QVector<QPointer<EditorGlassCard>> m_glassCards;
     QElapsedTimer m_themeSettingTimer;

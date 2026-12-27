@@ -2956,6 +2956,21 @@ private slots:
         };
         sendMouse(QEvent::MouseButtonPress, {80, 70});
         sendMouse(QEvent::MouseMove, {160, 80});
+        // Separación de fondo estático + overlay vivo produce la misma tinta que renderWorldRegion(..., true).
+        QImage splitImg(320, 120, QImage::Format_ARGB32_Premultiplied);
+        QImage fullImg(320, 120, QImage::Format_ARGB32_Premultiplied);
+        splitImg.fill(Qt::transparent);
+        fullImg.fill(Qt::transparent);
+        {
+            QPainter sp(&splitImg);
+            c.renderWorldRegion(sp, initialRect, QRectF(0, 0, 320, 120), false);
+            c.renderWorldActiveOverlay(sp, initialRect, QRectF(0, 0, 320, 120));
+        }
+        {
+            QPainter fp(&fullImg);
+            c.renderWorldRegion(fp, initialRect, QRectF(0, 0, 320, 120), true);
+        }
+        QCOMPARE(splitImg, fullImg);
         sendMouse(QEvent::MouseButtonRelease, {220, 75});
         QVERIFY(!c.pageDataAt(0)->strokes.isEmpty());
         QVERIFY(initialRect.contains(c.pageDataAt(0)->strokes.constFirst().bounds.center()));
@@ -2990,13 +3005,61 @@ private slots:
         QVERIFY(c.pageDataAt(0)->strokes.isEmpty());
         QCOMPARE(mag.targetWorldRect(), rectBeforeErase);
 
+        mag.setZoom(3.0);
+        QCOMPARE(readAppSetting(QStringLiteral("magnifier/zoom"), 0.0).toDouble(), 3.0);
         mag.advanceRight();
         QTRY_VERIFY(mag.targetWorldRect().left() > initialRect.left() + 1.0);
         const double afterRightTop = mag.targetWorldRect().top();
+        const double lineStep = c.currentPaperLineStepWorld();
         mag.nextLine();
         QTRY_VERIFY(mag.targetWorldRect().top() > afterRightTop + 1.0);
+        if (lineStep > 4.0) {
+            const double dy = mag.targetWorldRect().top() - afterRightTop;
+            const double remainder = std::abs(dy - std::round(dy / lineStep) * lineStep);
+            QVERIFY2(remainder < 0.05, qPrintable(QStringLiteral("dy=%1 lineStep=%2").arg(dy).arg(lineStep)));
+        }
         mag.closeMagnifier();
         QVERIFY(!mag.isOpen());
+
+        // Auto-avance tranquilo (zona derecha >= 80%, pausa de 520 ms cancelable si sigues escribiendo).
+        mag.openAtDefault();
+        mag.setZoom(2.5);
+        const QRectF beforeBlue = mag.targetWorldRect();
+        const double blueStart = view->width() * 0.45;
+        const double blueEnd = view->width() * 0.86;
+        sendMouse(QEvent::MouseButtonPress, {blueStart, 70});
+        sendMouse(QEvent::MouseMove, {blueEnd, 70});
+        sendMouse(QEvent::MouseButtonRelease, {blueEnd, 70});
+        // Empezar un nuevo trazo antes de 520 ms cancela el avance (no interrumpe la palabra).
+        QTest::qWait(150);
+        QCOMPARE(mag.targetWorldRect().left(), beforeBlue.left());
+        sendMouse(QEvent::MouseButtonPress, {blueStart, 75});
+        sendMouse(QEvent::MouseMove, {blueStart + 20, 75});
+        sendMouse(QEvent::MouseButtonRelease, {blueStart + 20, 75});
+        QTest::qWait(650);
+        QCOMPARE(mag.targetWorldRect().left(), beforeBlue.left());
+
+        // Entrar en >= 80% y levantar el lápiz avanza suavemente ~62% tras 520 ms.
+        sendMouse(QEvent::MouseButtonPress, {blueStart, 70});
+        sendMouse(QEvent::MouseMove, {blueEnd, 70});
+        sendMouse(QEvent::MouseButtonRelease, {blueEnd, 70});
+        QTRY_VERIFY_WITH_TIMEOUT(mag.targetWorldRect().left() > beforeBlue.left() + beforeBlue.width() * 0.55, 1200);
+        QTest::qWait(260); // esperar a que concluya la animación de deslizamiento (200 ms)
+        const double movedFrac = (mag.targetWorldRect().left() - beforeBlue.left()) / beforeBlue.width();
+        QVERIFY2(movedFrac >= 0.58 && movedFrac <= 0.66,
+                 qPrintable(QStringLiteral("Expected step ~0.62, got %1").arg(movedFrac)));
+        mag.closeMagnifier();
+
+        // Posición vertical libre de la regla y acople magnético inferior.
+        mag.resize(1400, 240);
+        mag.setPreferredY(300, 900, 64);
+        QVERIFY(!mag.isDockedBottom());
+        QCOMPARE(readAppSetting(QStringLiteral("magnifier/dockedBottom"), true).toBool(), false);
+        QCOMPARE(mag.preferredY(900, 64, 240), 300);
+        mag.setPreferredY(900 - 240 - 10, 900, 64); // dentro del umbral magnético (18 px)
+        QVERIFY(mag.isDockedBottom());
+        QCOMPARE(readAppSetting(QStringLiteral("magnifier/dockedBottom"), false).toBool(), true);
+        QCOMPARE(mag.preferredY(900, 64, 240), 900 - 240);
 
         // En FloatingToolbar la lupa se acopla como regla de ancho completo en la parte inferior.
         QWidget host;
@@ -3016,6 +3079,67 @@ private slots:
         QCOMPARE(dockedMag->width(), 1400);
         QCOMPARE(dockedMag->geometry().bottom(), 899);
         dockedMag->closeMagnifier();
+    }
+
+    void imeBottomInsetKeepsSheetsAndPopoversAboveKeyboard() {
+        const ScopedTestPaths paths;
+        QWidget host;
+        host.resize(1408, 880); // dimensiones lógicas de SM-X400 en horizontal (dpr=1.5)
+        host.show();
+        constexpr int kImePx = 411;
+        constexpr int kSafeBottom = 880 - kImePx;
+
+        NewBoardSheet board(&host);
+        board.openCreate({}, homePaletteFor(false), false);
+        board.setImeBottomInset(kImePx);
+        QApplication::processEvents();
+        auto* boardName = board.findChild<QLineEdit*>(QStringLiteral("finilySheetName"));
+        QVERIFY(boardName);
+        const int boardNameBottom = boardName->mapTo(&host, QPoint(0, boardName->height())).y();
+        QVERIFY2(boardNameBottom <= kSafeBottom,
+                 qPrintable(QStringLiteral("NewBoardSheet name bottom=%1 > %2").arg(boardNameBottom).arg(kSafeBottom)));
+        board.setImeBottomInset(0);
+        board.hide();
+
+        NewNotebookSheet nb(&host);
+        nb.openCreate({}, homePaletteFor(false), false);
+        nb.setImeBottomInset(kImePx);
+        QApplication::processEvents();
+        auto* nbName = nb.findChild<QLineEdit*>(QStringLiteral("finilySheetName"));
+        QVERIFY(nbName);
+        const int nbNameBottom = nbName->mapTo(&host, QPoint(0, nbName->height())).y();
+        QVERIFY2(nbNameBottom <= kSafeBottom,
+                 qPrintable(QStringLiteral("NewNotebookSheet name bottom=%1 > %2").arg(nbNameBottom).arg(kSafeBottom)));
+        nb.setImeBottomInset(0);
+        nb.hide();
+
+        CanvasWidget hc(&host);
+        hc.setGeometry(host.rect());
+        hc.newDocument();
+
+        EditorExportSheet exp(&hc, &host);
+        exp.setGeometry(host.rect());
+        exp.openExport();
+        exp.setImeBottomInset(kImePx);
+        QApplication::processEvents();
+        QVERIFY(exp.card());
+        QVERIFY2(exp.card()->geometry().bottom() <= kSafeBottom,
+                 qPrintable(QStringLiteral("EditorExportSheet bottom=%1 > %2")
+                                .arg(exp.card()->geometry().bottom()).arg(kSafeBottom)));
+        exp.closeSheet();
+
+        FloatingToolbar bar(&hc, &host);
+        bar.setGeometry(host.rect());
+        bar.show();
+        auto* colorPop = bar.findChild<EditorColorPopover*>();
+        QVERIFY(colorPop);
+        bar.openCardAt(QRect(600, 820, 40, 40), colorPop);
+        bar.setImeBottomInset(kImePx);
+        QApplication::processEvents();
+        QVERIFY2(colorPop->geometry().bottom() <= kSafeBottom,
+                 qPrintable(QStringLiteral("EditorColorPopover bottom=%1 > %2")
+                                .arg(colorPop->geometry().bottom()).arg(kSafeBottom)));
+        bar.setImeBottomInset(0);
     }
 
     void defaultTriangleToolCreatesFreeScaleneTriangle() {

@@ -28,6 +28,7 @@ public:
     void setProgress(qreal p);
     QRect cardRect() const { return m_cardRect; }
     bool isClosing() const { return m_closing; }
+    void setImeBottomInset(int px);
     void repositionOnResize();
     void closeSheet(bool accepted = false);
 
@@ -67,6 +68,7 @@ private:
     bool m_pendingAccept = false;
     int m_cardWidth = 430;
     int m_cardHeight = 0;
+    int m_imeBottomPx = 0;
     QRect m_cardRect;
     qreal m_progress = 1.0;
 

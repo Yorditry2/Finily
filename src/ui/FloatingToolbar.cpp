@@ -390,7 +390,8 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
             const int activeRight = width() - m_splitRightWidth;
             const int mw = std::max(320, activeRight - m_splitLeftOffset);
             const int mh = m_magnifier->preferredHeight(height());
-            m_magnifier->setGeometry(m_splitLeftOffset, height() - mh, mw, mh);
+            const int minY = (m_topBar && !m_topBar->isHidden()) ? (topBarHeight() + 8) : 14;
+            m_magnifier->setGeometry(m_splitLeftOffset, m_magnifier->preferredY(height(), minY, mh), mw, mh);
             m_magnifier->openAtDefault();
         }
         m_topBar->setMagnifierOpen(m_magnifier->isOpen());
@@ -717,6 +718,13 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
     connect(m_magnifier, &EditorMagnifier::heightDragRequested, this, [this](int newHeight) {
         if (m_magnifier) {
             m_magnifier->setPreferredHeight(newHeight);
+            positionAll();
+        }
+    });
+    connect(m_magnifier, &EditorMagnifier::positionDragRequested, this, [this](int newY) {
+        if (m_magnifier) {
+            const int minY = (m_topBar && !m_topBar->isHidden()) ? (topBarHeight() + 8) : 14;
+            m_magnifier->setPreferredY(newY, height(), minY);
             positionAll();
         }
     });
@@ -1413,7 +1421,9 @@ void FloatingToolbar::positionFloatingCard(QWidget* card, const QRect& anchorRec
         return;
     }
     const int minY = (m_topBar && m_topBar->isVisible()) ? topBarHeight() + 8 : cardGap();
+    const int maxBottom = height() - m_imeBottomPx - cardGap();
     QRect free = rect().adjusted(cardGap(),minY,-cardGap(),-cardGap());
+    free.setBottom(std::min(free.bottom(), maxBottom));
     for (EditorBar* dock : {static_cast<EditorBar*>(m_toolsBar), static_cast<EditorBar*>(m_optionsBar)}) {
         if (!dock->isVisible())
             continue;
@@ -1425,7 +1435,7 @@ void FloatingToolbar::positionFloatingCard(QWidget* card, const QRect& anchorRec
         }
     }
     if (card == m_textPanel)
-        m_textPanel->fitHeight(free.height());
+        m_textPanel->fitHeight(std::max(160, free.height()));
 
     // Centrado bajo el botón que lo abrió.
     int x = anchorRect.center().x() - card->width() / 2;
@@ -1463,7 +1473,7 @@ void FloatingToolbar::positionFloatingCard(QWidget* card, const QRect& anchorRec
     if (free.height() >= card->height())
         y = std::clamp(y, free.top(), free.bottom()-card->height()+1);
     x = std::clamp(x, cardGap(), std::max(cardGap(), width() - card->width() - cardGap()));
-    y = std::clamp(y, minY, std::max(minY, height() - card->height() - cardGap()));
+    y = std::clamp(y, minY, std::max(minY, maxBottom - card->height()));
     card->move(x, y);
 }
 
@@ -1688,6 +1698,13 @@ void FloatingToolbar::positionAll() {
     };
     placeHoriz(m_toolsBar, m_dockMode, 0);
     placeHoriz(m_optionsBar, m_optionsMode, m_optionsMode == m_dockMode ? EditorBar::thick() + (fixed ? 0 : 8) : 0);
+    if (m_imeBottomPx > 0 && m_optionsBar->isVisible() && m_optionsMode == ToolbarDockMode::Float) {
+        if (QWidget* fw = QApplication::focusWidget(); fw && m_optionsBar->isAncestorOf(fw)) {
+            const int liftedY = std::min(m_optionsBar->y(),
+                                         std::max(start, H - m_imeBottomPx - m_optionsBar->height() - 10));
+            m_optionsBar->move(m_optionsBar->x(), liftedY);
+        }
+    }
 
     // 2) Colocar la cápsula inferior derecha (páginas + zoom), subiéndola si tocaría una pieza en Abajo.
     if (showPgCap) {
@@ -1784,7 +1801,8 @@ void FloatingToolbar::positionAll() {
         } else {
             const int mw = std::max(320, activeRight - m_splitLeftOffset);
             const int mh = m_magnifier->preferredHeight(H);
-            m_magnifier->setGeometry(m_splitLeftOffset, H - mh, mw, mh);
+            const int my = m_magnifier->preferredY(H, start, mh);
+            m_magnifier->setGeometry(m_splitLeftOffset, my, mw, mh);
             m_magnifier->show();
             m_magnifier->raise();
             if (m_magnifierFrame && m_canvas) {
@@ -2402,13 +2420,22 @@ QRect FloatingToolbar::splitButtonRect() const {
 
 int FloatingToolbar::bottomFreeY() const {
     int y = height() - edgeGap();
-    if (m_magnifier && m_magnifier->isVisible())
+    if (m_magnifier && m_magnifier->isVisible() && m_magnifier->geometry().bottom() >= height() - 40)
         y = std::min(y, m_magnifier->y() - 10);
     if (m_dockMode == ToolbarDockMode::Float && m_toolsBar->isVisible())
         y = std::min(y, m_toolsBar->y() - 10);
     if (m_optionsMode == ToolbarDockMode::Float && m_optionsBar->isVisible())
         y = std::min(y, m_optionsBar->y() - 10);
     return y;
+}
+
+void FloatingToolbar::setImeBottomInset(int px) {
+    const int next = std::max(0, px);
+    if (m_imeBottomPx == next)
+        return;
+    m_imeBottomPx = next;
+    if (isVisible())
+        positionAll();
 }
 
 int FloatingToolbar::zoomCapsuleLeft() const {

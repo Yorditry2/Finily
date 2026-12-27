@@ -149,10 +149,22 @@ void GlassSheet::openSheet(const HomePalette& pal, bool dark) {
     tokens::motion::run(m_anim, 0.0, true);
 }
 
+void GlassSheet::setImeBottomInset(int px) {
+    const int next = std::max(0, px);
+    if (m_imeBottomPx == next)
+        return;
+    m_imeBottomPx = next;
+    if (isVisible()) {
+        updateCardGeometry();
+        update();
+    }
+}
+
 void GlassSheet::closeSheet(bool accepted) {
     if (!isVisible() || m_closing)
         return;
     onClosing();
+    m_imeBottomPx = 0;
     m_closing = true;
     m_pendingAccept = accepted;
     setAttribute(Qt::WA_TransparentForMouseEvents, true);
@@ -179,7 +191,8 @@ void GlassSheet::updateCardGeometry() {
     if (coversScreen()) {
         const int side = std::max(0, (width() - m_cardWidth) / 2);
         const int spare = std::max(0, height() - std::max(800, m_cardHeight)); // de pie sobra alto: todo arriba
-        m_bodyLayout->setContentsMargins(m_margins + QMargins(side, 0, side, spare));
+        const int bottomReserve = std::max(spare, m_imeBottomPx);
+        m_bodyLayout->setContentsMargins(m_margins + QMargins(side, 0, side, bottomReserve));
         m_cardRect = rect();
         m_cardWidget->setFixedWidth(width());
         m_cardWidget->setGeometry(m_cardRect);
@@ -189,9 +202,11 @@ void GlassSheet::updateCardGeometry() {
     m_cardWidget->setFixedWidth(cardW);
     if (!m_cardHeight)
         m_cardWidget->adjustSize();
-    const int cardH = std::min(m_cardHeight ? m_cardHeight : m_cardWidget->sizeHint().height(), std::max(260, height() - 32));
+    const int availH = std::max(240, height() - m_imeBottomPx);
+    const int cardH = std::min(m_cardHeight ? m_cardHeight : m_cardWidget->sizeHint().height(),
+                               std::max(220, availH - 24));
     const int x = std::max(12, (width() - cardW) / 2);
-    const int y = std::max(12, (height() - cardH) / 2);
+    const int y = std::max(12, (availH - cardH) / 2);
     m_cardRect = QRect(x, y, cardW, cardH);
     m_cardWidget->setGeometry(m_cardRect);
 }

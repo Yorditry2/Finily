@@ -4,6 +4,7 @@
 
 #include <QPointF>
 #include <QPointer>
+#include <QRect>
 #include <QRectF>
 #include <QTimer>
 #include <QWidget>
@@ -14,11 +15,10 @@ namespace finily {
 
 class CanvasWidget;
 class EditorIconButton;
-class EditorPillButton;
 class MagnifierWritingView;
 
-// Lupa para escribir (regla de ancho completo en la parte inferior): escribes con presión real
-// mientras un marco azul arrastrable en la página muestra qué zona se está ampliando.
+// Lupa para escribir (regla Apple de ancho completo acoplable abajo o arrastrable verticalmente):
+// escribes con presión real mientras un marco azul arrastrable en la página muestra qué zona se amplía.
 class EditorMagnifier : public EditorGlassCard {
     Q_OBJECT
 
@@ -31,6 +31,9 @@ public:
 
     int preferredHeight(int hostHeight) const;
     void setPreferredHeight(int height);
+    bool isDockedBottom() const { return m_dockedBottom; }
+    int preferredY(int hostHeight, int minY, int magHeight) const;
+    void setPreferredY(int y, int hostHeight, int minY);
 
     QRectF targetWorldRect() const { return m_worldRect; }
     void setTargetCenterWorld(const QPointF& center);
@@ -47,6 +50,7 @@ signals:
     void closed();
     void targetRectChanged();
     void heightDragRequested(int newHeight);
+    void positionDragRequested(int newY);
 
 protected:
     void resizeEvent(QResizeEvent* event) override;
@@ -62,18 +66,28 @@ private:
     void ensureTargetVisibleOnCanvas();
     void animateTargetTo(const QPointF& targetTopLeft);
     void clampTargetToSheet(QRectF& rect) const;
+    void onStrokeStarted();
+    void onStrokeMoved(double worldX);
     void onStrokeFinished(double maxWorldX, bool wasEraser);
     void triggerAutoAdvance();
+    void persistPosition() const;
+    void cyclePresetHeight();
+    void toggleMidScreenDock();
 
     QPointer<CanvasWidget> m_canvas;
     MagnifierWritingView* m_view = nullptr;
     EditorIconButton* m_prevBtn = nullptr;
     EditorIconButton* m_nextBtn = nullptr;
-    EditorIconButton* m_newlineBtn = nullptr;
+    QWidget* m_newlineBtn = nullptr;
     EditorIconButton* m_zoomOutBtn = nullptr;
     EditorIconButton* m_zoomInBtn = nullptr;
-    EditorPillButton* m_autoBtn = nullptr;
+    QWidget* m_autoBtn = nullptr;
+    QWidget* m_heightBtn = nullptr;
     EditorIconButton* m_closeBtn = nullptr;
+
+    QRect m_navCapsuleRect;
+    QRect m_zoomCapsuleRect;
+    QRect m_zoomLabelRect;
 
     QRectF m_worldRect;
     double m_zoom = 2.5;
@@ -81,9 +95,16 @@ private:
     bool m_autoAdvance = true;
     bool m_open = false;
     int m_customHeight = 0;
+    bool m_dockedBottom = true;
+    double m_yFraction = 1.0;
+
+    bool m_draggingPos = false;
     bool m_resizingHeight = false;
-    qreal m_resizeStartGlobalY = 0.0;
+    bool m_resizingBottom = false;
+    qreal m_dragStartGlobalY = 0.0;
+    int m_dragStartY = 0;
     int m_resizeStartHeight = 0;
+    qint64 m_lastHeaderTapMs = 0;
 
     QTimer m_advanceTimer;
     QVariantAnimation* m_slideAnim = nullptr;

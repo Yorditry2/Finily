@@ -123,6 +123,7 @@ public:
 
     void openSheet();
     void closeSheet();
+    void setImeBottomInset(int px);
     virtual void applyEditorTheme(bool dark);
     EditorGlassCard* card() const { return m_card; }
 
@@ -152,6 +153,7 @@ private:
     void layoutCard();
 
     QSize m_size;
+    int m_imeBottomPx = 0;
     bool m_pressOutside = false;
     qreal m_veil = 1.0;
 };

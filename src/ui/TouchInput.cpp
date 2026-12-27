@@ -70,6 +70,14 @@ bool isTextInputWidget(const QWidget* w) {
     return false;
 }
 
+bool isMagnifierWritingView(const QWidget* w) {
+    for (; w && !w->isWindow(); w = w->parentWidget()) {
+        if (w->property("magnifierWritingView").toBool())
+            return true;
+    }
+    return false;
+}
+
 QScrollBar* scrollBarFor(QWidget* w, bool horizontal) {
     auto* area = qobject_cast<QAbstractScrollArea*>(w);
     if (!area)
@@ -262,17 +270,27 @@ void TouchInput::begin(const QPointF& pos) {
     if (canvas)
         m_target = canvas;
     m_onCanvas = canvas != nullptr;
-    m_onTextInput = !m_onCanvas && isTextInputWidget(m_target);
+    const bool onMagnifierView = !m_onCanvas && isMagnifierWritingView(m_target);
+    m_onTextInput = !m_onCanvas && !onMagnifierView && isTextInputWidget(m_target);
     m_allowFingerTapSelect = false;
     clearTouchSelection();
     if (penBlocksCanvas(canvas)) {
         m_mode = Mode::Ignored;
         return;
     }
+    if (onMagnifierView) {
+        const CanvasWidget* hostCanvas = qobject_cast<CanvasWidget*>(m_root);
+        if (!hostCanvas)
+            hostCanvas = m_root->findChild<CanvasWidget*>();
+        if (penBlocksCanvas(hostCanvas)) {
+            m_mode = Mode::Ignored;
+            return;
+        }
+    }
     m_mode = Mode::Waiting;
     if (canvas)
         m_tapView = canvas->viewport();
-    if (m_onTextInput) {
+    if (m_onTextInput || onMagnifierView) {
         m_decided = true;
         m_holdTimer.start();
     } else if (!m_onCanvas) {

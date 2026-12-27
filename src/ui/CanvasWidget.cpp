@@ -2236,8 +2236,6 @@ void CanvasWidget::magnifierMove(const QPointF& worldPos, double pressure, doubl
                                  bool isHardwarePen, bool isEraserTip, Qt::KeyboardModifiers mods) {
     m_inputEventTs = ts;
     moveInput(worldToScreen(worldPos), pressure, tiltX, tiltY, isHardwarePen, isEraserTip, mods);
-    if (m_magnifierWatching)
-        emit contentRepainted();
 }
 
 void CanvasWidget::magnifierRelease(const QPointF& worldPos, Qt::KeyboardModifiers mods) {

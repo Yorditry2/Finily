@@ -869,8 +869,58 @@ private slots:
         ed2->show();
         QInputMethodEvent discard(QStringLiteral("descartar"), {});
         QCoreApplication::sendEvent(ed2, &discard);
+        // RequestSoftwareInputPanel dentro de los primeros 250 ms no se bloquea cuando el IME no es visible.
+        QEvent reqSip(QEvent::RequestSoftwareInputPanel);
+        reqSip.setAccepted(false);
+        const bool handled = QCoreApplication::sendEvent(ed2, &reqSip);
+        // Si Qt no tiene teclado visible, no debe devolver el early-accept artificial de InlineTextEditor.
+        QVERIFY(!QGuiApplication::inputMethod()->isVisible() || (handled && reqSip.isAccepted()));
+        Q_UNUSED(handled);
         ed2->finish(false);
         QCOMPARE(cancelCalls, 0);
+    }
+
+    void magnifierViewBlocksPalmWhenPenInProximity() {
+        struct PressSpy final : QObject {
+            int presses = 0;
+            bool eventFilter(QObject*, QEvent* e) override {
+                if (e->type() == QEvent::MouseButtonPress)
+                    ++presses;
+                return false;
+            }
+        } spy;
+
+        auto* magView = new QWidget(m_root.get());
+        magView->setProperty("magnifierWritingView", true);
+        magView->setGeometry(100, 420, 400, 140);
+        magView->installEventFilter(&spy);
+        magView->show();
+        magView->raise();
+        QTest::qWait(20);
+
+        m_canvas->setPalmRejectionEnabled(true);
+        QWindow* w = m_root->windowHandle();
+        const QPoint target = magView->mapTo(m_root.get(), QPoint(120, 60));
+
+        // Lápiz en proximidad: el toque de dedo/palma sobre la lupa se ignora.
+        pen(QEvent::TabletMove, {300, 200}, Qt::NoButton, 0.0);
+        QTest::touchEvent(w, m_touch).press(0, target, w);
+        QTest::touchEvent(w, m_touch).release(0, target, w);
+        QCOMPARE(spy.presses, 0);
+
+        // Tras salir de proximidad y pasar el cooldown breve, el dedo ya llega a la vista de la lupa.
+        static const QPointingDevice leaveDev(QStringLiteral("lápiz"), 77, QInputDevice::DeviceType::Stylus,
+                                              QPointingDevice::PointerType::Pen,
+                                              QInputDevice::Capability::Position | QInputDevice::Capability::Pressure, 1, 3);
+        QTabletEvent leave(QEvent::TabletLeaveProximity, &leaveDev, {300, 200},
+                           m_root->mapToGlobal(QPoint(300, 200)), 0.0, 0, 0, 0, 0, 0,
+                           Qt::NoModifier, Qt::NoButton, Qt::NoButton);
+        QCoreApplication::sendEvent(w, &leave);
+        QTest::qWait(220);
+        QTest::touchEvent(w, m_touch).press(0, target, w);
+        QTest::touchEvent(w, m_touch).move(0, target + QPoint(24, 0), w);
+        QTest::touchEvent(w, m_touch).release(0, target + QPoint(24, 0), w);
+        QCOMPARE(spy.presses, 1);
     }
 
     void smartOneFingerSelectAndEditWhileInPenMode() {
