@@ -26,6 +26,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <vector>
 
@@ -384,18 +385,82 @@ QVector<QString> loadDictLines(const QString& dictPath, QString* errorOut) {
     return vocab;
 }
 
+QString stripDiacriticsAndInvertedPunct(const QString& text) {
+    QString out;
+    out.reserve(text.size());
+    for (const QChar ch : text) {
+        switch (ch.unicode()) {
+        case u'¿':
+        case u'¡': continue;
+        case u'á': out.append(u'a'); break;
+        case u'é': out.append(u'e'); break;
+        case u'í': out.append(u'i'); break;
+        case u'ó': out.append(u'o'); break;
+        case u'ú':
+        case u'ü': out.append(u'u'); break;
+        case u'ñ': out.append(u'n'); break;
+        case u'Á': out.append(u'A'); break;
+        case u'É': out.append(u'E'); break;
+        case u'Í': out.append(u'I'); break;
+        case u'Ó': out.append(u'O'); break;
+        case u'Ú':
+        case u'Ü': out.append(u'U'); break;
+        case u'Ñ': out.append(u'N'); break;
+        default: out.append(ch); break;
+        }
+    }
+    return out;
+}
+
+bool isXHeightLetter(QChar ch) {
+    switch (ch.unicode()) {
+    case u'a': case u'c': case u'e': case u'm': case u'n':
+    case u'o': case u'r': case u's': case u'u': case u'v':
+    case u'w': case u'x': case u'z':
+        return true;
+    default:
+        return false;
+    }
+}
+
+double weightedMedian(QVector<std::pair<double, double>> samples) {
+    if (samples.isEmpty())
+        return 0.0;
+    std::sort(samples.begin(), samples.end(), [](const auto& a, const auto& b) {
+        return a.first < b.first;
+    });
+    double totalWeight = 0.0;
+    for (const auto& s : samples)
+        totalWeight += std::max(0.0, s.second);
+    if (totalWeight <= 0.0)
+        return samples[samples.size() / 2].first;
+    double accum = 0.0;
+    const double half = totalWeight * 0.5;
+    for (const auto& s : samples) {
+        accum += std::max(0.0, s.second);
+        if (accum >= half)
+            return s.first;
+    }
+    return samples.back().first;
+}
+
 TextItem buildParagraphTextItem(const OcrParagraphCluster& cluster,
                                 const QVector<OcrLineSegment>& acceptedLines,
                                 const QStringList& lineTexts,
                                 const QColor& color,
                                 const HandwritingBeautifyConfig& config,
-                                double paperStepWorld) {
+                                double paperStepWorld,
+                                double worldPerScreenPx,
+                                double* outFirstBaseline = nullptr,
+                                double* outRefBaselineY = nullptr) {
     TextItem item;
     item.id = freshId();
     item.text = lineTexts.join(QLatin1Char('\n'));
     item.color = color;
     item.fontFamilyIndex = std::clamp(config.fontIndex, 0, int(bundledFonts().size()) - 1);
     item.isLatex = false;
+
+    const double minFont = std::max(0.6, 2.0 * std::max(0.05, worldPerScreenPx));
 
     if (config.followWriting) {
         constexpr double kRefPx = 64.0;
@@ -409,32 +474,48 @@ TextItem buildParagraphTextItem(const OcrParagraphCluster& cluster,
         const double refXHeight = std::max(8.0, xRect.height());
         const double refBaselineY = xRect.isEmpty() ? refFm.ascent() : xRect.bottom();
 
-        QVector<double> estSizes;
+        QVector<std::pair<double, double>> estSizes;
         const qsizetype count = std::min(acceptedLines.size(), lineTexts.size());
         for (qsizetype i = 0; i < count; ++i) {
             const auto& line = acceptedLines[i];
+            const QString baseLine = stripDiacriticsAndInvertedPunct(lineTexts[i]);
+            int xLetterCount = 0;
+            double charWeight = 0.0;
+            for (const QChar ch : baseLine) {
+                if (!ch.isSpace())
+                    charWeight += 1.0;
+                if (isXHeightLetter(ch))
+                    ++xLetterCount;
+            }
+            charWeight = std::max(1.0, charWeight);
+
             QPainterPath linePath;
-            linePath.addText(QPointF(0.0, refFm.ascent()), refFont, lineTexts[i]);
+            linePath.addText(QPointF(0.0, refFm.ascent()), refFont,
+                             baseLine.isEmpty() ? lineTexts[i] : baseLine);
             const double refLineInkH = linePath.boundingRect().height();
 
-            const double xEst = (line.medianBodyHeight > 0.5)
-                ? kRefPx * (line.medianBodyHeight / refXHeight)
+            const double xH = line.xHeight > 0.4 ? line.xHeight : line.medianBodyHeight;
+            const double xEst = (xH > 0.4)
+                ? kRefPx * (xH / refXHeight)
                 : 0.0;
-            double spanEst = (refLineInkH >= refXHeight * 0.7 && line.bodyVisualSpan > 0.5)
+            const double spanEst = (refLineInkH >= refXHeight * 0.7 && line.bodyVisualSpan > 0.5)
                 ? kRefPx * (line.bodyVisualSpan / refLineInkH)
                 : xEst;
-            if (spanEst > 0.0 && xEst > 0.0) {
-                spanEst = std::clamp(spanEst, xEst * 0.78, xEst * 1.35);
-                estSizes.append(0.80 * spanEst + 0.20 * xEst);
+            if (xLetterCount >= 2 && xEst > 0.0) {
+                const double clampedSpan = spanEst > 0.0
+                    ? std::clamp(spanEst, xEst * 0.82, xEst * 1.22)
+                    : xEst;
+                estSizes.append({0.62 * xEst + 0.38 * clampedSpan, charWeight});
             } else if (spanEst > 0.0) {
-                estSizes.append(spanEst);
+                estSizes.append({spanEst, charWeight});
             } else if (xEst > 0.0) {
-                estSizes.append(xEst);
+                estSizes.append({xEst, charWeight});
             }
         }
         const double fallbackSize =
             kRefPx * (std::max(1.0, cluster.bounds.height() * 0.72) / refXHeight);
-        item.fontSize = std::clamp(estSizes.isEmpty() ? fallbackSize : medianValue(estSizes), 2.0, 200.0);
+        item.fontSize = std::clamp(estSizes.isEmpty() ? fallbackSize : weightedMedian(estSizes),
+                                   minFont, 200.0);
 
         if (acceptedLines.size() >= 2) {
             QVector<double> gaps;
@@ -453,19 +534,27 @@ TextItem buildParagraphTextItem(const OcrParagraphCluster& cluster,
         double firstBaseline = acceptedLines.isEmpty() ? cluster.bounds.bottom() : acceptedLines.first().baselineY;
         if (config.snapToPaperLines && paperStepWorld > 0.0)
             firstBaseline = snapBaselineToPaper(firstBaseline, paperStepWorld);
+        if (outFirstBaseline)
+            *outFirstBaseline = firstBaseline;
+        if (outRefBaselineY)
+            *outRefBaselineY = refBaselineY;
         item.pos = QPointF(cluster.bounds.left(), firstBaseline - refBaselineY * (item.fontSize / kRefPx));
     } else {
         item.fontSize = std::clamp(config.uniformFontSize, 12.0, 72.0);
         item.lineHeight = std::clamp(config.uniformLineHeight, 0.95, 2.0);
         double topY = cluster.bounds.top();
+        constexpr double kRefPx = 64.0;
+        QFont refFont = makeCatalogFont(item.fontFamilyIndex, kRefPx);
+        refFont.setHintingPreference(QFont::PreferNoHinting);
+        const double ascent = QFontMetricsF(refFont).ascent() * (item.fontSize / kRefPx);
         if (config.snapToPaperLines && paperStepWorld > 0.0) {
-            constexpr double kRefPx = 64.0;
-            QFont refFont = makeCatalogFont(item.fontFamilyIndex, kRefPx);
-            refFont.setHintingPreference(QFont::PreferNoHinting);
-            const double ascent = QFontMetricsF(refFont).ascent() * (item.fontSize / kRefPx);
             const double snappedBase = snapBaselineToPaper(topY + ascent, paperStepWorld);
             topY = snappedBase - ascent;
         }
+        if (outFirstBaseline)
+            *outFirstBaseline = topY + ascent;
+        if (outRefBaselineY)
+            *outRefBaselineY = QFontMetricsF(refFont).ascent();
         item.pos = QPointF(cluster.bounds.left(), topY);
     }
 
@@ -477,17 +566,27 @@ TextItem buildParagraphTextItem(const OcrParagraphCluster& cluster,
 
 struct TextOcrEngine::Impl {
     mutable QMutex mutex;
+    std::atomic<bool> loadedAtomic{false};
     bool loaded = false;
     QString loadedModelDir;
     OrtHandle<OrtSession> session;
     QByteArray inputName{"x"};
     QByteArray outputName{"fetch_name_0"};
     QVector<QString> vocab;
+    std::array<float, 256> normLut{};
+    std::vector<float> inputBuf;
+
+    Impl() {
+        constexpr float kInv255 = 1.0f / 255.0f;
+        for (int v = 0; v < 256; ++v)
+            normLut[size_t(v)] = (float(v) * kInv255 - 0.5f) * 2.0f;
+    }
 
     void resetLocked() {
         session.reset();
         vocab.clear();
         loaded = false;
+        loadedAtomic.store(false, std::memory_order_release);
         loadedModelDir.clear();
         inputName = QByteArrayLiteral("x");
         outputName = QByteArrayLiteral("fetch_name_0");
@@ -528,7 +627,7 @@ struct TextOcrEngine::Impl {
             return false;
         OrtHandle<OrtSessionOptions> opts(api->ReleaseSessionOptions, rawOpts);
 
-        const int threads = std::clamp(QThread::idealThreadCount() / 2, 1, 2);
+        const int threads = std::clamp(QThread::idealThreadCount() / 2, 1, 4);
         if (!ortCheck(api, api->SetIntraOpNumThreads(opts.get(), threads), errorOut)
             || !ortCheck(api, api->SetInterOpNumThreads(opts.get(), 1), errorOut)
             || !ortCheck(api, api->SetSessionExecutionMode(opts.get(), ORT_SEQUENTIAL), errorOut)
@@ -569,6 +668,7 @@ struct TextOcrEngine::Impl {
         vocab = std::move(loadedVocab);
         loadedModelDir = dir;
         loaded = true;
+        loadedAtomic.store(true, std::memory_order_release);
         return true;
     }
 
@@ -576,7 +676,8 @@ struct TextOcrEngine::Impl {
                              QString& outText,
                              double& outConfidence,
                              QString* errorOut,
-                             QStringList* outAlts = nullptr) {
+                             QStringList* outAlts = nullptr,
+                             bool applySpanishCorrection = true) {
         outText.clear();
         outConfidence = 0.0;
         if (outAlts)
@@ -622,19 +723,20 @@ struct TextOcrEngine::Impl {
             rgb = rgb.convertToFormat(QImage::Format_RGB888);
 
         const size_t plane = size_t(targetH) * size_t(targetW);
-        std::vector<float> inputData(3 * plane);
-        float* chR = inputData.data();
-        float* chG = inputData.data() + plane;
-        float* chB = inputData.data() + 2 * plane;
-        constexpr float kInv255 = 1.0f / 255.0f;
+        const size_t needed = 3 * plane;
+        if (inputBuf.size() != needed)
+            inputBuf.resize(needed);
+        float* chR = inputBuf.data();
+        float* chG = inputBuf.data() + plane;
+        float* chB = inputBuf.data() + 2 * plane;
         for (int y = 0; y < targetH; ++y) {
             const uint8_t* row = rgb.constScanLine(y);
             const size_t off = size_t(y) * size_t(targetW);
             for (int x = 0; x < targetW; ++x) {
                 const size_t idx = off + size_t(x);
-                chR[idx] = (float(row[3 * x + 0]) * kInv255 - 0.5f) * 2.0f;
-                chG[idx] = (float(row[3 * x + 1]) * kInv255 - 0.5f) * 2.0f;
-                chB[idx] = (float(row[3 * x + 2]) * kInv255 - 0.5f) * 2.0f;
+                chR[idx] = normLut[row[3 * x + 0]];
+                chG[idx] = normLut[row[3 * x + 1]];
+                chB[idx] = normLut[row[3 * x + 2]];
             }
         }
 
@@ -642,8 +744,8 @@ struct TextOcrEngine::Impl {
         OrtValue* rawIn = nullptr;
         if (!ortCheck(api,
                       api->CreateTensorWithDataAsOrtValue(memInfo,
-                                                           inputData.data(),
-                                                           inputData.size() * sizeof(float),
+                                                           inputBuf.data(),
+                                                           inputBuf.size() * sizeof(float),
                                                            shape.data(),
                                                            shape.size(),
                                                            ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT,
@@ -712,10 +814,37 @@ struct TextOcrEngine::Impl {
             const float* row = probs + t * classes;
             int64_t bestId = 0;
             float bestVal = row[0];
-            for (int64_t c = 1; c < classes; ++c) {
-                if (row[c] > bestVal) {
-                    bestVal = row[c];
-                    bestId = c;
+            std::array<std::pair<int64_t, float>, 3> topAlts = {{{-1, -1e30f}, {-1, -1e30f}, {-1, -1e30f}}};
+            if (applySpanishCorrection) {
+                for (int64_t c = 1; c < classes; ++c) {
+                    const float v = row[c];
+                    if (v > bestVal) {
+                        if (bestId != 0 && bestId < vocab.size()) {
+                            topAlts[2] = topAlts[1];
+                            topAlts[1] = topAlts[0];
+                            topAlts[0] = {bestId, bestVal};
+                        }
+                        bestVal = v;
+                        bestId = c;
+                    } else if (c < vocab.size() && v > topAlts[2].second) {
+                        if (v > topAlts[0].second) {
+                            topAlts[2] = topAlts[1];
+                            topAlts[1] = topAlts[0];
+                            topAlts[0] = {c, v};
+                        } else if (v > topAlts[1].second) {
+                            topAlts[2] = topAlts[1];
+                            topAlts[1] = {c, v};
+                        } else {
+                            topAlts[2] = {c, v};
+                        }
+                    }
+                }
+            } else {
+                for (int64_t c = 1; c < classes; ++c) {
+                    if (row[c] > bestVal) {
+                        bestVal = row[c];
+                        bestId = c;
+                    }
                 }
             }
             if (bestId != 0 && bestId != prevId && bestId < vocab.size()) {
@@ -735,35 +864,18 @@ struct TextOcrEngine::Impl {
                 const double bestProb = probOf(bestVal);
                 const QString bestTok = vocab.at(qsizetype(bestId));
 
-                // Top-3 alternativas CTC distintas de blank y del mejor carácter.
-                std::array<std::pair<int64_t, float>, 3> topAlts = {{{-1, -1e30f}, {-1, -1e30f}, {-1, -1e30f}}};
-                for (int64_t c = 1; c < classes; ++c) {
-                    if (c == bestId || c >= vocab.size())
-                        continue;
-                    const float v = row[c];
-                    if (v <= topAlts[2].second)
-                        continue;
-                    if (v > topAlts[0].second) {
-                        topAlts[2] = topAlts[1];
-                        topAlts[1] = topAlts[0];
-                        topAlts[0] = {c, v};
-                    } else if (v > topAlts[1].second) {
-                        topAlts[2] = topAlts[1];
-                        topAlts[1] = {c, v};
-                    } else {
-                        topAlts[2] = {c, v};
-                    }
-                }
                 OcrCharHypothesis hyp;
                 hyp.best = bestTok;
                 hyp.bestProb = bestProb;
-                for (const auto& alt : topAlts) {
-                    if (alt.first <= 0 || alt.first >= vocab.size())
-                        continue;
-                    const double p = probOf(alt.second);
-                    if (p < 0.01)
-                        continue;
-                    hyp.alts.append({vocab.at(qsizetype(alt.first)), p});
+                if (applySpanishCorrection && bestProb < 0.992) {
+                    for (const auto& alt : topAlts) {
+                        if (alt.first <= 0 || alt.first >= vocab.size())
+                            continue;
+                        const double p = probOf(alt.second);
+                        if (p < 0.01)
+                            continue;
+                        hyp.alts.append({vocab.at(qsizetype(alt.first)), p});
+                    }
                 }
 
                 rawText += bestTok;
@@ -778,7 +890,11 @@ struct TextOcrEngine::Impl {
         QString cleanedText;
         QVector<OcrCharHypothesis> cleanedHyps;
         cleanOcrTextWithHyps(rawText, rawHyps, cleanedText, cleanedHyps);
-        if (outAlts) {
+        if (!applySpanishCorrection) {
+            outText = cleanedText;
+            if (outAlts)
+                *outAlts = cleanedText.isEmpty() ? QStringList{} : QStringList{cleanedText};
+        } else if (outAlts) {
             *outAlts = spanishLineAlternatives(cleanedText, cleanedHyps, 4);
             outText = outAlts->isEmpty() ? cleanedText : outAlts->first();
         } else {
@@ -827,8 +943,7 @@ bool TextOcrEngine::isModelReady(const QString& modelDir) const {
 }
 
 bool TextOcrEngine::isModelLoaded() const {
-    QMutexLocker locker(&m_impl->mutex);
-    return m_impl->loaded;
+    return m_impl->loadedAtomic.load(std::memory_order_acquire);
 }
 
 bool TextOcrEngine::loadModel(const QString& modelDir, QString* errorOut) {
@@ -854,7 +969,7 @@ QVector<OcrParagraphCluster> TextOcrEngine::segmentParagraphLines(const QVector<
             continue;
         const QRectF b = computeBounds(st.points);
         items.append({&st, b});
-        if (b.height() > 0.5)
+        if (b.height() > std::max(0.3, 1.5 * s))
             heights.append(b.height());
     }
     if (items.isEmpty())
@@ -863,7 +978,8 @@ QVector<OcrParagraphCluster> TextOcrEngine::segmentParagraphLines(const QVector<
     if (autoMode && !looksLikeHandwritingStrokes(strokes, selectedIds, s))
         return {};
 
-    const double baseH = std::clamp(heights.isEmpty() ? 24.0 * s : medianValue(heights), 1.5, 400.0);
+    const double baseH = std::clamp(heights.isEmpty() ? 24.0 * s : medianValue(heights),
+                                    std::max(0.8, 2.0 * s), 400.0);
     if (autoMode && skipTrailingEquals && containsEqualsSign(strokes, items, baseH, s))
         return {};
 
@@ -887,6 +1003,7 @@ QVector<OcrParagraphCluster> TextOcrEngine::segmentParagraphLines(const QVector<
         }
         line.baselineY = line.bounds.bottom();
         line.medianBodyHeight = line.bounds.height();
+        line.xHeight = line.bounds.height();
         line.bodyVisualSpan = line.bounds.height();
         OcrParagraphCluster cluster;
         cluster.lines = {line};
@@ -936,7 +1053,7 @@ QVector<OcrParagraphCluster> TextOcrEngine::segmentParagraphLines(const QVector<
             if (cy < r.minTop - rowH * 0.95 || cy > r.maxBottom + rowH * 0.40)
                 continue;
             const double dxEdge = std::max({0.0, r.minLeft - acc.bounds.right(), acc.bounds.left() - r.maxRight});
-            if (dxEdge > baseH * 1.25)
+            if (dxEdge > baseH * 1.5)
                 continue;
             const double dy = (cy < r.minTop)
                 ? (r.minTop - cy) * 0.85
@@ -1007,6 +1124,24 @@ QVector<OcrParagraphCluster> TextOcrEngine::segmentParagraphLines(const QVector<
             }
             seg.baselineY = bodyBottoms.isEmpty() ? seg.bounds.bottom() : medianValue(bodyBottoms);
             seg.medianBodyHeight = bodyHeights.isEmpty() ? seg.bounds.height() : medianValue(bodyHeights);
+            if (bodyHeights.size() >= 3) {
+                QVector<double> sortedH = bodyHeights;
+                std::sort(sortedH.begin(), sortedH.end());
+                const double p25 = sortedH[sortedH.size() / 4];
+                const double p90 = sortedH[(sortedH.size() * 9) / 10];
+                if (p90 > p25 * 1.32) {
+                    QVector<double> lowCluster;
+                    for (double h : sortedH) {
+                        if (h <= p25 * 1.28)
+                            lowCluster.append(h);
+                    }
+                    seg.xHeight = lowCluster.isEmpty() ? seg.medianBodyHeight : medianValue(lowCluster);
+                } else {
+                    seg.xHeight = seg.medianBodyHeight;
+                }
+            } else {
+                seg.xHeight = seg.medianBodyHeight;
+            }
             seg.bodyVisualSpan = (maxBodyBottom > minBodyTop) ? (maxBodyBottom - minBodyTop) : seg.bounds.height();
             segments.append(std::move(seg));
         }
@@ -1021,9 +1156,9 @@ QVector<OcrParagraphCluster> TextOcrEngine::segmentParagraphLines(const QVector<
 
     // Agrupar renglones consecutivos en párrafos.
     QVector<OcrParagraphCluster> clusters;
-    const double maxLineGap = baseH * 2.6;
+    const double maxLineGap = baseH * 3.2;
     const double minLineGap = baseH * 0.5;
-    const double maxLeftDelta = baseH * 3.0;
+    const double maxLeftDelta = baseH * 3.5;
     for (const auto& seg : segments) {
         qsizetype bestCluster = -1;
         double bestGap = 1e9;
@@ -1122,9 +1257,15 @@ QVector<SuperscriptMark> TextOcrEngine::detectSuperscriptMarks(const QVector<Str
         bool aboveBodyCenter = false;
         for (const auto& b : bodies) {
             const QRectF& bb = b.bounds;
-            const double padX = std::max(baseH * 0.04, bb.width() * 0.05);
+            const bool strictlyAbove = mb.bottom() <= bb.top() + bb.height() * 0.25;
+            const double padX = strictlyAbove
+                ? std::max(baseH * 0.16, bb.width() * 0.22)
+                : std::max(baseH * 0.04, bb.width() * 0.05);
+            const double maxBottom = strictlyAbove
+                ? (bb.top() + bb.height() * 0.25)
+                : (bb.top() + bb.height() * 0.35);
             if (mb.center().x() >= bb.left() - padX && mb.center().x() <= bb.right() + padX
-                && mb.bottom() <= bb.top() + bb.height() * 0.35
+                && mb.bottom() <= maxBottom
                 && mb.top() >= bb.top() - baseH * 0.85) {
                 aboveBodyCenter = true;
                 break;
@@ -1176,6 +1317,20 @@ QVector<SuperscriptMark> TextOcrEngine::detectSuperscriptMarks(const QVector<Str
             symbol = QStringLiteral("°");
         } else if (h >= w * 0.75 && h >= baseH * 0.12 && h <= baseH * 0.48
                    && pathLen < 2.1 * maxDim) {
+            // Evitar confundir tildes inclinadas a la derecha (p. ej. "á" antes de "s" en "estás") con prima.
+            bool followedByBody = false;
+            for (const auto& b : bodies) {
+                const QRectF& bb = b.bounds;
+                if (bb.left() > mb.left() - baseH * 0.15
+                    && bb.left() - mb.right() <= baseH * 0.55
+                    && bb.top() <= mb.bottom() + baseH * 0.45
+                    && bb.bottom() >= mb.bottom()) {
+                    followedByBody = true;
+                    break;
+                }
+            }
+            if (followedByBody)
+                continue;
             symbol = QStringLiteral("′");
         } else {
             continue;
@@ -1347,9 +1502,11 @@ QImage TextOcrEngine::rasterizeLineForOcr(const QVector<Stroke>& strokes,
 bool TextOcrEngine::recognizeLineImage(const QImage& image,
                                        QString& outText,
                                        double& outConfidence,
-                                       QString* errorOut) {
+                                       QString* errorOut,
+                                       bool applySpanishCorrection) {
     QMutexLocker locker(&m_impl->mutex);
-    return m_impl->recognizeLineLocked(image, outText, outConfidence, errorOut);
+    return m_impl->recognizeLineLocked(image, outText, outConfidence, errorOut, nullptr,
+                                       applySpanishCorrection);
 }
 
 bool TextOcrEngine::looksLikeMathOrIsolatedSymbol(const QString& text) {
@@ -1405,7 +1562,13 @@ TextOcrResult TextOcrEngine::recognizeParagraph(const QVector<Stroke>& strokes,
         return {false, {}, loadErr, int(timer.elapsed())};
 
     const double minConf = opts.autoMode ? kMinAutoConfidence : kMinManualConfidence;
+    struct BlockMeta {
+        double firstBaseline = 0.0;
+        double refBaselineY = 0.0;
+        double charWeight = 1.0;
+    };
     QVector<TextOcrBlock> blocks;
+    QVector<BlockMeta> blockMetas;
 
     for (const auto& cluster : clusters) {
         QStringList lineTexts;
@@ -1436,7 +1599,7 @@ TextOcrResult TextOcrEngine::recognizeParagraph(const QVector<Stroke>& strokes,
             bool ok = false;
             {
                 QMutexLocker locker(&m_impl->mutex);
-                ok = m_impl->recognizeLineLocked(img, text, conf, &err, &lineAlts);
+                ok = m_impl->recognizeLineLocked(img, text, conf, &err, &lineAlts, true);
             }
             if (!ok) {
                 if (blocks.isEmpty() && lineTexts.isEmpty())
@@ -1470,8 +1633,17 @@ TextOcrResult TextOcrEngine::recognizeParagraph(const QVector<Stroke>& strokes,
             continue;
 
         const QColor ink = dominantInkColor(strokes, consumedIds);
+        BlockMeta meta;
         TextOcrBlock block;
-        block.item = buildParagraphTextItem(cluster, acceptedLines, lineTexts, ink, config, opts.paperStepWorld);
+        block.item = buildParagraphTextItem(cluster, acceptedLines, lineTexts, ink, config,
+                                            opts.paperStepWorld, opts.worldPerScreenPx,
+                                            &meta.firstBaseline, &meta.refBaselineY);
+        double weight = 0.0;
+        for (const QChar ch : block.item.text) {
+            if (!ch.isSpace())
+                weight += 1.0;
+        }
+        meta.charWeight = std::max(1.0, weight);
         block.consumedStrokeIds = std::move(consumedIds);
         block.confidence = confSum / double(lineCount);
         block.rawText = block.item.text;
@@ -1490,10 +1662,73 @@ TextOcrResult TextOcrEngine::recognizeParagraph(const QVector<Stroke>& strokes,
             }
         }
         blocks.append(std::move(block));
+        blockMetas.append(meta);
     }
 
     if (blocks.isEmpty())
         return {false, {}, QString(), int(timer.elapsed())};
+
+    // Unificar fontSize entre bloques adyacentes del mismo párrafo cuando sus tamaños son comparables
+    // (sin agrandar anotaciones deliberadamente pequeñas junto a un título).
+    if (config.followWriting && blocks.size() >= 2) {
+        const qsizetype nb = blocks.size();
+        QVector<qsizetype> parent(nb);
+        for (qsizetype i = 0; i < nb; ++i)
+            parent[i] = i;
+        auto findRoot = [&](qsizetype x) {
+            while (parent[x] != x) {
+                parent[x] = parent[parent[x]];
+                x = parent[x];
+            }
+            return x;
+        };
+        auto unite = [&](qsizetype a, qsizetype b) {
+            a = findRoot(a);
+            b = findRoot(b);
+            if (a != b)
+                parent[b] = a;
+        };
+        for (qsizetype i = 0; i < nb; ++i) {
+            for (qsizetype j = i + 1; j < nb; ++j) {
+                const double fsA = blocks[i].item.fontSize;
+                const double fsB = blocks[j].item.fontSize;
+                const double maxFs = std::max(fsA, fsB);
+                const double minFs = std::max(1e-3, std::min(fsA, fsB));
+                if (maxFs / minFs > 1.50)
+                    continue;
+                const QRectF& a = blocks[i].item.bounds;
+                const QRectF& b = blocks[j].item.bounds;
+                const double vGap = std::max({0.0, a.top() - b.bottom(), b.top() - a.bottom()});
+                if (vGap > 4.5 * maxFs)
+                    continue;
+                const bool hOverlap = std::min(a.right(), b.right()) >= std::max(a.left(), b.left());
+                const bool leftAligned = std::abs(a.left() - b.left()) <= 4.0 * maxFs;
+                if (hOverlap || leftAligned)
+                    unite(i, j);
+            }
+        }
+        QHash<qsizetype, QVector<qsizetype>> comps;
+        for (qsizetype i = 0; i < nb; ++i)
+            comps[findRoot(i)].append(i);
+        constexpr double kRefPx = 64.0;
+        for (auto it = comps.cbegin(); it != comps.cend(); ++it) {
+            if (it.value().size() < 2)
+                continue;
+            QVector<std::pair<double, double>> samples;
+            samples.reserve(it.value().size());
+            for (qsizetype idx : it.value())
+                samples.append({blocks[idx].item.fontSize, blockMetas[idx].charWeight});
+            const double unifiedFs = weightedMedian(samples);
+            for (qsizetype idx : it.value()) {
+                auto& item = blocks[idx].item;
+                item.fontSize = unifiedFs;
+                item.pos.setY(blockMetas[idx].firstBaseline
+                              - blockMetas[idx].refBaselineY * (unifiedFs / kRefPx));
+                item.bounds = computeTextWorldBounds(item);
+            }
+        }
+    }
+
     return {true, std::move(blocks), QString(), int(timer.elapsed())};
 }
 

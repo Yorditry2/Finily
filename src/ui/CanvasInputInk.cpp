@@ -7,10 +7,12 @@
 #include "engine/InkEngine.h"
 #include "engine/LassoEngine.h"
 #include "engine/LiveStroke.h"
+#include "engine/MathOcrEngine.h"
 #include "engine/PdfEngine.h"
 #include "engine/PdfPageCache.h"
 #include "engine/SmartGuides.h"
 #include "engine/TextEngine.h"
+#include "engine/TextOcrEngine.h"
 
 #include <QDateTime>
 #include <QDebug>
@@ -24,9 +26,11 @@
 #include <QtMath>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <numbers>
 #include <optional>
+#include <thread>
 #include <utility>
 
 namespace finily {
@@ -35,6 +39,29 @@ namespace {
 constexpr std::array<double, 3> kSteadinessSigmaWorld = {0.55, 1.15, 2.25};
 constexpr std::array<double, 3> kMouseSteadinessSigmaPx = {2.4, 4.8, 8.0};
 constexpr double kMouseMinStepPx = 2.2;
+
+void prewarmOcrIfNeeded(bool wantText, bool wantMath) {
+    if (wantText) {
+        static std::atomic<bool> s_textWarming{false};
+        auto& textOcr = TextOcrEngine::instance();
+        if (!textOcr.isModelLoaded() && textOcr.isModelReady() && !s_textWarming.exchange(true)) {
+            std::thread([] {
+                TextOcrEngine::instance().loadModel();
+                s_textWarming.store(false, std::memory_order_release);
+            }).detach();
+        }
+    }
+    if (wantMath) {
+        static std::atomic<bool> s_mathWarming{false};
+        auto& mathOcr = MathOcrEngine::instance();
+        if (!mathOcr.isModelLoaded() && mathOcr.isModelReady() && !s_mathWarming.exchange(true)) {
+            std::thread([] {
+                MathOcrEngine::instance().loadModel();
+                s_mathWarming.store(false, std::memory_order_release);
+            }).detach();
+        }
+    }
+}
 
 } // namespace
 
@@ -49,6 +76,8 @@ void CanvasWidget::beginFreehandStroke(const QPointF& world,
         m_hwAutoTimer->stop();
     if (m_formulaAutoTimer)
         m_formulaAutoTimer->stop();
+    prewarmOcrIfNeeded(m_hwConfig.autoEnabled && m_hwConfig.mode == HandwritingMode::Font,
+                       m_formulaAutoEnabled || m_smartCalcEnabled);
     const double worldPerPx = 1.0 / std::max(0.2, m_doc.viewport().zoom);
     if (m_hwConfig.autoEnabled && !m_hwPendingStrokeIds.isEmpty()
         && m_hwPendingEpoch == m_doc.sessionEpoch()

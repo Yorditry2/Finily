@@ -41,8 +41,9 @@ void CanvasWidget::moveErase(const QPointF& world, Qt::KeyboardModifiers mods) {
         return;
     }
     const QPointF previous = m_eraserWorldPos;
-    const int steps = std::max(
-        1, int(std::ceil(pointDistance(world, previous) / std::max(0.5, m_eraserSize / 4.0))));
+    const int steps = std::min(
+        24,
+        std::max(1, int(std::ceil(pointDistance(world, previous) / std::max(1.0, m_eraserSize * 0.35)))));
     for (int i = 1; i <= steps; ++i) {
         applyEraseAt(previous + (world - previous) * (double(i) / steps), false);
     }
@@ -50,23 +51,75 @@ void CanvasWidget::moveErase(const QPointF& world, Qt::KeyboardModifiers mods) {
 }
 
 void CanvasWidget::eraseMedia(const QPointF& world, bool area) {
+    const double radius = m_eraserSize * 0.5;
     auto hit = [&](const QRectF& rect, double angle) {
         if (area)
             return m_lassoPolygon.containsPoint(rect.center(), Qt::OddEvenFill);
         const auto local = QTransform().rotate(-angle).map(world - rect.center()) + rect.center();
         const QPointF nearest(std::clamp(local.x(), rect.left(), rect.right()),
                               std::clamp(local.y(), rect.top(), rect.bottom()));
-        return pointDistance(local, nearest) <= m_eraserSize / 2;
+        return pointDistance(local, nearest) <= radius;
     };
     bool changed = false;
     if (m_eraserTargets.images)
         changed = m_doc.images().removeIf([&](const ImageItem& i) {
             return !i.locked && !i.baseLayer && !i.isPdfPage && hit(i.rect, i.rotationDeg);
         }) > 0;
-    if (m_eraserTargets.ink)
-        changed |= m_doc.texts().removeIf([&](const TextItem& t) {
-            return !t.locked && !t.baseLayer && hit(t.bounds.isEmpty() ? textBounds(t) : t.bounds, 0);
-        }) > 0;
+    if (m_eraserTargets.ink) {
+        if (area) {
+            changed |= m_doc.texts().removeIf([&](const TextItem& t) {
+                return !t.locked && !t.baseLayer && hit(t.bounds.isEmpty() ? computeTextWorldBounds(t) : t.bounds, 0);
+            }) > 0;
+        } else {
+            const auto& texts = m_doc.texts();
+            bool textsChanged = false;
+            QVector<TextItem> nextTexts;
+            QSet<QString> removedTextIds;
+            auto ensureNextTexts = [&](qsizetype upToIndex) {
+                if (textsChanged)
+                    return;
+                textsChanged = true;
+                nextTexts.reserve(texts.size());
+                for (qsizetype j = 0; j < upToIndex; ++j)
+                    nextTexts.append(texts.at(j));
+            };
+            for (qsizetype i = 0; i < texts.size(); ++i) {
+                const TextItem& t = texts.at(i);
+                if (t.locked || t.baseLayer) {
+                    if (textsChanged)
+                        nextTexts.append(t);
+                    continue;
+                }
+                const QRectF b = t.bounds.isEmpty() ? computeTextWorldBounds(t) : t.bounds;
+                if (!b.adjusted(-radius, -radius, radius, radius).contains(world)) {
+                    if (textsChanged)
+                        nextTexts.append(t);
+                    continue;
+                }
+                if (t.isLatex) {
+                    if (hitTestTextItem(t, world, radius)) {
+                        ensureNextTexts(i);
+                        removedTextIds.insert(t.id);
+                    } else if (textsChanged) {
+                        nextTexts.append(t);
+                    }
+                } else if (const auto split = eraseTextWordsAt(t, world, radius)) {
+                    ensureNextTexts(i);
+                    removedTextIds.insert(t.id);
+                    nextTexts += *split;
+                } else if (textsChanged) {
+                    nextTexts.append(t);
+                }
+            }
+            if (textsChanged) {
+                m_doc.texts() = std::move(nextTexts);
+                m_selectedTextIds.subtract(removedTextIds);
+                if (removedTextIds.contains(m_selectedTextId))
+                    m_selectedTextId.clear();
+                changed = true;
+            }
+        }
+    }
     if (changed) {
         m_erasedAnything = true;
         invalidateStaticCache();

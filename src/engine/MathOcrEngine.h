@@ -60,6 +60,7 @@ public:
 
     bool isRuntimeAvailable(QString* errorOut = nullptr) const;
     bool isModelReady(const QString& modelDir = {}) const;
+    bool isModelLoaded() const;
     bool loadModel(const QString& modelDir = {}, QString* errorOut = nullptr);
     void unloadModel();
 

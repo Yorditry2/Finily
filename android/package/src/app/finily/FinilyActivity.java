@@ -51,6 +51,8 @@ public class FinilyActivity extends QtActivity {
 
     private final Handler m_handler = new Handler(Looper.getMainLooper());
     private final int[] m_origin = new int[2];
+    private View m_contentView;
+    private boolean m_penReady = false;
     private boolean m_penDown = false;
     private boolean m_touchForwarded = false;
     private boolean m_swallowUntilUp = false;
@@ -58,7 +60,10 @@ public class FinilyActivity extends QtActivity {
     private File m_library;
     private File m_pendingPhoto;
     // Al apoyar la punta, Android avisa antes de que «salió» del aire: se espera un poco.
-    private final Runnable m_away = () -> send(PEN_AWAY, false, 0, 0, 0f, 0f, 0f, 0f, 0f);
+    private final Runnable m_away = () -> {
+        refreshOrigin();
+        sendRaw(PEN_AWAY, false, 0, 0, 0f, 0f, 0f, 0f, 0f);
+    };
 
     static native boolean penReady();
     static native void penEvent(int phase, boolean eraser, int buttons, long time,
@@ -117,6 +122,29 @@ public class FinilyActivity extends QtActivity {
     }
 
     @Override
+    protected void onPause() {
+        if (m_penDown) {
+            m_penDown = false;
+            m_swallowUntilUp = false;
+            m_touchForwarded = false;
+            m_handler.removeCallbacks(m_away);
+            if (m_penReady) {
+                refreshOrigin();
+                sendRaw(PEN_CANCEL, false, 0, 0, 0f, 0f, 0f, 0f, 0f);
+                sendRaw(PEN_AWAY, false, 0, 0, 0f, 0f, 0f, 0f, 0f);
+            }
+        }
+        super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        m_penReady = false;
+        m_contentView = null;
+        super.onDestroy();
+    }
+
+    @Override
     public boolean dispatchGenericMotionEvent(MotionEvent e) {
         final int action = e.getActionMasked();
         final boolean hover = action == MotionEvent.ACTION_HOVER_ENTER
@@ -124,17 +152,30 @@ public class FinilyActivity extends QtActivity {
         if (hover && penIndex(e) >= 0 && ready()) {
             if (m_penDown)
                 return true;
+            if (action == MotionEvent.ACTION_HOVER_ENTER && m_touchForwarded) {
+                final MotionEvent cancel = MotionEvent.obtain(e);
+                cancel.setAction(MotionEvent.ACTION_CANCEL);
+                super.dispatchTouchEvent(cancel);
+                cancel.recycle();
+                m_touchForwarded = false;
+            }
             m_handler.removeCallbacks(m_away);
-            if (action == MotionEvent.ACTION_HOVER_EXIT)
+            if (action == MotionEvent.ACTION_HOVER_EXIT) {
                 m_handler.postDelayed(m_away, 150);
-            else
-                sample(PEN_HOVER, e, 0, -1);
+            } else {
+                refreshOrigin();
+                final boolean eraser = e.getToolType(0) == MotionEvent.TOOL_TYPE_ERASER;
+                final int buttons = penButtons(e);
+                sendSample(PEN_HOVER, eraser, buttons, e, 0, -1);
+            }
             return true;
         }
         return super.dispatchGenericMotionEvent(e);
     }
 
     private void handlePen(MotionEvent e, int i) {
+        final boolean eraser = e.getToolType(i) == MotionEvent.TOOL_TYPE_ERASER;
+        final int buttons = penButtons(e);
         switch (e.getActionMasked()) {
             case MotionEvent.ACTION_POINTER_DOWN:
                 if (e.getActionIndex() != i)
@@ -145,43 +186,64 @@ public class FinilyActivity extends QtActivity {
                 // Cada muestra al llegar, sin esperar al siguiente cuadro de pantalla.
                 getWindow().getDecorView().requestUnbufferedDispatch(e);
                 m_penDown = true;
-                sample(PEN_DOWN, e, i, -1);
+                refreshOrigin();
+                sendSample(PEN_DOWN, eraser, buttons, e, i, -1);
                 break;
             case MotionEvent.ACTION_MOVE:
             case SPEN_MOVE:
                 if (!m_penDown)
                     break;
-                for (int h = 0; h < e.getHistorySize(); ++h)
-                    sample(PEN_MOVE, e, i, h);
-                sample(PEN_MOVE, e, i, -1);
+                refreshOrigin();
+                final int historySize = e.getHistorySize();
+                for (int h = 0; h < historySize; ++h)
+                    sendSample(PEN_MOVE, eraser, buttons, e, i, h);
+                sendSample(PEN_MOVE, eraser, buttons, e, i, -1);
                 break;
             case MotionEvent.ACTION_POINTER_UP:
                 if (e.getActionIndex() != i)
                     break; // se levantó un dedo, no el lápiz
-                finish(PEN_UP, e, i);
+                finish(PEN_UP, eraser, buttons, e, i);
                 if (e.getPointerCount() > 1)
                     m_swallowUntilUp = true;
                 break;
             case MotionEvent.ACTION_UP:
             case SPEN_UP:
-                finish(PEN_UP, e, i);
+                finish(PEN_UP, eraser, buttons, e, i);
                 break;
             case MotionEvent.ACTION_CANCEL:
             case SPEN_CANCEL:
-                finish(PEN_CANCEL, e, i);
+                finish(PEN_CANCEL, eraser, buttons, e, i);
                 break;
             default:
                 break;
         }
     }
 
-    private void finish(int phase, MotionEvent e, int i) {
+    private void finish(int phase, boolean eraser, int buttons, MotionEvent e, int i) {
         if (!m_penDown)
             return;
         m_penDown = false;
-        sample(phase, e, i, -1);
+        refreshOrigin();
+        sendSample(phase, eraser, buttons, e, i, -1);
         m_handler.removeCallbacks(m_away);
         m_handler.postDelayed(m_away, 300); // si el lápiz sigue cerca, el siguiente aviso lo anula
+    }
+
+    private static int penButtons(MotionEvent e) {
+        final int state = e.getButtonState();
+        int buttons = 0;
+        if ((state & (MotionEvent.BUTTON_STYLUS_PRIMARY | MotionEvent.BUTTON_SECONDARY)) != 0)
+            buttons |= LOWER;
+        if ((state & (MotionEvent.BUTTON_STYLUS_SECONDARY | MotionEvent.BUTTON_TERTIARY)) != 0)
+            buttons |= UPPER;
+        return buttons;
+    }
+
+    private void refreshOrigin() {
+        if (m_contentView == null || !m_contentView.isAttachedToWindow())
+            m_contentView = findViewById(android.R.id.content);
+        if (m_contentView != null)
+            m_contentView.getLocationInWindow(m_origin);
     }
 
     private static int penIndex(MotionEvent e) {
@@ -193,28 +255,19 @@ public class FinilyActivity extends QtActivity {
         return -1;
     }
 
-    private void sample(int phase, MotionEvent e, int i, int h) {
+    private void sendSample(int phase, boolean eraser, int buttons, MotionEvent e, int i, int h) {
         final boolean now = h < 0;
-        final int state = e.getButtonState();
-        int buttons = 0;
-        if ((state & (MotionEvent.BUTTON_STYLUS_PRIMARY | MotionEvent.BUTTON_SECONDARY)) != 0)
-            buttons |= LOWER;
-        if ((state & (MotionEvent.BUTTON_STYLUS_SECONDARY | MotionEvent.BUTTON_TERTIARY)) != 0)
-            buttons |= UPPER;
-        send(phase, e.getToolType(i) == MotionEvent.TOOL_TYPE_ERASER, buttons,
-             now ? e.getEventTime() : e.getHistoricalEventTime(h),
-             now ? e.getX(i) : e.getHistoricalX(i, h),
-             now ? e.getY(i) : e.getHistoricalY(i, h),
-             now ? e.getPressure(i) : e.getHistoricalPressure(i, h),
-             now ? e.getAxisValue(MotionEvent.AXIS_TILT, i) : e.getHistoricalAxisValue(MotionEvent.AXIS_TILT, i, h),
-             now ? e.getOrientation(i) : e.getHistoricalOrientation(i, h));
+        sendRaw(phase, eraser, buttons,
+                now ? e.getEventTime() : e.getHistoricalEventTime(h),
+                now ? e.getX(i) : e.getHistoricalX(i, h),
+                now ? e.getY(i) : e.getHistoricalY(i, h),
+                now ? e.getPressure(i) : e.getHistoricalPressure(i, h),
+                now ? e.getAxisValue(MotionEvent.AXIS_TILT, i) : e.getHistoricalAxisValue(MotionEvent.AXIS_TILT, i, h),
+                now ? e.getOrientation(i) : e.getHistoricalOrientation(i, h));
     }
 
-    private void send(int phase, boolean eraser, int buttons, long time,
-                      float x, float y, float pressure, float tilt, float orientation) {
-        final View content = findViewById(android.R.id.content);
-        if (content != null)
-            content.getLocationInWindow(m_origin);
+    private void sendRaw(int phase, boolean eraser, int buttons, long time,
+                         float x, float y, float pressure, float tilt, float orientation) {
         penEvent(phase, eraser, buttons, time != 0 ? time : android.os.SystemClock.uptimeMillis(),
                  x - m_origin[0], y - m_origin[1], pressure, tilt, orientation);
     }
@@ -382,9 +435,12 @@ public class FinilyActivity extends QtActivity {
         }
     }
 
-    private static boolean ready() {
+    private boolean ready() {
+        if (m_penReady)
+            return true;
         try {
-            return penReady();
+            m_penReady = penReady();
+            return m_penReady;
         } catch (UnsatisfiedLinkError e) {
             return false; // la biblioteca aún se está cargando
         }

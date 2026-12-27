@@ -657,9 +657,9 @@ bool alignAndDeskewRow(QVector<LetterCluster>& letters,
             dy = (metrics.targetBaselineY - l.coreBounds.bottom()) * 0.95;
             anchorY = metrics.targetBaselineY;
             const double idealH = isTall ? metrics.targetTallHeight : metrics.targetXHeight;
-            if (h > 4.0) {
+            if (h > 1.5) {
                 const double rawSy = idealH / h;
-                sy = std::clamp(1.0 + (rawSy - 1.0) * 0.55, 0.84, 1.18);
+                sy = std::clamp(1.0 + (rawSy - 1.0) * 0.55, 0.76, 1.28);
             }
         }
 
@@ -861,7 +861,7 @@ bool enforceVerticalRhythm(const QVector<QVector<qsizetype>>& rowStrokeIndices,
             curTop = std::min(curTop, strokes[idx].bounds.top());
             curBottom = std::max(curBottom, strokes[idx].bounds.bottom());
         }
-        const double xH = std::max(8.0 * scale, rowXHeights[r]);
+        const double xH = std::max(2.5 * scale, rowXHeights[r]);
         const double minBaselineGap = xH * 1.55;
         const double curBaseline = rowBaselines[r];
         double pushY = 0.0;
@@ -903,7 +903,7 @@ bool looksLikeHandwritingStrokes(const QVector<Stroke>& strokes,
             continue;
         const QRectF b = computeBounds(st.points);
         boxes.append(b);
-        if (b.height() > std::max(0.5, 4.0 * s))
+        if (b.height() > std::max(0.35, 1.8 * s))
             heights.append(b.height());
         if (isClosedLoopStroke(st, b, s) && std::max(b.width(), b.height()) > 220.0 * s)
             ++closedGiantCount;
@@ -931,7 +931,7 @@ bool looksLikeHandwritingStrokes(const QVector<Stroke>& strokes,
     if (heights.isEmpty())
         return false;
     const double medH = medianValue(heights);
-    if (medH < std::max(1.0, 3.0 * s) || medH > 180.0 * s)
+    if (medH < std::max(0.6, 2.0 * s) || medH > 180.0 * s)
         return false;
 
     int hugeVertCount = 0;
@@ -958,7 +958,7 @@ bool refineHandwritingStrokes(QVector<Stroke>& strokes,
         if (ids.contains(strokes[i].id) && isInkStroke(strokes[i])) {
             const QRectF b = computeBounds(strokes[i].points);
             selected.append({i, b});
-            if (b.height() > std::max(0.5, 5.0 * s))
+            if (b.height() > std::max(0.35, 1.8 * s))
                 allHeights.append(b.height());
         }
     }
@@ -968,7 +968,7 @@ bool refineHandwritingStrokes(QVector<Stroke>& strokes,
     QVector<Stroke> result = strokes;
     bool changed = false;
     const double baseH = std::clamp(allHeights.isEmpty() ? 24.0 * s : medianValue(allHeights),
-                                    std::max(1.5, 10.0 * s),
+                                    std::max(1.0, 3.0 * s),
                                     std::max(160.0, 160.0 * s));
 
     for (auto& item : selected) {
@@ -977,25 +977,55 @@ bool refineHandwritingStrokes(QVector<Stroke>& strokes,
     }
 
     auto rows = splitIntoRowsTwoPhase(selected, baseH);
-    QVector<QVector<qsizetype>> rowIndices;
-    QVector<double> rowBaselines;
-    QVector<double> rowXHeights;
+    QVector<QVector<LetterCluster>> rowLetters;
+    QVector<RowMetrics> rowMetrics;
+    rowLetters.reserve(rows.size());
+    rowMetrics.reserve(rows.size());
 
+    QVector<double> validXHeights;
+    QVector<double> validTallHeights;
     for (const auto& rowGroup : rows) {
         auto rowItems = rowGroup.merged();
         auto letters = buildRowClusters(std::move(rowItems), baseH);
         RowMetrics metrics = analyzeRowMetrics(letters, result, baseH, rows.size());
+        if (metrics.valid) {
+            validXHeights.append(metrics.targetXHeight);
+            validTallHeights.append(metrics.targetTallHeight);
+        }
+        rowLetters.append(std::move(letters));
+        rowMetrics.append(metrics);
+    }
+
+    if (validXHeights.size() >= 2) {
+        const double blockMedX = medianValue(validXHeights);
+        const double blockMedTall = medianValue(validTallHeights);
+        for (auto& metrics : rowMetrics) {
+            if (!metrics.valid || blockMedX <= 0.0)
+                continue;
+            if (metrics.targetXHeight >= blockMedX / 1.55
+                && metrics.targetXHeight <= blockMedX * 1.55) {
+                metrics.targetXHeight = 0.30 * metrics.targetXHeight + 0.70 * blockMedX;
+                metrics.targetTallHeight = 0.30 * metrics.targetTallHeight + 0.70 * blockMedTall;
+            }
+        }
+    }
+
+    QVector<QVector<qsizetype>> rowIndices;
+    QVector<double> rowBaselines;
+    QVector<double> rowXHeights;
+    for (qsizetype r = 0; r < rowLetters.size(); ++r) {
+        RowMetrics metrics = rowMetrics[r];
         if (!metrics.valid)
             continue;
         if (opts.snapToPaperLines && opts.paperStepWorld > 0.0)
             metrics.targetBaselineY = snapBaselineToStep(metrics.targetBaselineY, opts.paperStepWorld);
-        if (alignAndDeskewRow(letters, result, metrics, opts.preserveNaturalSlant))
+        if (alignAndDeskewRow(rowLetters[r], result, metrics, opts.preserveNaturalSlant))
             changed = true;
-        if (tightenRowSpacing(letters, result, metrics, s))
+        if (tightenRowSpacing(rowLetters[r], result, metrics, s))
             changed = true;
 
         QVector<qsizetype> idxs;
-        for (const auto& l : letters)
+        for (const auto& l : rowLetters[r])
             idxs += l.indices;
         rowIndices.append(std::move(idxs));
         rowBaselines.append(metrics.targetBaselineY);

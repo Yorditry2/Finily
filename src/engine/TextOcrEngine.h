@@ -18,6 +18,7 @@ struct OcrLineSegment {
     QRectF bounds;
     double baselineY = 0.0;
     double medianBodyHeight = 0.0;
+    double xHeight = 0.0;
     double bodyVisualSpan = 0.0;
 };
 
@@ -97,7 +98,8 @@ public:
     bool recognizeLineImage(const QImage& image,
                             QString& outText,
                             double& outConfidence,
-                            QString* errorOut = nullptr);
+                            QString* errorOut = nullptr,
+                            bool applySpanishCorrection = true);
 
     // Reconoce uno o varios párrafos y construye los TextItem calibrados según `config`.
     TextOcrResult recognizeParagraph(const QVector<Stroke>& strokes,

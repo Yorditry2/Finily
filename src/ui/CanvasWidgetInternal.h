@@ -7,13 +7,18 @@
 #include <QElapsedTimer>
 #include <QFocusEvent>
 #include <QFontMetricsF>
+#include <QGuiApplication>
+#include <QInputMethod>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPlainTextEdit>
 #include <QRegularExpression>
+#include <QTabletEvent>
 #include <QTextBlock>
 #include <QTextOption>
+#include <QTimer>
+#include <QWheelEvent>
 
 #include <algorithm>
 #include <cmath>
@@ -41,6 +46,9 @@ public:
         setLineWrapMode(QPlainTextEdit::NoWrap);
         setTabChangesFocus(false);
         setMouseTracking(true);
+        setAttribute(Qt::WA_InputMethodEnabled, true);
+        setInputMethodHints(Qt::ImhMultiLine);
+        openedClock.start();
         // El recuadro siempre es tan alto como el texto: nada se desplaza ni se esconde.
         for (QScrollBar* bar : {verticalScrollBar(), horizontalScrollBar()})
             connect(bar, &QScrollBar::valueChanged, bar, [bar] { bar->setValue(0); });
@@ -138,8 +146,14 @@ public:
         if (done)
             return;
         done = true;
+        penTracking = false;
         const auto value = toPlainText();
         hide();
+        QWidget* focus = QApplication::focusWidget();
+        if (!focus || focus == this || focus == parentWidget()) {
+            if (auto* im = QGuiApplication::inputMethod())
+                im->hide();
+        }
         if (accept && commit)
             commit(value);
         if (onClosed)
@@ -250,12 +264,64 @@ protected:
         detectListPrefix();
     }
 
+    void wheelEvent(QWheelEvent* event) override {
+        event->accept();
+    }
+
+    void tabletEvent(QTabletEvent* event) override {
+        switch (event->type()) {
+        case QEvent::TabletPress:
+            penTracking = true;
+            if (!hasFocus())
+                setFocus(Qt::MouseFocusReason);
+            setTextCursor(cursorForPosition(viewport()->mapFrom(this, event->position().toPoint())));
+            event->accept();
+            return;
+        case QEvent::TabletMove:
+            if (penTracking && event->buttons().testFlag(Qt::LeftButton)) {
+                QTextCursor c = textCursor();
+                const QTextCursor hit =
+                    cursorForPosition(viewport()->mapFrom(this, event->position().toPoint()));
+                c.setPosition(hit.position(), QTextCursor::KeepAnchor);
+                setTextCursor(c);
+                event->accept();
+                return;
+            }
+            event->ignore();
+            return;
+        case QEvent::TabletRelease:
+            if (penTracking) {
+                penTracking = false;
+                event->accept();
+                return;
+            }
+            // Deja pasar el release del toque de apertura hacia CanvasWidget para limpiar m_tabletTipDown/m_tabletActive.
+            event->ignore();
+            return;
+        default:
+            event->ignore();
+            return;
+        }
+    }
+
     void focusOutEvent(QFocusEvent* event) override {
         QPlainTextEdit::focusOutEvent(event);
+        // Ignorar pérdidas transitorias provocadas por el teclado virtual/IME o popups en Android.
+        if (event->reason() == Qt::ActiveWindowFocusReason
+            || event->reason() == Qt::PopupFocusReason) {
+            return;
+        }
         // No cerrar el editor si el foco pasa a un campo de la barra/popover (ej. #HEX de color).
-        if (QWidget* next = QApplication::focusWidget()) {
+        QWidget* next = QApplication::focusWidget();
+        if (next) {
             if (next != this && next != parentWidget() && next->window() == window())
                 return;
+        } else if (openedClock.isValid() && openedClock.elapsed() < 350) {
+            QTimer::singleShot(0, this, [this] {
+                if (!done && isVisible() && !QApplication::focusWidget())
+                    setFocus(Qt::OtherFocusReason);
+            });
+            return;
         }
         finish(true);
     }
@@ -283,10 +349,12 @@ private:
     }
 
     bool done = false;
+    bool penTracking = false;
     bool wrapHandleActive = false;
     bool wrapHandleHovered = false;
     double wrapHandleStartX = 0.0;
     double wrapStartWidth = 0.0;
+    QElapsedTimer openedClock;
 };
 
 // Los ángulos de una figura elegida se dibujan con ella, encima de la hoja guardada.

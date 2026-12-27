@@ -2059,7 +2059,7 @@ void CanvasWidget::flushPendingHandwritingParagraph() {
     }
     if (m_hwBusy && m_hwConfig.mode == HandwritingMode::Font) {
         if (m_hwAutoTimer)
-            m_hwAutoTimer->start(400);
+            m_hwAutoTimer->start(150);
         return;
     }
     QSet<QString> ids;
@@ -2587,11 +2587,11 @@ void CanvasWidget::reconcilePendingAutoInk(const QVector<Stroke>* strokesBeforeE
 
     reconcileList(m_hwPendingStrokeIds, m_hwPendingBounds,
                   m_hwPendingEpoch, m_hwPendingPage,
-                  m_hwConfig.autoEnabled, m_hwAutoTimer, 1700,
+                  m_hwConfig.autoEnabled, m_hwAutoTimer, 1000,
                   [this] { clearPendingHandwriting(); });
     reconcileList(m_formulaPendingStrokeIds, m_formulaPendingBounds,
                   m_formulaPendingEpoch, m_formulaPendingPage,
-                  m_formulaAutoEnabled, m_formulaAutoTimer, 1800,
+                  m_formulaAutoEnabled, m_formulaAutoTimer, 1100,
                   [this] { clearPendingFormula(); });
 }
 
@@ -2606,7 +2606,7 @@ void CanvasWidget::flushPendingFormula() {
     }
     if (m_mathOcrBusy || !m_pendingSmartCalcs.isEmpty()) {
         if (m_formulaAutoTimer)
-            m_formulaAutoTimer->start(450);
+            m_formulaAutoTimer->start(180);
         return;
     }
     QSet<QString> ids;
@@ -3123,13 +3123,13 @@ bool looksLikeTwoDimFraction(const QVector<Stroke>& strokes) {
 }
 
 bool hasExplicitMathOpOrFunc(const QString& text) {
-    static const QString kOps = QStringLiteral("+-−*×·/÷:^%!√");
+    static const QString kOps = QStringLiteral("+-−–—*×·/÷:^%!√²³");
     for (const QChar ch : text) {
         if (kOps.contains(ch))
             return true;
     }
     static const QRegularExpression funcRe(
-        QStringLiteral(R"((?<![A-Za-z])(?:sen|sin|cos|tan|tg|sec|csc|cosec|cot|ctg|log|ln)(?![A-Za-z]))"),
+        QStringLiteral(R"((?<![A-Za-z])(?:sen|sin|cos|tan|tg|sec|csc|cosec|cot|ctg|arcsin|arccos|arctan|asin|acos|atan|log|ln)(?![A-Za-z]))"),
         QRegularExpression::CaseInsensitiveOption);
     return funcRe.match(text).hasMatch();
 }
@@ -3172,15 +3172,16 @@ void CanvasWidget::startNextPendingSmartCalc() {
 
         QString textFallbackLatex;
         bool preferTextOverride = false;
+        bool triedTextFallback = false;
 
-        // 2) Desambiguación rápida de "Sen" leído como "\sec" (~20 ms) con TextOcrEngine.
+        // 2) Desambiguación rápida de "Sen" leído como "\sec" (~20 ms) con TextOcrEngine (sin corrección española).
         if (res.ok && firstTryOk && secLatexRe.match(res.latex).hasMatch()
             && TextOcrEngine::instance().isModelReady()) {
             const QImage lineImg = TextOcrEngine::rasterizeLineForOcr(job.exprStrokes, job.groupIds);
             QString textLine;
             double textConf = 0.0;
             if (!lineImg.isNull()
-                && TextOcrEngine::instance().recognizeLineImage(lineImg, textLine, textConf)
+                && TextOcrEngine::instance().recognizeLineImage(lineImg, textLine, textConf, nullptr, false)
                 && textConf >= 0.50
                 && senOrSinRe.match(textLine).hasMatch()
                 && !secPlainRe.match(textLine).hasMatch()
@@ -3190,9 +3191,27 @@ void CanvasWidget::startNextPendingSmartCalc() {
             }
         }
 
-        // 3) Pasada 2 (solo si falló la pasada 1): lienzo 1:1 con trazo lleno + beam search adaptativo.
+        // 2b) Si falló la pasada 1 y no es una fracción 2D, probar TextOcrEngine rápido (~25 ms)
+        // antes de lanzar la pasada 2 pesada (beam search de pix2text).
+        const bool isFraction2D = !firstTryOk && looksLikeTwoDimFraction(job.exprStrokes);
+        if (!firstTryOk && !isFraction2D && TextOcrEngine::instance().isModelReady()) {
+            triedTextFallback = true;
+            const QImage lineImg = TextOcrEngine::rasterizeLineForOcr(job.exprStrokes, job.groupIds);
+            QString textLine;
+            double textConf = 0.0;
+            if (!lineImg.isNull()
+                && TextOcrEngine::instance().recognizeLineImage(lineImg, textLine, textConf, nullptr, false)
+                && textConf >= 0.50
+                && hasExplicitMathOpOrFunc(textLine)
+                && evaluateLatex(textLine).ok) {
+                textFallbackLatex = textLine;
+                preferTextOverride = true;
+            }
+        }
+
+        // 3) Pasada 2 (solo si falló la pasada 1 y no resolvió TextOcrEngine): lienzo 1:1 con trazo lleno + beam search adaptativo.
         MathOcrResult altRes;
-        if (!firstTryOk) {
+        if (!firstTryOk && !preferTextOverride) {
             const QImage boldImg =
                 MathOcrEngine::rasterizeStrokesForOcrBold(job.exprStrokes, job.groupIds);
             if (!boldImg.isNull())
@@ -3200,7 +3219,7 @@ void CanvasWidget::startNextPendingSmartCalc() {
         }
 
         // 4) Pasada 3 (solo si ni pasada 1 ni candidatos de pasada 2 evalúan): respaldo 1 línea con TextOcrEngine.
-        bool anyMathEvaluates = firstTryOk;
+        bool anyMathEvaluates = firstTryOk || preferTextOverride;
         if (!anyMathEvaluates && altRes.ok) {
             if (!altRes.latex.trimmed().isEmpty() && evaluateLatex(altRes.latex).ok)
                 anyMathEvaluates = true;
@@ -3219,13 +3238,13 @@ void CanvasWidget::startNextPendingSmartCalc() {
                 }
             }
         }
-        if (!anyMathEvaluates && TextOcrEngine::instance().isModelReady()
-            && !looksLikeTwoDimFraction(job.exprStrokes)) {
+        if (!anyMathEvaluates && !triedTextFallback && TextOcrEngine::instance().isModelReady()
+            && !isFraction2D) {
             const QImage lineImg = TextOcrEngine::rasterizeLineForOcr(job.exprStrokes, job.groupIds);
             QString textLine;
             double textConf = 0.0;
             if (!lineImg.isNull()
-                && TextOcrEngine::instance().recognizeLineImage(lineImg, textLine, textConf)
+                && TextOcrEngine::instance().recognizeLineImage(lineImg, textLine, textConf, nullptr, false)
                 && textConf >= 0.55
                 && hasExplicitMathOpOrFunc(textLine)
                 && evaluateLatex(textLine).ok) {

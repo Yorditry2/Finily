@@ -3,6 +3,7 @@
 #include "ui/TouchInput.h"
 
 #include <QPointingDevice>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QScrollBar>
@@ -12,6 +13,7 @@
 #include <QTabletEvent>
 #include <QTest>
 #include <QVBoxLayout>
+#include <QWheelEvent>
 #include <QWindow>
 
 using namespace finily;
@@ -391,6 +393,147 @@ private slots:
         }
         QTest::touchEvent(w, m_touch).release(0, QPoint(540, 360), w).release(1, QPoint(720, 360), w);
         QVERIFY(m_canvas->viewport().zoom > beforePinch.zoom * 1.1);
+    }
+
+    void inlineTextEditorSurvivesMicroDragAndTabletTapAndDismissesCleanly() {
+        QWindow* w = m_root->windowHandle();
+        m_canvas->setTool(ToolType::Text);
+        const Viewport before = m_canvas->viewport();
+
+        // Toque con stylus abre el editor; el release pasa a CanvasWidget sin dejar el lápiz "pegado".
+        pen(QEvent::TabletPress, {500, 250}, Qt::LeftButton, 0.5);
+        pen(QEvent::TabletRelease, {500, 250}, Qt::NoButton, 0.0);
+        QVERIFY(m_canvas->isInlineTextEditing());
+
+        QPlainTextEdit* editor = nullptr;
+        for (auto* e : m_canvas->findChildren<QPlainTextEdit*>()) {
+            if (e->isVisible())
+                editor = e;
+        }
+        QVERIFY(editor);
+        editor->insertPlainText(QStringLiteral("hola tableta"));
+
+        // Wheel dentro del editor no debe cerrarlo.
+        QWheelEvent wheel(QPointF(10, 10), editor->mapToGlobal(QPointF(10, 10)),
+                          QPoint(0, -40), QPoint(0, -120), Qt::NoButton, Qt::NoModifier,
+                          Qt::NoScrollPhase, false);
+        QCoreApplication::sendEvent(editor, &wheel);
+        QVERIFY(m_canvas->isInlineTextEditing());
+
+        // Salir de proximidad del lápiz y arrastrar el dedo dentro del editor no debe mover la hoja ni cerrarlo.
+        static const QPointingDevice dev(QStringLiteral("lápiz"), 77, QInputDevice::DeviceType::Stylus,
+                                         QPointingDevice::PointerType::Pen,
+                                         QInputDevice::Capability::Position | QInputDevice::Capability::Pressure, 1, 3);
+        QTabletEvent leave(QEvent::TabletLeaveProximity, &dev, {500, 250}, {500, 250},
+                           0.0, 0, 0, 0, 0, 0, Qt::NoModifier, Qt::NoButton, Qt::NoButton);
+        leave.setTimestamp(m_time += 5);
+        QCoreApplication::sendEvent(w, &leave);
+        QTest::qWait(180);
+
+        const QPoint inEditor = editor->mapTo(m_root.get(), QPoint(24, editor->height() / 2));
+        QTest::touchEvent(w, m_touch).press(0, inEditor, w);
+        QTest::touchEvent(w, m_touch).move(0, inEditor + QPoint(28, 0), w);
+        QTest::touchEvent(w, m_touch).release(0, inEditor + QPoint(28, 0), w);
+        QVERIFY(m_canvas->isInlineTextEditing());
+        QCOMPARE(m_canvas->viewport().x, before.x);
+        QCOMPARE(m_canvas->viewport().y, before.y);
+
+        // Tocar fuera cierra limpiamente y guarda el texto.
+        QTest::mouseClick(m_canvas, Qt::LeftButton, {}, QPoint(500, 560));
+        QVERIFY(!m_canvas->isInlineTextEditing());
+        QCOMPARE(m_canvas->pageDataAt(0)->texts.size(), 1);
+        QCOMPARE(m_canvas->pageDataAt(0)->texts.first().text, QStringLiteral("hola tableta"));
+    }
+
+    void fastStylusLeaveUnblocksTwoFingerPinch() {
+        QWindow* w = m_root->windowHandle();
+        m_canvas->setTool(ToolType::Pen);
+        pen(QEvent::TabletPress, {520, 280}, Qt::LeftButton, 0.5);
+        pen(QEvent::TabletMove, {560, 290}, Qt::LeftButton, 0.5);
+        pen(QEvent::TabletRelease, {560, 290}, Qt::NoButton, 0.0);
+
+        static const QPointingDevice dev(QStringLiteral("lápiz"), 77, QInputDevice::DeviceType::Stylus,
+                                         QPointingDevice::PointerType::Pen,
+                                         QInputDevice::Capability::Position | QInputDevice::Capability::Pressure, 1, 3);
+        QTabletEvent leave(QEvent::TabletLeaveProximity, &dev, {560, 290}, {560, 290},
+                           0.0, 0, 0, 0, 0, 0, Qt::NoModifier, Qt::NoButton, Qt::NoButton);
+        leave.setTimestamp(m_time += 5);
+        QCoreApplication::sendEvent(w, &leave);
+
+        // 165 ms: menor al cooldown antiguo (280 ms) pero mayor al nuevo post-leave (140 ms).
+        QTest::qWait(165);
+        const Viewport before = m_canvas->viewport();
+        QTest::touchEvent(w, m_touch).press(0, QPoint(580, 340), w).press(1, QPoint(680, 340), w);
+        for (int i = 1; i <= 10; ++i) {
+            QTest::touchEvent(w, m_touch)
+                .move(0, QPoint(580 - i * 4, 340), w)
+                .move(1, QPoint(680 + i * 4, 340), w);
+        }
+        QTest::touchEvent(w, m_touch)
+            .release(0, QPoint(540, 340), w)
+            .release(1, QPoint(720, 340), w);
+        QVERIFY2(m_canvas->viewport().zoom > before.zoom * 1.1,
+                 qPrintable(QStringLiteral("Expected zoom > %1, got %2")
+                                .arg(before.zoom * 1.1).arg(m_canvas->viewport().zoom)));
+    }
+
+    void wordEraseOnCanvasSupportsUndoRedoAndAreaMode() {
+        m_canvas->setViewport({0, 0, 1});
+        m_canvas->setTool(ToolType::Text);
+        QTest::mouseClick(m_canvas, Qt::LeftButton, {}, QPoint(120, 200));
+        QPlainTextEdit* editor = nullptr;
+        for (auto* e : m_canvas->findChildren<QPlainTextEdit*>()) {
+            if (e->isVisible())
+                editor = e;
+        }
+        QVERIFY(editor);
+        editor->insertPlainText(QStringLiteral("hola mundo adios"));
+        m_canvas->setTool(ToolType::Eraser);
+        QCOMPARE(m_canvas->pageDataAt(0)->texts.size(), 1);
+        const QRectF bounds = m_canvas->pageDataAt(0)->texts.first().bounds;
+        const QPoint mid = bounds.center().toPoint();
+        m_canvas->setEraserSize(10.0);
+
+        auto joinedTexts = [this]() {
+            QStringList out;
+            for (const auto& t : m_canvas->pageDataAt(0)->texts)
+                out.append(t.text);
+            return out.join(QLatin1Char('|'));
+        };
+
+        // Modo Stroke: borra solo "mundo" y soporta Undo/Redo.
+        m_canvas->setEraserMode(EraserMode::Stroke);
+        QTest::mouseClick(m_canvas, Qt::LeftButton, {}, mid);
+        QCOMPARE(m_canvas->pageDataAt(0)->texts.size(), 2);
+        QVERIFY(joinedTexts().contains(QStringLiteral("hola")));
+        QVERIFY(joinedTexts().contains(QStringLiteral("adios")));
+        QVERIFY(!joinedTexts().contains(QStringLiteral("mundo")));
+        m_canvas->undo();
+        QCOMPARE(m_canvas->pageDataAt(0)->texts.size(), 1);
+        QCOMPARE(m_canvas->pageDataAt(0)->texts.first().text, QStringLiteral("hola mundo adios"));
+        m_canvas->redo();
+        QCOMPARE(m_canvas->pageDataAt(0)->texts.size(), 2);
+        m_canvas->undo();
+
+        // Modo Partial: mismo comportamiento por palabra con Undo/Redo.
+        m_canvas->setEraserMode(EraserMode::Partial);
+        QTest::mouseClick(m_canvas, Qt::LeftButton, {}, mid);
+        QCOMPARE(m_canvas->pageDataAt(0)->texts.size(), 2);
+        QVERIFY(!joinedTexts().contains(QStringLiteral("mundo")));
+        m_canvas->undo();
+        QCOMPARE(m_canvas->pageDataAt(0)->texts.size(), 1);
+
+        // Modo Area: borra el bloque completo dentro del lazo.
+        m_canvas->setEraserMode(EraserMode::Area);
+        const QRectF b = bounds.adjusted(-20, -20, 20, 20);
+        QTest::mousePress(m_canvas, Qt::LeftButton, {}, b.topLeft().toPoint());
+        QTest::mouseMove(m_canvas, b.topRight().toPoint());
+        QTest::mouseMove(m_canvas, b.bottomRight().toPoint());
+        QTest::mouseMove(m_canvas, b.bottomLeft().toPoint());
+        QTest::mouseRelease(m_canvas, Qt::LeftButton, {}, b.topLeft().toPoint());
+        QCOMPARE(m_canvas->pageDataAt(0)->texts.size(), 0);
+        m_canvas->undo();
+        QCOMPARE(m_canvas->pageDataAt(0)->texts.size(), 1);
     }
 
     void cleanup() { m_root.reset(); }
