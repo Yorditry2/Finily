@@ -681,6 +681,11 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
             toggle(QStringLiteral("androidPinScreen"), QStringLiteral("Bloquear salida accidental (fijar app)"),
                    readAppSetting(QStringLiteral("android/lockTask"), false).toBool());
             note(QStringLiteral("Fijar app bloquea la barra de notificaciones y gestos de salida hasta que desactives esta opción."));
+            rows.append(Row{Row::Gap});
+            title(QStringLiteral("Transmisión (Meet / Zoom)"));
+            toggle(QStringLiteral("streamMode"), QStringLiteral("Optimizar para transmisión"),
+                   m_canvas && m_canvas->streamMode());
+            note(QStringLiteral("Fija el ritmo en 60 Hz, pausa GIFs animados y suaviza el zoom para evitar tirones al compartir pantalla."));
         }
         title(QStringLiteral("Documentos abiertos"));
         segments(QStringLiteral("openDocs"), QStringLiteral("Mostrar arriba"),
@@ -834,6 +839,7 @@ void EditorSettingsModal::onToggled(const QString& id, bool on) {
     if (!m_canvas)
         return;
     if (id == QLatin1String("hold")) m_canvas->setHoldToShapeEnabled(on);
+    else if (id == QLatin1String("streamMode")) m_canvas->setStreamMode(on);
     else if (id == QLatin1String("tabletPointer")) m_canvas->setTabletPointerVisible(on);
     else if (id == QLatin1String("guides")) m_canvas->setSmartGuidesEnabled(on);
     else if (id == QLatin1String("calc")) m_canvas->setSmartCalcEnabled(on);

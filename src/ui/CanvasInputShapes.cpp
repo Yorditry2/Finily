@@ -389,6 +389,7 @@ void CanvasWidget::beginShapeInput(const QPointF& world) {
     createShapeVertices(m_activeShape, snap.point, snap.point, m_polygonSides, m_quadVariant);
     m_hasActiveShape = true;
     m_selectedShapeId = m_activeShape.id;
+    m_lastShapeDirtyRect = shapeScreenDirtyRect(m_activeShape);
     update();
 }
 
@@ -399,6 +400,8 @@ std::optional<ShapeRest> CanvasWidget::restWhenMoved(const ShapeItem& shape, con
 }
 
 void CanvasWidget::moveShapeEdit(const QPointF& world, Qt::KeyboardModifiers mods) {
+    const bool hadGuides = !m_activeGuides.isEmpty();
+    const bool hadLinked = m_linkedPreview;
     const double zoom = m_doc.viewport().zoom;
     const bool bypass = mods.testFlag(Qt::AltModifier);
     const bool fineAngle = mods.testFlag(Qt::ShiftModifier);
@@ -537,13 +540,24 @@ void CanvasWidget::moveShapeEdit(const QPointF& world, Qt::KeyboardModifiers mod
         }
     }
     updateLinkedPreview(m_snapshotBeforeShapeEdit.shapes, {m_selectedShapeId});
-    update();
+    const bool hasGuides = !m_activeGuides.isEmpty();
+    const ShapeItem* active = findShapeById(m_selectedShapeId);
+    const QRect nextRect = active ? shapeScreenDirtyRect(*active) : QRect();
+    if (hadGuides || hasGuides || hadLinked || m_linkedPreview || nextRect.isEmpty()) {
+        m_lastShapeDirtyRect = nextRect;
+        update();
+    } else {
+        const QRect dirty = m_lastShapeDirtyRect.isEmpty() ? nextRect : m_lastShapeDirtyRect.united(nextRect);
+        m_lastShapeDirtyRect = nextRect;
+        requestInkUpdate(dirty);
+    }
 }
 
 void CanvasWidget::moveShapeCreate(const QPointF& world, Qt::KeyboardModifiers mods) {
     if (!m_hasActiveShape) {
         return;
     }
+    const bool hadGuides = !m_activeGuides.isEmpty();
     const double zoom = m_doc.viewport().zoom;
     const bool bypass = mods.testFlag(Qt::AltModifier);
     const bool fineAngle = mods.testFlag(Qt::ShiftModifier);
@@ -555,7 +569,15 @@ void CanvasWidget::moveShapeCreate(const QPointF& world, Qt::KeyboardModifiers m
         if (pointDistance(world, m_shapeDragStartWorld) * zoom <= 1.0) {
             m_activeShape.vertices = m_shapeDragOriginalVertices;
             m_activeShape.bounds = computeShapeBounds(m_activeShape);
-            update();
+            const QRect nextRect = shapeScreenDirtyRect(m_activeShape);
+            if (hadGuides || !m_activeGuides.isEmpty() || nextRect.isEmpty()) {
+                m_lastShapeDirtyRect = nextRect;
+                update();
+            } else {
+                const QRect dirty = m_lastShapeDirtyRect.isEmpty() ? nextRect : m_lastShapeDirtyRect.united(nextRect);
+                m_lastShapeDirtyRect = nextRect;
+                requestInkUpdate(dirty);
+            }
             return;
         }
         m_activeShape.vertices = m_shapeDragOriginalVertices;
@@ -567,7 +589,15 @@ void CanvasWidget::moveShapeCreate(const QPointF& world, Qt::KeyboardModifiers m
             : external;
         m_activeGuides = result.guides;
         applyHandleDrag(m_activeShape, m_activeHandleIndex, result.point);
-        update();
+        const QRect nextRect = shapeScreenDirtyRect(m_activeShape);
+        if (hadGuides || !m_activeGuides.isEmpty() || nextRect.isEmpty()) {
+            m_lastShapeDirtyRect = nextRect;
+            update();
+        } else {
+            const QRect dirty = m_lastShapeDirtyRect.isEmpty() ? nextRect : m_lastShapeDirtyRect.united(nextRect);
+            m_lastShapeDirtyRect = nextRect;
+            requestInkUpdate(dirty);
+        }
         return;
     }
 
@@ -623,7 +653,15 @@ void CanvasWidget::moveShapeCreate(const QPointF& world, Qt::KeyboardModifiers m
             m_activeShape.bounds = computeShapeBounds(m_activeShape);
         }
     }
-    update();
+    const QRect nextRect = shapeScreenDirtyRect(m_activeShape);
+    if (hadGuides || !m_activeGuides.isEmpty() || nextRect.isEmpty()) {
+        m_lastShapeDirtyRect = nextRect;
+        update();
+    } else {
+        const QRect dirty = m_lastShapeDirtyRect.isEmpty() ? nextRect : m_lastShapeDirtyRect.united(nextRect);
+        m_lastShapeDirtyRect = nextRect;
+        requestInkUpdate(dirty);
+    }
 }
 
 void CanvasWidget::finishAutoGeometry(const ShapeItem& pulseShape) {
@@ -632,6 +670,7 @@ void CanvasWidget::finishAutoGeometry(const ShapeItem& pulseShape) {
     m_activePdfHighlightRects.clear();
     m_liveInk.reset(m_liveInkLayer);
     m_lastLiveDirtyRect = {};
+    m_lastShapeDirtyRect = {};
     m_holdTimer->stop();
     m_shapePulseAnimation->stop();
     m_shapePulseShape = pulseShape;

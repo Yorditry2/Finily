@@ -150,11 +150,11 @@ void CanvasWidget::syncAnimatedImagePlayers() {
                 }
             });
             pl.movie->start();
-            if (img.animatedPaused)
+            if (img.animatedPaused || m_streamMode)
                 pl.movie->setPaused(true);
             m_animatedPlayers.insert(img.id, pl);
         } else if (it->movie) {
-            const bool wantPaused = img.animatedPaused;
+            const bool wantPaused = img.animatedPaused || m_streamMode;
             if (wantPaused && it->movie->state() == QMovie::Running)
                 it->movie->setPaused(true);
             else if (!wantPaused && it->movie->state() != QMovie::Running)
@@ -454,18 +454,19 @@ void CanvasWidget::paintStaticCacheRegion(QPainter& p,
 // se mueven los dedos se estira lo que ya estaba dibujado, y al parar se dibuja nítido.
 bool CanvasWidget::canStretchCache() const {
     constexpr double kFrameBudgetMs = 6.0;
-    if (!m_zooming || (!tabletUi() && m_staticRebuildMs < kFrameBudgetMs) || m_staticCacheDirty || m_staticCache.isNull()
+    if (!m_zooming || (!tabletUi() && !m_streamMode && m_staticRebuildMs < kFrameBudgetMs) || m_staticCacheDirty || m_staticCache.isNull()
         || !m_hlBackground.isNull() || m_cacheViewport.zoom <= 0.0
         || m_staticCache.size() != QSize(qCeil(width() * devicePixelRatioF()), qCeil(height() * devicePixelRatioF())))
         return false;
     const double stretch = m_doc.viewport().zoom / m_cacheViewport.zoom;
-    const double minStretch = tabletUi() ? 0.60 : 0.8;
-    const double maxStretch = tabletUi() ? 1.75 : 1.5;
+    const double minStretch = m_streamMode ? 0.45 : (tabletUi() ? 0.60 : 0.8);
+    const double maxStretch = m_streamMode ? 2.20 : (tabletUi() ? 1.75 : 1.5);
     if (stretch < minStretch || stretch > maxStretch)
         return false;
     // Si ya falta mucho por los lados, sale a cuenta dibujarlo entero.
     const QRectF seen = stretchedCacheRect().intersected(QRectF(rect()));
-    return seen.width() * seen.height() > 0.6 * width() * height();
+    const double minArea = m_streamMode ? 0.45 : 0.6;
+    return seen.width() * seen.height() > minArea * width() * height();
 }
 
 QRectF CanvasWidget::stretchedCacheRect() const {
@@ -795,11 +796,14 @@ bool CanvasWidget::appendStrokeToStaticCache(const Stroke& stroke) {
     const Viewport& vp = m_doc.viewport();
     const double margin = std::max(16.0, stroke.size * 5.0);
     const QRectF wb = stroke.bounds.adjusted(-margin, -margin, margin, margin);
-    // Lo que va por encima de la tinta (textos, apuntes, resaltador delante) obliga a repintar
-    // el trozo en su orden; si no, basta con añadir el trazo encima.
-    const bool underSomething =
-        std::any_of(m_doc.texts().cbegin(), m_doc.texts().cend(),
-                    [&](const TextItem& t) { return t.bounds.isEmpty() || t.bounds.intersects(wb); })
+    // Lo que va por encima de la tinta (textos, apuntes, resaltador delante) o varias capas
+    // obliga a repintar el trozo en su orden exacto; si no, basta con añadir el trazo encima.
+    const auto& pageLayers = m_doc.currentPage().layers;
+    const bool singlePlainLayer = pageLayers.isEmpty()
+        || (pageLayers.size() == 1 && pageLayers.first().visible && pageLayers.first().opacity >= 0.999);
+    const bool underSomething = !singlePlainLayer
+        || std::any_of(m_doc.texts().cbegin(), m_doc.texts().cend(),
+                       [&](const TextItem& t) { return t.bounds.isEmpty() || t.bounds.intersects(wb); })
         || std::any_of(m_doc.noteAnchors().cbegin(), m_doc.noteAnchors().cend(),
                        [&](const NoteAnchor& na) {
                            return na.rect.intersects(wb) || noteAnchorBadgeRect(na).intersects(wb);
@@ -901,13 +905,14 @@ void CanvasWidget::inkTraceEnd() {
 // entrada pendientes, es decir, ya pinta una vez por lote de eventos con el dato mas reciente.
 // "frame" (FINILY_INK_PACING=frame) limita ademas a ~1 paint por periodo de refresco.
 void CanvasWidget::requestInkUpdate(const QRect& dirty) {
-    if (!m_inkFramePacing) {
+    if (!m_inkFramePacing && !m_streamMode) {
         update(dirty);
         return;
     }
     m_inkPendingDirty = m_inkPendingDirty.isEmpty() ? dirty : m_inkPendingDirty.united(dirty);
     const QScreen* scr = screen();
-    const double hz = (scr && scr->refreshRate() > 20.0) ? scr->refreshRate() : 60.0;
+    const double rawHz = (scr && scr->refreshRate() > 20.0) ? scr->refreshRate() : 60.0;
+    const double hz = m_streamMode ? std::min(rawHz, 60.0) : rawHz;
     const qint64 periodUs = qint64(1.0e6 / hz);
     const qint64 sinceUs = steadyUs() - m_inkLastPaintStartUs;
     // Pinta ya si el ultimo paint fue hace casi un cuadro; si no, difiere el resto.
@@ -1893,13 +1898,35 @@ void CanvasWidget::updatePenCursor(const QPointF& world, bool visible) {
         .intersected(rect());
     if (m_showPenCursor && dirty == m_penCursorRect && pointDistance(world, m_hoverWorldPos) * vp.zoom < 0.75)
         return;
-    if (m_showPenCursor && !m_penCursorRect.isEmpty())
-        update(m_penCursorRect);
+    const QRect prev = m_showPenCursor ? m_penCursorRect : QRect();
     m_hoverWorldPos = world;
     m_showPenCursor = true;
     m_penCursorRect = dirty;
-    if (!dirty.isEmpty())
-        update(dirty);
+    if (m_streamMode) {
+        const QRect combined = prev.isEmpty() ? dirty : prev.united(dirty);
+        if (!combined.isEmpty())
+            requestInkUpdate(combined);
+    } else {
+        if (!prev.isEmpty())
+            update(prev);
+        if (!dirty.isEmpty())
+            update(dirty);
+    }
+}
+
+QRect CanvasWidget::shapeScreenDirtyRect(const ShapeItem& shape) const {
+    const Viewport& vp = m_doc.viewport();
+    if (vp.zoom <= 0.0)
+        return {};
+    const QRectF wb = shape.bounds.isNull() ? computeShapeBounds(shape) : shape.bounds;
+    if (wb.isNull())
+        return {};
+    const int pad = int(std::ceil(shape.size * vp.zoom)) + 48;
+    const QPointF offset(vp.x, vp.y);
+    return QRectF(wb.topLeft() * vp.zoom + offset, wb.bottomRight() * vp.zoom + offset)
+        .toAlignedRect()
+        .adjusted(-pad, -pad, pad, pad)
+        .intersected(rect());
 }
 
 QRect CanvasWidget::shapePulseRect() const {

@@ -136,6 +136,7 @@ bool CanvasWidget::tryBeginLassoTool(const QPointF& world) {
     m_mode = InteractionMode::LassoDraw;
     m_lassoRectOrigin = world;
     m_lassoPolygon.append(world);
+    m_lastLassoDirtyRect = {};
     update();
     return true;
 }
@@ -148,7 +149,21 @@ void CanvasWidget::moveLassoDraw(const QPointF& world) {
                || pointDistance(world, m_lassoPolygon.back()) * m_doc.viewport().zoom > 1.0) {
         m_lassoPolygon.append(world);
     }
-    update();
+    const Viewport& vp = m_doc.viewport();
+    const QRectF wb = m_lassoPolygon.boundingRect();
+    const QPointF offset(vp.x, vp.y);
+    const QRect next = wb.isNull()
+        ? QRect()
+        : QRectF(wb.topLeft() * vp.zoom + offset, wb.bottomRight() * vp.zoom + offset)
+              .toAlignedRect()
+              .adjusted(-14, -14, 14, 14)
+              .intersected(rect());
+    const QRect dirty = m_lastLassoDirtyRect.isEmpty() ? next : m_lastLassoDirtyRect.united(next);
+    m_lastLassoDirtyRect = next;
+    if (dirty.isEmpty())
+        update();
+    else
+        requestInkUpdate(dirty);
 }
 
 void CanvasWidget::moveLassoTransform(const QPointF& world) {

@@ -46,6 +46,7 @@
 #include <QImage>
 #include <QIntValidator>
 #include <QLineEdit>
+#include <QMovie>
 #include <QScopeGuard>
 #include <QScrollArea>
 #include <QMouseEvent>
@@ -3229,6 +3230,118 @@ private slots:
         QVERIFY(!pop.grab().isNull());
         pop.applyEditorTheme(true);
         QVERIFY(!pop.grab().isNull());
+    }
+
+    void streamModePacesUpdatesAndPausesAnimatedStickers() {
+        const ScopedTestPaths paths;
+        const bool hadTablet = qEnvironmentVariableIsSet("FINILY_TABLET");
+        const QByteArray oldTablet = qgetenv("FINILY_TABLET");
+        qputenv("FINILY_TABLET", "1");
+        auto restore = qScopeGuard([hadTablet, oldTablet] {
+            if (hadTablet)
+                qputenv("FINILY_TABLET", oldTablet);
+            else
+                qunsetenv("FINILY_TABLET");
+        });
+
+        CanvasWidget c;
+        c.resize(900, 600);
+        c.newDocument();
+        c.setViewport({0, 0, 1.0});
+        QVERIFY(!c.streamMode());
+
+        // Persistencia del modo transmisión.
+        c.setStreamMode(true);
+        QVERIFY(c.streamMode());
+        QVERIFY(readAppSetting(QStringLiteral("render/streamMode"), false).toBool());
+
+        // Trazo, figura + arrastre de vértice y lazo renderizan limpios en modo transmisión.
+        c.setTool(ToolType::Pen);
+        mouse(c, QEvent::MouseButtonPress, {100, 100});
+        mouse(c, QEvent::MouseMove, {220, 140});
+        mouse(c, QEvent::MouseButtonRelease, {220, 140});
+        QVERIFY(!c.grab().isNull());
+
+        c.setTool(ToolType::Shape);
+        c.setShapeKind(ShapeKind::Rectangle);
+        mouse(c, QEvent::MouseButtonPress, {300, 120});
+        mouse(c, QEvent::MouseMove, {420, 220});
+        mouse(c, QEvent::MouseButtonRelease, {420, 220});
+        QVERIFY(c.hasSelectedShape());
+        mouse(c, QEvent::MouseButtonPress, {420, 220});
+        mouse(c, QEvent::MouseMove, {460, 250});
+        mouse(c, QEvent::MouseButtonRelease, {460, 250});
+        QVERIFY(!c.grab().isNull());
+
+        c.setTool(ToolType::Lasso);
+        mouse(c, QEvent::MouseButtonPress, {80, 80});
+        mouse(c, QEvent::MouseMove, {260, 80});
+        mouse(c, QEvent::MouseMove, {260, 200});
+        mouse(c, QEvent::MouseButtonRelease, {80, 200});
+        QVERIFY(!c.grab().isNull());
+        c.clearSelection();
+
+        // Seguridad Z-order multicapa en appendStrokeToStaticCache: trazo nuevo en Capa 1
+        // debe quedar DEBAJO de un trazo existente en Capa 2.
+        c.newDocument();
+        c.setViewport({0, 0, 1.0});
+        c.setTool(ToolType::Pen);
+        c.setToolFineWidth(ToolType::Pen, 8.0);
+        const QString layer2 = c.addLayer(QStringLiteral("Arriba"));
+        const QString layer1 = c.currentLayers().first().id;
+        c.setActiveLayer(layer2);
+        c.setInkColor(QColor("#E11D48"));
+        mouse(c, QEvent::MouseButtonPress, {160, 220});
+        mouse(c, QEvent::MouseMove, {340, 220});
+        mouse(c, QEvent::MouseButtonRelease, {340, 220});
+        const QColor topColor = c.grab().toImage().pixelColor(250, 220);
+
+        c.setActiveLayer(layer1);
+        c.setInkColor(QColor("#16A34A"));
+        mouse(c, QEvent::MouseButtonPress, {250, 120});
+        mouse(c, QEvent::MouseMove, {250, 320});
+        mouse(c, QEvent::MouseButtonRelease, {250, 320});
+        const QColor crossAfter = c.grab().toImage().pixelColor(250, 220);
+        QCOMPARE(crossAfter, topColor);
+        QVERIFY(crossAfter.red() > crossAfter.green());
+
+        // Sticker GIF animado: pausado con streamMode(true) y reanudado con streamMode(false).
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        // GIF89a mínimo de 2 cuadros (1x1 px, loop infinito, 100 ms por cuadro).
+        static const unsigned char kTwoFrameGif[] = {
+            'G','I','F','8','9','a', 0x01,0x00, 0x01,0x00, 0x80,0x00,0x00,
+            0xFF,0x00,0x00, 0x00,0xFF,0x00,
+            0x21,0xFF,0x0B, 'N','E','T','S','C','A','P','E','2','.','0',
+            0x03,0x01, 0x00,0x00, 0x00,
+            0x21,0xF9,0x04, 0x04, 0x0A,0x00, 0x00, 0x00,
+            0x2C, 0x00,0x00,0x00,0x00, 0x01,0x00,0x01,0x00, 0x00,
+            0x02,0x02, 0x44,0x01, 0x00,
+            0x21,0xF9,0x04, 0x04, 0x0A,0x00, 0x00, 0x00,
+            0x2C, 0x00,0x00,0x00,0x00, 0x01,0x00,0x01,0x00, 0x00,
+            0x02,0x02, 0x4C,0x01, 0x00,
+            0x3B
+        };
+        const QString gifPath = dir.filePath(QStringLiteral("anim.gif"));
+        QFile f(gifPath);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write(reinterpret_cast<const char*>(kTwoFrameGif), sizeof(kTwoFrameGif));
+        f.close();
+        if (QImageReader(gifPath).imageCount() > 1) {
+            QVERIFY(c.insertStickerFile(gifPath));
+            QVERIFY(!c.grab().isNull());
+            const auto movies = c.findChildren<QMovie*>();
+            QCOMPARE(movies.size(), 1);
+            QCOMPARE(movies.first()->state(), QMovie::Paused);
+
+            c.setStreamMode(false);
+            QVERIFY(!c.grab().isNull());
+            QCOMPARE(movies.first()->state(), QMovie::Running);
+        } else {
+            c.setStreamMode(false);
+        }
+        QVERIFY(!c.streamMode());
+        QVERIFY(!readAppSetting(QStringLiteral("render/streamMode"), true).toBool());
     }
 };
 

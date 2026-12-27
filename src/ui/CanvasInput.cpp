@@ -156,6 +156,8 @@ void CanvasWidget::cancelInteraction() {
     clearEraserCursor();
     m_liveInk.reset(m_liveInkLayer);
     m_lastLiveDirtyRect = {};
+    m_lastShapeDirtyRect = {};
+    m_lastLassoDirtyRect = {};
     m_hasActiveStroke = false;
     m_hasActiveShape = false;
     m_holdSnappedToShape = false;
@@ -1016,6 +1018,8 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
 
     m_mode = InteractionMode::None;
     dropInteractionSnapshots();
+    m_lastShapeDirtyRect = {};
+    m_lastLassoDirtyRect = {};
     m_idleMemoryTimer->start(); // la calma se cuenta desde el último trazo, no entre dos letras
     m_linkedPreview = false;
     m_activeGuides.clear();

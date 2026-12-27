@@ -64,6 +64,7 @@ public class FinilyActivity extends QtActivity {
     private boolean m_swallowUntilUp = false;
     private boolean m_recovering = false;
     private boolean m_immersiveBars = false;
+    private boolean m_streamRefreshCap = false;
     private volatile int m_imeBottomInsetPx = 0;
     private File m_library;
     private File m_pendingPhoto;
@@ -220,17 +221,43 @@ public class FinilyActivity extends QtActivity {
     }
 
     // Muchas tabletas (Xiaomi, Samsung) dejan las apps a 60 Hz si no piden más: mover la hoja se vería a saltos.
+    // En modo transmisión (Meet/Zoom) se pide ~60 Hz para cadencia exacta 2:1 con capturas a 30 FPS.
+    public void setStreamRefreshCap(boolean cap60) {
+        m_streamRefreshCap = cap60;
+        m_handler.post(this::applyDisplayRefreshMode);
+    }
+
     private void useFastestScreen() {
+        applyDisplayRefreshMode();
+    }
+
+    private void applyDisplayRefreshMode() {
         final Display display = getWindowManager().getDefaultDisplay();
+        if (display == null)
+            return;
         final Display.Mode now = display.getMode();
         Display.Mode best = now;
-        for (Display.Mode mode : display.getSupportedModes())
-            if (mode.getPhysicalWidth() == now.getPhysicalWidth() && mode.getPhysicalHeight() == now.getPhysicalHeight()
-                    && mode.getRefreshRate() > best.getRefreshRate())
+        for (Display.Mode mode : display.getSupportedModes()) {
+            if (mode.getPhysicalWidth() != now.getPhysicalWidth()
+                || mode.getPhysicalHeight() != now.getPhysicalHeight())
+                continue;
+            if (m_streamRefreshCap) {
+                final float bestDiff = Math.abs(best.getRefreshRate() - 60.0f);
+                final float candDiff = Math.abs(mode.getRefreshRate() - 60.0f);
+                if (candDiff < bestDiff - 0.1f
+                    || (Math.abs(candDiff - bestDiff) <= 0.1f
+                        && mode.getRefreshRate() < best.getRefreshRate())) {
+                    best = mode;
+                }
+            } else if (mode.getRefreshRate() > best.getRefreshRate()) {
                 best = mode;
+            }
+        }
         final WindowManager.LayoutParams params = getWindow().getAttributes();
-        params.preferredDisplayModeId = best.getModeId();
-        getWindow().setAttributes(params);
+        if (params.preferredDisplayModeId != best.getModeId()) {
+            params.preferredDisplayModeId = best.getModeId();
+            getWindow().setAttributes(params);
+        }
     }
 
     @Override

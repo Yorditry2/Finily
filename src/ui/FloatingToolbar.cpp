@@ -761,8 +761,11 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
 #ifdef Q_OS_ANDROID
     writeAppSetting(QStringLiteral("android/lockTask"), false);
     const bool savedImmersive = readAppSetting(QStringLiteral("android/immersiveBars"), false).toBool();
-    if (const QJniObject ctx = QNativeInterface::QAndroidApplication::context(); ctx.isValid())
+    const bool savedStreamMode = m_canvas && m_canvas->streamMode();
+    if (const QJniObject ctx = QNativeInterface::QAndroidApplication::context(); ctx.isValid()) {
         ctx.callMethod<void>("setImmersiveBars", "(Z)V", jboolean(savedImmersive));
+        ctx.callMethod<void>("setStreamRefreshCap", "(Z)V", jboolean(savedStreamMode));
+    }
 #endif
 }
 
@@ -1480,14 +1483,18 @@ void FloatingToolbar::setTopHidden(bool hidden) {
 }
 
 void FloatingToolbar::openMoreMenu(const QRect& anchor) {
-    enum { Photo, Audio, Present, Paper, Export, Fit, OneSide, Settings };
+    enum { Photo, Audio, Present, Stream, Paper, Export, Fit, OneSide, Settings };
     QVector<EditorDropdownItem> items;
 #ifdef Q_OS_ANDROID
     items.append({Photo, tr("Tomar foto"), {}, QStringLiteral("camera")});
 #endif
     items.append({Audio, tr("Grabar clase"), {}, QStringLiteral("mic")});
-    if (tabletUi())
+    if (tabletUi()) {
         items.append({Present, tr("Modo enfoque"), {}, QStringLiteral("expand")});
+        const bool streamOn = m_canvas && m_canvas->streamMode();
+        items.append({Stream, streamOn ? tr("Transmisión fluida (activa)") : tr("Modo transmisión (Meet)"),
+                      {}, QStringLiteral("refresh")});
+    }
     items.append({Paper, tr("Papel"), {}, QStringLiteral("paper")});
     items.append({Export, tr("Exportar"), {}, QStringLiteral("export")});
     items.append({Fit, tr("Centrar la hoja"), {}, QStringLiteral("expand")});
@@ -1499,6 +1506,15 @@ void FloatingToolbar::openMoreMenu(const QRect& anchor) {
         case Photo: takePhotoAction(); break;
         case Audio: openAudioPanel(anchor); break;
         case Present: setPresentationMode(true); break;
+        case Stream: {
+            if (!m_canvas)
+                break;
+            const bool next = !m_canvas->streamMode();
+            m_canvas->setStreamMode(next);
+            showToast(next ? tr("Modo transmisión activado (60 Hz)")
+                           : tr("Modo transmisión desactivado"));
+            break;
+        }
         case Paper: openPaperPanel(anchor); break;
         case Export: exportPdfDialog(); break;
         case Fit: m_canvas->resetViewport(); break;

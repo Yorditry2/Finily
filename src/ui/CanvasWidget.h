@@ -236,6 +236,8 @@ public:
     void setPresentationMode(bool enabled);
     bool tabletPointerVisible() const { return m_tabletPointerVisible; }
     void setTabletPointerVisible(bool visible);
+    bool streamMode() const { return m_streamMode; }
+    void setStreamMode(bool enabled);
 
     // Capas por página (retrocompatible: vacío = una sola capa implícita).
     QVector<PageLayer> currentLayers() const;
@@ -757,6 +759,7 @@ private:
     void clearEraserCursor();
     void updateEraserCursor(const QPointF& world, bool visible);
     QRect laserTrailScreenRect() const;
+    QRect shapeScreenDirtyRect(const ShapeItem& shape) const;
     void updateLaserDirtyRect();
     bool appendStrokeToStaticCache(const Stroke& stroke);
     QRect shapePulseRect() const;
@@ -1154,6 +1157,9 @@ private:
     bool m_touchSelectionActive = false;
     bool m_presentationMode = false;
     bool m_tabletPointerVisible = false;
+    bool m_streamMode = false;
+    QRect m_lastShapeDirtyRect;
+    QRect m_lastLassoDirtyRect;
 
     // Composición de un cuadro (área `dirty`, lógica) sobre `p`: la comparten el camino raster
     // (paintEvent) y el GPU (GpuCanvasSurface compone en su espejo CPU y sube el rect sucio).

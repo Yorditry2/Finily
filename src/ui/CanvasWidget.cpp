@@ -28,6 +28,10 @@
 #include <QTabletEvent>
 #include <QUrl>
 #include <QWheelEvent>
+#ifdef Q_OS_ANDROID
+#include <QCoreApplication>
+#include <QJniObject>
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -300,7 +304,7 @@ CanvasWidget::CanvasWidget(QWidget* parent)
     connect(m_holdTimer, &QTimer::timeout, this, &CanvasWidget::triggerHoldToShape);
 
     m_laserTimer = new QTimer(this);
-    m_laserTimer->setInterval(25);
+    m_laserTimer->setInterval(16);
     connect(m_laserTimer, &QTimer::timeout, this, &CanvasWidget::tickLaser);
 
     m_zoomAnimation = new QVariantAnimation(this);
@@ -1143,6 +1147,11 @@ void CanvasWidget::loadToolBanksAndSettings() {
         : settings->value(QStringLiteral("ink/palmRejection"), true).toBool();
     m_palmRejectionEnabled = palmDef;
     m_tabletPointerVisible = settings->value(QStringLiteral("tablet/showPointer"), false).toBool();
+    m_streamMode = settings->value(QStringLiteral("render/streamMode"), false).toBool();
+    if (qgetenv("FINILY_INK_PACING").isEmpty())
+        m_inkFramePacing = tabletUi() || m_streamMode;
+    if (m_laserTimer)
+        m_laserTimer->setInterval(m_streamMode ? 33 : 16);
     m_contactFilterLevel =
         std::clamp(settings->value(QStringLiteral("tablet/contactFilter"), 1).toInt(), 0, 2);
 
@@ -1529,6 +1538,26 @@ void CanvasWidget::setTabletPointerVisible(bool visible) {
     updateCursorShape();
     update();
     emit stateChanged();
+}
+
+void CanvasWidget::setStreamMode(bool enabled) {
+    if (m_streamMode == enabled)
+        return;
+    m_streamMode = enabled;
+    writeAppSetting(QStringLiteral("render/streamMode"), enabled);
+    if (qgetenv("FINILY_INK_PACING").isEmpty())
+        m_inkFramePacing = tabletUi() || m_streamMode;
+    if (m_laserTimer)
+        m_laserTimer->setInterval(m_streamMode ? 33 : 16);
+    m_animatedSyncRev = 0;
+    m_animatedSyncPage = -1;
+    syncAnimatedImagePlayers();
+#ifdef Q_OS_ANDROID
+    if (const QJniObject ctx = QNativeInterface::QAndroidApplication::context(); ctx.isValid())
+        ctx.callMethod<void>("setStreamRefreshCap", "(Z)V", jboolean(enabled));
+#endif
+    emit stateChanged();
+    update();
 }
 
 // ---------------- Capas por página ----------------
@@ -2241,14 +2270,17 @@ void CanvasWidget::zoomByFactor(double factor, const QPointF& anchor) {
 }
 
 void CanvasWidget::showZoomed() {
-    if (!tabletUi()) { // el PC dibuja nítido cada paso
+    if (!tabletUi() && !m_streamMode) { // el PC dibuja nítido cada paso salvo en modo transmisión
         m_viewportSettleTimer->stop();
         invalidateStaticCache();
         return;
     }
     m_zooming = true;
-    m_viewportSettleTimer->start(90);
-    update();
+    m_viewportSettleTimer->start(m_streamMode ? 150 : 90);
+    if (m_streamMode)
+        requestInkUpdate(rect());
+    else
+        update();
 }
 
 void CanvasWidget::animateViewport(const Viewport& target) {
@@ -3050,11 +3082,14 @@ void CanvasWidget::showScrolled() {
             const bool hasFractional = std::abs(dx - std::round(dx)) > 1e-3
                                     || std::abs(dy - std::round(dy)) > 1e-3;
             if (hasFractional)
-                m_viewportSettleTimer->start(90);
+                m_viewportSettleTimer->start(m_streamMode ? 150 : 90);
             else
                 m_viewportSettleTimer->stop();
         }
-        update();
+        if (m_streamMode)
+            requestInkUpdate(rect());
+        else
+            update();
     } else {
         if (m_viewportSettleTimer)
             m_viewportSettleTimer->stop();
