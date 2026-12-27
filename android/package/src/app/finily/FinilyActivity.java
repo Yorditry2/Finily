@@ -49,6 +49,7 @@ public class FinilyActivity extends QtActivity {
 
     private static final int PICK_LIBRARY = 0xF1;
     private static final int TAKE_PHOTO = 0xF2;
+    private static final int REQ_RECORD_AUDIO = 0xF3;
     private static final int RECOVERY_STARTED = 0, RECOVERY_WRONG_FOLDER = 1, RECOVERY_DONE = 2;
     private static final String STORAGE = "com.android.externalstorage.documents";
     private static final String LIBRARY_ID = "primary:Documents/Finily";
@@ -82,6 +83,24 @@ public class FinilyActivity extends QtActivity {
         super.onCreate(null);
         useFastestScreen();
         installImeInsetTracker();
+    }
+
+    public void requestRecordAudioPermission() {
+        m_handler.post(() -> {
+            final List<String> perms = new ArrayList<>();
+            if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+                    != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                perms.add(android.Manifest.permission.RECORD_AUDIO);
+            }
+            if (Build.VERSION.SDK_INT >= 33
+                    && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                    != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                perms.add(android.Manifest.permission.POST_NOTIFICATIONS);
+            }
+            if (!perms.isEmpty()) {
+                requestPermissions(perms.toArray(new String[0]), REQ_RECORD_AUDIO);
+            }
+        });
     }
 
     private void installImeInsetTracker() {

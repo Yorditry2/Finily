@@ -54,7 +54,9 @@ bool AudioSession::startRecording(const QString& notebookPath, int startPage) {
         && QJniObject::callStaticMethod<jboolean>("app/finily/FinilyAudioService", "hasRecordPermission",
                                                   "(Landroid/content/Context;)Z", ctx.object());
     if (!allowed) {
-        emit errorOccurred(tr("Concede el permiso de micrófono a Finily para grabar la clase"));
+        if (ctx.isValid())
+            ctx.callMethod<void>("requestRecordAudioPermission", "()V");
+        emit errorOccurred(tr("Acepta el permiso de micrófono y toca Grabar clase de nuevo"));
         return false;
     }
     const QString path = AudioNotesStore::nextRecordingFilePath(notebookPath, QStringLiteral("m4a"));
