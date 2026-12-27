@@ -189,9 +189,17 @@ void CanvasWidget::beginInput(const QPointF& screenPos,
         m_zoomAnimation->stop();
         invalidateStaticCache();
     }
-    clearPenCursor();
-    clearEraserCursor();
     const QPointF world = screenToWorld(screenPos);
+    const bool showPenOnDown = tabletUi() && isHardwarePen && !isEraserTip && !m_spaceHeld
+        && (m_tool == ToolType::Pen || m_tool == ToolType::Ballpoint
+            || m_tool == ToolType::Highlighter || m_tool == ToolType::Laser
+            || m_tool == ToolType::Shape || m_tool == ToolType::Polyline
+            || m_presentationMode);
+    if (showPenOnDown)
+        updatePenCursor(world, true);
+    else
+        clearPenCursor();
+    clearEraserCursor();
     const bool hadTextEditorOpen = (m_textEditor != nullptr)
         || (m_textEditorClosedMs > 0 && (nowMs() - m_textEditorClosedMs) < 180);
     const bool mayOpenTextEditor = !hadTextEditorOpen && !isEraserTip && !m_spaceHeld
@@ -228,6 +236,15 @@ void CanvasWidget::beginInput(const QPointF& screenPos,
             update();
             return;
         }
+    }
+    if (m_touchSelectionActive && !isHardwarePen && !isEraserTip && !m_spaceHeld && button == Qt::LeftButton) {
+        m_activeGuides.clear();
+        if (isCroppingImage()) {
+            beginCropDrag(world);
+            return;
+        }
+        tryBeginSelectTool(world);
+        return;
     }
     if ((isEraserTip || m_tool == ToolType::Eraser) && button == Qt::LeftButton) {
         if (m_hwAutoTimer)
@@ -438,7 +455,8 @@ void CanvasWidget::updateHoverCursors(const QPointF& world, bool eraser, Qt::Key
     }
     const bool showPen = !eraser && !m_spaceHeld
         && (m_tool == ToolType::Pen || m_tool == ToolType::Ballpoint
-            || m_tool == ToolType::Highlighter || m_tool == ToolType::Laser);
+            || m_tool == ToolType::Highlighter || m_tool == ToolType::Laser
+            || (tabletUi() && (m_tool == ToolType::Shape || m_tool == ToolType::Polyline || m_presentationMode)));
     updatePenCursor(world, showPen);
     updateEraserCursor(world, eraser || (m_tool == ToolType::Eraser));
 }

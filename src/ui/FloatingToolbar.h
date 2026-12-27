@@ -100,6 +100,8 @@ public:
     void closeOpenModal();
     void closeTransientPopovers();
     bool handleEscape();
+    void setPresentationMode(bool enabled);
+    bool presentationMode() const { return m_presentMode; }
 
     void importPdfDialog();
     void exportPdfDialog();
@@ -267,6 +269,8 @@ private:
     AudioSession* m_audioSession = nullptr;
     EditorAudioPill* m_audioPill = nullptr;
     EditorAudioPopover* m_audioPopover = nullptr;
+    QWidget* m_presentPill = nullptr;
+    bool m_presentMode = false;
     std::array<EditorSheet*, 4> sheets() const;
     bool sheetOpen() const;
 

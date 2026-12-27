@@ -598,6 +598,12 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
         segments(QStringLiteral("cursorSize"), QStringLiteral("Tamaño"), {QStringLiteral("Pequeño"), QStringLiteral("Normal"), QStringLiteral("Grande")},
                  m_canvas->cursorSize());
         note(QStringLiteral("Se ve al escribir y al resaltar, siempre del color que uses."));
+        if (tabletUi()) {
+            rows.append(Row{Row::Gap});
+            title(QStringLiteral("Presentación"));
+            rows.append({Row::Action, QStringLiteral("present"), QStringLiteral("Iniciar modo presentar")});
+            note(QStringLiteral("Oculta las barras para dictar clase o grabar pantalla mostrando solo tu hoja y el puntero."));
+        }
     } else if (m_section == QLatin1String("rapida")) {
         const NewDocumentSpec quick = LibraryStore::quickNoteSpec();
         const QColor paper = quickPaper(quick);
@@ -753,6 +759,9 @@ void EditorSettingsModal::onTapped(const QString& id) {
     } else if (id == QLatin1String("recover")) {
         closeSheet();
         emit recoverRequested();
+    } else if (id == QLatin1String("present")) {
+        closeSheet();
+        emit presentRequested();
     } else if (id.startsWith(QLatin1String("hwFont_"))) {
         if (m_canvas) {
             HandwritingBeautifyConfig cfg = m_canvas->handwritingConfig();

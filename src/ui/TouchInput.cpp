@@ -218,11 +218,15 @@ void TouchInput::handleTouch(QTouchEvent* event) {
             if (m_mode == Mode::Mouse)
                 dropMouse();
         }
+        clearTouchSelection();
+        m_allowFingerTapSelect = false;
         m_mode = Mode::Idle;
     }
     if (event->type() == QEvent::TouchEnd || downCount == 0) {
         if (!finishTap())
             finish(lifted);
+        clearTouchSelection();
+        m_allowFingerTapSelect = false;
         m_mode = Mode::Idle;
         m_onTextInput = false;
         return;
@@ -259,6 +263,8 @@ void TouchInput::begin(const QPointF& pos) {
         m_target = canvas;
     m_onCanvas = canvas != nullptr;
     m_onTextInput = !m_onCanvas && isTextInputWidget(m_target);
+    m_allowFingerTapSelect = false;
+    clearTouchSelection();
     if (penBlocksCanvas(canvas)) {
         m_mode = Mode::Ignored;
         return;
@@ -273,9 +279,19 @@ void TouchInput::begin(const QPointF& pos) {
         m_holdTimer.start();
         m_menuTimer.start();
     } else if (fingerPans(*canvas)) {
-        if (onSheetTouched)
-            onSheetTouched();
-        m_menuTimer.start();
+        const QPointF canvasPos = pos - QPointF(canvas->mapTo(m_root, QPoint(0, 0)));
+        if (canvas->tool() != ToolType::Hand && canvas->canFingerManipulateSelectionAt(canvasPos)) {
+            m_touchSelectCanvas = canvas;
+            canvas->setTouchSelectionActive(true);
+            m_onCanvas = false;
+            m_decided = true;
+            m_holdTimer.start();
+        } else {
+            if (onSheetTouched)
+                onSheetTouched();
+            m_allowFingerTapSelect = (canvas->tool() != ToolType::Hand);
+            m_menuTimer.start();
+        }
     } else {
         if (onSheetTouched && !canvas->isInlineTextEditing() && !canvas->hasSelection())
             onSheetTouched();
@@ -361,7 +377,9 @@ void TouchInput::moveTwo(const QPointF& a, const QPointF& b) {
             } else {
                 dropMouse();
             }
+            clearTouchSelection();
         }
+        m_allowFingerTapSelect = false;
         if (canvas)
             m_onCanvas = true;
         m_mode = Mode::Pinch;
@@ -416,7 +434,13 @@ void TouchInput::finish(const QPointF& pos) {
     switch (m_mode) {
     case Mode::Waiting:
         if (m_onCanvas) {
-            break; // un toque con el dedo no escribe
+            if (m_allowFingerTapSelect) {
+                if (auto* canvas = qobject_cast<CanvasWidget*>(m_target.data())) {
+                    const QPointF canvasPos = pos - QPointF(canvas->mapTo(m_root, QPoint(0, 0)));
+                    canvas->touchTapAt(canvasPos);
+                }
+            }
+            break; // un toque corto selecciona en tableta, sin dibujar tinta
         }
         pressMouse(Qt::LeftButton);
         [[fallthrough]];
@@ -451,8 +475,17 @@ void TouchInput::cancel() {
             canvas->cancelInteraction();
         dropMouse();
     }
+    clearTouchSelection();
+    m_allowFingerTapSelect = false;
     if (m_mode != Mode::Idle)
         m_mode = Mode::Ignored;
+}
+
+void TouchInput::clearTouchSelection() {
+    if (m_touchSelectCanvas) {
+        m_touchSelectCanvas->setTouchSelectionActive(false);
+        m_touchSelectCanvas.clear();
+    }
 }
 
 bool TouchInput::penBlocksCanvas(const CanvasWidget* canvas) const {

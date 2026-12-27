@@ -48,6 +48,8 @@
 #include <QScopeGuard>
 #include <QScrollArea>
 #include <QMouseEvent>
+#include <QPointingDevice>
+#include <QTabletEvent>
 #include <QWheelEvent>
 #include <QPlainTextEdit>
 #include <QScrollBar>
@@ -3083,6 +3085,57 @@ private slots:
         pop.applyEditorTheme(true);
         const QPixmap dark = pop.grab();
         QVERIFY(!dark.isNull());
+    }
+
+    void tabletPresentationModeAndVisiblePenCursor() {
+        const ScopedTestPaths paths;
+        const bool hadTablet = qEnvironmentVariableIsSet("FINILY_TABLET");
+        const QByteArray oldTablet = qgetenv("FINILY_TABLET");
+        qputenv("FINILY_TABLET", "1");
+        auto restore = qScopeGuard([hadTablet, oldTablet] {
+            if (hadTablet)
+                qputenv("FINILY_TABLET", oldTablet);
+            else
+                qunsetenv("FINILY_TABLET");
+        });
+
+        QWidget host;
+        host.resize(1200, 800);
+        CanvasWidget c(&host);
+        c.setGeometry(host.rect());
+        c.newDocument();
+        FloatingToolbar bar(&c, &host);
+        bar.setGeometry(host.rect());
+        host.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&host));
+
+        auto* top = bar.findChild<EditorTopBar*>();
+        auto* tools = bar.findChild<EditorToolsBar*>();
+        auto* options = bar.findChild<EditorOptionsBar*>();
+        QVERIFY(top && tools && options);
+        QVERIFY(top->isVisible());
+
+        bar.setPresentationMode(true);
+        QVERIFY(bar.presentationMode());
+        QVERIFY(c.presentationMode());
+        QVERIFY(!top->isVisible());
+        QVERIFY(!tools->isVisible());
+        QVERIFY(!options->isVisible());
+
+        // Hover con lápiz muestra el puntero personalizado en tableta sin errores.
+        static const QPointingDevice dev(QStringLiteral("spen"), 88, QInputDevice::DeviceType::Stylus,
+                                         QPointingDevice::PointerType::Pen,
+                                         QInputDevice::Capability::Position | QInputDevice::Capability::Pressure, 1, 3);
+        QTabletEvent hover(QEvent::TabletMove, &dev, {400, 300}, {400, 300},
+                           0.0, 0, 0, 0, 0, 0, Qt::NoModifier, Qt::NoButton, Qt::NoButton);
+        QApplication::sendEvent(&c, &hover);
+        const QPixmap pm = c.grab();
+        QVERIFY(!pm.isNull());
+
+        bar.setPresentationMode(false);
+        QVERIFY(!bar.presentationMode());
+        QVERIFY(!c.presentationMode());
+        QVERIFY(top->isVisible());
     }
 };
 

@@ -206,6 +206,19 @@ bool CanvasWidget::tryBeginSelectTool(const QPointF& world) {
         if (hitTextBody(t, world, textTol)) {
             if (!m_touchSelectionActive)
                 return false;
+            const bool alreadySelected = (m_selectedTextId == t.id);
+            if (!t.groupId.isEmpty()) {
+                selectTogether(t.id, world);
+                return true;
+            }
+            if (t.locked) {
+                clearSelection();
+                m_selectedTextId = t.id;
+                m_mode = InteractionMode::None;
+                invalidateStaticCache();
+                emit stateChanged();
+                return true;
+            }
             clearSelection();
             m_selectedTextId = t.id;
             m_snapshotBeforeTextEdit = currentSnapshot();
@@ -217,7 +230,7 @@ bool CanvasWidget::tryBeginSelectTool(const QPointF& world) {
             m_textOriginalQuad = textOrientedQuad(t);
             m_textStartAngle = 0.0;
             m_textDragStartWorld = world;
-            m_textTapEdits = false;
+            m_textTapEdits = (alreadySelected && !t.isLatex && !t.locked);
             m_textHandleIndex = -1;
             m_mode = InteractionMode::TextMove;
             invalidateStaticCache();
@@ -292,11 +305,185 @@ bool CanvasWidget::tryBeginSelectTool(const QPointF& world) {
     }
 
     clearSelection();
+    if (m_touchSelectionActive && m_tool != ToolType::Select) {
+        invalidateStaticCache();
+        emit stateChanged();
+        update();
+        return true;
+    }
     m_mode = InteractionMode::LassoDraw;
     m_lassoRectOrigin = world;
     m_lassoPolygon.append(world);
     update();
     return true;
+}
+
+void CanvasWidget::setTouchSelectionActive(bool active) {
+    m_touchSelectionActive = active;
+}
+
+bool CanvasWidget::canFingerManipulateSelectionAt(const QPointF& canvasPos) const {
+    if (isCroppingImage())
+        return true;
+    if (!hasSelection())
+        return false;
+    const QPointF world = screenToWorld(canvasPos);
+    const double zoom = std::max(0.05, m_doc.viewport().zoom);
+    const double handleTol = 14.0 / zoom;
+    const double turnTolPx = 18.0;
+    const double textTol = 12.0 / zoom;
+
+    if (const auto* shape = findShapeById(m_selectedShapeId)) {
+        if (hitTestHandle(*shape, world, handleTol) >= 0
+            || hitTestResizeHandle(*shape, world, zoom) >= 0
+            || (canTurnShape(*shape)
+                && pointDistance(world, shapeTurnHandle(*shape, zoom, activeFiniteSheetRect())) * zoom <= turnTolPx)
+            || hitTestShape(*shape, world, handleTol)
+            || containsShapeInterior(*shape, world)) {
+            return true;
+        }
+    }
+    for (const auto& image : m_doc.images()) {
+        if (image.id == m_selectedImageId && !image.isPdfPage) {
+            if (hitTestImageHandle(image, world, zoom) >= 0
+                || image.rect.contains(unrotateImagePoint(image, world))) {
+                return true;
+            }
+        }
+    }
+    for (const auto& t : m_doc.texts()) {
+        if (t.id == m_selectedTextId) {
+            if ((!t.locked && hitTestTextHandle(t, world) >= 0)
+                || hitTextBody(t, world, textTol)) {
+                return true;
+            }
+        }
+    }
+    if (hasLassoSelection()) {
+        if (hitTestLassoHandle(m_lassoBounds, world, zoom) >= 0 || m_lassoBounds.contains(world))
+            return true;
+    }
+    return false;
+}
+
+bool CanvasWidget::touchTapAt(const QPointF& canvasPos) {
+    if (m_textEditor) {
+        finishTextEditor(true);
+        return true;
+    }
+    if (isCroppingImage())
+        return false;
+
+    const QPointF world = screenToWorld(canvasPos);
+    const double zoom = std::max(0.05, m_doc.viewport().zoom);
+    const double tol = 14.0 / zoom;
+    const double textTol = 12.0 / zoom;
+
+    const auto& texts = m_doc.texts();
+    for (qsizetype i = texts.size(); i-- > 0;) {
+        const TextItem& t = texts.at(i);
+        if (t.id == m_selectedTextId && hitTextBody(t, world, textTol)) {
+            if (!t.isLatex && !t.locked)
+                beginTextEditAt(canvasPos, world);
+            return true;
+        }
+    }
+
+    auto pickShape = [&](const ShapeItem& s) {
+        clearSelection();
+        if (!s.groupId.isEmpty() || !s.shadeBoundary.isEmpty())
+            expandLassoSelection(s.id);
+        else
+            m_selectedShapeId = s.id;
+    };
+
+    bool selected = false;
+    // 1. Textos
+    for (qsizetype i = texts.size(); i-- > 0;) {
+        const TextItem& t = texts.at(i);
+        if (!t.baseLayer && hitTextBody(t, world, textTol)) {
+            clearSelection();
+            if (!t.groupId.isEmpty())
+                expandLassoSelection(t.id);
+            else
+                m_selectedTextId = t.id;
+            selected = true;
+            break;
+        }
+    }
+    // 2. Contornos de figuras (sin regiones sombreadas)
+    const auto& shapes = m_doc.shapes();
+    if (!selected) {
+        for (auto it = shapes.crbegin(); it != shapes.crend(); ++it) {
+            if (!it->baseLayer && it->kind != ShapeKind::ShadedRegion && hitTestShape(*it, world, tol)) {
+                pickShape(*it);
+                selected = true;
+                break;
+            }
+        }
+    }
+    // 3. Trazos libres
+    if (!selected) {
+        const auto& strokes = m_doc.strokes();
+        for (auto it = strokes.crbegin(); it != strokes.crend(); ++it) {
+            if (hitTestStroke(*it, world, tol)) {
+                clearSelection();
+                if (!it->groupId.isEmpty()) {
+                    expandLassoSelection(it->id);
+                } else {
+                    m_selectedStrokeIds.insert(it->id);
+                    m_lassoBounds = computeSelectionBounds(strokes, shapes, m_selectedStrokeIds, {});
+                }
+                selected = true;
+                break;
+            }
+        }
+    }
+    // 4. Interiores de figuras (primero contorno normal, luego sombreados)
+    if (!selected) {
+        for (const bool shading : {false, true}) {
+            for (auto it = shapes.crbegin(); it != shapes.crend(); ++it) {
+                if (!it->baseLayer && (it->kind == ShapeKind::ShadedRegion) == shading
+                    && containsShapeInterior(*it, world)) {
+                    pickShape(*it);
+                    selected = true;
+                    break;
+                }
+            }
+            if (selected)
+                break;
+        }
+    }
+    // 5. Imágenes (no PDF)
+    if (!selected) {
+        const auto& images = m_doc.images();
+        for (auto it = images.crbegin(); it != images.crend(); ++it) {
+            if (!it->isPdfPage && !it->baseLayer && it->rect.contains(unrotateImagePoint(*it, world))) {
+                clearSelection();
+                if (!it->groupId.isEmpty())
+                    expandLassoSelection(it->id);
+                else
+                    m_selectedImageId = it->id;
+                selected = true;
+                break;
+            }
+        }
+    }
+
+    if (selected) {
+        invalidateStaticCache();
+        emit stateChanged();
+        update();
+        return true;
+    }
+    if (hasSelection()) {
+        clearSelection();
+        invalidateStaticCache();
+        emit stateChanged();
+        update();
+        return true;
+    }
+    return false;
 }
 
 bool CanvasWidget::isPointInsideSelectionHandlesOrBounds(const QPointF& screenPos) const {

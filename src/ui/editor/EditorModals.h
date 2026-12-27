@@ -38,6 +38,7 @@ signals:
     void barsChanged(); // tamaño o fijadas
     void padActionsChanged();
     void toolKeysChanged();
+    void presentRequested();
     void message(const QString& text);
 
 protected:

@@ -229,6 +229,11 @@ public:
     void setToolColorIndex(ToolType tool, int idx);
     // Con el dedo: al llegar al final la hoja cede un poco y vuelve sola al soltar.
     void touchScroll(const QPointF& delta) { scrollBy(delta, true); }
+    bool canFingerManipulateSelectionAt(const QPointF& canvasPos) const;
+    bool touchTapAt(const QPointF& canvasPos);
+    void setTouchSelectionActive(bool active);
+    bool presentationMode() const { return m_presentationMode; }
+    void setPresentationMode(bool enabled);
     void releasePull();
     bool isPulled() const { return !m_pullShown.isNull(); }
     void setCustomSwatchColor(ToolType tool, const QColor& color, bool live = false);
@@ -1131,6 +1136,7 @@ private:
     std::function<bool(int)> m_notesPageInSplit;
     std::function<void()> m_cropToOtherSide;
     bool m_touchSelectionActive = false;
+    bool m_presentationMode = false;
 
     // Composición de un cuadro (área `dirty`, lógica) sobre `p`: la comparten el camino raster
     // (paintEvent) y el GPU (GpuCanvasSurface compone en su espejo CPU y sube el rect sucio).

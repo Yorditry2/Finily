@@ -47,6 +47,7 @@ private:
     void moveTwo(const QPointF& a, const QPointF& b);
     void finish(const QPointF& pos);
     void cancel();
+    void clearTouchSelection();
     bool penBlocksCanvas(const CanvasWidget* canvas) const;
     void cancelCanvasPalm(bool restoreViewport);
     void watchTap(const QTouchEvent& event);
@@ -69,6 +70,8 @@ private:
     Mode m_mode = Mode::Idle;
     bool m_onCanvas = false;
     bool m_onTextInput = false;
+    bool m_allowFingerTapSelect = false;
+    QPointer<CanvasWidget> m_touchSelectCanvas;
     bool m_decided = false;   // ya se sabe si este dedo desplaza o arrastra
     bool m_penDown = false;
     bool m_penInProximity = false;

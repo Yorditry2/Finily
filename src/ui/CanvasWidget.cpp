@@ -1505,6 +1505,17 @@ void CanvasWidget::setPalmRejectionEnabled(bool enabled) {
     emit stateChanged();
 }
 
+void CanvasWidget::setPresentationMode(bool enabled) {
+    if (m_presentationMode == enabled)
+        return;
+    m_presentationMode = enabled;
+    if (enabled)
+        clearSelection();
+    updateCursorShape();
+    update();
+    emit stateChanged();
+}
+
 void CanvasWidget::setStylusOnlyNavigation(bool enabled) {
     if (m_stylusOnlyNavigation == enabled)
         return;
@@ -2269,6 +2280,14 @@ void CanvasWidget::tabletEvent(QTabletEvent* event) {
                        true, useEraser, Qt::LeftButton, event->modifiers());
             updateCursorShape();
             return;
+        }
+        if (tabletUi() && !useEraser) {
+            const bool showPen = !m_spaceHeld
+                && (m_tool == ToolType::Pen || m_tool == ToolType::Ballpoint
+                    || m_tool == ToolType::Highlighter || m_tool == ToolType::Laser
+                    || m_tool == ToolType::Shape || m_tool == ToolType::Polyline
+                    || m_presentationMode);
+            updatePenCursor(screenToWorld(event->position()), showPen);
         }
         moveInput(event->position(), event->pressure(), event->xTilt(), event->yTilt(),
                   true, useEraser, event->modifiers());

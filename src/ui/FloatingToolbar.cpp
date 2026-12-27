@@ -12,6 +12,7 @@
 #include "platform/AudioSession.h"
 #include "ui/CanvasWidget.h"
 #include "ui/PointerLibrary.h"
+#include "ui/UiIcons.h"
 #include "ui/editor/EditorAudioPanel.h"
 #include "ui/editor/EditorChrome.h"
 #include "ui/editor/EditorColorPopover.h"
@@ -65,6 +66,129 @@ bool toolDraws(ToolType t) {
 QPointF pointerPos(const QEvent* event) {
     return static_cast<const QSinglePointEvent*>(event)->position();
 }
+
+// Cápsula mínima para presentar en tableta: pluma, láser, borrador, cambio de página, contraer y salir.
+class EditorPresentPill : public QWidget {
+public:
+    explicit EditorPresentPill(QWidget* parent = nullptr) : QWidget(parent) {
+        m_pal = editorPaletteFor(false);
+        setCursor(Qt::PointingHandCursor);
+        updateSize();
+        hide();
+    }
+
+    std::function<void(ToolType)> onSelectTool;
+    std::function<void(int)> onPageStep;
+    std::function<void()> onExit;
+    std::function<void()> onLayoutChanged;
+
+    void applyEditorTheme(bool dark) {
+        m_dark = dark;
+        m_pal = editorPaletteFor(dark);
+        update();
+    }
+
+    void syncState(ToolType tool, int page, int totalPages) {
+        m_tool = tool;
+        m_page = page;
+        m_totalPages = std::max(1, totalPages);
+        update();
+    }
+
+    void setCollapsed(bool collapsed) {
+        if (m_collapsed == collapsed)
+            return;
+        m_collapsed = collapsed;
+        updateSize();
+        if (onLayoutChanged)
+            onLayoutChanged();
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        if (m_collapsed) {
+            p.setOpacity(0.42);
+            const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+            p.setPen(QPen(m_pal.sep, 1.0));
+            p.setBrush(m_pal.panel);
+            p.drawEllipse(r);
+            paintUiIcon(&p, r.adjusted(9.0, 9.0, -9.0, -9.0), QStringLiteral("expand"), m_pal.text);
+            return;
+        }
+        const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+        p.setPen(QPen(m_pal.sep, 1.0));
+        p.setBrush(m_pal.panel);
+        p.drawRoundedRect(r, 19.0, 19.0);
+
+        const auto drawBtn = [&](const QRectF& box, const QString& icon, bool active, bool danger = false) {
+            if (active) {
+                p.setPen(Qt::NoPen);
+                p.setBrush(m_pal.selectionBlue);
+                p.drawEllipse(box);
+            }
+            const QColor col = active ? Qt::white : (danger ? m_pal.danger : m_pal.text);
+            paintUiIcon(&p, box.adjusted(6.0, 6.0, -6.0, -6.0), icon, col);
+        };
+        drawBtn(slotRect(0), QStringLiteral("pen"), m_tool == ToolType::Pen || m_tool == ToolType::Ballpoint);
+        drawBtn(slotRect(1), QStringLiteral("laser"), m_tool == ToolType::Laser);
+        drawBtn(slotRect(2), QStringLiteral("er"), m_tool == ToolType::Eraser);
+
+        p.setPen(QPen(m_pal.sep, 1.0));
+        p.drawLine(QPointF(108.0, 9.0), QPointF(108.0, height() - 9.0));
+
+        drawBtn(prevRect(), QStringLiteral("chevL"), false);
+        p.setFont(editorTabularFont(12.0, QFont::DemiBold));
+        p.setPen(m_pal.text2);
+        p.drawText(QRectF(142.0, 0.0, 44.0, height()), Qt::AlignCenter,
+                   QStringLiteral("%1/%2").arg(m_page + 1).arg(m_totalPages));
+        drawBtn(nextRect(), QStringLiteral("chevR"), false);
+
+        p.setPen(QPen(m_pal.sep, 1.0));
+        p.drawLine(QPointF(218.0, 9.0), QPointF(218.0, height() - 9.0));
+
+        drawBtn(collapseRect(), QStringLiteral("minus"), false);
+        drawBtn(exitRect(), QStringLiteral("x"), false, true);
+    }
+
+    void mouseReleaseEvent(QMouseEvent* event) override {
+        if (event->button() != Qt::LeftButton)
+            return;
+        if (m_collapsed) {
+            setCollapsed(false);
+            return;
+        }
+        const QPointF pt = event->position();
+        if (slotRect(0).contains(pt)) { if (onSelectTool) onSelectTool(ToolType::Pen); }
+        else if (slotRect(1).contains(pt)) { if (onSelectTool) onSelectTool(ToolType::Laser); }
+        else if (slotRect(2).contains(pt)) { if (onSelectTool) onSelectTool(ToolType::Eraser); }
+        else if (prevRect().contains(pt)) { if (onPageStep) onPageStep(-1); }
+        else if (nextRect().contains(pt)) { if (onPageStep) onPageStep(1); }
+        else if (collapseRect().contains(pt)) { setCollapsed(true); }
+        else if (exitRect().contains(pt)) { if (onExit) onExit(); }
+    }
+
+    void tabletEvent(QTabletEvent* event) override {
+        event->ignore();
+    }
+
+private:
+    void updateSize() { setFixedSize(m_collapsed ? 36 : 292, m_collapsed ? 36 : 38); }
+    static QRectF slotRect(int i) { return QRectF(8.0 + i * 32.0, 4.0, 30.0, 30.0); }
+    static QRectF prevRect() { return QRectF(112.0, 4.0, 30.0, 30.0); }
+    static QRectF nextRect() { return QRectF(186.0, 4.0, 30.0, 30.0); }
+    static QRectF collapseRect() { return QRectF(224.0, 4.0, 30.0, 30.0); }
+    static QRectF exitRect() { return QRectF(256.0, 4.0, 30.0, 30.0); }
+
+    EditorPalette m_pal;
+    bool m_dark = false;
+    bool m_collapsed = false;
+    ToolType m_tool = ToolType::Pen;
+    int m_page = 0;
+    int m_totalPages = 1;
+};
 
 // El hueco donde caería una barra al soltarla.
 class DockHint : public QWidget {
@@ -558,6 +682,23 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
     connect(m_audioPill, &EditorAudioPill::openPanelRequested, this, [this](const QRect& anchor) {
         openAudioPanel(anchor);
     });
+    auto* presentPill = new EditorPresentPill(this);
+    m_presentPill = presentPill;
+    presentPill->onSelectTool = [this](ToolType tool) {
+        if (m_canvas) {
+            m_canvas->setTool(tool);
+            refreshFromCanvas();
+        }
+    };
+    presentPill->onPageStep = [this](int step) {
+        if (m_canvas) {
+            const int target = std::clamp(m_canvas->currentPageIndex() + step, 0, std::max(0, m_canvas->pageCount() - 1));
+            m_canvas->goToPage(target);
+            refreshFromCanvas();
+        }
+    };
+    presentPill->onExit = [this] { setPresentationMode(false); };
+    presentPill->onLayoutChanged = [this] { positionAll(); };
     connect(m_magnifier, &EditorMagnifier::targetRectChanged, this, [this] {
         if (m_magnifierFrame && m_canvas)
             m_magnifierFrame->syncFrom(m_magnifier, m_canvas);
@@ -645,6 +786,7 @@ void FloatingToolbar::linkSettings(EditorSettingsModal* modal) {
     });
     connect(modal, &EditorSettingsModal::padActionsChanged, this, &FloatingToolbar::padActionsChanged);
     connect(modal, &EditorSettingsModal::toolKeysChanged, this, &FloatingToolbar::toolKeysChanged);
+    connect(modal, &EditorSettingsModal::presentRequested, this, [this] { setPresentationMode(true); });
 }
 
 void FloatingToolbar::usePen(int index) {
@@ -894,7 +1036,30 @@ bool FloatingToolbar::handleEscape() {
         m_magnifier->closeMagnifier();
         return true;
     }
+    if (m_presentMode) {
+        setPresentationMode(false);
+        return true;
+    }
     return false;
+}
+
+void FloatingToolbar::setPresentationMode(bool enabled) {
+    if (!tabletUi()) {
+        m_presentMode = false;
+        return;
+    }
+    if (m_presentMode == enabled)
+        return;
+    m_presentMode = enabled;
+    closeTransientPopovers();
+    closeElements();
+    if (enabled && m_magnifier && m_magnifier->isOpen())
+        m_magnifier->closeMagnifier();
+    if (m_canvas)
+        m_canvas->setPresentationMode(enabled);
+    if (enabled && m_presentPill)
+        static_cast<EditorPresentPill*>(m_presentPill)->setCollapsed(false);
+    positionAll();
 }
 
 void FloatingToolbar::setNotebookTabs(const QVector<TabEntry>& tabs) {
@@ -954,6 +1119,8 @@ void FloatingToolbar::applyThemeToAll(bool dark) {
         m_audioPill->applyEditorTheme(dark);
     if (m_audioPopover)
         m_audioPopover->applyEditorTheme(dark);
+    if (m_presentPill)
+        static_cast<EditorPresentPill*>(m_presentPill)->applyEditorTheme(dark);
     m_elementsPanel->applyEditorTheme(dark);
     if (m_pagesViewer)
         m_pagesViewer->applyEditorTheme(dark);
@@ -1005,6 +1172,8 @@ void FloatingToolbar::refreshFromCanvas() {
     else if (m_openPopover == m_colorPopover) m_colorPopover->setBarColors(m_canvas->toolPalette(m_colorTargetTool));
 
     m_pagesViewer->syncActivePageOnly();
+    if (m_presentMode && m_presentPill)
+        static_cast<EditorPresentPill*>(m_presentPill)->syncState(m_canvas->tool(), m_canvas->currentPageIndex(), m_canvas->pageCount());
 
     positionAll();
 }
@@ -1279,12 +1448,14 @@ void FloatingToolbar::setTopHidden(bool hidden) {
 }
 
 void FloatingToolbar::openMoreMenu(const QRect& anchor) {
-    enum { Photo, Audio, Paper, Export, Fit, OneSide, Settings };
+    enum { Photo, Audio, Present, Paper, Export, Fit, OneSide, Settings };
     QVector<EditorDropdownItem> items;
 #ifdef Q_OS_ANDROID
     items.append({Photo, tr("Tomar foto"), {}, QStringLiteral("camera")});
 #endif
     items.append({Audio, tr("Grabar clase"), {}, QStringLiteral("mic")});
+    if (tabletUi())
+        items.append({Present, tr("Presentar"), {}, QStringLiteral("expand")});
     items.append({Paper, tr("Papel"), {}, QStringLiteral("paper")});
     items.append({Export, tr("Exportar"), {}, QStringLiteral("export")});
     items.append({Fit, tr("Centrar la hoja"), {}, QStringLiteral("expand")});
@@ -1295,6 +1466,7 @@ void FloatingToolbar::openMoreMenu(const QRect& anchor) {
         switch (id) {
         case Photo: takePhotoAction(); break;
         case Audio: openAudioPanel(anchor); break;
+        case Present: setPresentationMode(true); break;
         case Paper: openPaperPanel(anchor); break;
         case Export: exportPdfDialog(); break;
         case Fit: m_canvas->resetViewport(); break;
@@ -1362,6 +1534,43 @@ void FloatingToolbar::positionAll() {
     const int H = height();
     if (W <= 0 || H <= 0)
         return;
+
+    if (m_presentMode && tabletUi()) {
+        m_strips.clear();
+        for (QWidget* w : {static_cast<QWidget*>(m_topBar), m_topLine,
+                           static_cast<QWidget*>(m_toolsBar), static_cast<QWidget*>(m_optionsBar),
+                           static_cast<QWidget*>(m_pageCapsule), static_cast<QWidget*>(m_zoomPill),
+                           static_cast<QWidget*>(m_audioPill), static_cast<QWidget*>(m_magnifier),
+                           static_cast<QWidget*>(m_magnifierFrame), static_cast<QWidget*>(m_elementsPanel),
+                           static_cast<QWidget*>(m_pagesViewer)}) {
+            if (w && w->isVisible())
+                w->hide();
+        }
+        if (m_canvas)
+            m_canvas->setBarMargins(0, 0);
+        if (m_presentPill) {
+            if (m_canvas)
+                static_cast<EditorPresentPill*>(m_presentPill)->syncState(m_canvas->tool(), m_canvas->currentPageIndex(), m_canvas->pageCount());
+            m_presentPill->move(std::max(10, W - m_presentPill->width() - 14),
+                                std::max(10, H - m_presentPill->height() - 14));
+            m_presentPill->show();
+            m_presentPill->raise();
+        }
+        m_toast->setArea(rect());
+        if (m_confirm->isVisible())
+            m_confirm->setGeometry(rect());
+        for (EditorSheet* sheet : sheets())
+            if (sheet->isVisible())
+                sheet->setGeometry(rect());
+        updateOverlayMask();
+        if (const int h = topBarHeight(); h != m_lastTopBarHeight) {
+            m_lastTopBarHeight = h;
+            emit topBarHeightChanged();
+        }
+        return;
+    }
+    if (m_presentPill && m_presentPill->isVisible())
+        m_presentPill->hide();
 
     const bool fixed = EditorBar::isFixed();
     const bool topHidden = tabletUi() && readAppSetting(QStringLiteral("toolbar/topHidden"), false).toBool();
@@ -1575,6 +1784,7 @@ void FloatingToolbar::updateOverlayMask() {
                            static_cast<QWidget*>(m_pageCapsule),
                            static_cast<QWidget*>(m_zoomPill),
                            static_cast<QWidget*>(m_audioPill),
+                           m_presentPill,
                            static_cast<QWidget*>(m_magnifier),
                            static_cast<QWidget*>(m_magnifierFrame),
                            static_cast<QWidget*>(m_tooltipPill),
@@ -1584,9 +1794,9 @@ void FloatingToolbar::updateOverlayMask() {
             if (w && w->isVisibleTo(this)) {
                 const QPoint tl = (w->parentWidget() == this) ? w->pos() : w->mapTo(this, QPoint(0, 0));
                 const auto* bar = qobject_cast<EditorBar*>(w);
-                if ((bar && bar->seat() == EditorBar::Seat::Loose) || w == m_pageCapsule || w == m_zoomPill || w == m_audioPill) {
+                if ((bar && bar->seat() == EditorBar::Seat::Loose) || w == m_pageCapsule || w == m_zoomPill || w == m_audioPill || w == m_presentPill) {
                     const QRect exp = QRect(tl, w->size()).adjusted(-2, -2, 2, 2);
-                    const int rad = std::clamp(int(std::lround((w == m_pageCapsule ? 25.0 : (w == m_zoomPill || w == m_audioPill) ? 19.0 : std::min(w->width(), w->height()) * 0.5))) + 2,
+                    const int rad = std::clamp(int(std::lround((w == m_pageCapsule ? 25.0 : (w == m_zoomPill || w == m_audioPill || w == m_presentPill) ? 19.0 : std::min(w->width(), w->height()) * 0.5))) + 2,
                                                0, std::min(exp.width(), exp.height()) / 2);
                     const int d = rad * 2;
                     region += QRegion(exp.left() + rad, exp.top(), std::max(0, exp.width() - d), exp.height());

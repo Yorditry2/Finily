@@ -1,6 +1,7 @@
 #include "CanvasWidget.h"
 #include "CanvasWidgetInternal.h"
 #include "GpuCanvasSurface.h"
+#include "PointerLibrary.h"
 #include "editor/EditorTheme.h"
 #include "engine/GeometryEngine.h"
 #include "engine/InkEngine.h"
@@ -1483,6 +1484,36 @@ void CanvasWidget::composeFrame(QPainter& p, const QRect& dirty) {
         p.restore();
     }
 
+    if (m_showPenCursor && tabletUi()) {
+        p.save();
+        p.resetTransform();
+        p.setClipping(false);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        const QPointF tip = m_hoverWorldPos * vp.zoom + QPointF(vp.x, vp.y);
+        p.translate(tip);
+        if (m_tool == ToolType::Laser) {
+            const double r = std::clamp(6.0 * laserScale(), 3.0, 18.0);
+            QColor glow = m_laserColor;
+            glow.setAlpha(85);
+            p.setPen(Qt::NoPen);
+            p.setBrush(glow);
+            p.drawEllipse(QPointF(), r * 2.2, r * 2.2);
+            p.setBrush(m_laserColor);
+            p.drawEllipse(QPointF(), r, r);
+            p.setBrush(Qt::white);
+            p.drawEllipse(QPointF(), r * 0.4, r * 0.4);
+        } else {
+            static constexpr double kScale[3] = {0.75, 1.0, 1.5};
+            const double sc = kScale[std::clamp(m_cursorSize, 0, 2)];
+            p.scale(sc, sc);
+            const ThemeConfig curTheme = effectiveThemeConfig(m_doc.themeId(), m_doc.customBackground());
+            const QColor rawInk = (m_tool == ToolType::Highlighter) ? toolColor(ToolType::Highlighter) : m_color;
+            const QColor ink = resolveAdaptableInkColor(rawInk, curTheme.isDark);
+            paintPointer(p, PointerStyle(std::clamp(m_cursorStyle, 0, kPointerCount - 1)), ink, curTheme.isDark);
+        }
+        p.restore();
+    }
+
     if (m_textEditor && m_textEditor->isVisible()) {
         QString raw = m_textEditor->text().trimmed();
         bool showLatexPreview = m_textEditor->draft.isLatex;
@@ -1702,17 +1733,44 @@ void CanvasWidget::updateEraserCursor(const QPointF& world, bool visible) {
 }
 
 void CanvasWidget::clearPenCursor() {
+    if (!m_showPenCursor)
+        return;
     m_showPenCursor = false;
+    if (!m_penCursorRect.isEmpty())
+        update(m_penCursorRect);
     m_penCursorRect = {};
 }
 
 void CanvasWidget::updatePenCursor(const QPointF& world, bool visible) {
-    // El cursor de lápiz/resaltador/láser ya es un QCursor nativo del SO; no repintar
-    // el lienzo en cada evento de hover (evita 200 paintEvent/s innecesarios en Meet).
+    if (!tabletUi()) {
+        // En escritorio el cursor ya es nativo del SO; no repintar en cada hover (Meet).
+        m_hoverWorldPos = world;
+        m_showPenCursor = false;
+        m_penCursorRect = {};
+        Q_UNUSED(visible);
+        return;
+    }
+    if (!visible) {
+        clearPenCursor();
+        return;
+    }
+    const Viewport& vp = m_doc.viewport();
+    const QPointF tip = world * vp.zoom + QPointF(vp.x, vp.y);
+    static constexpr double kScale[3] = {0.75, 1.0, 1.5};
+    const double sc = kScale[std::clamp(m_cursorSize, 0, 2)];
+    const int pad = int(std::ceil(std::max(36.0 * sc, 16.0 * laserScale()))) + 6;
+    const QRect dirty = QRectF(tip.x() - pad, tip.y() - pad, pad * 2.0, pad * 2.0)
+        .toAlignedRect()
+        .intersected(rect());
+    if (m_showPenCursor && dirty == m_penCursorRect && pointDistance(world, m_hoverWorldPos) * vp.zoom < 0.75)
+        return;
+    if (m_showPenCursor && !m_penCursorRect.isEmpty())
+        update(m_penCursorRect);
     m_hoverWorldPos = world;
-    m_showPenCursor = false;
-    m_penCursorRect = {};
-    Q_UNUSED(visible);
+    m_showPenCursor = true;
+    m_penCursorRect = dirty;
+    if (!dirty.isEmpty())
+        update(dirty);
 }
 
 QRect CanvasWidget::shapePulseRect() const {

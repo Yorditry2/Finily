@@ -21,6 +21,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsAnimation;
+import android.view.WindowInsetsController;
 import android.view.WindowManager;
 
 import androidx.core.content.FileProvider;
@@ -83,6 +84,19 @@ public class FinilyActivity extends QtActivity {
         super.onCreate(null);
         useFastestScreen();
         installImeInsetTracker();
+        m_handler.post(this::applyImmersiveStickyBars);
+    }
+
+    // Oculta las barras del sistema para evitar gestos accidentales al escribir;
+    // un deslizamiento intencional desde el borde las muestra de forma temporal.
+    private void applyImmersiveStickyBars() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            final WindowInsetsController ctrl = getWindow().getInsetsController();
+            if (ctrl != null) {
+                ctrl.hide(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
+                ctrl.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            }
+        }
     }
 
     public void requestRecordAudioPermission() {
@@ -225,6 +239,7 @@ public class FinilyActivity extends QtActivity {
             m_touchForwarded = false;
         } else {
             refreshImeInset();
+            applyImmersiveStickyBars();
         }
     }
 

@@ -873,6 +873,128 @@ private slots:
         QCOMPARE(cancelCalls, 0);
     }
 
+    void smartOneFingerSelectAndEditWhileInPenMode() {
+        QWindow* w = m_root->windowHandle();
+        auto toWin = [this](const QPointF& canvasPos) {
+            return m_canvas->mapTo(m_root.get(), canvasPos.toPoint());
+        };
+        auto tapAt = [&](const QPointF& canvasPos) {
+            const QPoint p = toWin(canvasPos);
+            QTest::touchEvent(w, m_touch).press(0, p, w);
+            QTest::touchEvent(w, m_touch).release(0, p, w);
+        };
+        auto fingerDrag = [&](const QPointF& from, const QPointF& to, int steps = 10) {
+            const QPoint a = toWin(from);
+            const QPoint b = toWin(to);
+            QTest::touchEvent(w, m_touch).press(0, a, w);
+            for (int i = 1; i <= steps; ++i)
+                QTest::touchEvent(w, m_touch).move(0, a + (b - a) * i / steps, w);
+            QTest::qWait(80);
+            QTest::touchEvent(w, m_touch).release(0, b, w);
+        };
+
+        NotebookSession session = m_canvas->exportSession();
+        PageData& page = session.pages[0];
+
+        ShapeItem tri;
+        tri.id = QStringLiteral("smart-tri");
+        tri.kind = ShapeKind::Triangle;
+        tri.shapeVariant = 0; // escaleno libre
+        tri.vertices = {{160, 120}, {260, 240}, {80, 240}};
+        tri.bounds = computeShapeBounds(tri);
+        page.shapes.append(tri);
+
+        ImageItem img;
+        img.id = QStringLiteral("smart-img");
+        img.rect = QRectF(360, 120, 120, 90);
+        img.image = QImage(40, 30, QImage::Format_ARGB32_Premultiplied);
+        img.image.fill(Qt::blue);
+        page.images.append(img);
+
+        TextItem txt;
+        txt.id = QStringLiteral("smart-txt");
+        txt.pos = QPointF(100, 340);
+        txt.text = QStringLiteral("Apunte");
+        txt.fontSize = 24.0;
+        txt.bounds = computeTextWorldBounds(txt);
+        page.texts.append(txt);
+
+        Stroke st;
+        st.id = QStringLiteral("smart-stroke");
+        st.points = {{360, 340, 0.5, 1}, {520, 340, 0.5, 2}};
+        st.bounds = QRectF(360, 340, 160, 1).adjusted(-4, -4, 4, 4);
+        page.strokes.append(st);
+
+        m_canvas->importSession(session);
+        m_canvas->setViewport({0, 0, 1.0});
+        m_canvas->setPalmRejectionEnabled(true);
+        m_canvas->setTool(ToolType::Pen);
+
+        // 1) Arrastrar en hoja vacía sigue desplazando la hoja, 0 trazos nuevos.
+        fingerDrag({560, 520}, {610, 540});
+        QVERIFY(qAbs(m_canvas->viewport().x - 50.0) < 15.0);
+        QVERIFY(qAbs(m_canvas->viewport().y - 20.0) < 15.0);
+        QCOMPARE(strokes(), 1);
+        QVERIFY(!m_canvas->hasSelection());
+        m_canvas->setViewport({0, 0, 1.0});
+
+        // 2) Toque en triángulo lo selecciona sin salir de Pluma.
+        tapAt({160, 200});
+        QVERIFY(m_canvas->hasSelectedShape());
+        QCOMPARE(m_canvas->tool(), ToolType::Pen);
+        QCOMPARE(strokes(), 1);
+
+        // 3) Arrastrar vértice 0 del triángulo mueve solo ese vértice (sin mover los otros 2 ni panear).
+        const QPointF origV0 = m_canvas->pageDataAt(0)->shapes.first().vertices[0];
+        const QPointF origV1 = m_canvas->pageDataAt(0)->shapes.first().vertices[1];
+        const QPointF origV2 = m_canvas->pageDataAt(0)->shapes.first().vertices[2];
+        fingerDrag(origV0, origV0 + QPointF(40, -25));
+        QVERIFY(QLineF(m_canvas->pageDataAt(0)->shapes.first().vertices[0], origV0 + QPointF(40, -25)).length() < 8.0);
+        QCOMPARE(m_canvas->pageDataAt(0)->shapes.first().vertices[1], origV1);
+        QCOMPARE(m_canvas->pageDataAt(0)->shapes.first().vertices[2], origV2);
+        QCOMPARE(m_canvas->viewport().x, 0.0);
+        QCOMPARE(m_canvas->viewport().y, 0.0);
+        QCOMPARE(m_canvas->tool(), ToolType::Pen);
+
+        // 4) Arrastrar en hoja vacía con triángulo seleccionado sigue desplazando la hoja.
+        fingerDrag({560, 520}, {590, 520});
+        QVERIFY(qAbs(m_canvas->viewport().x - 30.0) < 15.0);
+        m_canvas->setViewport({0, 0, 1.0});
+
+        // 5) Toque en foto la selecciona; arrastrar cuerpo la mueve; esquina la redimensiona.
+        tapAt({420, 165});
+        QVERIFY(m_canvas->hasSelectedImage());
+        const QRectF imgBefore = m_canvas->pageDataAt(0)->images.first().rect;
+        fingerDrag({420, 165}, {460, 185});
+        const QRectF imgMoved = m_canvas->pageDataAt(0)->images.first().rect;
+        QVERIFY(imgMoved.left() > imgBefore.left() + 25.0);
+        fingerDrag(imgMoved.bottomRight(), imgMoved.bottomRight() + QPointF(35, 30));
+        QVERIFY(m_canvas->pageDataAt(0)->images.first().rect.width() > imgMoved.width() + 20.0);
+
+        // 6) 1.er toque en texto lo selecciona (sin abrir editor); 2.º toque abre editor sin salir de Pluma.
+        const QRectF txtBounds = m_canvas->pageDataAt(0)->texts.first().bounds;
+        tapAt(txtBounds.center());
+        QVERIFY(m_canvas->hasSelectedText());
+        QVERIFY(!m_canvas->isInlineTextEditing());
+        tapAt(txtBounds.center());
+        QVERIFY(m_canvas->isInlineTextEditing());
+        QCOMPARE(m_canvas->tool(), ToolType::Pen);
+        tapAt({560, 520}); // cierra el editor
+        QVERIFY(!m_canvas->isInlineTextEditing());
+
+        // 7) Toque en hoja vacía deselecciona.
+        tapAt({560, 520});
+        QVERIFY(!m_canvas->hasSelection());
+
+        // 8) S Pen en proximidad sigue bloqueando toques y arrastres con dedo (rechazo de palma).
+        pen(QEvent::TabletMove, {500, 300}, Qt::NoButton, 0.0);
+        tapAt({160, 200});
+        QVERIFY(!m_canvas->hasSelection());
+        fingerDrag({560, 520}, {610, 540});
+        QCOMPARE(m_canvas->viewport().x, 0.0);
+        QCOMPARE(m_canvas->viewport().y, 0.0);
+    }
+
     void cleanup() { m_root.reset(); }
 };
 
