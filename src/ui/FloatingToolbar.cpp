@@ -384,10 +384,15 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
         if (!m_magnifier)
             return;
         closeTransientPopovers();
-        if (m_magnifier->isOpen())
+        if (m_magnifier->isOpen()) {
             m_magnifier->closeMagnifier();
-        else
+        } else {
+            const int activeRight = width() - m_splitRightWidth;
+            const int mw = std::max(320, activeRight - m_splitLeftOffset);
+            const int mh = m_magnifier->preferredHeight(height());
+            m_magnifier->setGeometry(m_splitLeftOffset, height() - mh, mw, mh);
             m_magnifier->openAtDefault();
+        }
         m_topBar->setMagnifierOpen(m_magnifier->isOpen());
         positionAll();
     });
@@ -708,6 +713,12 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
         if (m_magnifierFrame && m_canvas)
             m_magnifierFrame->syncFrom(m_magnifier, m_canvas);
         updateOverlayMask();
+    });
+    connect(m_magnifier, &EditorMagnifier::heightDragRequested, this, [this](int newHeight) {
+        if (m_magnifier) {
+            m_magnifier->setPreferredHeight(newHeight);
+            positionAll();
+        }
     });
     connect(m_magnifier, &EditorMagnifier::closed, this, [this] {
         if (m_topBar)
@@ -1771,9 +1782,9 @@ void FloatingToolbar::positionAll() {
             if (m_magnifierFrame)
                 m_magnifierFrame->hide();
         } else {
-            const int mw = std::clamp(W - 24, 320, 920);
-            const int mh = tabletUi() ? 248 : 230;
-            m_magnifier->setGeometry((W - mw) / 2, H - mh - 8, mw, mh);
+            const int mw = std::max(320, activeRight - m_splitLeftOffset);
+            const int mh = m_magnifier->preferredHeight(H);
+            m_magnifier->setGeometry(m_splitLeftOffset, H - mh, mw, mh);
             m_magnifier->show();
             m_magnifier->raise();
             if (m_magnifierFrame && m_canvas) {
@@ -2391,6 +2402,8 @@ QRect FloatingToolbar::splitButtonRect() const {
 
 int FloatingToolbar::bottomFreeY() const {
     int y = height() - edgeGap();
+    if (m_magnifier && m_magnifier->isVisible())
+        y = std::min(y, m_magnifier->y() - 10);
     if (m_dockMode == ToolbarDockMode::Float && m_toolsBar->isVisible())
         y = std::min(y, m_toolsBar->y() - 10);
     if (m_optionsMode == ToolbarDockMode::Float && m_optionsBar->isVisible())

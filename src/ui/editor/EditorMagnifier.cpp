@@ -6,6 +6,8 @@
 #include "ui/UiIcons.h"
 #include "ui/editor/EditorSheet.h"
 
+#include <QHideEvent>
+#include <QLineF>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
@@ -20,9 +22,9 @@
 namespace finily {
 
 namespace {
-constexpr int kHeaderH = 42;
-constexpr double kAutoMarginFraction = 0.78;
-constexpr double kAdvanceStepFraction = 0.60;
+constexpr int kHeaderH = 40;
+constexpr double kAutoMarginFraction = 0.80;
+constexpr double kAdvanceStepFraction = 0.62;
 constexpr double kMinZoom = 1.5;
 constexpr double kMaxZoom = 4.5;
 constexpr double kZoomStep = 0.5;
@@ -41,13 +43,14 @@ public:
     explicit MagnifierWritingView(CanvasWidget* canvas, QWidget* parent)
         : QWidget(parent), m_canvas(canvas) {
         setAttribute(Qt::WA_OpaquePaintEvent, false);
+        setAttribute(Qt::WA_TabletTracking, true);
         setMouseTracking(true);
     }
 
     std::function<QRectF()> getWorldRect;
     std::function<bool()> isAutoAdvance;
     std::function<void()> onStrokeStarted;
-    std::function<void(double maxWorldX)> onStrokeFinished;
+    std::function<void(double maxWorldX, bool wasEraser)> onStrokeFinished;
 
     void applyTheme(bool dark) {
         m_dark = dark;
@@ -85,6 +88,13 @@ protected:
             p.drawLine(QPointF(lineX, area.top() + 8.0), QPointF(lineX, area.bottom() - 8.0));
         }
 
+        if (m_eraserRingVisible && m_canvas && !wr.isEmpty()) {
+            const qreal r = std::max<qreal>(4.0, (m_canvas->eraserSize() * 0.5) * (double(width()) / wr.width()));
+            p.setBrush(QColor(239, 68, 68, 28));
+            p.setPen(QPen(QColor(239, 68, 68, 185), 1.5));
+            p.drawEllipse(m_eraserRingLocal, r, r);
+        }
+
         p.setPen(QPen(m_dark ? QColor(255, 255, 255, 34) : QColor(0, 0, 0, 26), 1.0));
         p.setBrush(Qt::NoBrush);
         p.drawPath(clip);
@@ -92,48 +102,107 @@ protected:
 
     void tabletEvent(QTabletEvent* event) override {
         if (!m_canvas) {
-            event->ignore();
+            event->accept();
             return;
         }
+        const QEvent::Type type = event->type();
+        if (type == QEvent::TabletEnterProximity) {
+            event->accept();
+            return;
+        }
+        if (type == QEvent::TabletLeaveProximity) {
+            const bool needUpdate = m_eraserRingVisible;
+            m_eraserRingVisible = false;
+            m_lastTabletButtons = Qt::NoButton;
+            if (m_penActive) {
+                const bool wasEraser = m_activeEraser;
+                m_penActive = false;
+                m_activeEraser = false;
+                m_canvas->magnifierRelease(localToWorld(event->position()), event->modifiers());
+                if (onStrokeFinished)
+                    onStrokeFinished(m_strokeMaxX, wasEraser);
+            }
+            if (needUpdate)
+                update();
+            event->accept();
+            return;
+        }
+        if (type != QEvent::TabletPress && type != QEvent::TabletMove && type != QEvent::TabletRelease) {
+            event->accept();
+            return;
+        }
+
         const QPointF world = localToWorld(event->position());
-        const bool eraser = event->pointingDevice()
-            && event->pointingDevice()->pointerType() == QPointingDevice::PointerType::Eraser;
         const quint64 ts = quint64(event->timestamp());
-        switch (event->type()) {
-        case QEvent::TabletPress:
+        const bool eraserTip = m_canvas->stylusEraserTipEnabled()
+            && event->pointerType() == QPointingDevice::PointerType::Eraser;
+        const Qt::MouseButton lowerBtn = m_canvas->swapPenButtons() ? Qt::RightButton : Qt::MiddleButton;
+        const Qt::MouseButton upperBtn = m_canvas->swapPenButtons() ? Qt::MiddleButton : Qt::RightButton;
+        Qt::MouseButtons effectiveBtns = event->buttons();
+        const Qt::MouseButton btn = event->button();
+        if (type == QEvent::TabletPress && btn != Qt::NoButton)
+            effectiveBtns |= btn;
+        else if (type == QEvent::TabletRelease && btn != Qt::NoButton)
+            effectiveBtns &= ~btn;
+        m_lastTabletButtons = effectiveBtns;
+
+        const bool isLowerDown = effectiveBtns.testFlag(lowerBtn);
+        const bool isUpperDown = effectiveBtns.testFlag(upperBtn);
+        const bool holdErase = (m_canvas->stylusLowerAction() == TabletAction::HoldEraser && isLowerDown)
+            || (m_canvas->stylusUpperAction() == TabletAction::HoldEraser && isUpperDown);
+        const bool useEraser = eraserTip || holdErase;
+        const bool isPressEvt = (type == QEvent::TabletPress);
+        const bool isReleaseEvt = (type == QEvent::TabletRelease);
+        // Pulsar solo el botón lateral del S Pen en hover (sin LeftButton) nunca debe iniciar trazo ni desplazar la hoja.
+        const bool curTip = !isReleaseEvt
+            && (m_penActive
+                    ? (effectiveBtns.testFlag(Qt::LeftButton) || event->pressure() > 0.01)
+                    : ((isPressEvt && (btn == Qt::LeftButton || btn == Qt::NoButton))
+                       || effectiveBtns.testFlag(Qt::LeftButton)));
+
+        const bool showEraserRing = useEraser || m_canvas->tool() == ToolType::Eraser;
+        const bool ringChanged = (showEraserRing != m_eraserRingVisible)
+            || (showEraserRing && QLineF(m_eraserRingLocal, event->position()).length() >= 0.5);
+        m_eraserRingVisible = showEraserRing;
+        m_eraserRingLocal = event->position();
+
+        if (!m_penActive && curTip) {
             m_penActive = true;
+            m_activeEraser = useEraser;
             m_strokeMaxX = world.x();
             if (onStrokeStarted)
                 onStrokeStarted();
             m_canvas->magnifierPress(world, event->pressure(), event->xTilt(), event->yTilt(), ts,
-                                     true, eraser, event->button(), event->modifiers());
+                                     true, useEraser, Qt::LeftButton, event->modifiers());
             update();
-            event->accept();
-            return;
-        case QEvent::TabletMove:
-            if (m_penActive || event->buttons().testFlag(Qt::LeftButton)) {
+        } else if (m_penActive && curTip) {
+            if (useEraser != m_activeEraser) {
+                m_canvas->magnifierRelease(world, event->modifiers());
+                m_activeEraser = useEraser;
+                m_strokeMaxX = world.x();
+                m_canvas->magnifierPress(world, event->pressure(), event->xTilt(), event->yTilt(), ts,
+                                         true, useEraser, Qt::LeftButton, event->modifiers());
+                update();
+            } else {
                 m_strokeMaxX = std::max(m_strokeMaxX, world.x());
                 m_canvas->magnifierMove(world, event->pressure(), event->xTilt(), event->yTilt(), ts,
-                                        true, eraser, event->modifiers());
-                update();
+                                        true, useEraser, event->modifiers());
+                if (ringChanged)
+                    update();
             }
-            event->accept();
-            return;
-        case QEvent::TabletRelease:
-            if (m_penActive) {
-                m_penActive = false;
-                m_strokeMaxX = std::max(m_strokeMaxX, world.x());
-                m_canvas->magnifierRelease(world, event->modifiers());
-                update();
-                if (onStrokeFinished)
-                    onStrokeFinished(m_strokeMaxX);
-            }
-            event->accept();
-            return;
-        default:
-            event->ignore();
-            return;
+        } else if (m_penActive && !curTip) {
+            const bool wasEraser = m_activeEraser;
+            m_penActive = false;
+            m_activeEraser = false;
+            m_strokeMaxX = std::max(m_strokeMaxX, world.x());
+            m_canvas->magnifierRelease(world, event->modifiers());
+            update();
+            if (onStrokeFinished)
+                onStrokeFinished(m_strokeMaxX, wasEraser);
+        } else if (ringChanged) {
+            update();
         }
+        event->accept();
     }
 
     void mousePressEvent(QMouseEvent* event) override {
@@ -146,7 +215,7 @@ protected:
             return;
         }
         if (event->button() != Qt::LeftButton) {
-            event->ignore();
+            event->accept();
             return;
         }
         m_mouseActive = true;
@@ -181,25 +250,50 @@ protected:
         m_mouseActive = false;
         const QPointF world = localToWorld(event->position());
         m_strokeMaxX = std::max(m_strokeMaxX, world.x());
+        const bool wasEraser = (m_canvas->tool() == ToolType::Eraser);
         m_canvas->magnifierRelease(world, event->modifiers());
         update();
         if (onStrokeFinished)
-            onStrokeFinished(m_strokeMaxX);
+            onStrokeFinished(m_strokeMaxX, wasEraser);
         event->accept();
+    }
+
+    void leaveEvent(QEvent* event) override {
+        if (m_eraserRingVisible) {
+            m_eraserRingVisible = false;
+            update();
+        }
+        QWidget::leaveEvent(event);
+    }
+
+    void hideEvent(QHideEvent* event) override {
+        m_eraserRingVisible = false;
+        m_lastTabletButtons = Qt::NoButton;
+        if (m_canvas && (m_penActive || m_mouseActive)) {
+            m_penActive = false;
+            m_activeEraser = false;
+            m_mouseActive = false;
+            m_canvas->magnifierRelease(localToWorld(m_eraserRingLocal), Qt::NoModifier);
+        }
+        QWidget::hideEvent(event);
     }
 
 private:
     QPointer<CanvasWidget> m_canvas;
     bool m_dark = false;
     bool m_penActive = false;
+    bool m_activeEraser = false;
     bool m_mouseActive = false;
+    bool m_eraserRingVisible = false;
+    QPointF m_eraserRingLocal;
+    Qt::MouseButtons m_lastTabletButtons = Qt::NoButton;
     double m_strokeMaxX = 0.0;
 };
 
 EditorMagnifier::EditorMagnifier(CanvasWidget* canvas, QWidget* parent)
     : EditorGlassCard(parent),
       m_canvas(canvas) {
-    setCornerRadius(20.0);
+    setCornerRadius(0.0);
 
     m_view = new MagnifierWritingView(canvas, this);
     m_view->getWorldRect = [this] { return m_worldRect; };
@@ -209,7 +303,7 @@ EditorMagnifier::EditorMagnifier(CanvasWidget* canvas, QWidget* parent)
         if (m_slideAnim)
             m_slideAnim->stop();
     };
-    m_view->onStrokeFinished = [this](double maxX) { onStrokeFinished(maxX); };
+    m_view->onStrokeFinished = [this](double maxX, bool wasEraser) { onStrokeFinished(maxX, wasEraser); };
 
     const auto makeIcon = [this](const QString& icon, const QString& tip, auto fn) {
         auto* btn = new EditorIconButton(icon, QStringLiteral("ui"), this);
@@ -254,8 +348,22 @@ EditorMagnifier::EditorMagnifier(CanvasWidget* canvas, QWidget* parent)
         m_view->update();
         emit targetRectChanged();
     });
+    connect(m_slideAnim, &QVariantAnimation::finished, this, [this] {
+        ensureTargetVisibleOnCanvas();
+        emit targetRectChanged();
+    });
 
     hide();
+}
+
+int EditorMagnifier::preferredHeight(int hostHeight) const {
+    if (m_customHeight > 0)
+        return std::clamp(m_customHeight, 180, std::max(220, int(hostHeight * 0.45)));
+    return tabletUi() ? std::clamp(int(hostHeight * 0.31), 220, 310) : 230;
+}
+
+void EditorMagnifier::setPreferredHeight(int height) {
+    m_customHeight = std::clamp(height, 180, 520);
 }
 
 void EditorMagnifier::openAtDefault() {
@@ -263,23 +371,24 @@ void EditorMagnifier::openAtDefault() {
         return;
     m_open = true;
     m_advanceTimer.stop();
+    layoutControls();
     const QRectF sheet = m_canvas->currentSheetWorldRect();
     const Viewport vp = m_canvas->viewport();
     const auto toWorld = [&vp](const QPointF& s) {
         return QPointF((s.x() - vp.x) / std::max(0.05, vp.zoom), (s.y() - vp.y) / std::max(0.05, vp.zoom));
     };
+    const double bottomVis = std::max(140.0, double(m_canvas->height() - height() - 20));
     const QRectF vis(toWorld(QPointF(24.0, 76.0)),
-                     toWorld(QPointF(std::max(100.0, m_canvas->width() - 24.0),
-                                     std::max(140.0, m_canvas->height() - 140.0))));
+                     toWorld(QPointF(std::max(100.0, m_canvas->width() - 24.0), bottomVis)));
     const QRectF area = sheet.intersects(vis) ? sheet.intersected(vis) : vis;
     updateWorldRectSize(false);
     const double startX = area.left() + 18.0;
-    const double startY = area.top() + std::min(100.0, area.height() * 0.25);
+    const double startY = area.top() + std::min(80.0, area.height() * 0.20);
     m_worldRect.moveTopLeft(QPointF(startX, startY));
     clampTargetToSheet(m_worldRect);
     m_lineStartX = m_worldRect.left();
     m_canvas->setMagnifierWatching(true);
-    layoutControls();
+    ensureTargetVisibleOnCanvas();
     show();
     raise();
     m_view->update();
@@ -361,11 +470,35 @@ void EditorMagnifier::clampTargetToSheet(QRectF& rect) const {
         rect.moveTop(sheet.center().y() - rect.height() * 0.5);
 }
 
+void EditorMagnifier::ensureTargetVisibleOnCanvas() {
+    if (!m_canvas || m_worldRect.isEmpty())
+        return;
+    const QPointF tl = m_canvas->worldToScreen(m_worldRect.topLeft());
+    const QPointF br = m_canvas->worldToScreen(m_worldRect.bottomRight());
+    const double topLimit = 72.0;
+    const double bottomLimit = std::max(140.0, double(m_canvas->height() - height() - 18));
+    const double leftLimit = 20.0;
+    const double rightLimit = std::max(120.0, double(m_canvas->width() - 20));
+    double dx = 0.0;
+    double dy = 0.0;
+    if (br.y() > bottomLimit)
+        dy = bottomLimit - br.y();
+    if (tl.y() + dy < topLimit)
+        dy = topLimit - tl.y();
+    if (br.x() > rightLimit)
+        dx = rightLimit - br.x();
+    if (tl.x() + dx < leftLimit)
+        dx = leftLimit - tl.x();
+    if (std::abs(dx) > 0.5 || std::abs(dy) > 0.5)
+        m_canvas->panByScreenDelta(QPointF(dx, dy));
+}
+
 void EditorMagnifier::animateTargetTo(const QPointF& targetTopLeft) {
     QRectF dst(targetTopLeft, m_worldRect.size());
     clampTargetToSheet(dst);
     if (!isVisible()) {
         m_worldRect = dst;
+        ensureTargetVisibleOnCanvas();
         emit targetRectChanged();
         return;
     }
@@ -397,12 +530,18 @@ void EditorMagnifier::advanceLeft() {
 void EditorMagnifier::nextLine() {
     if (!m_canvas)
         return;
-    const double stepY = std::max(m_canvas->currentPaperLineStepWorld(), m_worldRect.height() * 0.62);
+    const double lineStep = m_canvas->currentPaperLineStepWorld();
+    const double stepY = (lineStep > 4.0)
+        ? std::max(lineStep, m_worldRect.height() * 0.45)
+        : (m_worldRect.height() * 0.58);
     animateTargetTo(QPointF(m_lineStartX, m_worldRect.top() + stepY));
 }
 
-void EditorMagnifier::onStrokeFinished(double maxWorldX) {
-    if (!m_autoAdvance || m_worldRect.isEmpty())
+void EditorMagnifier::onStrokeFinished(double maxWorldX, bool wasEraser) {
+    if (wasEraser || !m_autoAdvance || m_worldRect.isEmpty() || !m_canvas)
+        return;
+    const ToolType tool = m_canvas->tool();
+    if (tool != ToolType::Pen && tool != ToolType::Ballpoint && tool != ToolType::Highlighter)
         return;
     if (maxWorldX >= m_worldRect.left() + m_worldRect.width() * kAutoMarginFraction)
         m_advanceTimer.start();
@@ -457,11 +596,48 @@ void EditorMagnifier::paintEvent(QPaintEvent* event) {
     EditorGlassCard::paintEvent(event);
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
+    // Borde superior y pastilla sutil para ajustar el alto arrastrando.
+    p.fillRect(QRectF(0.0, 0.0, width(), 1.0), m_pal.border);
+    p.setPen(Qt::NoPen);
+    p.setBrush(m_pal.checkOff);
+    p.drawRoundedRect(QRectF((width() - 38.0) * 0.5, 4.0, 38.0, 4.0), 2.0, 2.0);
     const int cx = width() / 2;
     const QRectF zBox(cx - 28.0, 6.0, 56.0, kHeaderH - 12.0);
     p.setFont(editorTabularFont(13.5, QFont::DemiBold));
     p.setPen(m_pal.text);
     p.drawText(zBox, Qt::AlignCenter, QStringLiteral("%1×").arg(m_zoom, 0, 'f', 1));
+}
+
+void EditorMagnifier::mousePressEvent(QMouseEvent* event) {
+    if (event->button() == Qt::LeftButton && event->position().y() <= kHeaderH) {
+        m_resizingHeight = true;
+        m_resizeStartGlobalY = event->globalPosition().y();
+        m_resizeStartHeight = height();
+        setCursor(Qt::SizeVerCursor);
+        event->accept();
+        return;
+    }
+    EditorGlassCard::mousePressEvent(event);
+}
+
+void EditorMagnifier::mouseMoveEvent(QMouseEvent* event) {
+    if (m_resizingHeight) {
+        const int dy = int(std::lround(m_resizeStartGlobalY - event->globalPosition().y()));
+        emit heightDragRequested(m_resizeStartHeight + dy);
+        event->accept();
+        return;
+    }
+    EditorGlassCard::mouseMoveEvent(event);
+}
+
+void EditorMagnifier::mouseReleaseEvent(QMouseEvent* event) {
+    if (m_resizingHeight) {
+        m_resizingHeight = false;
+        unsetCursor();
+        event->accept();
+        return;
+    }
+    EditorGlassCard::mouseReleaseEvent(event);
 }
 
 // ---------------- MagnifierTargetFrame ----------------

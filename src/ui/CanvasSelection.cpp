@@ -672,7 +672,8 @@ void CanvasWidget::duplicateSelection() {
 void CanvasWidget::cloneObjects(const DocumentSnapshot& base,
                                 const QSet<QString>& selection,
                                 const QPointF& offset,
-                                bool multiple) {
+                                bool multiple,
+                                bool toActiveLayer) {
     if (selection.isEmpty())
         return;
     pushUndoSnapshot(currentSnapshot());
@@ -690,6 +691,8 @@ void CanvasWidget::cloneObjects(const DocumentSnapshot& base,
     }
     auto identifyCopy = [&](auto& item) {
         item.id = copies.value(item.id);
+        if (toActiveLayer)
+            item.layerId = activeLayerId();
         if (!item.groupId.isEmpty()) {
             if (!groups.contains(item.groupId))
                 groups.insert(item.groupId, freshId());
@@ -1159,6 +1162,10 @@ bool CanvasWidget::canPaste() {
 bool CanvasWidget::pasteFromClipboard(std::optional<QPointF> at) {
     if (m_mode != InteractionMode::None)
         return false;
+    if (!isActiveLayerEditable()) {
+        emit toastRequested(tr("La capa activa está oculta o bloqueada"));
+        return false;
+    }
     const QPointF place = at.value_or(screenToWorld(QRectF(rect()).center()));
     const QMimeData* mime = QGuiApplication::clipboard()->mimeData();
     if (mime && mime->hasFormat(objectMimeType)) {
@@ -1166,7 +1173,7 @@ bool CanvasWidget::pasteFromClipboard(std::optional<QPointF> at) {
         if (!document.isObject())
             return false;
         const auto items = deserializePage(document.object());
-        const DocumentSnapshot source{items.strokes, items.shapes, items.images, items.texts, {}};
+        const DocumentSnapshot source{items.strokes, items.shapes, items.images, items.texts, {}, {}, {}};
         QSet<QString> ids;
         QRectF bounds;
         auto include = [&](const auto& vec, auto extent) {
@@ -1183,7 +1190,7 @@ bool CanvasWidget::pasteFromClipboard(std::optional<QPointF> at) {
             return false;
         if (m_polylineActive)
             finishActivePolyline();
-        cloneObjects(source, ids, place - bounds.center(), ids.size() > 1);
+        cloneObjects(source, ids, place - bounds.center(), ids.size() > 1, true);
         return true;
     }
     const QImage image = QGuiApplication::clipboard()->image();

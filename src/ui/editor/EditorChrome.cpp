@@ -893,6 +893,7 @@ void EditorTopBar::mouseMoveEvent(QMouseEvent* event) {
             case HitKind::Gear: tip = QStringLiteral("Ajustes"); break;
             case HitKind::Magnifier: tip = QStringLiteral("Lupa para escribir"); break;
             case HitKind::Pages: tip = QStringLiteral("Páginas"); break;
+            case HitKind::Layers: tip = QStringLiteral("Capas"); break;
             case HitKind::More: tip = QStringLiteral("Más"); break;
             case HitKind::None:
             case HitKind::WinMinimize:

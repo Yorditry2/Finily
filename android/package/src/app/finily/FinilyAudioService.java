@@ -30,6 +30,7 @@ public class FinilyAudioService extends Service {
     private static MediaPlayer s_player;
     private static boolean s_recording = false;
     private static boolean s_paused = false;
+    private static boolean s_shouldRun = false;
     private static long s_activeMs = 0L;
     private static long s_resumeTickMs = 0L;
     private static float s_speed = 1.0f;
@@ -58,6 +59,16 @@ public class FinilyAudioService extends Service {
             }
         } catch (Throwable t) {
             Log.e(TAG, "No se pudo iniciar primer plano de audio", t);
+        }
+        synchronized (FinilyAudioService.class) {
+            if (!s_recording && !s_shouldRun) {
+                try {
+                    stopForeground(Service.STOP_FOREGROUND_REMOVE);
+                } catch (Throwable ignored) {
+                }
+                stopSelf();
+                return START_NOT_STICKY;
+            }
         }
         return START_NOT_STICKY;
     }
@@ -110,6 +121,7 @@ public class FinilyAudioService extends Service {
                 parent.mkdirs();
 
             final Intent svc = new Intent(ctx, FinilyAudioService.class);
+            s_shouldRun = true;
             if (Build.VERSION.SDK_INT >= 26)
                 ctx.startForegroundService(svc);
             else
@@ -184,6 +196,7 @@ public class FinilyAudioService extends Service {
         }
         s_recording = false;
         s_paused = false;
+        s_shouldRun = false;
         s_activeMs = 0L;
         s_resumeTickMs = 0L;
         if (s_instance != null) {

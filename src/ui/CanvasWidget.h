@@ -229,6 +229,7 @@ public:
     void setToolColorIndex(ToolType tool, int idx);
     // Con el dedo: al llegar al final la hoja cede un poco y vuelve sola al soltar.
     void touchScroll(const QPointF& delta) { scrollBy(delta, true); }
+    void panByScreenDelta(const QPointF& delta) { scrollBy(delta, false); }
     bool canFingerManipulateSelectionAt(const QPointF& canvasPos) const;
     bool touchTapAt(const QPointF& canvasPos);
     void setTouchSelectionActive(bool active);
@@ -667,7 +668,7 @@ private:
     void updateCursorShape();
     QSet<QString> selectedItemIds() const;
     void cloneObjects(const DocumentSnapshot& source, const QSet<QString>& selection,
-                      const QPointF& offset, bool multiple);
+                      const QPointF& offset, bool multiple, bool toActiveLayer = false);
     void expandLassoSelection(const QString& seed = {});
     QRectF lassoSelectionBounds() const;
     void changeSelectionGroup(bool group);

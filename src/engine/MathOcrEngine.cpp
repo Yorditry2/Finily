@@ -917,7 +917,11 @@ struct MathOcrEngine::Impl {
         }
         OrtHandle<OrtSessionOptions> opts(api->ReleaseSessionOptions, rawOpts);
 
+#ifdef Q_OS_ANDROID
+        const int threads = std::clamp(QThread::idealThreadCount() / 4, 1, 2);
+#else
         const int threads = std::clamp(QThread::idealThreadCount() / 2, 1, 4);
+#endif
         if (!ortCheck(api, api->SetIntraOpNumThreads(opts.get(), threads), errorOut)
             || !ortCheck(api, api->SetInterOpNumThreads(opts.get(), 1), errorOut)
             || !ortCheck(api, api->SetSessionExecutionMode(opts.get(), ORT_SEQUENTIAL), errorOut)

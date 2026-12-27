@@ -17,7 +17,7 @@ class EditorIconButton;
 class EditorPillButton;
 class MagnifierWritingView;
 
-// Lupa para escribir (estilo iPadOS): panel inferior ampliado donde escribes con presión real
+// Lupa para escribir (regla de ancho completo en la parte inferior): escribes con presión real
 // mientras un marco azul arrastrable en la página muestra qué zona se está ampliando.
 class EditorMagnifier : public EditorGlassCard {
     Q_OBJECT
@@ -28,6 +28,9 @@ public:
     void openAtDefault();
     void closeMagnifier();
     bool isOpen() const { return m_open; }
+
+    int preferredHeight(int hostHeight) const;
+    void setPreferredHeight(int height);
 
     QRectF targetWorldRect() const { return m_worldRect; }
     void setTargetCenterWorld(const QPointF& center);
@@ -43,18 +46,23 @@ public:
 signals:
     void closed();
     void targetRectChanged();
+    void heightDragRequested(int newHeight);
 
 protected:
     void resizeEvent(QResizeEvent* event) override;
     void paintEvent(QPaintEvent* event) override;
     void hideEvent(QHideEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
 
 private:
     void layoutControls();
     void updateWorldRectSize(bool keepCenter);
+    void ensureTargetVisibleOnCanvas();
     void animateTargetTo(const QPointF& targetTopLeft);
     void clampTargetToSheet(QRectF& rect) const;
-    void onStrokeFinished(double maxWorldX);
+    void onStrokeFinished(double maxWorldX, bool wasEraser);
     void triggerAutoAdvance();
 
     QPointer<CanvasWidget> m_canvas;
@@ -72,6 +80,10 @@ private:
     double m_lineStartX = 0.0;
     bool m_autoAdvance = true;
     bool m_open = false;
+    int m_customHeight = 0;
+    bool m_resizingHeight = false;
+    qreal m_resizeStartGlobalY = 0.0;
+    int m_resizeStartHeight = 0;
 
     QTimer m_advanceTimer;
     QVariantAnimation* m_slideAnim = nullptr;

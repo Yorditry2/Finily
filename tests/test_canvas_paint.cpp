@@ -2960,6 +2960,36 @@ private slots:
         QVERIFY(!c.pageDataAt(0)->strokes.isEmpty());
         QVERIFY(initialRect.contains(c.pageDataAt(0)->strokes.constFirst().bounds.center()));
 
+        // Botón lateral del S Pen (HoldEraser) en hover no debe desplazar la hoja.
+        c.setStylusLowerAction(TabletAction::HoldEraser);
+        static const QPointingDevice stylus(QStringLiteral("spen"), 0xF1, QInputDevice::DeviceType::Stylus,
+                                            QPointingDevice::PointerType::Pen,
+                                            QPointingDevice::Capability::Position | QInputDevice::Capability::Pressure, 1, 3);
+        const auto sendTablet = [view](QEvent::Type type, const QPointF& p, double pressure,
+                                       Qt::MouseButton btn, Qt::MouseButtons btns) {
+            QTabletEvent ev(type, &stylus, p, view->mapToGlobal(p), pressure, 0, 0, 0, 0, 0,
+                            Qt::NoModifier, btn, btns);
+            QApplication::sendEvent(view, &ev);
+        };
+        const Viewport vpBefore = c.viewport();
+        sendTablet(QEvent::TabletPress, {120, 70}, 0.0, Qt::MiddleButton, Qt::MiddleButton);
+        sendTablet(QEvent::TabletMove, {120, 30}, 0.0, Qt::NoButton, Qt::MiddleButton);
+        sendTablet(QEvent::TabletRelease, {120, 30}, 0.0, Qt::MiddleButton, Qt::NoButton);
+        QCOMPARE(c.viewport().x, vpBefore.x);
+        QCOMPARE(c.viewport().y, vpBefore.y);
+        QCOMPARE(c.pageDataAt(0)->strokes.size(), 1);
+
+        // Botón lateral + punta apoyada borra el trazo sin desplazar ni avanzar automáticamente.
+        const QRectF rectBeforeErase = mag.targetWorldRect();
+        sendTablet(QEvent::TabletPress, {70, 70}, 0.5, Qt::MiddleButton, Qt::LeftButton | Qt::MiddleButton);
+        sendTablet(QEvent::TabletMove, {160, 80}, 0.5, Qt::NoButton, Qt::LeftButton | Qt::MiddleButton);
+        sendTablet(QEvent::TabletMove, {230, 75}, 0.5, Qt::NoButton, Qt::LeftButton | Qt::MiddleButton);
+        sendTablet(QEvent::TabletRelease, {230, 75}, 0.0, Qt::LeftButton, Qt::MiddleButton);
+        QCOMPARE(c.viewport().x, vpBefore.x);
+        QCOMPARE(c.viewport().y, vpBefore.y);
+        QVERIFY(c.pageDataAt(0)->strokes.isEmpty());
+        QCOMPARE(mag.targetWorldRect(), rectBeforeErase);
+
         mag.advanceRight();
         QTRY_VERIFY(mag.targetWorldRect().left() > initialRect.left() + 1.0);
         const double afterRightTop = mag.targetWorldRect().top();
@@ -2967,6 +2997,25 @@ private slots:
         QTRY_VERIFY(mag.targetWorldRect().top() > afterRightTop + 1.0);
         mag.closeMagnifier();
         QVERIFY(!mag.isOpen());
+
+        // En FloatingToolbar la lupa se acopla como regla de ancho completo en la parte inferior.
+        QWidget host;
+        host.resize(1400, 900);
+        CanvasWidget hc(&host);
+        hc.setGeometry(host.rect());
+        hc.newDocument();
+        FloatingToolbar bar(&hc, &host);
+        bar.setGeometry(host.rect());
+        host.show();
+        auto* dockedMag = bar.findChild<EditorMagnifier*>();
+        QVERIFY(dockedMag);
+        dockedMag->setGeometry(0, 900 - dockedMag->preferredHeight(900), 1400, dockedMag->preferredHeight(900));
+        dockedMag->openAtDefault();
+        bar.refreshFromCanvas();
+        QCOMPARE(dockedMag->x(), 0);
+        QCOMPARE(dockedMag->width(), 1400);
+        QCOMPARE(dockedMag->geometry().bottom(), 899);
+        dockedMag->closeMagnifier();
     }
 
     void defaultTriangleToolCreatesFreeScaleneTriangle() {
@@ -3188,7 +3237,7 @@ private slots:
         QCOMPARE(c.pageDataAt(0)->strokes.size(), 2);
         QCOMPARE(c.layerItemCount(layer2), 1);
 
-        // Bloquear Capa 1: ni toque ni borrador deben afectarla; Capa 2 sigue editable.
+        // Bloquear Capa 1: ni toque, ni borrador, ni texto nuevo deben afectarla; Capa 2 sigue editable.
         QVERIFY(c.setLayerLocked(layer1, true));
         QVERIFY(!c.touchTapAt({190, 150}));
         c.setTool(ToolType::Eraser);
@@ -3198,9 +3247,29 @@ private slots:
         mouse(c, QEvent::MouseButtonRelease, {190, 150});
         QCOMPARE(c.layerItemCount(layer1), 1);
 
+        c.setActiveLayer(layer1);
+        c.setTool(ToolType::Text);
+        mouse(c, QEvent::MouseButtonPress, {400, 150});
+        mouse(c, QEvent::MouseButtonRelease, {400, 150});
+        QVERIFY(!c.isInlineTextEditing());
+        QVERIFY(c.pageDataAt(0)->texts.isEmpty());
+
+        c.setActiveLayer(layer2);
         QVERIFY(c.touchTapAt({190, 260}));
         QVERIFY(c.hasLassoSelection());
+        QVERIFY(c.copySelection());
         c.clearSelection();
+
+        // Pegar sobre Capa 1 (desbloqueada) coloca la copia en la capa activa.
+        QVERIFY(c.setLayerLocked(layer1, false));
+        c.setActiveLayer(layer1);
+        QVERIFY(c.pasteFromClipboard(QPointF(500, 320)));
+        QCOMPARE(c.layerItemCount(layer1), 2);
+        QCOMPARE(c.layerItemCount(layer2), 1);
+        c.clearSelection();
+        c.undo();
+        QCOMPARE(c.layerItemCount(layer1), 1);
+        c.setActiveLayer(layer2);
 
         // Ocultar Capa 2 cambia la imagen y bloquea selección.
         const QImage withL2 = c.grab().toImage();

@@ -412,6 +412,10 @@ bool CanvasWidget::tryBeginTextInput(const QPointF& screen, const QPointF& world
             beginTextEditAt(screen, world);
             return true;
         }
+        if (!isActiveLayerEditable()) {
+            emit toastRequested(tr("La capa activa está oculta o bloqueada"));
+            return true;
+        }
         clearSelection();
         const InlineTextState remembered = inlineTextState();
         TextItem draft;

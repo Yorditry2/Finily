@@ -563,6 +563,10 @@ void CanvasWidget::releaseIdleMemory() {
         return;
     }
     m_staticCacheScratch = QImage();
+    if (!m_hasActiveStroke) {
+        m_liveInk.reset(m_liveInkLayer);
+        m_liveInkLayer = QImage();
+    }
     for (int i = 0; i < m_doc.pageCount(); ++i)
         if (i != m_doc.currentPageIndex())
             for (const Stroke& stroke : m_doc.page(i).strokes)
@@ -1988,24 +1992,17 @@ void CanvasWidget::renderWorldRegion(QPainter& p, const QRectF& worldRect, const
     p.setRenderHint(QPainter::SmoothPixmapTransform, true);
     const QRectF cull = worldRect.adjusted(-8.0 / std::max(0.05, zoom), -8.0 / std::max(0.05, zoom),
                                            8.0 / std::max(0.05, zoom), 8.0 / std::max(0.05, zoom));
-    for (int pass = 0; pass < 2; ++pass) {
-        for (const auto& image : images) {
-            if (image.isPdfPage != (pass == 0) || !image.rect.intersects(cull))
-                continue;
-            if (image.isPdfPage) {
-                p.fillRect(image.rect, Qt::white);
-                QImage pixels = image.image;
-                if (pixels.isNull() && image.pdfPageIndex >= 0 && !image.pdfSourcePath.isEmpty()) {
-                    const QSize px(std::clamp(int(std::ceil(image.rect.width() * zoom)), 64, 1600),
-                                   std::clamp(int(std::ceil(image.rect.height() * zoom)), 64, 1600));
-                    pixels = PdfPageCache::renderSync(image.pdfSourcePath, image.pdfPageIndex, px);
-                }
-                if (!pixels.isNull())
-                    drawImageItem(p, image, pixels);
-            } else if (!image.image.isNull()) {
-                drawImageItem(p, image, image.image);
-            }
-        }
+    const double dpr = std::max(1.0, p.device() ? p.device()->devicePixelRatioF() : devicePixelRatioF());
+    const Viewport magVp{targetRect.left() - worldRect.left() * zoom,
+                         targetRect.top() - worldRect.top() * zoom, zoom};
+    for (const auto& image : images) {
+        if (!image.isPdfPage || !image.rect.intersects(cull))
+            continue;
+        p.fillRect(image.rect, Qt::white);
+        p.save();
+        p.setOpacity(p.opacity() * image.opacity);
+        drawPdfPage(p, image, magVp, dpr, cull);
+        p.restore();
     }
 
     const bool lightHlBg = !pageTheme.isDark || hasPdfPage;
@@ -2013,6 +2010,9 @@ void CanvasWidget::renderWorldRegion(QPainter& p, const QRectF& worldRect, const
     const bool singlePlainLayer = pageLayers.isEmpty()
         || (pageLayers.size() == 1 && pageLayers.first().visible && pageLayers.first().opacity >= 0.999);
     if (singlePlainLayer) {
+        for (const auto& image : images)
+            if (!image.isPdfPage && !image.image.isNull() && image.rect.intersects(cull))
+                drawImageItem(p, image, image.image);
         for (const auto& shape : m_doc.shapes())
             if (shape.kind == ShapeKind::ShadedRegion && shape.bounds.intersects(cull))
                 drawShape(p, shape);
@@ -2038,6 +2038,10 @@ void CanvasWidget::renderWorldRegion(QPainter& p, const QRectF& worldRect, const
                 continue;
             p.save();
             p.setOpacity(p.opacity() * std::clamp(layer.opacity, 0.05, 1.0));
+            for (const auto& image : images)
+                if (!image.isPdfPage && !image.image.isNull()
+                    && itemLayerKey(image.layerId) == layer.id && image.rect.intersects(cull))
+                    drawImageItem(p, image, image.image);
             for (const auto& shape : m_doc.shapes())
                 if (shape.kind == ShapeKind::ShadedRegion && itemLayerKey(shape.layerId) == layer.id && shape.bounds.intersects(cull))
                     drawShape(p, shape);
