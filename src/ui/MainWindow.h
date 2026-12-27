@@ -27,6 +27,7 @@ class SplitDividerHandle;
 class SplitOverlay;
 class SplitMapPopover;
 class EditorPagesPopover;
+class EditorSettingsModal;
 class SplitReferencePane;
 class SplitSideHeader;
 
@@ -68,6 +69,7 @@ private:
     NewNotebookSheet* m_notebookSheet = nullptr;
     bool m_closeWithoutSaving = false;
     bool openInReusableOrNewTab(const std::function<bool()>& loader);
+    void openHomeSettings();
     void launchNewDocument(const NewDocumentSpec& spec);
     void materializeEphemeralTabIfNeeded();
     void discardActiveEphemeralTab();
@@ -153,6 +155,7 @@ private:
     std::array<SplitSideHeader*, 2> m_splitHeaders{};
     SplitOverlay* m_splitOverlay = nullptr;
     EditorPagesPopover* m_pagesPopover = nullptr;
+    EditorSettingsModal* m_homeSettings = nullptr; // los mismos Ajustes, abiertos desde Inicio
     int m_pagesSide = 0;
     SplitMapPopover* m_splitMap = nullptr;
     int m_splitMapSide = 0;

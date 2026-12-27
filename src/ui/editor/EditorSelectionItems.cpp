@@ -1,5 +1,6 @@
 // La barra larga cuando hay algo elegido: todo lo que se le puede cambiar a eso.
 
+#include "engine/GeometryEngine.h"
 #include "engine/MathRenderEngine.h"
 #include "ui/UiIcons.h"
 #include "ui/editor/EditorOptionsBar.h"
@@ -139,12 +140,12 @@ EditorOptionsBar::Items EditorOptionsBar::variantItems(ShapeFamily family, int v
     struct Variant { const char* name; const char* icon; int value; };
     const QVector<Variant> all = family == ShapeFamily::Quad
         ? QVector<Variant>{{"Rectángulo", "shp-rect", 0}, {"Cuadrado", "shp-square", 1}, {"Rombo", "shp-rhombus", 2},
-                           {"Romboide", "shp-parallelogram", 3}, {"Trapecio", "shp-trapezoid", 4}, {"Trapecio recto", "shp-right-trapezoid", 5}}
+                           {"Romboide", "shp-parallelogram", 3}, {"Trapecio", "shp-trapezoid", 4}, {"Trapecio recto", "shp-right-trapezoid", 5}, {"Libre", "shp-free", kFreeQuad}}
         : family == ShapeFamily::Triangle
         ? QVector<Variant>{{"Isósceles", "shp-triangle", 1}, {"Recto", "shp-right", 2}, {"Equilátero", "shp-equilateral", 3},
                            {"Escaleno", "shp-scalene", 0}}
         : QVector<Variant>{{"Pentágono", "shp-pentagon", 5}, {"Hexágono", "shp-hexagon", 6}, {"Heptágono", "shp-heptagon", 7},
-                           {"Octógono", "shp-octagon", 8}};
+                           {"Octógono", "shp-octagon", 8}, {"Libre", "shp-free", kFreePolygon}};
     QVector<EditorDropdownItem> menu;
     for (const Variant& v : all) {
         EditorDropdownItem row;

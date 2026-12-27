@@ -3,6 +3,7 @@
 #include "CanvasWidget.h"
 #include "GpuCanvasSurface.h"
 #include "CanvasWidgetInternal.h"
+#include "PointerLibrary.h"
 #include "core/Utils.h"
 #include "engine/DocumentSerializer.h"
 #include "engine/PdfPageCache.h"
@@ -444,19 +445,29 @@ void CanvasWidget::setSmartGuidesEnabled(bool enabled) {
 }
 
 void CanvasWidget::setCursorStyle(int style) {
-    style = std::clamp(style, 0, 2);
+    style = std::clamp(style, 0, kPointerCount - 1);
     if (m_cursorStyle == style)
         return;
     m_cursorStyle = style;
     writeAppSetting(QStringLiteral("ink/cursorStyle"), style);
-    clearPenCursor();
+    updateCursorShape();
+    emit stateChanged();
+}
+
+void CanvasWidget::setCursorSize(int size) {
+    size = std::clamp(size, 0, 2);
+    if (m_cursorSize == size)
+        return;
+    m_cursorSize = size;
+    writeAppSetting(QStringLiteral("ink/cursorSize"), size);
+    updateCursorShape();
     emit stateChanged();
 }
 
 void CanvasWidget::setShadeOpacity(double opacity, bool live) {
     if (!isFinite(opacity))
         return;
-    const double clamped = std::clamp(opacity, 0.10, 1.0);
+    const double clamped = std::clamp(opacity, 0.05, 1.0);
     if (std::abs(m_shadeOpacity - clamped) < 1e-6 && !m_styleBefore)
         return;
     m_shadeOpacity = clamped;
@@ -934,9 +945,10 @@ void CanvasWidget::loadToolBanksAndSettings() {
     m_laserBank = loadBankFromSettings(*settings, BankKey::Laser);
 
     m_showAutoMeasurements = settings->value(QStringLiteral("ink/showAutoMeasurements"), false).toBool();
-    m_cursorStyle = std::clamp(settings->value(QStringLiteral("ink/cursorStyle"), 0).toInt(), 0, 2);
+    m_cursorStyle = std::clamp(settings->value(QStringLiteral("ink/cursorStyle"), 0).toInt(), 0, kPointerCount - 1);
+    m_cursorSize = std::clamp(settings->value(QStringLiteral("ink/cursorSize"), 1).toInt(), 0, 2);
     m_penTip = sanitizeUiPenTip(settings->value(QStringLiteral("ink/penTip"), 1).toInt());
-    m_shadeOpacity = std::clamp(settings->value(QStringLiteral("fill/opacity"), 0.70).toDouble(), 0.10, 1.0);
+    m_shadeOpacity = std::clamp(settings->value(QStringLiteral("fill/opacity"), 0.70).toDouble(), 0.05, 1.0);
     m_lastTextFontSize = std::clamp(settings->value(QStringLiteral("text/fontSize"), 22.0).toDouble(), 10.0, 180.0);
     m_tipPredictionEnabled = true;
     m_fountainFlickEnabled = true;
@@ -2580,159 +2592,6 @@ void CanvasWidget::dropEvent(QDropEvent* event) {
     }
 }
 
-namespace {
-// size: solo el láser cambia de tamaño (el radio del punto).
-QCursor makeNativeToolCursor(ToolType tool, const QColor& ink, bool darkSheet, int size) {
-    const int kSz = std::max(32, 5 * size + 4);
-    QPixmap pm(kSz, kSz);
-    pm.fill(Qt::transparent);
-    QPainter p(&pm);
-    p.setRenderHint(QPainter::Antialiasing, true);
-    const QColor outline = darkSheet ? QColor("#0f172a") : QColor("#18181b");
-    const QColor bodyCol = darkSheet ? QColor("#f8fafc") : QColor("#ffffff");
-
-    if (tool == ToolType::Laser) {
-        QColor glow = ink;
-        glow.setAlpha(80);
-        p.setPen(Qt::NoPen);
-        const QPointF c(kSz / 2, kSz / 2);
-        p.setBrush(glow);
-        p.drawEllipse(c, size * 2.2, size * 2.2);
-        p.setBrush(ink);
-        p.drawEllipse(c, size, size);
-        p.setBrush(Qt::white);
-        p.drawEllipse(c, size * 0.4, size * 0.4);
-        return QCursor(pm, kSz / 2, kSz / 2);
-    }
-
-    if (tool == ToolType::Highlighter) {
-        p.translate(3, 28);
-        p.rotate(-45.0);
-        QPainterPath tip;
-        tip.moveTo(0, 0);
-        tip.lineTo(7, -4.5);
-        tip.lineTo(7, 4.5);
-        tip.closeSubpath();
-        p.setPen(QPen(outline, 1.2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-        p.setBrush(ink);
-        p.drawPath(tip);
-        p.setBrush(bodyCol);
-        p.drawRoundedRect(QRectF(7, -5.0, 18, 10.0), 2.2, 2.2);
-        p.setPen(Qt::NoPen);
-        p.setBrush(ink);
-        p.drawRect(QRectF(10, -4.2, 4.5, 8.4));
-        return QCursor(pm, 3, 28);
-    }
-
-    if (tool == ToolType::Fill) {
-        QPainterPath drop;
-        drop.moveTo(6, 20);
-        drop.cubicTo(2, 25, 2, 29, 6, 29);
-        drop.cubicTo(10, 29, 10, 25, 6, 20);
-        p.setPen(QPen(outline, 1.1));
-        p.setBrush(ink);
-        p.drawPath(drop);
-
-        p.save();
-        p.translate(17, 15);
-        p.rotate(-40.0);
-        p.setPen(QPen(outline, 1.3, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-        p.setBrush(bodyCol);
-        p.drawRoundedRect(QRectF(-7, -7, 14, 14), 2.5, 2.5);
-        p.setBrush(ink);
-        p.drawRect(QRectF(-6.5, -1, 13, 7.5));
-        p.restore();
-        return QCursor(pm, 6, 27);
-    }
-
-    // Pinceles: lápiz bonito y proporcionado con punta exacta en (2, 2)
-    p.setPen(Qt::NoPen);
-    p.setBrush(ink);
-    p.drawEllipse(QPointF(2.5, 2.5), 2.0, 2.0);
-    p.translate(2.5, 2.5);
-    p.rotate(45.0);
-    QPainterPath tip;
-    tip.moveTo(0.0, 0.0);
-    tip.lineTo(8.5, -3.8);
-    tip.lineTo(8.5, 3.8);
-    tip.closeSubpath();
-    p.setPen(QPen(outline, 1.2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-    p.setBrush(QColor("#e2e8f0"));
-    p.drawPath(tip);
-    QPainterPath nib;
-    nib.moveTo(0.0, 0.0);
-    nib.lineTo(3.8, -1.7);
-    nib.lineTo(3.8, 1.7);
-    nib.closeSubpath();
-    p.setPen(Qt::NoPen);
-    p.setBrush(ink);
-    p.drawPath(nib);
-    p.setPen(QPen(outline, 1.2));
-    p.setBrush(ink);
-    p.drawRect(QRectF(8.5, -3.8, 5.0, 7.6));
-    p.setBrush(bodyCol);
-    p.drawRoundedRect(QRectF(13.5, -3.8, 14.5, 7.6), 2.0, 2.0);
-    return QCursor(pm, 2, 2);
-}
-QCursor cachedNativeToolCursor(ToolType tool, const QColor& ink, bool darkSheet, int size) {
-    struct CacheEntry {
-        int tool;
-        int size;
-        QRgb rgba;
-        bool dark;
-        QCursor cursor;
-    };
-    static QVector<CacheEntry> cache;
-    const int t = int(tool);
-    const QRgb rgba = ink.rgba();
-    for (const auto& entry : cache) {
-        if (entry.tool == t && entry.size == size && entry.rgba == rgba && entry.dark == darkSheet)
-            return entry.cursor;
-    }
-    QCursor created = makeNativeToolCursor(tool, ink, darkSheet, size);
-    if (cache.size() >= 32)
-        cache.removeFirst();
-    cache.append(CacheEntry{t, size, rgba, darkSheet, created});
-    return created;
-}
-
-QCursor makeDrawingDotCursor(const QColor& ink, bool darkSheet) {
-    constexpr int kSz = 16;
-    QPixmap pm(kSz, kSz);
-    pm.fill(Qt::transparent);
-    QPainter p(&pm);
-    p.setRenderHint(QPainter::Antialiasing, true);
-    const QPointF center(8.0, 8.0);
-    const QColor ring = darkSheet ? QColor(255, 255, 255, 210) : QColor(15, 23, 42, 180);
-    p.setPen(QPen(ring, 1.1));
-    p.setBrush(Qt::NoBrush);
-    p.drawEllipse(center, 2.6, 2.6);
-    p.setPen(Qt::NoPen);
-    p.setBrush(ink);
-    p.drawEllipse(center, 1.8, 1.8);
-    return QCursor(pm, 8, 8);
-}
-
-QCursor cachedDrawingDotCursor(const QColor& ink, bool darkSheet) {
-    struct DotCacheEntry {
-        QRgb rgba;
-        bool dark;
-        QCursor cursor;
-    };
-    static QVector<DotCacheEntry> cache;
-    const QRgb rgba = ink.rgba();
-    for (const auto& entry : cache) {
-        if (entry.rgba == rgba && entry.dark == darkSheet)
-            return entry.cursor;
-    }
-    QCursor created = makeDrawingDotCursor(ink, darkSheet);
-    if (cache.size() >= 32)
-        cache.removeFirst();
-    cache.append(DotCacheEntry{rgba, darkSheet, created});
-    return created;
-}
-} // namespace
-
 void CanvasWidget::updateCursorShape() {
     CursorKey key;
     if (m_radialOpen) {
@@ -2741,7 +2600,8 @@ void CanvasWidget::updateCursorShape() {
         key.kind = 1;
     } else if (m_spaceHeld || m_tool == ToolType::Hand) {
         key.kind = 2;
-    } else if (m_mode == InteractionMode::Draw && m_hasActiveStroke && m_tabletActive) {
+    } else if (m_mode == InteractionMode::Draw && m_hasActiveStroke && m_tabletActive
+               && m_cursorStyle == int(PointerStyle::Pencil)) { // el dibujo del lápiz taparía lo que se escribe
         key.kind = 8;
         key.color = m_color.rgba();
         key.darkSheet = isCurrentSheetDark();
@@ -2756,7 +2616,8 @@ void CanvasWidget::updateCursorShape() {
         key.tool = int(m_tool);
         key.color = col.rgba();
         key.darkSheet = isCurrentSheetDark();
-        key.size = m_tool == ToolType::Laser ? std::clamp(int(std::lround(5.0 * laserScale())), 3, 24) : 0;
+        key.size = m_tool == ToolType::Laser ? std::clamp(int(std::lround(5.0 * laserScale())), 3, 24) : m_cursorSize;
+        key.style = m_cursorStyle;
     } else if (m_tool == ToolType::Select) {
         key.kind = 0;
     } else if (m_tool == ToolType::Text) {
@@ -2786,10 +2647,10 @@ void CanvasWidget::updateCursorShape() {
         setCursor(Qt::IBeamCursor);
         break;
     case 7:
-        setCursor(cachedNativeToolCursor(ToolType(key.tool), QColor::fromRgba(key.color), key.darkSheet, key.size));
+        setCursor(toolCursor(ToolType(key.tool), PointerStyle(key.style), QColor::fromRgba(key.color), key.darkSheet, key.size));
         break;
     case 8:
-        setCursor(cachedDrawingDotCursor(QColor::fromRgba(key.color), key.darkSheet));
+        setCursor(drawingDotCursor(QColor::fromRgba(key.color), key.darkSheet));
         break;
     default:
         setCursor(Qt::CrossCursor);

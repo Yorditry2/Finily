@@ -71,22 +71,19 @@ void drawNoteAnchor(QPainter& painter, const NoteAnchor& anchor, bool hovered) {
         painter.drawText(QRectF(circle.right() + 7.0, r.top(), r.right() - circle.right() - 14.0, r.height()),
                          Qt::AlignVCenter | Qt::AlignLeft, txt);
     } else {
-        // Marco sutil alrededor del elemento en la lámina origen (sin tapar nada)
+        // Una línea fina y seguida; el azul de fondo solo aparece al acercarse
         QColor frameCol = accent;
-        frameCol.setAlphaF(hovered ? 0.92 : 0.58);
-        QPen framePen(frameCol, hovered ? 2.0 : 1.4, Qt::DashLine);
-        framePen.setDashPattern({5.0, 3.5});
-        painter.setPen(framePen);
+        frameCol.setAlphaF(hovered ? 0.85 : 0.42);
+        painter.setPen(QPen(frameCol, 1.25));
         QColor tint = accent;
-        tint.setAlphaF(hovered ? 0.10 : 0.035);
+        tint.setAlphaF(hovered ? 0.07 : 0.0);
         painter.setBrush(tint);
-        painter.drawRoundedRect(anchor.rect, 6.0, 6.0);
+        painter.drawRoundedRect(anchor.rect, 10.0, 10.0);
 
-        // Insignia numerada ① en la esquina superior derecha
         const QRectF badge = noteAnchorBadgeRect(anchor);
-        painter.setPen(QPen(Qt::white, 2.0));
-        painter.setBrush(hovered ? accent.lighter(112) : accent);
-        painter.drawEllipse(badge);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(hovered ? accent.darker(112) : accent);
+        painter.drawEllipse(badge.adjusted(1.0, 1.0, -1.0, -1.0));
 
         QFont numFont(QStringLiteral("Inter"));
         numFont.setPixelSize(12);

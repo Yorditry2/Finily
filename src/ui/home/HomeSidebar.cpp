@@ -614,6 +614,10 @@ HomeSidebar::HomeSidebar(QWidget* parent)
     m_trashRow = nav(QStringLiteral("trash"), QStringLiteral("Papelera"), NavTrash);
     col->addWidget(m_trashRow);
 
+    m_settingsRow = new SidebarNavRow(QStringLiteral("gear"), QStringLiteral("Ajustes"), this);
+    connect(m_settingsRow, &SidebarNavRow::clicked, this, &HomeSidebar::settingsRequested);
+    col->addWidget(m_settingsRow);
+
     setTreeOpen(m_treeOpen);
     setTagsOpen(m_tagsOpen);
     refreshActive();
@@ -814,7 +818,7 @@ void HomeSidebar::applyTheme(const HomePalette& pal, bool dark) {
     m_pal = pal;
     m_dark = dark;
     m_brandBadge->setDark(dark);
-    for (SidebarNavRow* row : {m_docsRow, m_boardsRow, m_notebooksRow, m_pdfsRow, m_favsRow, m_storeRow, m_foldersRow, m_draftRow, m_themeRow, m_trashRow})
+    for (SidebarNavRow* row : {m_docsRow, m_boardsRow, m_notebooksRow, m_pdfsRow, m_favsRow, m_storeRow, m_foldersRow, m_draftRow, m_themeRow, m_trashRow, m_settingsRow})
         row->setDark(dark);
     m_themeRow->setAction(dark ? QStringLiteral("sun") : QStringLiteral("moon"),
                           dark ? QStringLiteral("Modo claro") : QStringLiteral("Modo oscuro"));

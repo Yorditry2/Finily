@@ -2,6 +2,7 @@
 
 #include "core/FontCatalog.h"
 #include "core/Utils.h"
+#include "engine/GeometryEngine.h"
 #include "ui/UiIcons.h"
 #include "ui/editor/EditorPenDrawing.h"
 #include "ui/editor/EditorToolPanels.h"
@@ -608,8 +609,10 @@ EditorOptionsBar::Items EditorOptionsBar::eraserItems(bool roomy) {
 EditorOptionsBar::Items EditorOptionsBar::fillItems(bool roomy) {
     Items items;
     addGroup(items, shades(m_canvas->shadePattern(), [this](ShadePattern pattern) { m_canvas->setShadePattern(pattern); }));
-    addGroup(items, {slider(QStringLiteral("opacity"), tr("Opacidad"), roomy, false, (m_canvas->shadeOpacity() - 0.1) / 0.9,
-                            [this](double v, bool finished) { m_canvas->setShadeOpacity(0.1 + v * 0.9, !finished); })});
+    addGroup(items, {slider(QStringLiteral("opacity"), tr("Intensidad"), roomy, false, shadeToSlider(m_canvas->shadeOpacity(), m_canvas->shadePattern()),
+                            [this](double v, bool finished) {
+        m_canvas->setShadeOpacity(sliderToShade(v, m_canvas->shadePattern()), !finished);
+    })});
     addGroup(items, toolColors());
     return items;
 }

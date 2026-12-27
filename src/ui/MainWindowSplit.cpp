@@ -632,6 +632,13 @@ void MainWindow::openSplitPages(int side, const QRect& anchor) {
             m_toolbar->closeTransientPopovers();
             goToSplitPage(m_pagesSide, page);
         });
+        connect(m_pagesPopover, &EditorPagesPopover::addRequested, this, [this](int count) {
+            m_toolbar->closeTransientPopovers();
+            const int at = m_canvas->currentPageIndex() + 1;
+            m_canvas->insertBlankPages(at, count);
+            m_canvas->goToPage(at);
+            m_toolbar->showToast(count == 1 ? tr("Página agregada") : tr("%1 páginas agregadas").arg(count), true);
+        });
         connect(m_pagesPopover, &EditorPagesPopover::expandRequested, m_toolbar, &FloatingToolbar::openPagesViewer);
         connect(m_pagesPopover, &EditorPagesPopover::otherDocumentRequested, this, [this] {
             pickOtherSplitDocument(m_pagesSide, m_splitHeaders[size_t(m_pagesSide)]->geometry());
@@ -649,6 +656,7 @@ void MainWindow::openSplitPages(int side, const QRect& anchor) {
     src.look = canvasSide ? pageLookOf(*m_canvas) : m_splitPane->look();
     src.page = [this, canvasSide](int i) { return canvasSide ? m_canvas->pageDataAt(i) : m_splitPane->pageAt(i); };
     src.canExpand = canvasSide;
+    src.canAdd = canvasSide;
     src.canChangeDocument = !canvasSide;
     QString pdf;
     QStringList titles;

@@ -50,18 +50,21 @@ private:
 
 // Una fila de un formulario. Las seguidas del mismo tipo de grupo comparten tarjeta con separadores finos.
 struct EditorFormRow {
-    enum Kind { Title, Note, Gap, Check, Switch, Link, Segments, Info, Key, Action };
+    enum Kind { Title, Note, Gap, Check, Switch, Link, Segments, Info, Key, Action, Field, Tiles };
     Kind kind = Title;
     QString id = {};
     QString text = {};
     QString value = {};         // texto gris a la derecha o tecla (Key)
     bool on = false;       // Check elegido, Switch encendido o Key esperando la tecla
     bool enabled = true;
-    QStringList options = {}; // Segments
-    int index = 0;         // Segments
+    QStringList options = {}; // Segments y Tiles
+    int index = 0;         // lo elegido en Segments y Tiles
+    // Tiles: qué se ve en cada casilla. `value` de Field es lo escrito y `hint`, lo que se lee vacío.
+    std::function<void(QPainter&, const QRectF&, int, const EditorPalette&)> tile = {};
+    QString hint = {};
 };
 
-// Lista de filas estilo iOS pintada de una vez; solo los segmentados son controles aparte.
+// Lista de filas estilo iOS pintada de una vez; solo los segmentados y los campos son controles aparte.
 class EditorForm : public EditorScrollView {
     Q_OBJECT
 
@@ -75,7 +78,9 @@ public:
 signals:
     void tapped(const QString& id);                 // Check, Link, Key y Action
     void toggled(const QString& id, bool on);       // Switch
-    void segmentPicked(const QString& id, int index);
+    void segmentPicked(const QString& id, int index); // Segments y Tiles
+    void edited(const QString& id, const QString& text); // Field, a cada letra
+    void editDone(const QString& id);                    // Field, al salir o con Intro
 
 protected:
     void paintContent(QPainter& p, const QRectF& visible) override;
@@ -87,11 +92,14 @@ private:
     static bool inCard(EditorFormRow::Kind kind);
     void relayout();
     void placeControls();
+    QRectF tileRect(int row, int tile) const;
+    void paintTiles(QPainter& p, int row);
     qreal segmentsWidth(const EditorFormRow& row, qreal rowWidth) const;
 
     QVector<EditorFormRow> m_rows;
     QVector<QRectF> m_rects;
     QHash<QString, EditorSegControl*> m_segs;
+    QHash<QString, EditorLineEdit*> m_fields;
     QString m_flipId; // interruptor que se está moviendo
     qreal m_flip = 1.0;
     QVariantAnimation* m_flipAnim = nullptr;

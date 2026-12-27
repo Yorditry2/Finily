@@ -543,6 +543,7 @@ void CanvasWidget::writeAutosaveNow(bool async) {
     case InteractionMode::ShapeDragHandle:
     case InteractionMode::ShapeMove:
     case InteractionMode::ShapeScale:
+    case InteractionMode::ShapeTurn:
         overrideSnap = m_snapshotBeforeShapeEdit;
         break;
     case InteractionMode::LassoMove:

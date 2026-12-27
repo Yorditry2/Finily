@@ -11,7 +11,6 @@ class QLineEdit;
 
 namespace finily {
 
-class HeaderIconButton;
 class HeaderPillButton;
 class HeaderTitle;
 class SearchScopeChip;
@@ -28,7 +27,8 @@ public:
 
     void setTitle(const QString& title, const QColor& dot = {}); // `dot`: color de la etiqueta
     void setFiltersVisible(bool visible);
-    void setSortVisible(bool visible); // la Tienda no se ordena
+    void setSortVisible(bool visible);
+    QRect sortButton() const; // la Tienda no se ordena
     void setFilter(int kind, const QString& sortLabel); // kind -1: ninguno de los cuatro
     void setScope(const QString& name);
     void applyTheme(const HomePalette& pal, bool dark);
@@ -80,8 +80,6 @@ public:
 
     QString searchText() const;
     QRect newButtonGeometry() const; // en coordenadas de la cabecera
-    QRect filterButtonGeometry() const;
-    void setFilterActive(bool active);
     // Ficha de ámbito dentro del buscador («Apuntes ×»); vacío = toda la biblioteca.
     void setSearchScope(const QString& name);
     void openSearch();
@@ -93,7 +91,6 @@ signals:
     void searchTextChanged(const QString& text);
     void breadcrumbClicked(const QString& relativePath);
     void newRequested();
-    void filterRequested();
     void searchScopeCleared();
     void searchSubmitted();
     void emptyTrashRequested();
@@ -119,7 +116,6 @@ private:
     QHBoxLayout* m_crumbRow = nullptr;
     HeaderTitle* m_smallTitle = nullptr;
     HeaderPillButton* m_emptyTrashBtn = nullptr;
-    HeaderIconButton* m_filterBtn = nullptr;
     HeaderPillButton* m_editTagBtn = nullptr;
     HeaderPillButton* m_selectBtn = nullptr;
     HeaderPillButton* m_newBtn = nullptr;

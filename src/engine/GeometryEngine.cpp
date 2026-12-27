@@ -848,6 +848,31 @@ std::optional<QPointF> geometry_detail::closestOutlinePoint(const ShapeItem& sha
 
 namespace {
 
+// Fuerza de rayas y puntos. Hasta 0,7 queda como siempre se guardó; de ahí a 1 sube hasta casi llena.
+double shadeMarkStrength(double opacity) {
+    const double o = std::clamp(opacity, 0.05, 1.0);
+    return o <= 0.7 ? 0.28 * o : 0.196 + (o - 0.7) / 0.3 * 0.654;
+}
+
+} // namespace
+
+double shadeToSlider(double opacity, ShadePattern pattern) {
+    const double seen = pattern == ShadePattern::Solid ? (opacity - 0.06) / 0.94
+                                                       : (shadeMarkStrength(opacity) - 0.05) / 0.80;
+    return std::pow(std::clamp(seen, 0.0, 1.0), 1.0 / 1.6);
+}
+
+double sliderToShade(double position, ShadePattern pattern) {
+    // El ojo distingue mucho mejor los tonos suaves: la primera mitad se queda con ellos.
+    const double seen = std::pow(std::clamp(position, 0.0, 1.0), 1.6);
+    if (pattern == ShadePattern::Solid)
+        return 0.06 + 0.94 * seen;
+    const double strength = 0.05 + 0.80 * seen;
+    return strength <= 0.196 ? strength / 0.28 : 0.7 + (strength - 0.196) / 0.654 * 0.3;
+}
+
+namespace {
+
 void drawShadedRegion(QPainter& painter, const ShapeItem& region) {
     const auto path = shapePath(region);
     const int layer = std::max(0, region.shadeLayer);
@@ -856,8 +881,11 @@ void drawShadedRegion(QPainter& painter, const ShapeItem& region) {
     const double span = bounds.width() + bounds.height();
     const double spacing = std::isfinite(span) ? std::max(12.0, span / 160.0) : 12.0;
 
+    const bool marked = region.shadePattern != ShadePattern::Solid && region.shadePattern != ShadePattern::Soft;
+    const double strength = marked ? shadeMarkStrength(region.opacity) : 0.0;
     painter.save();
-    painter.setOpacity(painter.opacity() * std::clamp(region.opacity, 0.05, 1.0));
+    if (!marked)
+        painter.setOpacity(painter.opacity() * std::clamp(region.opacity, 0.05, 1.0));
     auto restoreGuard = qScopeGuard([&painter] { painter.restore(); });
 
     if (region.shadePattern == ShadePattern::Solid) {
@@ -903,13 +931,13 @@ void drawShadedRegion(QPainter& painter, const ShapeItem& region) {
     }
 
     // Patrones (Diagonal, Crosshatch, Grid, Dots): fondo suave + trama limpia con separación por capa.
-    tone.setAlphaF(tone.alphaF() * (layer == 0 ? .13 : .06));
+    tone.setAlphaF(tone.alphaF() * strength * (layer == 0 ? .46 : .21));
     painter.fillPath(path, tone);
 
     if (!std::isfinite(span))
         return;
     QColor pattern = region.color;
-    pattern.setAlphaF(pattern.alphaF() * (layer > 0 ? .36 : .28));
+    pattern.setAlphaF(pattern.alphaF() * std::min(1.0, strength * (layer > 0 ? 1.29 : 1.0)));
     painter.setClipPath(path, Qt::IntersectClip);
     QPainterPath marks;
     const double phase = (layer == 1) ? spacing * 0.5 : (layer == 2 ? spacing * 0.25 : 0.0);
@@ -953,7 +981,7 @@ void drawShadedRegion(QPainter& painter, const ShapeItem& region) {
     painter.drawPath(marks);
     if (layer > 0) {
         QColor rim = region.color.lighter(125);
-        rim.setAlphaF(rim.alphaF() * 0.35);
+        rim.setAlphaF(rim.alphaF() * std::min(1.0, strength * 1.25));
         painter.setPen(QPen(rim, 1.2));
         painter.setBrush(Qt::NoBrush);
         painter.drawPath(path);
@@ -1012,6 +1040,12 @@ bool hasResizeHandle(QRectF box, int index) {
 }
 }
 
+QPointF shapeTurnHandle(const ShapeItem& shape, double zoom, const QRectF& sheet) {
+    const QRectF frame = resizeFrame(shapeGeometryBounds(shape), zoom);
+    const bool below = !sheet.isEmpty() && frame.top() - 31.0 / zoom < sheet.top();
+    return {frame.center().x(), below ? frame.bottom() + 24.0 / zoom : frame.top() - 24.0 / zoom};
+}
+
 int hitTestResizeHandle(const ShapeItem& shape, QPointF point, double zoom) {
     const auto bounds = shapeGeometryBounds(shape);
     const auto handles = resizeHandles(resizeFrame(bounds, zoom));
@@ -1023,6 +1057,7 @@ int hitTestResizeHandle(const ShapeItem& shape, QPointF point, double zoom) {
 QVector<QPointF> getShapeHandles(const ShapeItem& shape) {
     const auto& v=shape.vertices;
     if(shape.kind==ShapeKind::ShadedRegion)return {};
+    if(shape.kind==ShapeKind::Polyline&&shape.closed&&v.size()>=64)return {}; // elipse girada: es un contorno, no vértices
     if(shape.kind==ShapeKind::Ellipse&&v.size()>=2) {
         // 4 handles cardinales (N, E, S, O) sobre la elipse para editar ancho (rx) y largo (ry)
         const QRectF r=QRectF(v[0],v[1]).normalized();
@@ -1046,6 +1081,10 @@ QVector<QPointF> getShapeHandles(const ShapeItem& shape) {
 void applyHandleDrag(ShapeItem& shape,int index,const QPointF& point) {
     auto& v=shape.vertices;
     if(index<0)return;
+    if(dragNamedFigureVertex(shape,index,point)) {
+        shape.bounds=computeShapeBounds(shape);
+        return;
+    }
     if(shape.kind==ShapeKind::Line&&shape.linePattern==LinePattern::Dimension&&v.size()>=2) {
         if(index==0||index==1) {
             v[index]=point;
@@ -1105,47 +1144,6 @@ void applyHandleDrag(ShapeItem& shape,int index,const QPointF& point) {
             if(index==0)v[0]=point;
             else if(index==1){v[1]=point;v[2].setY(point.y());v[2].setX(std::max(v[2].x(),point.x()+.5));}
             else if(index==2){v[2]=QPointF(std::max(v[1].x()+.5,point.x()),v[1].y());}
-        } else if(shape.kind==ShapeKind::Triangle&&v.size()>=3&&shape.shapeVariant==1) {
-            int apex = 0;
-            const double l01 = length(v[0] - v[1]), l12 = length(v[1] - v[2]), l20 = length(v[2] - v[0]);
-            auto nearEq = [](double a, double b) {
-                const double m = std::max(a, b);
-                return m > 1e-4 && std::abs(a - b) <= 0.03 * m;
-            };
-            if (nearEq(l01, l20)) apex = 0;
-            else if (nearEq(l01, l12)) apex = 1;
-            else if (nearEq(l12, l20)) apex = 2;
-            {
-                const int b = (apex + 1) % 3;
-                const int c = (apex + 2) % 3;
-                if (index == apex) {
-                    const QPointF mid = (v[b] + v[c]) * 0.5;
-                    const QPointF base = v[c] - v[b];
-                    const double baseLen = length(base);
-                    if (baseLen > 1e-6) {
-                        const QPointF perp(-base.y() / baseLen, base.x() / baseLen);
-                        v[apex] = mid + perp * dot(point - mid, perp);
-                    } else {
-                        v[apex] = point;
-                    }
-                } else {
-                    const int other = (index == b) ? c : b;
-                    const QPointF midOld = (v[b] + v[c]) * 0.5;
-                    QPointF axis = midOld - v[apex];
-                    const double axisLen = length(axis);
-                    if (axisLen <= 1e-6) {
-                        const QPointF baseOld = v[c] - v[b];
-                        const double baseLen = length(baseOld);
-                        axis = (baseLen > 1e-6) ? QPointF(-baseOld.y() / baseLen, baseOld.x() / baseLen)
-                                                : QPointF(0.0, 1.0);
-                    } else {
-                        axis /= axisLen;
-                    }
-                    const double proj = dot(point - v[apex], axis);
-                    v[index] = point;
-                    v[other] = 2.0 * (v[apex] + axis * proj) - point;
-                }
-            }
         } else v[index]=point;
     }
     shape.bounds=computeShapeBounds(shape);
@@ -1482,7 +1480,7 @@ void drawSelectionHandle(QPainter& painter, const QPointF& center, double zoom, 
     painter.drawEllipse(center, inner / zoom, inner / zoom);
 }
 
-void drawSelectionOverlay(QPainter& painter, const ShapeItem& shape, double zoom, bool showResizeHandles) {
+void drawSelectionOverlay(QPainter& painter, const ShapeItem& shape, double zoom, bool showResizeHandles, const QRectF& sheet) {
     zoom = std::max(.01, zoom);
     painter.save();
     painter.setRenderHint(QPainter::Antialiasing);
@@ -1494,6 +1492,8 @@ void drawSelectionOverlay(QPainter& painter, const ShapeItem& shape, double zoom
         for (int i = 0; i < handles.size(); ++i)
             if (hasResizeHandle(bounds, i))
                 drawSelectionHandle(painter, handles[i], zoom);
+        if (canTurnShape(shape))
+            drawSelectionHandle(painter, shapeTurnHandle(shape, zoom, sheet), zoom, SelectionHandle::Turn);
     }
     for (const auto& point : getShapeHandles(shape))
         drawSelectionHandle(painter, point, zoom, SelectionHandle::Vertex);

@@ -8,6 +8,7 @@
 #include "ui/FloatingToolbar.h"
 #include "engine/FormulaCatalog.h"
 #include "ui/HomeScreen.h"
+#include "ui/PointerLibrary.h"
 #include "ui/home/HomeMenu.h"
 #include "ui/home/LibraryViews.h"
 #include "ui/home/NewBoardSheet.h"
@@ -18,6 +19,8 @@
 #include "ui/editor/EditorChrome.h"
 #include "ui/editor/EditorColorPopover.h"
 #include "ui/editor/EditorEdgeMarkCapsule.h"
+#include "ui/editor/EditorExportSheet.h"
+#include "ui/editor/EditorPagesPopover.h"
 #include "ui/editor/EditorLibraryPage.h"
 #include "ui/Notices.h"
 #include "ui/editor/EditorModals.h"
@@ -122,6 +125,55 @@ class TestCanvasPaint : public QObject {
     }
 
 private slots:
+    // Cada apunte estrena hoja salvo que quepa holgado, y desde la hoja siempre se vuelve a su página.
+    void notesGetTheirOwnSheetAndTheWayBack() {
+        const ScopedTestPaths paths;
+        NotebookDocument doc;
+        doc.resetNew();
+        ImageItem slide;
+        slide.id = freshId();
+        slide.isPdfPage = true;
+        slide.image = QImage(1000, 562, QImage::Format_ARGB32_Premultiplied);
+        slide.image.fill(Qt::white);
+        slide.rect = QRectF(0, 0, 1000, 562);
+        doc.images().append(slide);
+        int round = 0;
+        const auto pagesAfter = [&](NotePlacement placement, const QVector<QRectF>& regions) {
+            const QString path = paths.path(QStringLiteral("apuntes%1.finily").arg(++round));
+            if (!doc.saveToFile(path, {}))
+                return -1;
+            CanvasWidget::setNotePlacement(placement);
+            CanvasWidget c;
+            c.resize(1100, 700);
+            c.show();
+            if (!c.loadFromFile(path))
+                return -1;
+            for (const QRectF& r : regions) {
+                c.goToPage(0);
+                c.setViewport({0, 0, 1.0});
+                c.setTool(ToolType::Select);
+                mouse(c, QEvent::MouseButtonPress, r.topLeft());
+                mouse(c, QEvent::MouseMove, r.center());
+                mouse(c, QEvent::MouseMove, r.bottomRight());
+                mouse(c, QEvent::MouseButtonRelease, r.bottomRight());
+                c.createNoteFromPdfRegion();
+                if (c.noteSourcePage(c.currentPageIndex()) != 0)
+                    return -1; // hacer un apunte lleva a su hoja
+                c.returnFromNote();
+                if (c.currentPageIndex() != 0 || c.noteSourcePage(0) >= 0)
+                    return -1;
+            }
+            return c.pageCount();
+        };
+        const QVector<QRectF> big{{100, 80, 400, 260}, {500, 80, 400, 260}};
+        const QVector<QRectF> small{{100, 80, 300, 50}, {100, 200, 300, 50}};
+        QCOMPARE(pagesAfter(NotePlacement::Auto, big), 3);
+        QCOMPARE(pagesAfter(NotePlacement::Auto, small), 2);
+        QCOMPARE(pagesAfter(NotePlacement::OwnPage, small), 3);
+        QCOMPARE(pagesAfter(NotePlacement::Together, small), 2);
+        CanvasWidget::setNotePlacement(NotePlacement::Auto);
+    }
+
     // Los arcos van pegados a su figura: tirar de uno cambia todos, y bloqueada no se deforma.
     void autoAnglesFollowTheirShape() {
         const ScopedTestPaths paths;
@@ -501,18 +553,18 @@ private slots:
         const double z1 = c.viewport().zoom;
         QTest::mouseClick(pages, Qt::LeftButton, {}, QPoint(pages->width() - 125, 25)); // botón −
         QTRY_VERIFY(c.viewport().zoom < z1);
-        // Pizarra infinita de 1 página: cápsula compacta solo con zoom (sin páginas).
+        // Pizarra infinita de 1 página: la cápsula también deja agregarle hojas.
         c.newDocument();
         c.setPageFormat(PageFormat::Infinite);
         bar.refreshFromCanvas();
         QVERIFY(pages->isVisible());
         const int boardCapW = pages->width();
-        QCOMPARE_LE(boardCapW, 175);
+        QCOMPARE_LE(boardCapW, 250);
         // Cuaderno multipágina: cápsula con páginas + zoom y sin choques en las 16 combinaciones.
         c.setPageFormat(PageFormat::A4);
         c.addPage();
         bar.refreshFromCanvas();
-        QCOMPARE_GT(pages->width(), boardCapW + 80);
+        QCOMPARE_GE(pages->width(), boardCapW);
         for (int i = 0; i < 4; ++i) {
             bar.setDockMode(ToolbarDockMode(i));
             for (int j = 0; j < 4; ++j) {
@@ -1518,6 +1570,261 @@ private slots:
             mouse(c, type, at);
         QCOMPARE(c.pageDataAt(0)->shapes.size(), 1);
         QVERIFY(!c.pageDataAt(0)->shapes.first().fillColor.isValid());
+    }
+
+    // Los menús se tocan de verdad (pulsar y soltar): lo que ofrecen tiene que pasar.
+    void menusDoWhatTheySay() {
+        const ScopedTestPaths paths;
+        factoryPenCase();
+        writeAppSetting(QStringLiteral("elements/mySeals"), QStringList{QStringLiteral("#c0392b|Mío"), QStringLiteral("#1f5fa6|Otro")});
+        QWidget host;
+        host.resize(1400, 900);
+        CanvasWidget c(&host);
+        c.setGeometry(host.rect());
+        c.newDocument();
+        FloatingToolbar bar(&c, &host);
+        bar.setGeometry(host.rect());
+        host.show();
+        auto* menu = bar.findChild<EditorDropdownMenu*>();
+        auto* options = bar.findChild<EditorOptionsBar*>();
+        const auto tapLastRow = [&] {
+            QVERIFY(menu->isVisible());
+            QTest::mouseClick(menu, Qt::LeftButton, {}, QPoint(menu->width() / 2, menu->height() - 24));
+            QVERIFY(!menu->isVisible());
+        };
+
+        bar.selectTool(ToolType::Pen);
+        const auto pens = options->penCase(false);
+        QTest::mouseClick(options, Qt::RightButton, {}, options->itemRect(QStringLiteral("pen1")).center() - options->pos());
+        tapLastRow();
+        QCOMPARE(options->penCase(false).size(), pens.size() - 1);
+        QVERIFY(!options->penCase(false).contains(pens.at(1)));
+
+        bar.openElements(EditorElementsPanel::Seals);
+        auto* elements = bar.findChild<EditorElementsPanel*>();
+        QTest::qWait(300);
+        for (int y = 60; y < 400 && !menu->isVisible(); y += 12) {
+            const QPoint at(60, y);
+            if (QWidget* w = elements->childAt(at))
+                QTest::mouseClick(w, Qt::RightButton, {}, w->mapFrom(elements, at));
+        }
+        tapLastRow();
+        QCOMPARE(readAppSetting(QStringLiteral("elements/mySeals")).toStringList().size(), 1);
+        factoryPenCase();
+        removeAppSetting(QStringLiteral("elements/mySeals"));
+    }
+
+    // Elegir un tono ya es todo: el selector se cierra con ese mismo toque.
+    void pickingAToneClosesThePicker() {
+        const ScopedTestPaths paths;
+        factoryPenCase();
+        QWidget host;
+        host.resize(1400, 900);
+        CanvasWidget c(&host);
+        c.setGeometry(host.rect());
+        c.newDocument();
+        FloatingToolbar bar(&c, &host);
+        bar.setGeometry(host.rect());
+        host.show();
+        bar.selectTool(ToolType::Pen);
+        auto* options = bar.findChild<EditorOptionsBar*>();
+        QTest::mouseClick(options, Qt::LeftButton, {}, options->colorRect().center() - options->pos());
+        EditorColorPopover* picker = nullptr;
+        for (auto* p : bar.findChildren<EditorColorPopover*>())
+            if (p->isVisible())
+                picker = p;
+        QVERIFY(picker);
+        const QColor before = c.inkColor();
+        QTest::mousePress(picker, Qt::LeftButton, {}, QPoint(picker->width() / 2, picker->height() - 40));
+        QVERIFY(picker->isVisible());
+        QTest::mouseRelease(picker, Qt::LeftButton, {}, QPoint(picker->width() / 2, picker->height() - 40));
+        QTRY_VERIFY(!picker->isVisible());
+        QVERIFY(c.inkColor() != before);
+        factoryPenCase();
+    }
+
+    // Toda figura elegida se gira desde su punto; un solo Deshacer la endereza.
+    void figuresTurnFromTheirHandle() {
+        const ScopedTestPaths paths;
+        for (ShapeKind kind : {ShapeKind::Triangle, ShapeKind::Rectangle, ShapeKind::Ellipse}) {
+            CanvasWidget c;
+            c.resize(1000, 800);
+            c.newDocument();
+            c.show();
+            c.setViewport({0, 0, 1});
+            c.setTool(ToolType::Shape);
+            c.setShapeKind(kind);
+            for (const auto& [type, at] : {std::pair{QEvent::MouseButtonPress, QPointF(400, 300)}, std::pair{QEvent::MouseMove, QPointF(520, 380)},
+                                           std::pair{QEvent::MouseMove, QPointF(600, 420)}, std::pair{QEvent::MouseButtonRelease, QPointF(600, 420)}})
+                mouse(c, type, at);
+            QCOMPARE(c.pageDataAt(0)->shapes.size(), 1);
+            const ShapeItem before = c.pageDataAt(0)->shapes.first();
+            c.setTool(ToolType::Select);
+            c.openContextMenu(kind == ShapeKind::Ellipse ? QPointF(400, 360) : QPointF(before.vertices.first()));
+            QVERIFY(c.hasSelectedShape());
+            const QPointF handle = shapeTurnHandle(before, 1.0), center = shapeGeometryBounds(before).center();
+            const double r = QLineF(handle, center).length();
+            mouse(c, QEvent::MouseButtonPress, handle);
+            for (double a : {0.2, 0.5, 0.9})
+                mouse(c, QEvent::MouseMove, center + QPointF(std::sin(a), -std::cos(a)) * r);
+            mouse(c, QEvent::MouseButtonRelease, center + QPointF(std::sin(0.9), -std::cos(0.9)) * r);
+            const ShapeItem after = c.pageDataAt(0)->shapes.first();
+            QVERIFY(after.vertices != before.vertices);
+            QVERIFY(QLineF(shapeGeometryBounds(after).center(), center).length() < 60.0);
+            c.undo();
+            QCOMPARE(c.pageDataAt(0)->shapes.first().vertices, before.vertices);
+        }
+    }
+
+    // Con Seleccionar, un toque elige el texto y otro lo abre; arrastrar solo lo mueve.
+    void tappingATextOpensIt() {
+        const ScopedTestPaths paths;
+        NotebookDocument doc;
+        doc.resetNew();
+        doc.texts().append(makeText({200, 200}, QStringLiteral("hola clase"), 30.0));
+        const auto path = paths.path(QStringLiteral("texto.finily"));
+        QVERIFY(doc.saveToFile(path, {}));
+        const auto open = [&](CanvasWidget& c) {
+            c.resize(900, 700);
+            c.show();
+            QVERIFY(c.loadFromFile(path));
+            c.setViewport({0, 0, 1});
+        };
+        const auto editing = [](CanvasWidget& c) {
+            for (auto* e : c.findChildren<QPlainTextEdit*>())
+                if (e->isVisible())
+                    return true;
+            return false;
+        };
+        const QPoint at(230, 218);
+        CanvasWidget writing;
+        open(writing);
+        writing.setTool(ToolType::Text);
+        QTest::mouseClick(&writing, Qt::LeftButton, {}, at);
+        QVERIFY(editing(writing));
+        QCOMPARE(writing.findChild<QPlainTextEdit*>()->toPlainText(), QStringLiteral("hola clase"));
+
+        CanvasWidget c;
+        open(c);
+        c.setTool(ToolType::Select);
+        QTest::mouseClick(&c, Qt::LeftButton, {}, at);
+        QVERIFY(!editing(c) && c.hasSelection());
+        QTest::qWait(QApplication::doubleClickInterval() + 50);
+        const QPointF pos = c.pageDataAt(0)->texts.first().pos;
+        mouse(c, QEvent::MouseButtonPress, at);
+        mouse(c, QEvent::MouseMove, QPointF(at) + QPointF(40, 30));
+        mouse(c, QEvent::MouseButtonRelease, QPointF(at) + QPointF(40, 30));
+        QVERIFY(!editing(c));
+        QVERIFY(c.pageDataAt(0)->texts.first().pos != pos);
+        QTest::mouseClick(&c, Qt::LeftButton, {}, at + QPoint(40, 30));
+        QVERIFY(editing(c));
+    }
+
+    // Un aviso que se vence con su pantalla oculta no espera ahí a que se vuelva.
+    void noticesNeverStay() {
+        QWidget home;
+        home.resize(900, 600);
+        Toast toast(&home);
+        home.show();
+        toast.showMessage(QStringLiteral("«Física» en la papelera"), QStringLiteral("Deshacer"), [] {});
+        QVERIFY(toast.isVisible());
+        QTest::qWait(300);
+        home.hide();
+        QTest::qWait(4300);
+        home.show();
+        QVERIFY(!toast.isVisible());
+        toast.showMessage(QStringLiteral("Otro"), QStringLiteral("Deshacer"), [] {});
+        QVERIFY(toast.isVisible());
+        QTRY_VERIFY_WITH_TIMEOUT(!toast.isVisible(), 5000);
+    }
+
+    // Ningún puntero se parece a otro, y el elegido llega al lienzo en el acto.
+    void everyPointerLooksDifferent() {
+        const ScopedTestPaths paths;
+        CanvasWidget c;
+        c.resize(400, 300);
+        c.show();
+        c.setTool(ToolType::Pen);
+        QVector<QImage> seen;
+        for (int i = 0; i < kPointerCount; ++i) {
+            c.setCursorStyle(i);
+            const QImage now = c.cursor().pixmap().toImage();
+            QVERIFY(!now.isNull());
+            QVERIFY2(!seen.contains(now), qPrintable(pointerName(PointerStyle(i))));
+            seen.append(now);
+        }
+        c.setCursorSize(0);
+        const QImage small = c.cursor().pixmap().toImage();
+        c.setCursorSize(2);
+        QVERIFY(c.cursor().pixmap().toImage() != small);
+        c.setCursorStyle(0);
+        c.setCursorSize(1);
+    }
+
+    void exportPicksPagesAndName() {
+        const ScopedTestPaths paths;
+        QCOMPARE(EditorExportSheet::pagesFromText(QStringLiteral("1-3, 8 y 5"), 9), (QVector<int>{0, 1, 2, 4, 7}));
+        QCOMPARE(EditorExportSheet::pagesFromText(QStringLiteral("4-2, 40, 0, x, 2"), 6), (QVector<int>{1, 2, 3}));
+        QCOMPARE(EditorExportSheet::textFromPages({0, 1, 2, 4, 5, 8}), QStringLiteral("1-3, 5, 6, 9"));
+
+        QWidget host;
+        host.resize(1200, 800);
+        CanvasWidget c(&host);
+        c.newDocument();
+        c.insertBlankPages(1, 4);
+        QCOMPARE(c.pageCount(), 5);
+        EditorExportSheet sheet(&c, &host);
+        sheet.resize(host.size());
+        host.show();
+        sheet.openExport(EditorExportSheet::Pdf);
+        QCOMPARE(sheet.pagesToExport(), 5);
+        auto* form = sheet.findChild<EditorForm*>();
+        emit form->segmentPicked(QStringLiteral("range"), 2);
+        QCOMPARE(sheet.pagesToExport(), 1);
+        emit form->edited(QStringLiteral("which"), QStringLiteral("2-4"));
+        QCOMPARE(sheet.pagesToExport(), 3);
+        emit form->edited(QStringLiteral("name"), QStringLiteral("Clase 5/B"));
+        QVERIFY(sheet.exportTo(paths.path(QStringLiteral("uno.pdf"))));
+        QTRY_VERIFY_WITH_TIMEOUT(!sheet.busy(), 20000);
+        QVERIFY(QFileInfo(paths.path(QStringLiteral("uno.pdf"))).size() > 0);
+
+        emit form->toggled(QStringLiteral("split"), true);
+        const QString folder = paths.path(QStringLiteral("varios"));
+        QVERIFY(QDir().mkpath(folder));
+        QVERIFY(sheet.exportTo(folder));
+        QTRY_VERIFY_WITH_TIMEOUT(!sheet.busy(), 20000);
+        QCOMPARE(QDir(folder).entryList({QStringLiteral("*.pdf")}, QDir::Files, QDir::Name),
+                 (QStringList{QStringLiteral("Clase 5 B-pag-2.pdf"), QStringLiteral("Clase 5 B-pag-3.pdf"), QStringLiteral("Clase 5 B-pag-4.pdf")}));
+
+        emit form->segmentPicked(QStringLiteral("format"), 1);
+        emit form->segmentPicked(QStringLiteral("type"), 1);
+        emit form->segmentPicked(QStringLiteral("quality"), 0);
+        QVERIFY(sheet.exportTo(folder));
+        QTRY_VERIFY_WITH_TIMEOUT(!sheet.busy(), 20000);
+        QCOMPARE(QDir(folder).entryList({QStringLiteral("*.jpg")}, QDir::Files).size(), 3);
+        const QSize size = QImageReader(QDir(folder).filePath(QStringLiteral("Clase 5 B-pag-2.jpg"))).size();
+        QCOMPARE(std::max(size.width(), size.height()), 1600);
+    }
+
+    void libraryFiltersBySizePagesAndAge() {
+        NotebookMeta light, heavy;
+        light.bytes = 200 * 1024;
+        light.pages = 1;
+        light.modified = QDateTime::currentDateTime();
+        heavy.bytes = 30 * 1024 * 1024;
+        heavy.pages = 45;
+        heavy.modified = QDateTime::currentDateTime().addYears(-2);
+        LibraryFilter f;
+        QVERIFY(f.acceptsDocument(light) && f.acceptsDocument(heavy) && f.acceptsFolders());
+        f.size = LibraryFilter::Heavy;
+        QVERIFY(!f.acceptsDocument(light) && f.acceptsDocument(heavy) && !f.acceptsFolders());
+        f.pages = LibraryFilter::OnePage;
+        QVERIFY(!f.acceptsDocument(heavy));
+        f = {};
+        f.date = LibraryFilter::Older;
+        QVERIFY(!f.acceptsDocument(light) && f.acceptsDocument(heavy));
+        f.date = LibraryFilter::ThisYear;
+        QVERIFY(f.acceptsDocument(light) && !f.acceptsDocument(heavy));
     }
 };
 

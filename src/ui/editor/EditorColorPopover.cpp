@@ -54,14 +54,14 @@ EditorColorPopover::EditorColorPopover(QWidget* parent)
 
     m_seg = new EditorSegControl(this);
     m_seg->setFixedHeight(36);
-    m_seg->setGeometry(int(kPad), int(kPad), int(kInner) - kDropper - 4, 36);
+    m_seg->setGeometry(int(kPad), int(kPad), int(kInner), 36);
     connect(m_seg, &EditorSegControl::currentIndexChanged, this, [this](int i) {
         setTab(Tab(i));
     });
     // Para pegar un color exacto (#RRGGBB).
     m_hexEdit = new EditorLineEdit(this);
     m_hexEdit->setMaxLength(7);
-    m_hexEdit->setGeometry(int(kPad), 178, int(kInner), 40);
+    m_hexEdit->setGeometry(int(kPad), 178, int(kInner) - kDropper - 6, 40);
     m_hexEdit->setText(m_color.name(QColor::HexRgb).toUpper());
     connect(m_hexEdit, &QLineEdit::editingFinished, this, [this] {
         const QString text = m_hexEdit->text().trimmed();
@@ -70,8 +70,9 @@ EditorColorPopover::EditorColorPopover(QWidget* parent)
             pickColor(c, true);
         m_hexEdit->setText(m_color.name(QColor::HexRgb).toUpper());
     });
+    connect(m_hexEdit, &QLineEdit::returnPressed, this, &EditorColorPopover::finished);
     m_dropper = new EditorIconButton(QStringLiteral("dropper"), QStringLiteral("ui"), this);
-    m_dropper->setGeometry(int(kPad + kInner) - kDropper, int(kPad) - 2, kDropper, kDropper);
+    m_dropper->setGeometry(int(kPad + kInner) - kDropper, 178, kDropper, kDropper);
     m_dropper->setIconSizePx(20.0);
     m_dropper->setToolTip(QStringLiteral("Copiar un color de la hoja"));
     connect(m_dropper, &EditorIconButton::clicked, this, &EditorColorPopover::dropperRequested);
@@ -116,6 +117,12 @@ void EditorColorPopover::setPaletteMode(bool on, const QVector<QColor>& barColor
     setTab(!on && m_tab == Tab::Palettes ? Tab::Tones : m_tab);
 }
 
+void EditorColorPopover::setDropperVisible(bool on) {
+    m_canCopy = on;
+    m_hexEdit->setFixedWidth(int(kInner) - (on ? kDropper + 6 : 0));
+    m_dropper->setVisible(on && m_tab == Tab::Custom);
+}
+
 void EditorColorPopover::setBarColors(const QVector<QColor>& colors) {
     if (!m_paletteMode || m_barColors == colors.mid(0, 5))
         return;
@@ -128,6 +135,7 @@ void EditorColorPopover::setTab(Tab tab) {
     m_hover = -1;
     m_seg->setCurrentIndex(int(tab));
     m_hexEdit->setVisible(tab == Tab::Custom);
+    m_dropper->setVisible(tab == Tab::Custom && m_canCopy);
     qreal h = 226.0;
     if (tab == Tab::Tones)
         h = kTonesY + 5.0 * kToneH + kPad;
@@ -292,6 +300,7 @@ void EditorColorPopover::mousePressEvent(QMouseEvent* event) {
         return;
     if (m_tab == Tab::Tones) {
         pickColor(QColor(kTones[hit / 8][hit % 8]), true);
+        m_choosing = true;
     } else if (m_tab == Tab::Custom) {
         m_dragBar = hit;
         dragBar(event->position().x());
@@ -307,6 +316,7 @@ void EditorColorPopover::mousePressEvent(QMouseEvent* event) {
     } else {
         m_barColors = paletteColors(hit);
         emit paletteChosen(m_barColors);
+        m_choosing = true;
         update();
     }
 }
@@ -347,6 +357,8 @@ void EditorColorPopover::mouseReleaseEvent(QMouseEvent*) {
         m_dragBar = -1;
         emit colorCommitted(m_color);
     }
+    if (std::exchange(m_choosing, false)) // al soltar: el resto del toque no cae en la hoja
+        emit finished();
 }
 
 // ---------------- EditorSliderPopover ----------------

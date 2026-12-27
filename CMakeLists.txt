@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(finily VERSION 0.6.1 LANGUAGES CXX)
+project(finily VERSION 0.6.2 LANGUAGES CXX)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type (Release, RelWithDebInfo, Debug)" FORCE)
@@ -43,6 +43,7 @@ add_library(finily_engine STATIC
     src/engine/GeometryInternal.h
     src/engine/GeometryEngine.cpp
     src/engine/GeometryEditing.cpp
+    src/engine/FigureRules.cpp
     src/engine/GeometrySnap.cpp
     src/engine/ShapeRecognition.cpp
     src/engine/SmartGuides.h
@@ -124,6 +125,7 @@ set(FINILY_APP_SOURCES
     src/ui/CanvasWidget.h
     src/ui/CanvasWidgetInternal.h
     src/ui/CanvasWidget.cpp
+    src/ui/PointerLibrary.cpp
     src/ui/CanvasCrop.cpp
     src/ui/CanvasDocument.cpp
     src/ui/CanvasInputInternal.h

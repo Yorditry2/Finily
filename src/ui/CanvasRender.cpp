@@ -1258,7 +1258,7 @@ void CanvasWidget::composeFrame(QPainter& p, const QRect& dirty) {
         if (selected->kind != ShapeKind::ShadedRegion
             && (!m_hasActiveShape || selected->id != m_activeShape.id))
             drawShape(p, *selected);
-        drawSelectionOverlay(p, *selected, vp.zoom, m_tool == ToolType::Select);
+        drawSelectionOverlay(p, *selected, vp.zoom, m_tool == ToolType::Select, activeFiniteSheetRect());
     }
 
     if (m_polylineActive && m_polylineSnapClose && !m_polylineVertices.isEmpty()) {

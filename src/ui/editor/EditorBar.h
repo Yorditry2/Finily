@@ -34,6 +34,8 @@ public:
     // Abajo, sobre la hoja, se queda tenue mientras no se la busca para dejar ver lo escrito.
     void wake();
     void rest(); // en un momento, si nada lo impide
+    static bool dimsWhenIdle(); // Ajustes › Avanzado
+    static void setDimsWhenIdle(bool dims);
     bool isResting() const { return m_resting; }
     void setStaysAwake(std::function<bool()> staysAwake) { m_staysAwake = std::move(staysAwake); }
 

@@ -265,7 +265,7 @@ class EditorPageCapsule : public EditorGlassCard {
 public:
     explicit EditorPageCapsule(QWidget* parent = nullptr);
 
-    void setPageInfo(int current, int count, bool supportsPages = true, bool splitView = false);
+    void setPageInfo(int current, int count, bool splitView = false);
     void setZoomPercent(int percent);
     void setReturnPage(int pageIndex);
     void applyEditorTheme(bool dark) override;
@@ -295,13 +295,13 @@ private:
     };
     void rebuildZones();
     int zoneIndexAt(const QPointF& pos) const;
+    QString returnLabel() const;
 
     int m_current = 1;
     int m_count = 1;
     int m_zoomPercent = 100;
-    bool m_supportsPages = true;
     bool m_splitView = false;
-    int m_returnPage = -1; // >= 0: botón discreto "←" tras seguir un link
+    int m_returnPage = -1; // >= 0: «↩ Pág. N», en una hoja de apuntes o tras seguir un enlace
     QVector<Zone> m_zones;
     qreal m_sepX = -1.0;
     int m_hoverIdx = -1;

@@ -78,6 +78,7 @@ public:
 
     void selectTool(ToolType tool);
     void usePen(int index); // en el orden del estuche
+    void linkSettings(EditorSettingsModal* modal); // lo que se cambia en Ajustes llega al editor
     PageNavDirection pageNavDirection() const { return m_pageNavDir; }
     void setPageNavDirection(PageNavDirection dir);
     void openElements(int tab = -1); // EditorElementsPanel::Tab; -1: la última. Si ya está a la vista, la cierra
@@ -168,6 +169,8 @@ private:
     void openColorPopover(ToolType tool, const QRect& anchorRect);
     void openSelectionColor(const QRect& anchorRect);
     void openPenEditor(const QRect& anchorRect);
+    enum class ColorFor { Tool, Selection, Paper };
+    void applyPickedColor(ColorFor target, ToolType tool, const QColor& color);
     void pickFromSheet(std::function<void(const QColor&)> picked); // gotero: el próximo toque en la hoja
     void openDropdown(QWidget* anchor, const QVector<EditorDropdownItem>& items, std::function<void(int)> cb);
     void showNewTabMenu(const QRect& anchorRect, bool canCreate = true);
@@ -193,7 +196,7 @@ private:
     int m_openDocsMode = 0; // 0 = Solo el actual, 1 = Todos
     PageNavDirection m_pageNavDir = PageNavDirection::Horizontal;
     bool m_darkUi = false;
-    bool m_selectionColorMode = false;
+    ColorFor m_colorFor = ColorFor::Tool; // de quién es el color que se está eligiendo
     bool m_writing = false; // hay un texto a medio escribir
     bool m_swallowNextCanvasRelease = false;
     bool m_closingTap = false; // el toque que cerró un menú, mientras no se mueva
@@ -210,6 +213,8 @@ private:
     EditorOptionsBar* m_optionsBar = nullptr;
     QWidget* m_dockHint = nullptr; // dónde quedaría la barra que se está llevando
     EditorPageCapsule* m_pageCapsule = nullptr;
+    void syncPageCapsule(bool split);
+    int m_linkReturnPage = -1; // de dónde se vino al seguir un enlace
 
     EditorColorPopover* m_colorPopover = nullptr;
     EditorSliderPopover* m_sliderPopover = nullptr;

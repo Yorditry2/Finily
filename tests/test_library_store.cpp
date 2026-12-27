@@ -207,7 +207,7 @@ private slots:
         saved.templateScale = 1.45;
         LibraryStore::saveLastUsedSpec(saved);
 
-        const NewDocumentSpec qn = LibraryStore::lastUsedQuickNoteSpec();
+        const NewDocumentSpec qn = LibraryStore::quickNoteSpec();
         QCOMPARE(qn.kind, DocumentKind::QuickNote);
         QCOMPARE(qn.theme, ThemeId::GreenBoard);
         QCOMPARE(qn.tpl, BackgroundTemplate::Ruled);
@@ -218,7 +218,7 @@ private slots:
 
         // Plantillas retiradas en UI caen de forma segura a Puntos al crear Nota rápida.
         writeAppSetting(QStringLiteral("home/lastTemplate"), int(BackgroundTemplate::Cornell));
-        const NewDocumentSpec fallback = LibraryStore::lastUsedQuickNoteSpec();
+        const NewDocumentSpec fallback = LibraryStore::quickNoteSpec();
         QCOMPARE(fallback.tpl, BackgroundTemplate::Dots);
 
         NotebookDocument doc;
@@ -764,6 +764,20 @@ private slots:
         QVERIFY(LibraryStore::renameNotebook(oldPath, QStringLiteral("Notas"), &newPath));
         QCOMPARE(QFileInfo(newPath).fileName(), QStringLiteral("Notas.finily"));
         QVERIFY(QFileInfo::exists(newPath));
+    }
+
+    // «Escribe algo nuevo» sale como se eligió en Ajustes, o como la última creada.
+    void quickNoteFollowsSettings() {
+        const ScopedTestPaths paths;
+        LibraryStore::setQuickNoteStyle(QColor("#fbcfe8"), BackgroundTemplate::Ruled, 1.5);
+        LibraryStore::setQuickNoteFollowsLast(false);
+        const NewDocumentSpec mine = LibraryStore::quickNoteSpec();
+        QCOMPARE(mine.tpl, BackgroundTemplate::Ruled);
+        QCOMPARE(mine.templateScale, 1.5);
+        QCOMPARE(effectiveThemeConfig(mine.theme, mine.customBackground).background, QColor("#fbcfe8"));
+        QVERIFY(mine.kind == DocumentKind::QuickNote);
+        LibraryStore::setQuickNoteFollowsLast(true);
+        QVERIFY(LibraryStore::quickNoteSpec().tpl != BackgroundTemplate::Ruled);
     }
 };
 

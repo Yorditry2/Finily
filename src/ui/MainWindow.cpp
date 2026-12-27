@@ -8,6 +8,7 @@
 #include "ui/CanvasWidget.h"
 #include "ui/FloatingToolbar.h"
 #include "ui/HomeScreen.h"
+#include "ui/editor/EditorModals.h"
 #include "ui/home/HomeTheme.h"
 #include "ui/home/HomeMotion.h"
 #include "ui/home/NewBoardSheet.h"
@@ -147,6 +148,7 @@ void MainWindow::setupHomeConnections() {
         return;
 
     connect(m_homeScreen, &HomeScreen::createDocumentRequested, this, &MainWindow::launchNewDocument);
+    connect(m_homeScreen, &HomeScreen::settingsRequested, this, &MainWindow::openHomeSettings);
 
     connect(m_homeScreen, &HomeScreen::openNotebookRequested, this, [this](const QString& path) {
         if (!openNotebookInTab(path, false))
@@ -685,6 +687,25 @@ void MainWindow::createFromEditor(DocumentKind kind) {
     open(m_notebookSheet);
 }
 
+void MainWindow::openHomeSettings() {
+    if (!m_homeSettings) {
+        m_homeSettings = new EditorSettingsModal(m_homeScreen);
+        m_homeSettings->hide();
+        m_homeSettings->syncFromCanvas(m_canvas);
+        m_toolbar->linkSettings(m_homeSettings);
+        connect(m_homeSettings, &EditorSettingsModal::themeModeChanged, this, [this](int mode) {
+            m_homeScreen->setDarkMode(mode == ThemeDark);
+            m_homeSettings->applyEditorTheme(mode == ThemeDark);
+        });
+        connect(m_homeSettings, &EditorSettingsModal::message, m_homeScreen,
+                [this](const QString& text) { m_homeScreen->showInfoToast(text); });
+        m_homeScreen->installEventFilter(this);
+    }
+    m_homeSettings->setGeometry(m_homeScreen->rect());
+    m_homeSettings->applyEditorTheme(savedThemeMode() == ThemeDark);
+    m_homeSettings->openSection(QStringLiteral("rapida"));
+}
+
 void MainWindow::launchNewDocument(const NewDocumentSpec& spec) {
     if (!m_canvas)
         return;
@@ -985,7 +1006,7 @@ void MainWindow::applyStartupPreference() {
             openNotebookInTab(newest->path, false);
         }
     } else if (behavior == 2) {
-        launchNewDocument(LibraryStore::lastUsedQuickNoteSpec());
+        launchNewDocument(LibraryStore::quickNoteSpec());
     }
 }
 
@@ -1267,6 +1288,8 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
             if (sheet)
                 sheet->repositionOnResize();
     }
+    if (watched == m_homeScreen && m_homeSettings && event->type() == QEvent::Resize)
+        m_homeSettings->setGeometry(m_homeScreen->rect());
     if (watched == m_canvas && m_splitSync && m_splitActive && !m_splitMirrorQueued
         && (event->type() == QEvent::Wheel || event->type() == QEvent::MouseMove || event->type() == QEvent::TabletMove)) {
         m_splitMirrorQueued = true;

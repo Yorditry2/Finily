@@ -32,11 +32,12 @@ public:
         buildRows();
     }
 
+    qreal pagesHeight() const { return (m_src.count + cols() - 1) / cols() * lineH() + 6.0; }
+
     void showIndex(bool index) {
         m_index = index;
-        const int lines = (m_src.count + cols() - 1) / cols();
         const qreal rows = m_rows.isEmpty() ? 0.0 : m_rows.constLast().box.bottom();
-        setContentHeight(index ? rows : 10.0 + lines * lineH() - 10.0 + 6.0);
+        setContentHeight(index ? rows : pagesHeight());
         QRectF at = index ? QRectF() : cell(m_src.current);
         for (const Row& row : std::as_const(m_rows))
             if (index && row.page <= m_src.current && row.page >= 0)
@@ -207,6 +208,16 @@ EditorPagesPopover::EditorPagesPopover(QWidget* parent)
     m_seg->setFixedHeight(36);
     m_seg->setOptions({QStringLiteral("Páginas"), QStringLiteral("Índice")});
     connect(m_seg, &EditorSegControl::currentIndexChanged, this, [this](int i) { m_list->showIndex(i == 1); });
+    m_addOne = new EditorChipButton(tr("Nueva página"), this);
+    m_addOne->setIcon(QStringLiteral("plus"));
+    connect(m_addOne, &EditorChipButton::clicked, this, [this] { emit addRequested(1); });
+    m_addMany = new EditorChipButton(tr("Varias"), this);
+    connect(m_addMany, &EditorChipButton::clicked, this, [this] { offerCounts(true); });
+    for (const int count : {2, 3, 5, 10, 20}) {
+        auto* chip = new EditorChipButton(QStringLiteral("+%1").arg(count), this);
+        connect(chip, &EditorChipButton::clicked, this, [this, count] { emit addRequested(count); });
+        m_counts.append(chip);
+    }
     m_edit = new EditorSearchField(QStringLiteral("Ir a la página"), this);
     m_edit->setFixedHeight(40);
     m_edit->setLook(14.0, 0.0, 13);
@@ -230,25 +241,45 @@ void EditorPagesPopover::applyEditorTheme(bool dark) {
     m_seg->applyEditorTheme(dark);
     m_edit->applySearchTheme(dark);
     m_expandBtn->applyEditorTheme(dark);
+    for (EditorChipButton* chip : m_counts + QVector{m_addOne, m_addMany})
+        chip->applyEditorTheme(dark);
 }
 
 void EditorPagesPopover::load(Source source, int maxHeight) {
     m_count = source.count;
     m_canExpand = source.canExpand;
+    m_canAdd = source.canAdd;
     const bool button = m_canExpand || source.canChangeDocument;
     m_expandBtn->setIcon(m_canExpand ? QStringLiteral("expand") : QStringLiteral("docs"));
     m_expandBtn->setToolTip(m_canExpand ? tr("Ver en grande") : tr("Ver otro documento"));
-    const int listH = std::max(120, std::min({380, (parentWidget() ? parentWidget()->height() : 900) / 2, maxHeight - 108}));
-    setFixedSize(344, listH + 108);
-    const int w = width() - 16;
+    const int addH = m_canAdd ? 48 : 0;
+    constexpr int w = 344 - 16;
+    m_list->resize(w, 120);
+    m_list->load(std::move(source));
+    const int most = std::min({380, (parentWidget() ? parentWidget()->height() : 900) / 2, maxHeight - 108 - addH});
+    const int listH = std::max(132, std::min(most, int(std::ceil(m_list->pagesHeight())))); // con pocas hojas, ni un hueco de más
+    setFixedSize(w + 16, listH + 108 + addH);
     m_seg->setGeometry(8, 8, w, 36);
     m_list->setGeometry(8, 52, w, listH);
+    const int addY = 60 + listH;
+    m_addOne->setGeometry(8, addY, w - 98, 40);
+    m_addMany->setGeometry(8 + w - 92, addY, 92, 40);
+    const int each = (w - 6 * int(m_counts.size() - 1)) / int(m_counts.size());
+    for (int i = 0; i < m_counts.size(); ++i)
+        m_counts.at(i)->setGeometry(8 + i * (each + 6), addY, each, 40);
+    offerCounts(false);
     m_edit->clear();
-    m_edit->setGeometry(8, 60 + listH, button ? w - 44 : w, 40);
+    m_edit->setGeometry(8, addY + addH, button ? w - 44 : w, 40);
     m_expandBtn->setVisible(button);
-    m_expandBtn->move(8 + w - 38, 61 + listH);
-    m_list->load(std::move(source));
+    m_expandBtn->move(8 + w - 38, addY + addH + 1);
     m_list->showIndex(m_seg->currentIndex() == 1);
+}
+
+void EditorPagesPopover::offerCounts(bool on) {
+    m_addOne->setVisible(m_canAdd && !on);
+    m_addMany->setVisible(m_canAdd && !on);
+    for (EditorChipButton* chip : std::as_const(m_counts))
+        chip->setVisible(m_canAdd && on);
 }
 
 void EditorPagesPopover::jump() {

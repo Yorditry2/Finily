@@ -13,6 +13,7 @@
 namespace finily {
 
 class CanvasWidget;
+class EditorColorPopover;
 class SettingsNav;
 
 // ⚙ Ajustes: una sola hoja con los temas a la izquierda y sus opciones a la derecha.
@@ -22,7 +23,7 @@ class EditorSettingsModal : public EditorSheet {
 public:
     explicit EditorSettingsModal(QWidget* parent = nullptr);
 
-    // lapiz | calculadora | apariencia | atajos
+    // lapiz | puntero | rapida | calculadora | apariencia | atajos | avanzado
     void openSection(const QString& section = QStringLiteral("lapiz"));
     void syncFromCanvas(CanvasWidget* canvas);
     void applyEditorTheme(bool dark) override;
@@ -32,6 +33,7 @@ signals:
     void openDocsModeChanged(int mode);
     void welcomeRequested();
     void themeModeChanged(int mode); // 0 claro, 1 oscuro (ThemeLight/ThemeDark)
+    void barDimmingChanged();
     void padActionsChanged();
     void toolKeysChanged();
     void message(const QString& text);
@@ -39,6 +41,7 @@ signals:
 protected:
     void layoutBody(const QRect& body) override;
     bool event(QEvent* event) override;
+    bool eventFilter(QObject* watched, QEvent* event) override;
     void hideEvent(QHideEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
 
@@ -49,6 +52,9 @@ private:
     void setButtonAction(const QString& button, TabletAction action);
     void onTapped(const QString& id);
     void onToggled(const QString& id, bool on);
+    void onPicked(const QString& id, int index);
+    void setQuickPaper(const QColor& color);
+    void pickQuickPaper(); // abre el selector de color sobre la hoja
 
     QPointer<CanvasWidget> m_canvas;
     QString m_section = QStringLiteral("lapiz");
@@ -57,6 +63,7 @@ private:
     SettingsNav* m_nav = nullptr;
     EditorForm* m_form = nullptr;
     EditorPillButton* m_backBtn = nullptr;
+    EditorColorPopover* m_colors = nullptr;
 };
 
 } // namespace finily

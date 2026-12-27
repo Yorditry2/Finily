@@ -1298,8 +1298,18 @@ bool CanvasWidget::applySelectedShapeVariant(ShapeFamily family, int variant) {
         return false;
     const ShapeItem oldShape = shapes.at(found);
     ShapeItem updated = oldShape;
-    if (!morphShapeToVariant(updated, family, variant))
+    const bool frees = classifyShapeFamily(oldShape) == family
+        && ((family == ShapeFamily::Quad && variant == kFreeQuad) || (family == ShapeFamily::Polygon && variant == kFreePolygon));
+    if (frees) { // «Libre»: se queda como está y cada vértice va por su cuenta
+        if (oldShape.kind == ShapeKind::Rectangle)
+            updated.vertices = getShapeHandles(oldShape);
+        updated.kind = ShapeKind::Polyline;
+        updated.closed = true;
+        updated.shapeVariant = variant;
+        updated.bounds = computeShapeBounds(updated);
+    } else if (!morphShapeToVariant(updated, family, variant)) {
         return false;
+    }
     const DocumentSnapshot before = currentSnapshot();
     shapes[found] = updated;
     updateShapeLinks(shapes, before.shapes, {id});

@@ -1333,12 +1333,13 @@ void EditorPageCapsule::rebuildZones() {
     qreal x = 5.0;
 
     if (m_returnPage >= 0) {
-        m_zones.append({Part::Return, QRectF(x, 6.0, 38.0, 38.0), true});
-        x += 39.0;
+        const qreal w = std::ceil(QFontMetricsF(editorTabularFont(14.0, QFont::DemiBold)).horizontalAdvance(returnLabel())) + 48.0;
+        m_zones.append({Part::Return, QRectF(x, 6.0, w, 38.0), true});
+        x += w + 1.0;
     }
 
     const bool showMultiPages = !m_splitView && m_count > 1;
-    const bool showSinglePages = !m_splitView && m_supportsPages && m_count == 1;
+    const bool showSinglePages = !m_splitView && m_count == 1;
 
     if (showMultiPages) {
         m_zones.append({Part::Prev, QRectF(x, 6.0, 38.0, 38.0), m_current > 1});
@@ -1375,6 +1376,10 @@ void EditorPageCapsule::rebuildZones() {
     setFixedSize(int(std::ceil(x)), 50);
 }
 
+QString EditorPageCapsule::returnLabel() const {
+    return tr("Pág. %1").arg(m_returnPage + 1);
+}
+
 int EditorPageCapsule::zoneIndexAt(const QPointF& pos) const {
     for (int i = 0; i < m_zones.size(); ++i) {
         if (m_zones.at(i).enabled && m_zones.at(i).rect.contains(pos))
@@ -1392,15 +1397,13 @@ void EditorPageCapsule::setReturnPage(int pageIndex) {
     update();
 }
 
-void EditorPageCapsule::setPageInfo(int current, int count, bool supportsPages, bool splitView) {
+void EditorPageCapsule::setPageInfo(int current, int count, bool splitView) {
     const int nextCur = std::max(1, current);
     const int nextCnt = std::max(1, count);
-    if (m_current == nextCur && m_count == nextCnt
-        && m_supportsPages == supportsPages && m_splitView == splitView)
+    if (m_current == nextCur && m_count == nextCnt && m_splitView == splitView)
         return;
     m_current = nextCur;
     m_count = nextCnt;
-    m_supportsPages = supportsPages;
     m_splitView = splitView;
     m_hoverIdx = -1;
     rebuildZones();
@@ -1439,8 +1442,11 @@ void EditorPageCapsule::paintEvent(QPaintEvent* event) {
 
         const QPointF c = z.rect.center();
         if (z.part == Part::Return) {
-            paintUiIcon(&p, QRectF(c.x() - 9.0, c.y() - 9.0, 18.0, 18.0),
-                        QStringLiteral("undo"), m_pal.accent, QStringLiteral("ui"));
+            paintUiIcon(&p, QRectF(z.rect.left() + 12.0, c.y() - 9.0, 18.0, 18.0),
+                        QStringLiteral("undo"), m_pal.text, QStringLiteral("ui"));
+            p.setFont(editorTabularFont(14.0, QFont::DemiBold));
+            p.setPen(m_pal.text);
+            p.drawText(z.rect.adjusted(36.0, 0.0, 0.0, 0.0), Qt::AlignLeft | Qt::AlignVCenter, returnLabel());
         } else if (z.part == Part::Prev || z.part == Part::Next) {
             QColor col = m_pal.text2;
             if (hovered)
@@ -1477,7 +1483,7 @@ void EditorPageCapsule::mouseMoveEvent(QMouseEvent* event) {
         QString tip;
         if (idx >= 0) {
             switch (m_zones.at(idx).part) {
-            case Part::Return: tip = QStringLiteral("Volver a la página anterior"); break;
+            case Part::Return: tip = QStringLiteral("Volver a la página %1").arg(m_returnPage + 1); break;
             case Part::Prev: tip = QStringLiteral("Página anterior"); break;
             case Part::PageBtn: tip = QStringLiteral("Ver todas las páginas"); break;
             case Part::Next: tip = QStringLiteral("Página siguiente"); break;
@@ -1513,12 +1519,7 @@ void EditorPageCapsule::mouseReleaseEvent(QMouseEvent* event) {
     if (idx < 0)
         return;
     switch (m_zones.at(idx).part) {
-    case Part::Return: {
-        const int target = m_returnPage;
-        setReturnPage(-1);
-        emit returnPageRequested(target);
-        break;
-    }
+    case Part::Return: emit returnPageRequested(m_returnPage); break;
     case Part::Prev: emit prevPageRequested(); break;
     case Part::PageBtn: emit pagesPanelRequested(m_zones.at(idx).rect.toRect().translated(pos())); break;
     case Part::Next: emit nextPageRequested(); break;

@@ -336,21 +336,23 @@ void EditorShapesPanel::paintEvent(QPaintEvent* event) {
 // ---------------- 8. EditorPaperPanel ----------------
 
 namespace {
-constexpr int kPaperCols = 4;
-constexpr qreal kPaperPad = 8.0, kPaperGap = 4.0, kPaperCell = 62.0;
+constexpr int kPaperTones = 4, kPaperCount = 9; // cuatro colores, el tuyo y cuatro tramas
+constexpr int kPaperOther = kPaperTones, kPaperTpl = kPaperTones + 1;
+constexpr qreal kPaperPad = 8.0, kPaperGap = 4.0, kPaperCell = 62.0, kPaperToneW = 49.6;
 
 struct PaperColor { const char* hex; const char* name; };
-constexpr PaperColor kPaperColors[kPaperCols] = {
+constexpr PaperColor kPaperColors[kPaperTones] = {
     {"#f8f4e8", "Crema"}, {"#ffffff", "Blanco"}, {"#16302a", "Verde pizarra"}, {"#1a1b22", "Negro"}};
 
 struct PaperPattern { BackgroundTemplate tpl; const char* name; };
-constexpr PaperPattern kPaperPatterns[kPaperCols] = {
+constexpr PaperPattern kPaperPatterns[kPaperCount - kPaperTpl] = {
     {BackgroundTemplate::Grid, "Cuadrícula"}, {BackgroundTemplate::Dots, "Puntos"},
     {BackgroundTemplate::Ruled, "Rayas"}, {BackgroundTemplate::Blank, "Lisa"}};
 
 QRectF paperCell(int i) {
-    return {kPaperPad + (i % kPaperCols) * (kPaperCell + kPaperGap),
-            kPaperPad + (i / kPaperCols) * (kPaperCell + kPaperGap), kPaperCell, kPaperCell};
+    if (i < kPaperTpl)
+        return {kPaperPad + i * (kPaperToneW + kPaperGap), kPaperPad, kPaperToneW, kPaperToneW};
+    return {kPaperPad + (i - kPaperTpl) * (kPaperCell + kPaperGap), kPaperPad + kPaperToneW + kPaperGap, kPaperCell, kPaperCell};
 }
 }
 
@@ -358,7 +360,7 @@ EditorPaperPanel::EditorPaperPanel(CanvasWidget* canvas, QWidget* parent)
     : EditorGlassCard(parent),
       m_canvas(canvas) {
     setMouseTracking(true);
-    const QRectF last = paperCell(2 * kPaperCols - 1);
+    const QRectF last = paperCell(kPaperCount - 1);
     setFixedSize(int(last.right() + kPaperPad), int(last.bottom() + kPaperPad));
     hide();
     syncFromCanvas();
@@ -367,15 +369,13 @@ EditorPaperPanel::EditorPaperPanel(CanvasWidget* canvas, QWidget* parent)
 void EditorPaperPanel::syncFromCanvas() {
     if (!m_canvas)
         return;
-    m_currentBg = m_canvas->customBackground().isValid()
-        ? m_canvas->customBackground()
-        : effectiveThemeConfig(m_canvas->themeId(), {}).background;
+    m_currentBg = m_canvas->paperColor();
     m_tpl = m_canvas->backgroundTemplate();
     update();
 }
 
 int EditorPaperPanel::cellAt(const QPointF& pos) const {
-    for (int i = 0; i < 2 * kPaperCols; ++i)
+    for (int i = 0; i < kPaperCount; ++i)
         if (paperCell(i).contains(pos))
             return i;
     return -1;
@@ -385,11 +385,15 @@ void EditorPaperPanel::paintEvent(QPaintEvent* event) {
     EditorGlassCard::paintEvent(event);
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
-    for (int i = 0; i < 2 * kPaperCols; ++i) {
+    const bool own = std::none_of(std::begin(kPaperColors), std::end(kPaperColors),
+                                  [this](const PaperColor& c) { return QColor(QLatin1String(c.hex)).rgb() == m_currentBg.rgb(); });
+    for (int i = 0; i < kPaperCount; ++i) {
         const QRectF cell = paperCell(i);
-        const QColor color = i < kPaperCols ? QColor(QLatin1String(kPaperColors[i].hex)) : QColor();
+        QColor color = i < kPaperTones ? QColor(QLatin1String(kPaperColors[i].hex)) : QColor();
+        if (i == kPaperOther && own)
+            color = m_currentBg;
         const bool active = color.isValid() ? color.rgb() == m_currentBg.rgb()
-                                            : kPaperPatterns[i - kPaperCols].tpl == m_tpl;
+                                            : i >= kPaperTpl && kPaperPatterns[i - kPaperTpl].tpl == m_tpl;
         if (active || i == m_hover) {
             p.setPen(Qt::NoPen);
             p.setBrush(active ? m_pal.fill2 : m_pal.fill1);
@@ -403,9 +407,13 @@ void EditorPaperPanel::paintEvent(QPaintEvent* event) {
             p.drawRoundedRect(swatch, 10.0, 10.0);
             continue;
         }
+        if (i == kPaperOther) {
+            paintUiIcon(&p, QRectF(cell.center() - QPointF(10.0, 10.0), QSizeF(20.0, 20.0)), QStringLiteral("plus"), m_pal.text2);
+            continue;
+        }
         p.save();
         p.translate(cell.center() - QPointF(14.0, 14.0));
-        const auto tpl = kPaperPatterns[i - kPaperCols].tpl;
+        const auto tpl = kPaperPatterns[i - kPaperTpl].tpl;
         p.setPen(QPen(m_pal.text, tpl == BackgroundTemplate::Dots ? 2.6 : 1.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         p.setBrush(Qt::NoBrush);
         if (tpl == BackgroundTemplate::Grid) {
@@ -433,8 +441,9 @@ void EditorPaperPanel::mouseMoveEvent(QMouseEvent* e) {
         return;
     m_hover = hover;
     setToolTip(hover < 0 ? QString()
-                         : QString::fromUtf8(hover < kPaperCols ? kPaperColors[hover].name
-                                                                : kPaperPatterns[hover - kPaperCols].name));
+                         : QString::fromUtf8(hover < kPaperTones ? kPaperColors[hover].name
+                                             : hover == kPaperOther ? "Otro color"
+                                                                    : kPaperPatterns[hover - kPaperTpl].name));
     setCursor(hover >= 0 ? Qt::PointingHandCursor : Qt::ArrowCursor);
     update();
 }
@@ -448,10 +457,14 @@ void EditorPaperPanel::mouseReleaseEvent(QMouseEvent* e) {
     const int i = cellAt(e->position());
     if (e->button() != Qt::LeftButton || !m_canvas || i < 0)
         return;
-    if (i < kPaperCols)
+    if (i == kPaperOther) {
+        emit otherColorRequested();
+        return;
+    }
+    if (i < kPaperTones)
         m_canvas->setCustomBackground(QColor(QLatin1String(kPaperColors[i].hex)));
     else
-        m_canvas->setBackgroundTemplate(kPaperPatterns[i - kPaperCols].tpl);
+        m_canvas->setBackgroundTemplate(kPaperPatterns[i - kPaperTpl].tpl);
     syncFromCanvas();
 }
 

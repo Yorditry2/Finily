@@ -110,13 +110,16 @@ private:
     bool m_applying = false;
 };
 
-// 8. Fondo de la hoja: una fila de colores y otra de tramas.
+// 8. Fondo de la hoja: una fila de colores, con uno a tu gusto al final, y otra de tramas.
 class EditorPaperPanel : public EditorGlassCard {
     Q_OBJECT
 
 public:
     explicit EditorPaperPanel(CanvasWidget* canvas, QWidget* parent = nullptr);
     void syncFromCanvas();
+
+signals:
+    void otherColorRequested();
 
 protected:
     void paintEvent(QPaintEvent* event) override;

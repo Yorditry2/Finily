@@ -359,6 +359,12 @@ void EditorGlassCard::paintCard(QPainter& p) const {
     p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), m_radius, m_radius);
 }
 
+// Lo que se toca en un panel se queda en él: si siguiera hacia atrás, contaría como tocar fuera
+// y cerraría el menú antes de elegir.
+void EditorGlassCard::mousePressEvent(QMouseEvent* event) {
+    event->accept();
+}
+
 void EditorGlassCard::tabletEvent(QTabletEvent* event) {
     event->ignore();
 }
@@ -811,7 +817,10 @@ void EditorChipButton::paintEvent(QPaintEvent*) {
         p.drawRoundedRect(r, r.height() * 0.5, r.height() * 0.5);
     }
     const QColor ink = m_checked ? m_pal.accentFg : (m_danger ? m_pal.danger : (m_hovered ? m_pal.text : m_pal.text2));
-    qreal x = r.left() + 13.0;
+    p.setFont(editorFont(14.0, m_checked ? QFont::DemiBold : QFont::Medium));
+    const qreal lead = (m_dotColor.isValid() ? 22.0 : 0.0) + (m_iconName.isEmpty() ? 0.0 : 28.0);
+    // Icono y texto van juntos, centrados.
+    qreal x = std::max(r.left() + 13.0, r.center().x() - (lead + QFontMetricsF(p.font()).horizontalAdvance(m_text)) * 0.5);
     if (m_dotColor.isValid()) {
         p.setPen(QPen(m_pal.sep, 1.0));
         p.setBrush(m_dotColor);
@@ -822,9 +831,8 @@ void EditorChipButton::paintEvent(QPaintEvent*) {
         paintUiIcon(&p, QRectF(x, r.center().y() - 10.0, 20.0, 20.0), m_iconName, ink, m_iconPack);
         x += 28.0;
     }
-    p.setFont(editorFont(14.0, m_checked ? QFont::DemiBold : QFont::Medium));
     p.setPen(ink);
-    p.drawText(QRectF(x, r.top(), r.right() - 13.0 - x, r.height()), Qt::AlignCenter, m_text);
+    p.drawText(QRectF(x, r.top(), r.right() - 8.0 - x, r.height()), Qt::AlignLeft | Qt::AlignVCenter, m_text);
 }
 
 void EditorChipButton::enterEvent(QEnterEvent*) {

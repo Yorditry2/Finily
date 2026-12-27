@@ -5,12 +5,16 @@
 #include "engine/NotebookDocument.h"
 #include "engine/PdfEngine.h"
 #include "ui/CanvasWidget.h"
+#include "ui/UiIcons.h"
 #include "ui/home/HomeTheme.h"
 
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QPainter>
+#include <QPainterPath>
+#include <QRegularExpression>
+#include <QSet>
 #include <QStandardPaths>
 
 #include <algorithm>
@@ -88,6 +92,98 @@ private:
     bool m_dark = false;
 };
 
+// Todas las páginas en miniatura para tocar las que se quieren. Solo se dibujan las que están a la vista.
+class ExportPicker : public EditorScrollView {
+public:
+    explicit ExportPicker(QWidget* parent) : EditorScrollView(parent), m_thumbs(this) {
+        m_thumbs.setBudgetKb(16 * 1024);
+        connect(&m_thumbs, &PageThumbs::ready, this, qOverload<>(&QWidget::update));
+    }
+
+    std::function<void(int)> onToggled;
+
+    void load(const CanvasWidget* canvas) {
+        m_canvas = canvas;
+        m_look = pageLookOf(*canvas);
+        m_tallest = 0.0;
+        for (int i = 0; i < canvas->pageCount() && m_tallest < 1.0; ++i)
+            m_tallest = std::min(1.0, std::max(m_tallest, 1.0 / pageAspect(*canvas, i)));
+        fit();
+    }
+    void setPicked(const QVector<int>& pages) {
+        m_picked = QSet<int>(pages.cbegin(), pages.cend());
+        update();
+    }
+    void reveal(int page) { scrollTo(cell(page).center().y() - height() * 0.5, false); }
+    void release() { m_thumbs.clear(); }
+
+protected:
+    static constexpr int kCols = 3;
+    static constexpr qreal kGap = 14.0, kLabel = 26.0;
+
+    int count() const { return m_canvas ? m_canvas->pageCount() : 0; }
+    QRectF cell(int i) const {
+        const qreal w = (width() - 14.0 - (kCols - 1) * kGap) / kCols;
+        const qreal h = w * m_tallest;
+        return {2.0 + (i % kCols) * (w + kGap), 4.0 + (i / kCols) * (h + kLabel), w, h};
+    }
+    void fit() { setContentHeight(count() ? cell(count() - 1).bottom() + kLabel + 8.0 : 0.0); }
+    void resizeEvent(QResizeEvent* e) override {
+        EditorScrollView::resizeEvent(e);
+        fit();
+    }
+    int itemAt(const QPointF& pos) const override {
+        for (int i = 0; i < count(); ++i)
+            if (cell(i).adjusted(-kGap / 2, 0.0, kGap / 2, kLabel - 2.0).contains(pos))
+                return i;
+        return -1;
+    }
+    void itemTapped(int i) override { onToggled(i); }
+
+    void paintContent(QPainter& p, const QRectF& visible) override {
+        for (int i = 0; i < count(); ++i) {
+            const QRectF box = cell(i);
+            if (!box.adjusted(0.0, -4.0, 0.0, kLabel).intersects(visible))
+                continue;
+            const PageData* page = m_canvas->pageDataAt(i);
+            QSizeF fit = QSizeF(pageAspect(*m_canvas, i), 1.0).scaled(box.size(), Qt::KeepAspectRatio);
+            QRectF r(QPointF(), fit);
+            r.moveCenter(box.center());
+            QPainterPath shape;
+            shape.addRoundedRect(r, 7.0, 7.0);
+            const QByteArray key = pageContentKey(*page);
+            if (const QPixmap* thumb = m_thumbs.get(key)) {
+                p.drawPixmap(r, *thumb, QRectF(thumb->rect()));
+            } else {
+                p.fillPath(shape, m_pal.fill1);
+                if (m_thumbs.idle() && !m_thumbs.pending(key))
+                    m_thumbs.render(key, *page, m_look, (fit * devicePixelRatioF()).toSize(), 7.0 * devicePixelRatioF());
+            }
+            const bool on = m_picked.contains(i);
+            p.setBrush(Qt::NoBrush);
+            p.setPen(on ? QPen(m_pal.selectionBlue, 2.5) : QPen(i == m_hover ? m_pal.text2 : m_pal.sep, 1.0));
+            p.drawRoundedRect(on ? r.adjusted(-1.25, -1.25, 1.25, 1.25) : r, 8.0, 8.0);
+            const QPointF badge = r.topRight() + QPointF(-11.0, 11.0);
+            if (on) {
+                p.setPen(Qt::NoPen);
+                p.setBrush(m_pal.selectionBlue);
+                p.drawEllipse(badge, 9.0, 9.0);
+                paintUiIcon(&p, QRectF(badge - QPointF(6.0, 6.0), QSizeF(12.0, 12.0)), QStringLiteral("check"), Qt::white);
+            }
+            p.setFont(editorTabularFont(13.0, on ? QFont::DemiBold : QFont::Medium));
+            p.setPen(on ? m_pal.selectionBlue : m_pal.text2);
+            p.drawText(QRectF(box.left(), r.bottom() + 3.0, box.width(), 18.0), Qt::AlignCenter, QString::number(i + 1));
+        }
+    }
+
+private:
+    PageThumbs m_thumbs;
+    PageLook m_look;
+    QPointer<const CanvasWidget> m_canvas;
+    qreal m_tallest = 1.0; // alto de la hoja más alta: así las filas quedan juntas
+    QSet<int> m_picked;
+};
+
 // De una pizarra sin límites sale todo lo dibujado, aunque esté lejos. Devuelve la proporción de la imagen.
 static double frameForImage(const CanvasWidget& canvas, int index, PageData& page) {
     QRectF used = isEndlessPage(canvas, index) ? contentBounds(page) : QRectF();
@@ -107,20 +203,92 @@ EditorExportSheet::EditorExportSheet(CanvasWidget* canvas, QWidget* parent)
     m_stack = new ExportStack(m_card);
     m_form = new EditorForm(m_card);
     connect(this, &EditorSheet::accepted, this, &EditorExportSheet::askWhere);
-    connect(m_form, &EditorForm::segmentPicked, this, [this](const QString&, int i) {
-        m_format = Format(i);
+    m_picker = new ExportPicker(m_card);
+    m_picker->onToggled = [this](int page) {
+        if (!m_picked.removeOne(page))
+            m_picked.insert(std::lower_bound(m_picked.begin(), m_picked.end(), page), page);
+        m_pickedText = textFromPages(m_picked);
+        if (QWidget* typing = m_form->focusWidget()) // lo tocado manda sobre lo que se estaba escribiendo
+            typing->clearFocus();
         rebuild();
-    });
-    connect(m_form, &EditorForm::tapped, this, [this] {
-        m_range = Range((int(m_range) + 1) % 3);
-        if (m_range == Marked && !hasMarkedPages())
-            m_range = All;
+    };
+    connect(m_form, &EditorForm::segmentPicked, this, &EditorExportSheet::onPicked);
+    connect(m_form, &EditorForm::edited, this, &EditorExportSheet::onEdited);
+    connect(m_form, &EditorForm::editDone, this, [this] {
+        m_pickedText = textFromPages(m_picked);
         rebuild();
     });
     connect(m_form, &EditorForm::toggled, this, [this](const QString& id, bool on) {
-        (id == QLatin1String("grid") ? m_grid : m_notes) = on;
+        (id == QLatin1String("grid") ? m_grid : id == QLatin1String("split") ? m_split : m_notes) = on;
         rebuild();
     });
+}
+
+void EditorExportSheet::onPicked(const QString& id, int index) {
+    if (id == QLatin1String("format")) {
+        m_format = Format(index);
+    } else if (id == QLatin1String("range")) {
+        m_range = ranges().at(index);
+        if (m_range == Custom && m_picked.isEmpty()) {
+            m_picked = {m_canvas->currentPageIndex()};
+            m_pickedText = textFromPages(m_picked);
+        }
+        rebuild();
+        if (m_range == Custom)
+            m_picker->reveal(m_picked.first());
+        return;
+    } else if (id == QLatin1String("type")) {
+        m_jpg = index == 1;
+    } else if (id == QLatin1String("quality")) {
+        m_quality = index;
+    }
+    rebuild();
+}
+
+void EditorExportSheet::onEdited(const QString& id, const QString& text) {
+    if (id == QLatin1String("name")) {
+        m_name = text;
+        return;
+    }
+    m_pickedText = text;
+    m_picked = pagesFromText(text, m_canvas->pageCount());
+    rebuild();
+    if (!m_picked.isEmpty())
+        m_picker->reveal(m_picked.last());
+}
+
+QVector<EditorExportSheet::Range> EditorExportSheet::ranges() const {
+    return hasMarkedPages() ? QVector<Range>{All, Current, Marked, Custom} : QVector<Range>{All, Current, Custom};
+}
+
+QVector<int> EditorExportSheet::pagesFromText(const QString& text, int count) {
+    QSet<int> found;
+    static const QRegularExpression part(QStringLiteral("(\\d+)(?:\\s*(?:-|–|a|al|hasta)\\s*(\\d+))?"));
+    for (auto it = part.globalMatch(text); it.hasNext();) {
+        const auto m = it.next();
+        int from = m.captured(1).toInt(), to = m.capturedLength(2) > 0 ? m.captured(2).toInt() : from;
+        if (from > to)
+            std::swap(from, to);
+        for (int i = std::max(1, from); i <= std::min(count, to); ++i)
+            found.insert(i - 1);
+    }
+    QVector<int> out(found.cbegin(), found.cend());
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+QString EditorExportSheet::textFromPages(const QVector<int>& pages) {
+    QStringList parts;
+    for (int i = 0; i < pages.size();) {
+        int last = i;
+        while (last + 1 < pages.size() && pages.at(last + 1) == pages.at(last) + 1)
+            ++last;
+        const int from = pages.at(i) + 1, to = pages.at(last) + 1;
+        parts.append(to == from ? QString::number(from) : to == from + 1 ? QStringLiteral("%1, %2").arg(from).arg(to)
+                                                                        : QStringLiteral("%1-%2").arg(from).arg(to));
+        i = last + 1;
+    }
+    return parts.join(QStringLiteral(", "));
 }
 
 EditorExportSheet::~EditorExportSheet() {
@@ -134,6 +302,11 @@ void EditorExportSheet::openExport(Format format) {
     m_format = format;
     m_range = All;
     m_grid = m_notes = true;
+    m_name.clear();
+    m_picked.clear();
+    m_pickedText.clear();
+    m_split = false;
+    m_picker->load(m_canvas);
     rebuild();
     openSheet();
 }
@@ -149,11 +322,13 @@ void EditorExportSheet::choose(Format format, Range range, bool grid, bool notes
 void EditorExportSheet::hideEvent(QHideEvent* event) {
     EditorSheet::hideEvent(event);
     m_stack->release();
+    m_picker->release();
 }
 
 void EditorExportSheet::applyEditorTheme(bool dark) {
     EditorSheet::applyEditorTheme(dark);
     m_form->applyEditorTheme(dark);
+    m_picker->applyEditorTheme(dark);
     if (isVisible())
         rebuild();
 }
@@ -161,8 +336,11 @@ void EditorExportSheet::applyEditorTheme(bool dark) {
 void EditorExportSheet::layoutBody(const QRect& body) {
     const bool wide = body.width() >= 640;
     const int split = wide ? body.width() / 2 : 0;
-    m_stack->setVisible(wide); // en una ventana muy estrecha mandan las opciones
-    m_stack->setGeometry(22, body.top() + 4, std::max(10, split - 21), body.height() - 22);
+    m_wide = wide; // en una ventana muy estrecha mandan las opciones
+    m_stack->setVisible(wide && m_range != Custom);
+    m_picker->setVisible(wide && m_range == Custom);
+    for (QWidget* side : {static_cast<QWidget*>(m_stack), static_cast<QWidget*>(m_picker)})
+        side->setGeometry(22, body.top() + 4, std::max(10, split - 21), body.height() - 22);
     m_form->setGeometry(wide ? split + 23 : 22, body.top() + 6, body.width() - (wide ? split + 33 : 22), body.height() - 6);
 }
 
@@ -181,6 +359,8 @@ QVector<int> EditorExportSheet::chosenPages() const {
         if (m_range == Current && i != m_canvas->currentPageIndex())
             continue;
         if (m_range == Marked && !m_canvas->pageMarked(i))
+            continue;
+        if (m_range == Custom && !m_picked.contains(i))
             continue;
         // Sin apuntes, de un PDF solo quedan sus hojas originales.
         if (!m_notes && m_format != Finily && !m_canvas->pdfPageRef(i).valid())
@@ -215,18 +395,16 @@ QVector<PageData> EditorExportSheet::pagesData() const {
 void EditorExportSheet::rebuild() {
     if (!m_canvas)
         return;
-    int marked = 0;
     int pdf = 0;
     bool anyGrid = false;
     const int count = m_canvas->pageCount();
     for (int i = 0; i < count; ++i) {
-        marked += m_canvas->pageMarked(i);
         const bool isPdf = m_canvas->pdfPageRef(i).valid();
         pdf += isPdf;
         const auto tpl = m_canvas->pageDataAt(i)->background.value_or(m_canvas->defaultBackgroundTemplate());
         anyGrid = anyGrid || (!isPdf && tpl != BackgroundTemplate::Blank && !isPageTemplate(tpl));
     }
-    if (m_range == Marked && marked == 0)
+    if (m_range == Marked && !hasMarkedPages())
         m_range = All;
 
     using Row = EditorFormRow;
@@ -236,17 +414,50 @@ void EditorExportSheet::rebuild() {
     format.index = m_format;
     rows.append(format);
     rows.append(Row{Row::Gap});
-    rows.append({Row::Info, QString(), QStringLiteral("Nombre"), baseName()});
-    // Con varias hojas, cada toque pasa a la siguiente opción.
-    Row range{count > 1 ? Row::Link : Row::Info, QStringLiteral("range"), QStringLiteral("Páginas")};
-    range.value = count == 1 ? QStringLiteral("1")
-                : m_range == All ? QStringLiteral("Todas, %1").arg(count)
-                : m_range == Current ? QStringLiteral("Solo esta, la %1").arg(m_canvas->currentPageIndex() + 1)
-                                     : QStringLiteral("Las marcadas, %1").arg(marked);
-    rows.append(range);
+    Row name{Row::Field, QStringLiteral("name"), QStringLiteral("Nombre")};
+    name.value = m_name;
+    name.hint = QFileInfo(m_canvas->currentFilePath()).completeBaseName();
+    if (name.hint.isEmpty())
+        name.hint = QStringLiteral("Finily");
+    rows.append(name);
+    if (count > 1) {
+        const QVector<Range> offered = ranges();
+        rows.append({Row::Title, QString(), QStringLiteral("Páginas")});
+        Row range{Row::Segments, QStringLiteral("range")};
+        for (const Range r : offered)
+            range.options.append(r == All ? QStringLiteral("Todas") : r == Current ? QStringLiteral("Esta")
+                               : r == Marked ? QStringLiteral("Marcadas") : QStringLiteral("Elegir"));
+        range.index = int(offered.indexOf(m_range));
+        rows.append(range);
+        if (m_range == Custom) {
+            rows.append(Row{Row::Gap});
+            Row which{Row::Field, QStringLiteral("which"), QStringLiteral("Cuáles")};
+            which.value = m_pickedText;
+            which.hint = QStringLiteral("1-5, 8");
+            rows.append(which);
+        }
+    }
+    const QVector<int> pages = chosenPages();
+    if (m_format == Image) {
+        rows.append(Row{Row::Gap});
+        Row type{Row::Segments, QStringLiteral("type"), QStringLiteral("Tipo")};
+        type.options = {QStringLiteral("PNG"), QStringLiteral("JPG")};
+        type.index = m_jpg;
+        rows.append(type);
+        Row quality{Row::Segments, QStringLiteral("quality"), QStringLiteral("Calidad")};
+        quality.options = {QStringLiteral("Ligera"), QStringLiteral("Buena"), QStringLiteral("Máxima")};
+        quality.index = m_quality;
+        rows.append(quality);
+    } else if (m_format == Pdf && pages.size() > 1) {
+        rows.append(Row{Row::Gap});
+        Row split{Row::Switch, QStringLiteral("split"), QStringLiteral("Un PDF por página")};
+        split.on = m_split;
+        rows.append(split);
+    }
     // Solo se ofrece lo que cambia algo en este documento.
     if (m_format != Finily && (anyGrid || pdf > 0)) {
-        rows.append(Row{Row::Gap});
+        if (m_format != Pdf || pages.size() < 2) // si no, van en la misma tarjeta que lo de arriba
+            rows.append(Row{Row::Gap});
         if (anyGrid) {
             Row grid{Row::Switch, QStringLiteral("grid"), QStringLiteral("Incluir la cuadrícula")};
             grid.on = m_grid;
@@ -258,9 +469,13 @@ void EditorExportSheet::rebuild() {
             rows.append(notes);
         }
     }
-    const QVector<int> pages = chosenPages();
     m_form->setRows(rows);
     m_actionBtn->setActive(!pages.isEmpty() && !m_busy);
+    m_stack->setVisible(m_wide && m_range != Custom);
+    m_picker->setVisible(m_wide && m_range == Custom);
+    m_picker->setPicked(m_picked);
+    if (m_range == Custom)
+        return; // las miniaturas ya enseñan lo que se guarda
 
     // La página abierta queda encima del montón, como en la mesa.
     QVector<int> shown = pages;
@@ -284,28 +499,40 @@ void EditorExportSheet::rebuild() {
 }
 
 QString EditorExportSheet::baseName() const {
-    const QString name = m_canvas ? QFileInfo(m_canvas->currentFilePath()).completeBaseName() : QString();
+    static const QRegularExpression bad(QStringLiteral("[\\\\/:*?\"<>|\\x00-\\x1f]"));
+    QString name = m_name;
+    name = name.replace(bad, QStringLiteral(" ")).simplified();
+    if (name.isEmpty() && m_canvas)
+        name = QFileInfo(m_canvas->currentFilePath()).completeBaseName();
     return name.isEmpty() ? QStringLiteral("Finily") : name;
+}
+
+QString EditorExportSheet::extension() const {
+    return m_format == Pdf ? QStringLiteral(".pdf") : m_format == Finily ? QStringLiteral(".finily")
+         : m_jpg ? QStringLiteral(".jpg") : QStringLiteral(".png");
 }
 
 void EditorExportSheet::askWhere() {
     const QVector<int> pages = chosenPages();
     if (pages.isEmpty() || m_busy)
         return;
-    QString dir = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+    QString dir = readAppSetting(QStringLiteral("export/folder")).toString();
+    if (dir.isEmpty() || !QFileInfo(dir).isDir())
+        dir = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
     if (dir.isEmpty())
         dir = QDir::homePath();
-    const bool single = pages.size() == 1;
-    const QString pageName = QStringLiteral("%1-pag-%2").arg(baseName()).arg(pages.first() + 1);
+    const bool many = manyFiles();
     QString path;
-    if (m_format == Image && !single) {
-        path = QFileDialog::getExistingDirectory(window(), tr("Carpeta para las %1 imágenes").arg(pages.size()), dir);
+    if (many) {
+        path = QFileDialog::getExistingDirectory(window(), tr("Carpeta para los %1 archivos").arg(pages.size()), dir);
     } else {
-        const QString ext = m_format == Pdf ? QStringLiteral(".pdf")
-                          : m_format == Image ? QStringLiteral(".png") : QStringLiteral(".finily");
-        const QString filter = m_format == Pdf ? tr("Archivos PDF (*.pdf)")
-                             : m_format == Image ? tr("Imagen PNG (*.png)") : tr("Cuaderno Finily (*.finily)");
-        const QString suggested = (m_range == Current || m_format == Image) ? pageName
+        const QString ext = extension();
+        const QString filter = m_format == Pdf ? tr("Archivos PDF (*.pdf)") : m_format == Finily ? tr("Cuaderno Finily (*.finily)")
+                             : m_jpg ? tr("Imagen JPG (*.jpg)") : tr("Imagen PNG (*.png)");
+        // Con nombre propio se respeta tal cual; si no, se dice qué página es para no confundirla con el todo.
+        const bool part = m_canvas->pageCount() > 1 && pages.size() == 1;
+        const QString suggested = !m_name.trimmed().isEmpty() ? baseName()
+                                : part ? QStringLiteral("%1-pag-%2").arg(baseName()).arg(pages.first() + 1)
                                 : m_format == Finily ? baseName() + QStringLiteral(" copia") : baseName();
         path = QFileDialog::getSaveFileName(window(), tr("Exportar"), QDir(dir).filePath(suggested + ext), filter);
         if (!path.isEmpty() && !path.endsWith(ext, Qt::CaseInsensitive)) {
@@ -316,8 +543,15 @@ void EditorExportSheet::askWhere() {
             }
         }
     }
-    if (!path.isEmpty() && exportTo(path))
+    if (path.isEmpty())
+        return;
+    writeAppSetting(QStringLiteral("export/folder"), many ? path : QFileInfo(path).absolutePath());
+    if (exportTo(path))
         closeSheet();
+}
+
+bool EditorExportSheet::manyFiles() const {
+    return chosenPages().size() > 1 && (m_format == Image || (m_format == Pdf && m_split));
 }
 
 bool EditorExportSheet::exportTo(const QString& path) {
@@ -334,32 +568,43 @@ bool EditorExportSheet::exportTo(const QString& path) {
 
     QVector<PageData> pages = pagesData();
     const PageLook look = pageLookOf(*m_canvas);
+    const bool many = manyFiles();
+    // En una carpeta no se pisa nada que ya estuviera.
+    const auto fileFor = [path, many, numbers, base = baseName(), ext = extension()](int k) {
+        if (!many)
+            return path;
+        const QString name = QStringLiteral("%1-pag-%2").arg(base).arg(numbers.at(k) + 1);
+        QString file = QDir(path).filePath(name + ext);
+        for (int copy = 2; QFileInfo::exists(file); ++copy)
+            file = QDir(path).filePath(QStringLiteral("%1 (%2)%3").arg(name).arg(copy).arg(ext));
+        return file;
+    };
     std::function<QString()> job; // devuelve el aviso final
     if (m_format == Pdf) {
-        job = [path, pages, look] {
+        job = [path, pages, look, many, numbers, fileFor] {
             const ThemeConfig theme = effectiveThemeConfig(look.theme, look.customBackground);
-            return exportPagesToPdf(path, pages, theme, look.tpl, look.format, look.templateScale)
-                ? tr("PDF guardado ✓") : tr("No se pudo guardar el PDF");
+            const auto write = [&](const QString& file, const QVector<PageData>& part) {
+                return exportPagesToPdf(file, part, theme, look.tpl, look.format, look.templateScale);
+            };
+            if (!many)
+                return write(path, pages) ? tr("PDF guardado ✓") : tr("No se pudo guardar el PDF");
+            for (int k = 0; k < pages.size(); ++k)
+                if (!write(fileFor(k), {pages.at(k)}))
+                    return tr("No se pudo guardar la página %1").arg(numbers.at(k) + 1);
+            return tr("%1 PDF guardados ✓").arg(pages.size());
         };
     } else if (m_format == Image) {
         QVector<double> aspects;
         for (int i : numbers)
             aspects.append(frameForImage(*m_canvas, i, pages[aspects.size()]));
-        const bool single = numbers.size() == 1;
-        job = [path, pages, look, numbers, aspects, single, base = baseName()] {
+        constexpr double kSides[3] = {1600.0, 3200.0, 4800.0};
+        job = [pages, look, numbers, aspects, many, fileFor, jpg = m_jpg, side = kSides[m_quality]] {
             for (int k = 0; k < pages.size(); ++k) {
-                const QSize px = QSizeF(aspects.at(k), 1.0).scaled(3200.0, 3200.0, Qt::KeepAspectRatio).toSize();
-                QString file = path;
-                if (!single) { // en una carpeta no se pisa nada que ya estuviera
-                    const QString name = QStringLiteral("%1-pag-%2").arg(base).arg(numbers.at(k) + 1);
-                    file = QDir(path).filePath(name + QStringLiteral(".png"));
-                    for (int copy = 2; QFileInfo::exists(file); ++copy)
-                        file = QDir(path).filePath(QStringLiteral("%1 (%2).png").arg(name).arg(copy));
-                }
-                if (!renderPageImage(pages.at(k), look, px).save(file, "PNG"))
+                const QSize px = QSizeF(aspects.at(k), 1.0).scaled(side, side, Qt::KeepAspectRatio).toSize();
+                if (!renderPageImage(pages.at(k), look, px).save(fileFor(k), jpg ? "JPG" : "PNG", jpg ? 92 : -1))
                     return tr("No se pudo guardar la página %1").arg(numbers.at(k) + 1);
             }
-            return single ? tr("Imagen guardada ✓") : tr("%1 imágenes guardadas ✓").arg(pages.size());
+            return many ? tr("%1 imágenes guardadas ✓").arg(pages.size()) : tr("Imagen guardada ✓");
         };
     } else {
         NotebookSession session = m_canvas->exportSession();

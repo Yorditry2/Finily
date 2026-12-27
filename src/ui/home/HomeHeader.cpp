@@ -31,62 +31,6 @@ constexpr int kSearchTop = 6, kSearchH = 44, kFilterH = 44, kPillPadX = 5, kPill
 
 } // namespace
 
-// Botón redondo de 42 px con un icono.
-class HeaderIconButton : public QWidget {
-    Q_OBJECT
-
-public:
-    HeaderIconButton(QString icon, const QString& tip, QWidget* parent = nullptr)
-        : QWidget(parent)
-        , m_icon(std::move(icon)) {
-        setFixedSize(42, 42);
-        setToolTip(tip);
-        setCursor(Qt::PointingHandCursor);
-        setAttribute(Qt::WA_Hover, true);
-    }
-
-    void setDark(bool dark) {
-        m_dark = dark;
-        update();
-    }
-    void setBadge(bool on) {
-        m_badge = on;
-        update();
-    }
-
-signals:
-    void clicked();
-
-protected:
-    void paintEvent(QPaintEvent*) override {
-        QPainter p(this);
-        p.setRenderHint(QPainter::Antialiasing, true);
-        const SheetColors c = sheetColors(m_dark);
-        p.setPen(Qt::NoPen);
-        p.setBrush(underMouse() ? c.fill2 : c.fill);
-        p.drawEllipse(QRectF(rect()));
-        paintUiIcon(&p, QRectF(11, 11, 20, 20), m_icon, c.text);
-        if (m_badge) {
-            p.setPen(QPen(tokens::paletteFor(m_dark).bg, 2.0));
-            p.setBrush(c.accent);
-            p.drawEllipse(QPointF(35, 7), 5, 5);
-        }
-    }
-
-    void enterEvent(QEnterEvent*) override { update(); }
-    void leaveEvent(QEvent*) override { update(); }
-
-    void mouseReleaseEvent(QMouseEvent* event) override {
-        if (event->button() == Qt::LeftButton && rect().contains(event->pos()))
-            emit clicked();
-    }
-
-private:
-    QString m_icon;
-    bool m_badge = false;
-    bool m_dark = false;
-};
-
 // Píldora con texto e icono opcional: normal, de acento («Nuevo», «Listo») o roja («Vaciar»).
 class HeaderPillButton : public QWidget {
     Q_OBJECT
@@ -310,6 +254,10 @@ void LibraryTop::setFiltersVisible(bool visible) {
     m_kinds->hide();
 }
 
+QRect LibraryTop::sortButton() const {
+    return m_sort->geometry();
+}
+
 void LibraryTop::setSortVisible(bool visible) {
     m_sort->setVisible(visible);
     relayout();
@@ -451,9 +399,6 @@ HomeHeader::HomeHeader(QWidget* parent)
         return b;
     };
     m_emptyTrashBtn = pill(QStringLiteral("Vaciar"), {}, HeaderPillButton::Danger, &HomeHeader::emptyTrashRequested);
-    m_filterBtn = new HeaderIconButton(QStringLiteral("filter"), QStringLiteral("Más filtros"), this);
-    connect(m_filterBtn, &HeaderIconButton::clicked, this, &HomeHeader::filterRequested);
-    row->addWidget(m_filterBtn);
     m_editTagBtn = pill(QStringLiteral("Editar"), {}, HeaderPillButton::Surface, &HomeHeader::editTagRequested);
     m_selectBtn = pill(QStringLiteral("Seleccionar"), {}, HeaderPillButton::Surface, &HomeHeader::selectRequested);
     m_selectBtn->hide();
@@ -555,7 +500,6 @@ void HomeHeader::setTagTitle(const QString& tagName, const QColor& color) {
 void HomeHeader::setActions(bool trash, bool tag, bool hasItems, bool selecting) {
     m_editTagBtn->setVisible(tag && !selecting);
     m_emptyTrashBtn->setVisible(trash && hasItems && !selecting);
-    m_filterBtn->hide();
     m_selectBtn->hide();
     m_newBtn->setVisible(!trash && !selecting);
     m_allBtn->setVisible(selecting);
@@ -572,14 +516,6 @@ QString HomeHeader::searchText() const {
 
 QRect HomeHeader::newButtonGeometry() const {
     return m_newBtn->geometry();
-}
-
-QRect HomeHeader::filterButtonGeometry() const {
-    return m_filterBtn->geometry();
-}
-
-void HomeHeader::setFilterActive(bool active) {
-    m_filterBtn->setBadge(active);
 }
 
 void HomeHeader::setSearchScope(const QString& name) {
@@ -635,7 +571,6 @@ bool HomeHeader::eventFilter(QObject* watched, QEvent* event) {
 void HomeHeader::applyTheme(const HomePalette& pal, bool dark) {
     m_pal = pal;
     m_dark = dark;
-    m_filterBtn->setDark(dark);
     for (HeaderPillButton* b : {m_emptyTrashBtn, m_editTagBtn, m_selectBtn, m_newBtn, m_allBtn, m_doneBtn})
         b->setDark(dark);
     m_smallTitle->ink = pal.text;

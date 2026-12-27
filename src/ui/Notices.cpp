@@ -159,7 +159,13 @@ QRect Toast::actionRect() const {
 
 void Toast::dismiss() {
     m_timer->stop();
-    if (!isVisible() || m_closing)
+    if (!isVisible()) { // se venció con su pantalla oculta: que no reaparezca al volver
+        m_closing = false;
+        m_anim->stop();
+        hide();
+        return;
+    }
+    if (m_closing)
         return;
     m_closing = true;
     setAttribute(Qt::WA_TransparentForMouseEvents, true);

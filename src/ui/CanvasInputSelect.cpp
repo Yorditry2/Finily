@@ -143,6 +143,11 @@ bool CanvasWidget::tryBeginSelectTool(const QPointF& world) {
             startShapeEdit(*selected, InteractionMode::ShapeScale, side);
             return true;
         }
+        if (canTurnShape(*selected) && pointDistance(world, shapeTurnHandle(*selected, zoom, activeFiniteSheetRect())) * zoom <= 12.0) {
+            m_shapeDragStartWorld = world;
+            startShapeEdit(*selected, InteractionMode::ShapeTurn, -1);
+            return true;
+        }
     }
     const auto& images = m_doc.images();
     for (const auto& image : images) {
@@ -187,6 +192,7 @@ bool CanvasWidget::tryBeginSelectTool(const QPointF& world) {
             const QPointF quadCenter = m_textOriginalQuad.boundingRect().center();
             m_textStartAngle = std::atan2(world.y() - quadCenter.y(), world.x() - quadCenter.x());
             m_textDragStartWorld = world;
+            m_textTapEdits = false;
             m_textHandleIndex = textHandle;
             m_mode = InteractionMode::TextMove;
             invalidateStaticCache();
@@ -207,6 +213,7 @@ bool CanvasWidget::tryBeginSelectTool(const QPointF& world) {
             m_textOriginalQuad = textOrientedQuad(t);
             m_textStartAngle = 0.0;
             m_textDragStartWorld = world;
+            m_textTapEdits = false;
             m_textHandleIndex = -1;
             m_mode = InteractionMode::TextMove;
             invalidateStaticCache();
@@ -385,11 +392,20 @@ void CanvasWidget::openContextMenu(const QPointF& screenPos) {
     if (!onSelection) {
         if (selectAt(world, 8.0 / std::max(0.05, m_doc.viewport().zoom))) {
             showSelection();
-        } else if (hasSelection()) {
-            clearSelection();
-            invalidateStaticCache();
-            emit stateChanged();
-            update();
+        } else {
+            if (hasSelection()) {
+                clearSelection();
+                invalidateStaticCache();
+                emit stateChanged();
+                update();
+            }
+            // En cualquier punto de lo marcado para un apunte, no solo en su número.
+            const auto& anchors = m_doc.noteAnchors();
+            const auto marked = std::find_if(anchors.crbegin(), anchors.crend(), [&](const NoteAnchor& a) { return a.rect.contains(world); });
+            if (marked != anchors.crend()) {
+                emit noteAnchorMenuRequested(mapToGlobal(screenPos.toPoint()), QString(marked->id));
+                return;
+            }
         }
     }
     emit contextMenuRequested(mapToGlobal(screenPos.toPoint()), world);

@@ -87,6 +87,7 @@ signals:
     void folderDeleted(const QString& absDir);
     void boardStyleChanged(const QString& filePath);
     void continueDraftRequested();
+    void settingsRequested();
     void updateInstallRequested();
     void updateCancelRequested();
     void updateReleaseNotesRequested();
