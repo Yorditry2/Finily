@@ -16,6 +16,7 @@
 #include <QWindow>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <utility>
 
@@ -26,6 +27,7 @@ constexpr double kSlop = 9.0;      // hasta aquí sigue siendo un toque quieto
 constexpr int kPressMs = 110;      // quieto este tiempo, el botón ya se ve pulsado
 constexpr int kMenuMs = 550;       // quieto en la hoja, un lápiz, un elemento o una etiqueta: su menú
 constexpr int kAfterPenMs = 280;   // recién usado el lápiz, un toque en la hoja es la palma
+constexpr int kAfterPenLeftMs = 140; // si ya salió de proximidad, pellizco/paneo se desbloquea antes
 constexpr ulong kTapMs = 280;      // con dos o tres dedos, más largo ya no es un toque
 constexpr double kTapSlop = 14.0;
 constexpr double kDragSlop = 4.0;  // donde el dedo hace de ratón se arrastra casi enseguida
@@ -54,6 +56,16 @@ bool opensMenu(const QWidget* w) {
     for (; w; w = w->isWindow() ? nullptr : w->parentWidget())
         if (const QVariant menu = w->property("longPressMenu"); menu.isValid())
             return menu.toBool();
+    return false;
+}
+
+bool isTextInputWidget(const QWidget* w) {
+    for (; w && !w->isWindow(); w = w->parentWidget()) {
+        if (qobject_cast<const CanvasWidget*>(w))
+            return false;
+        if (w->testAttribute(Qt::WA_InputMethodEnabled))
+            return true;
+    }
     return false;
 }
 
@@ -121,9 +133,14 @@ bool TouchInput::eventFilter(QObject* watched, QEvent* event) {
         case QEvent::TabletEnterProximity:
             m_penInProximity = true;
             m_sincePenNear.start();
-            cancelCanvasPalm(true);
+            if (m_mode != Mode::Idle || m_coastTimer.isActive())
+                cancelCanvasPalm(true);
             return false;
         case QEvent::TabletLeaveProximity:
+            m_penInProximity = false;
+            m_penDown = false;
+            m_sincePenLeave.start();
+            return false;
         case QEvent::ApplicationDeactivate:
             m_penInProximity = false;
             m_penDown = false;
@@ -138,11 +155,13 @@ bool TouchInput::eventFilter(QObject* watched, QEvent* event) {
     case QEvent::TabletEnterProximity:
         m_penInProximity = true;
         m_sincePenNear.start();
-        cancelCanvasPalm(true);
+        if (m_mode != Mode::Idle || m_coastTimer.isActive())
+            cancelCanvasPalm(true);
         return false;
     case QEvent::TabletLeaveProximity:
         m_penInProximity = false;
         m_penDown = false;
+        m_sincePenLeave.start();
         return false;
     case QEvent::TabletPress:
     case QEvent::TabletMove:
@@ -155,7 +174,8 @@ bool TouchInput::eventFilter(QObject* watched, QEvent* event) {
             cancelCanvasPalm(true);
             cancel();
         } else if (!down && !m_penDown) {
-            cancelCanvasPalm(true);
+            if (m_mode != Mode::Idle || m_coastTimer.isActive())
+                cancelCanvasPalm(true);
         }
         if (down || m_penDown)
             m_sincePen.start();
@@ -181,32 +201,41 @@ bool TouchInput::eventFilter(QObject* watched, QEvent* event) {
 void TouchInput::handleTouch(QTouchEvent* event) {
     m_eventTime = event->timestamp();
     watchTap(*event);
-    QVector<QPointF> down;
+    std::array<QPointF, 8> down{};
+    int downCount = 0;
     QPointF lifted = m_last;
     for (const QEventPoint& p : event->points()) {
         if (p.state() == QEventPoint::Released)
             lifted = p.scenePosition();
-        else
-            down.append(p.scenePosition());
+        else if (downCount < int(down.size()))
+            down[size_t(downCount++)] = p.scenePosition();
     }
-    if (event->type() == QEvent::TouchBegin)
+    if (event->type() == QEvent::TouchBegin) {
+        if (m_mode != Mode::Idle) {
+            m_holdTimer.stop();
+            m_menuTimer.stop();
+            if (m_mode == Mode::Mouse)
+                dropMouse();
+        }
         m_mode = Mode::Idle;
-    if (event->type() == QEvent::TouchEnd || down.isEmpty()) {
+    }
+    if (event->type() == QEvent::TouchEnd || downCount == 0) {
         if (!finishTap())
             finish(lifted);
         m_mode = Mode::Idle;
+        m_onTextInput = false;
         return;
     }
     if (m_mode == Mode::Ignored)
         return;
     if (m_mode == Mode::Idle)
-        begin(down.first());
+        begin(down[0]);
     if (m_mode == Mode::Ignored)
         return;
-    if (down.size() >= 2)
-        moveTwo(down.at(0), down.at(1));
+    if (downCount >= 2)
+        moveTwo(down[0], down[1]);
     else
-        moveOne(down.first());
+        moveOne(down[0]);
 }
 
 void TouchInput::begin(const QPointF& pos) {
@@ -228,6 +257,7 @@ void TouchInput::begin(const QPointF& pos) {
     if (canvas)
         m_target = canvas;
     m_onCanvas = canvas != nullptr;
+    m_onTextInput = !m_onCanvas && isTextInputWidget(m_target);
     if (penBlocksCanvas(canvas)) {
         m_mode = Mode::Ignored;
         return;
@@ -235,7 +265,10 @@ void TouchInput::begin(const QPointF& pos) {
     m_mode = Mode::Waiting;
     if (canvas)
         m_tapView = canvas->viewport();
-    if (!m_onCanvas) {
+    if (m_onTextInput) {
+        m_decided = true;
+        m_holdTimer.start();
+    } else if (!m_onCanvas) {
         m_holdTimer.start();
         m_menuTimer.start();
     } else if (fingerPans(*canvas)) {
@@ -306,6 +339,8 @@ void TouchInput::moveOne(const QPointF& pos) {
 }
 
 void TouchInput::moveTwo(const QPointF& a, const QPointF& b) {
+    if (m_onTextInput)
+        return;
     auto* canvas = qobject_cast<CanvasWidget*>(m_target.data());
     if (penBlocksCanvas(canvas)) {
         cancel();
@@ -422,13 +457,16 @@ bool TouchInput::penBlocksCanvas(const CanvasWidget* canvas) const {
         return true;
     if (!canvas)
         return false;
-    if (m_sincePen.isValid() && m_sincePen.elapsed() < kAfterPenMs)
+    const bool penRecentlyLeft = !m_penInProximity && m_sincePenLeave.isValid()
+        && m_sincePenLeave.elapsed() >= 80;
+    const int afterPenLimit = penRecentlyLeft ? kAfterPenLeftMs : kAfterPenMs;
+    if (m_sincePen.isValid() && m_sincePen.elapsed() < afterPenLimit)
         return true;
     if (canvas->palmRejectionEnabled()) {
         if (m_penInProximity
             && (!m_sincePenNear.isValid() || m_sincePenNear.elapsed() < kProximityStaleMs))
             return true;
-        if (m_sincePenNear.isValid() && m_sincePenNear.elapsed() < kPenNearMs)
+        if (!penRecentlyLeft && m_sincePenNear.isValid() && m_sincePenNear.elapsed() < kPenNearMs)
             return true;
     }
     return false;
@@ -467,7 +505,7 @@ void TouchInput::dropMouse() {
 
 // probe: ¿hay algo que desplazar aquí? Si lo hay, ya se mueve.
 bool TouchInput::scroll(const QPointF& delta, bool probe) {
-    if (!m_target)
+    if (!m_target || m_onTextInput)
         return false;
     const bool horizontal = std::abs(delta.x()) > std::abs(delta.y());
     m_carry += delta;

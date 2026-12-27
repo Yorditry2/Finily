@@ -47,7 +47,10 @@ enum FunctionId {
     FnCsc = 4,
     FnCot = 5,
     FnLn = 6,
-    FnLog = 7
+    FnLog = 7,
+    FnAsin = 8,
+    FnAcos = 9,
+    FnAtan = 10
 };
 
 struct Token {
@@ -167,6 +170,12 @@ int functionFromName(const QString& name) {
         return FnCsc;
     if (lowered == QStringLiteral("cot") || lowered == QStringLiteral("ctg"))
         return FnCot;
+    if (lowered == QStringLiteral("asin") || lowered == QStringLiteral("arcsin"))
+        return FnAsin;
+    if (lowered == QStringLiteral("acos") || lowered == QStringLiteral("arccos"))
+        return FnAcos;
+    if (lowered == QStringLiteral("atan") || lowered == QStringLiteral("arctan"))
+        return FnAtan;
     if (lowered == QStringLiteral("ln"))
         return FnLn;
     if (lowered == QStringLiteral("log"))
@@ -232,6 +241,7 @@ QString tokenName(const Token& token) {
 bool lexLatex(const QString& text, QVector<Token>& out, QString& error) {
     const qsizetype n = text.size();
     qsizetype i = 0;
+    QVector<TokenType> leftDelimStack;
 
     while (i < n) {
         const QChar c = text.at(i);
@@ -287,6 +297,18 @@ bool lexLatex(const QString& text, QVector<Token>& out, QString& error) {
                     ++i;
                 }
                 ++i;
+                if (d == '.') {
+                    if (command == QStringLiteral("right") && !leftDelimStack.isEmpty()) {
+                        const TokenType opened = leftDelimStack.takeLast();
+                        if (opened == TokenType::LParen)
+                            out.append(makeToken(TokenType::RParen));
+                        else if (opened == TokenType::LBracket)
+                            out.append(makeToken(TokenType::RBracket));
+                        else if (opened == TokenType::LBrace)
+                            out.append(makeToken(TokenType::RBrace));
+                    }
+                    continue; // delimitador invisible \left. / \right.
+                }
                 TokenType delim = delimiterType(d);
                 if (delim == TokenType::Invalid) {
                     error = QStringLiteral("delimitador no soportado en \\%1").arg(command);
@@ -294,16 +316,20 @@ bool lexLatex(const QString& text, QVector<Token>& out, QString& error) {
                 }
                 if (command == QStringLiteral("left")) {
                     delim = openDelimiter(delim);
+                    leftDelimStack.append(delim);
+                } else if (!leftDelimStack.isEmpty()) {
+                    leftDelimStack.removeLast();
                 }
                 out.append(makeToken(delim));
                 continue;
             }
 
-            if (command == QStringLiteral("times") || command == QStringLiteral("cdot")) {
+            if (command == QStringLiteral("times") || command == QStringLiteral("cdot") ||
+                command == QStringLiteral("ast") || command == QStringLiteral("star")) {
                 out.append(makeToken(TokenType::Multiply));
                 continue;
             }
-            if (command == QStringLiteral("div")) {
+            if (command == QStringLiteral("div") || command == QStringLiteral("slash")) {
                 out.append(makeToken(TokenType::Divide));
                 continue;
             }
@@ -331,6 +357,18 @@ bool lexLatex(const QString& text, QVector<Token>& out, QString& error) {
                 out.append(makeToken(TokenType::Function, 0.0, FnCot));
                 continue;
             }
+            if (command == QStringLiteral("arcsin") || command == QStringLiteral("asin")) {
+                out.append(makeToken(TokenType::Function, 0.0, FnAsin));
+                continue;
+            }
+            if (command == QStringLiteral("arccos") || command == QStringLiteral("acos")) {
+                out.append(makeToken(TokenType::Function, 0.0, FnAcos));
+                continue;
+            }
+            if (command == QStringLiteral("arctan") || command == QStringLiteral("atan")) {
+                out.append(makeToken(TokenType::Function, 0.0, FnAtan));
+                continue;
+            }
             if (command == QStringLiteral("ln")) {
                 out.append(makeToken(TokenType::Function, 0.0, FnLn));
                 continue;
@@ -353,7 +391,12 @@ bool lexLatex(const QString& text, QVector<Token>& out, QString& error) {
                 continue;
             }
             if (command == QStringLiteral("mathrm") || command == QStringLiteral("text") ||
-                command == QStringLiteral("mathbf") || command == QStringLiteral("operatorname") ||
+                command == QStringLiteral("mathbf") || command == QStringLiteral("mathit") ||
+                command == QStringLiteral("mathsf") || command == QStringLiteral("mathtt") ||
+                command == QStringLiteral("mathcal") || command == QStringLiteral("textbf") ||
+                command == QStringLiteral("textit") || command == QStringLiteral("textrm") ||
+                command == QStringLiteral("boldsymbol") || command == QStringLiteral("bm") ||
+                command == QStringLiteral("operatorname") ||
                 command == QStringLiteral("bar") || command == QStringLiteral("overline")) {
                 // \operatorname{sen}, \mathrm{sen}, \text{sen}, \operatorname{sin}…
                 qsizetype k = i;
@@ -373,8 +416,16 @@ bool lexLatex(const QString& text, QVector<Token>& out, QString& error) {
                 continue; // envolturas transparentes (\mathrm{2}, \text{3}, \bar{0}, …)
             }
             if (command == QStringLiteral("quad") || command == QStringLiteral("qquad") ||
-                command == QStringLiteral("circ")) {
-                continue; // spacing / degree marks
+                command == QStringLiteral("circ") || command == QStringLiteral("displaystyle") ||
+                command == QStringLiteral("textstyle") || command == QStringLiteral("scriptstyle") ||
+                command == QStringLiteral("scriptscriptstyle") || command == QStringLiteral("limits") ||
+                command == QStringLiteral("nolimits") || command == QStringLiteral("bigl") ||
+                command == QStringLiteral("bigr") || command == QStringLiteral("Bigl") ||
+                command == QStringLiteral("Bigr") || command == QStringLiteral("biggl") ||
+                command == QStringLiteral("biggr") || command == QStringLiteral("big") ||
+                command == QStringLiteral("Big") || command == QStringLiteral("bigg") ||
+                command == QStringLiteral("Bigg")) {
+                continue; // spacing / degree marks / sizing decorators
             }
 
             error = QStringLiteral("función o comando desconocido: \\%1").arg(command);
@@ -748,21 +799,26 @@ private:
         return parsePower(out);
     }
 
+    bool parseFracArg(double& out) {
+        if (isGroupStart(current().type))
+            return parseGroup(out);
+        if (current().type == TokenType::Number || current().type == TokenType::Constant) {
+            out = current().number;
+            advance();
+            return true;
+        }
+        return false;
+    }
+
     bool parseFraction(double& out) {
         advance(); // \frac, \dfrac or \tfrac
-        if (!isGroupStart(current().type)) {
+        double numerator = 0.0;
+        if (!parseFracArg(numerator)) {
             return fail(QStringLiteral("se esperaba el numerador de \\frac"));
         }
-        double numerator = 0.0;
-        if (!parseGroup(numerator)) {
-            return false;
-        }
-        if (!isGroupStart(current().type)) {
-            return fail(QStringLiteral("se esperaba el denominador de \\frac"));
-        }
         double denominator = 0.0;
-        if (!parseGroup(denominator)) {
-            return false;
+        if (!parseFracArg(denominator)) {
+            return fail(QStringLiteral("se esperaba el denominador de \\frac"));
         }
         if (denominator == 0.0) {
             return fail(QStringLiteral("división por cero en \\frac"));
@@ -863,14 +919,48 @@ private:
             }
         }
 
-        if (!argumentResolved && !parseAtomOrGroup(x)) {
-            return false;
+        if (!argumentResolved) {
+            if (match(TokenType::Plus)) {
+                if (!parseAtomOrGroup(x))
+                    return false;
+            } else if (match(TokenType::Minus)) {
+                if (!parseAtomOrGroup(x))
+                    return false;
+                x = -x;
+            } else if (!parseAtomOrGroup(x)) {
+                return false;
+            }
         }
 
         const double rad = x * kPi / 180.0;
         // cos 90°, sen 180°, tan 180°… son 0: el resto (6e-17) es error de redondeo.
         const auto exactZero = [](double v) { return std::fabs(v) < 1e-14 ? 0.0 : v; };
         switch (function) {
+        case FnAsin:
+            if (x < -1.0 || x > 1.0)
+                return fail(QStringLiteral("arcsin fuera de dominio [-1, 1]"));
+            out = std::asin(x) * 180.0 / kPi;
+            if (std::fabs(out) < 1e-12)
+                out = 0.0;
+            else if (std::fabs(out - std::round(out)) < 1e-12)
+                out = std::round(out);
+            return true;
+        case FnAcos:
+            if (x < -1.0 || x > 1.0)
+                return fail(QStringLiteral("arccos fuera de dominio [-1, 1]"));
+            out = std::acos(x) * 180.0 / kPi;
+            if (std::fabs(out) < 1e-12)
+                out = 0.0;
+            else if (std::fabs(out - std::round(out)) < 1e-12)
+                out = std::round(out);
+            return true;
+        case FnAtan:
+            out = std::atan(x) * 180.0 / kPi;
+            if (std::fabs(out) < 1e-12)
+                out = 0.0;
+            else if (std::fabs(out - std::round(out)) < 1e-12)
+                out = std::round(out);
+            return true;
         case FnSin:
             out = exactZero(std::sin(rad));
             break;
@@ -947,7 +1037,7 @@ namespace {
 // número ("4 \bar{\mathrm{O \%}}" -> "4 0 \%") ni escondan nombres de función.
 QString unwrapTransparentLatexCommands(QString s) {
     static const QRegularExpression cmdRe(
-        QStringLiteral(R"(\\(?:mathrm|text|mathbf|operatorname\*?|bar|overline)\s*\{)"));
+        QStringLiteral(R"(\\(?:mathrm|text|mathbf|mathit|mathsf|mathtt|mathcal|textbf|textit|textrm|boldsymbol|bm|operatorname\*?|bar|overline)\s*\{)"));
     for (int pass = 0; pass < 6; ++pass) {
         const QRegularExpressionMatch m = cmdRe.match(s);
         if (!m.hasMatch())
@@ -988,38 +1078,69 @@ QString unwrapTransparentLatexCommands(QString s) {
 // "S" manuscrita leída como \zeta/\varsigma/\varrho/\beta/3 delante de "e n"
 // y dígitos confundidos con letras.
 QString normalizeOcrLatex(QString s) {
-    // Quitar signos de grado ("30^{\circ}", "30^\circ", "30°") antes de lexear.
-    static const QRegularExpression degreeBraced(QStringLiteral(R"(\^\s*\{\s*\\circ\s*\})"));
-    static const QRegularExpression degreeBare(QStringLiteral(R"(\^\s*\\circ(?![A-Za-z]))"));
+    // Caracteres Unicode frecuentes cuando el respaldo de texto OCR reconoce la línea.
+    s.replace(QChar(0x221A), QStringLiteral(" \\sqrt "));
+    s.replace(QChar(0x00B2), QStringLiteral("^{2}"));
+    s.replace(QChar(0x00B3), QStringLiteral("^{3}"));
+    s.replace(QChar(0x2013), QLatin1Char('-'));
+    s.replace(QChar(0x2014), QLatin1Char('-'));
+
+    // Quitar signos de grado ("30^{\circ}", "30^\circ", "30^o", "30^{\bullet}", "30°") ANTES de o->0.
+    static const QRegularExpression degreeBraced(QStringLiteral(R"(\^\s*\{\s*\\(?:circ|bullet)\s*\})"));
+    static const QRegularExpression degreeBare(QStringLiteral(R"(\^\s*\\(?:circ|bullet)(?![A-Za-z]))"));
+    static const QRegularExpression degreeLetterO(
+        QStringLiteral(R"((?<=[0-9])\s*\^\s*(?:\{\s*[oO]\s*\}|[oO](?![A-Za-z0-9])))"));
     s.replace(degreeBraced, QStringLiteral(" "));
     s.replace(degreeBare, QStringLiteral(" "));
+    s.replace(degreeLetterO, QStringLiteral(" "));
     s.replace(QChar(0x00B0), QLatin1Char(' '));
 
     s = unwrapTransparentLatexCommands(std::move(s));
 
-    // "Sen" leído con subíndice: "\zeta_{\mathrm{e n 3 0}}", "S_{\mathrm{e n}} 4 S", "\beta_{\mathrm{e n}} 4 S".
+    // Normalizar \frac sin llaves para evitar que el lexer fusione "1 2" en "12".
+    static const QRegularExpression fracTwoDigitsRe(
+        QStringLiteral(R"(\\(?:d|t)?frac\s+([0-9])\s+([0-9])(?![0-9.]))"));
+    static const QRegularExpression fracNumUnbracedRe(
+        QStringLiteral(R"(\\(?:d|t)?frac\s+(\\pi|[0-9]+)\s*\{)"));
+    static const QRegularExpression fracDenUnbracedRe(
+        QStringLiteral(R"(\\(?:d|t)?frac\s*\{([^{}]+)\}\s*([0-9]+|\\pi)(?![0-9.]))"));
+    s.replace(fracTwoDigitsRe, QStringLiteral("\\frac{\\1}{\\2}"));
+    s.replace(fracNumUnbracedRe, QStringLiteral("\\frac{\\1}{"));
+    s.replace(fracDenUnbracedRe, QStringLiteral("\\frac{\\1}{\\2}"));
+
+    // "Sen"/"Sin" leído con subíndice: "\zeta_{\mathrm{e n 3 0}}", "S_{\mathrm{in}} 4 S".
     static const QRegularExpression senSubRe(
-        QStringLiteral(R"((?:(?<![\\0-9A-Za-z])[sS35]|\\(?:zeta|varsigma|varrho|beta|xi))\s*_\s*\{\s*e\s*n\b([^}]*)\})"),
+        QStringLiteral(R"((?:(?<![\\0-9A-Za-z])[sS35]|\\(?:zeta|varsigma|varrho|beta|xi))\s*_\s*\{\s*[ei]\s*n\b([^}]*)\})"),
         QRegularExpression::CaseInsensitiveOption);
     s.replace(senSubRe, QStringLiteral(" \\sin \\1 "));
 
-    // "Sen 45" donde el OCR lee S como 3/5/\zeta y eleva el primer dígito ("3 e n^{4} 5" -> "\sin 45").
+    // "Sen/Sin 45" donde el OCR lee S como 3/5/\zeta y eleva el primer dígito ("3 e n^{4} 5" -> "\sin 45").
     // Solo fusiona 1 dígito elevado + 1 dígito (evita "3 e n^{2} . 5" y "\zeta e n^{2} 1 S").
     static const QRegularExpression misreadSenLiftedDigit(
-        QStringLiteral(R"((?:(?<![\\0-9A-Za-z])[35]|\\(?:zeta|varsigma|varrho|beta|xi))\s*e\s*n\s*\^\s*\{\s*([0-9])\s*\}\s*([0-9sS])(?!\s*[0-9sS]))"),
+        QStringLiteral(R"((?:(?<![\\0-9A-Za-z])[35]|\\(?:zeta|varsigma|varrho|beta|xi))\s*[ei]\s*n\s*\^\s*\{\s*([0-9])\s*\}\s*([0-9sS])(?!\s*[0-9sS]))"),
         QRegularExpression::CaseInsensitiveOption);
     static const QRegularExpression misreadSenLiftedGroup(
-        QStringLiteral(R"((?:(?<![\\0-9A-Za-z])[35]|\\(?:zeta|varsigma|varrho|beta|xi))\s*e\s*n\s*\^\s*\{\s*([0-9sS\s]+)\s*\}(?!\s*[0-9.(]))"),
+        QStringLiteral(R"((?:(?<![\\0-9A-Za-z])[35]|\\(?:zeta|varsigma|varrho|beta|xi))\s*[ei]\s*n\s*\^\s*\{\s*([0-9sS\s]+)\s*\}(?!\s*[0-9.(]))"),
         QRegularExpression::CaseInsensitiveOption);
     static const QRegularExpression misreadSenPlain(
-        QStringLiteral(R"((?:(?<![\\0-9A-Za-z])[35]|\\(?:zeta|varsigma|varrho|beta|xi))\s*e\s*n(?![A-Za-z])(?!\s*\^))"),
+        QStringLiteral(R"((?:(?<![\\0-9A-Za-z])[35]|\\(?:zeta|varsigma|varrho|beta|xi))\s*[ei]\s*n(?![A-Za-z])(?!\s*\^))"),
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression misreadTan(
+        QStringLiteral(R"(\\tau\s*(?:a\s*n|g)(?![A-Za-z]))"),
         QRegularExpression::CaseInsensitiveOption);
     s.replace(misreadSenLiftedDigit, QStringLiteral(" \\sin \\1\\2"));
     s.replace(misreadSenLiftedGroup, QStringLiteral(" \\sin \\1 "));
     s.replace(misreadSenPlain, QStringLiteral(" \\sin "));
+    s.replace(misreadTan, QStringLiteral(" \\tan "));
 
     // Funciones con letras separadas por espacios ("S e n", "s i n", "c o s", "t a n", "t g", "s e c", "c s c", "c o t", "c t g", "l o g", "l n").
     // Se aplican ANTES de fixDigitLookalikes para no convertir 'o' en '0' ni 'l' en '1' dentro de cos/cot/log/ln.
+    static const QRegularExpression spacedAsin(
+        QStringLiteral(R"((?<![\\A-Za-z])(?:[aA]\s*[rR]\s*[cC]\s*[sS]\s*[ieIE]\s*[nN]|[aA]\s*[sS]\s*[iI]\s*[nN])(?![A-Za-z]))"));
+    static const QRegularExpression spacedAcos(
+        QStringLiteral(R"((?<![\\A-Za-z])(?:[aA]\s*[rR]\s*[cC]\s*[cC]\s*[oO]\s*[sS]|[aA]\s*[cC]\s*[oO]\s*[sS])(?![A-Za-z]))"));
+    static const QRegularExpression spacedAtan(
+        QStringLiteral(R"((?<![\\A-Za-z])(?:[aA]\s*[rR]\s*[cC]\s*[tT]\s*[aA]\s*[nN]|[aA]\s*[tT]\s*[aA]\s*[nN])(?![A-Za-z]))"));
     static const QRegularExpression spacedSin(
         QStringLiteral(R"((?<![\\A-Za-z])(?:[sS]\s*[eE]\s*[nN]|[sS]\s*[iI]\s*[nN])(?![A-Za-z]))"));
     static const QRegularExpression spacedCos(
@@ -1036,6 +1157,9 @@ QString normalizeOcrLatex(QString s) {
         QStringLiteral(R"((?<![\\A-Za-z])[lL]\s*[oO]\s*[gG](?![A-Za-z]))"));
     static const QRegularExpression spacedLn(
         QStringLiteral(R"((?<![\\A-Za-z])[lL]\s*[nN](?![A-Za-z]))"));
+    s.replace(spacedAsin, QStringLiteral("\\arcsin "));
+    s.replace(spacedAcos, QStringLiteral("\\arccos "));
+    s.replace(spacedAtan, QStringLiteral("\\arctan "));
     s.replace(spacedSin, QStringLiteral("\\sin "));
     s.replace(spacedCos, QStringLiteral("\\cos "));
     s.replace(spacedTan, QStringLiteral("\\tan "));
@@ -1047,6 +1171,8 @@ QString normalizeOcrLatex(QString s) {
 
     // Dígitos confundidos con letras sueltas (el evaluador no admite variables).
     static const QRegularExpression iota(QStringLiteral(R"(\\iota(?![A-Za-z]))"));
+    static const QRegularExpression ellAfterDigit(QStringLiteral(R"((?<=[0-9])\s*\\ell(?![A-Za-z]))"));
+    static const QRegularExpression ellBeforeDigit(QStringLiteral(R"(\\ell(?=\s*[0-9]))"));
     static const QRegularExpression one(QStringLiteral(R"((?<![\\A-Za-z])[lI](?![A-Za-z]))"));
     static const QRegularExpression zero(QStringLiteral(R"((?<![\\A-Za-z])[oO](?![A-Za-z]))"));
     static const QRegularExpression fiveAfterDigit(QStringLiteral(R"((?<=[0-9])\s*[sS](?![A-Za-z]))"));
@@ -1055,6 +1181,8 @@ QString normalizeOcrLatex(QString s) {
     static const QRegularExpression nineSubDigits(QStringLiteral(R"((?<![\\A-Za-z])q\s*_\s*\{\s*([0-9oO\s]+)\s*\})"));
     static const QRegularExpression nineNearDigit(QStringLiteral(R"((?<![\\A-Za-z])q(?=\s*[0-9]))"));
     s.replace(iota, QStringLiteral("1"));
+    s.replace(ellAfterDigit, QStringLiteral("1"));
+    s.replace(ellBeforeDigit, QStringLiteral("1"));
     s.replace(one, QStringLiteral("1"));
     s.replace(zero, QStringLiteral("0"));
     s.replace(nineSubDigits, QStringLiteral("9\\1"));

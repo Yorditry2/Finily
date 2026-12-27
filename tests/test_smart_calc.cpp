@@ -417,6 +417,37 @@ private slots:
         QVERIFY2(g.lineHeight >= 28.0,
                  qPrintable(QStringLiteral("lineHeight demasiado bajo: %1").arg(g.lineHeight)));
     }
+
+    void groupsTallFractionAndSinWithDotAndModerateGap() {
+        // Fracción alta cuyo numerador y denominador sobresalen verticalmente de la banda estándar.
+        QVector<Stroke> frac;
+        frac.append(strokeFrom({{120, 10}, {120, 42}}, 0));   // numerador muy alto
+        frac.append(strokeFrom({{95, 102}, {150, 102}}, 0));  // barra horizontal de fracción
+        frac.append(strokeFrom({{120, 165}, {120, 198}}, 0)); // denominador muy bajo
+        frac += makeEquals(180.0, 36.0, 96.0, 12.0, 1000);
+        const EqualsSignMatch eqFrac = detectEqualsSign(frac);
+        QVERIFY2(eqFrac.found, qPrintable(eqFrac.rejectReason));
+        const CalcExpressionGroup gFrac = groupExpressionLeftOf(frac, eqFrac);
+        QVERIFY(gFrac.found);
+        QCOMPARE(gFrac.strokeIds.size(), 3);
+
+        // "sin 30" con el punto de la 'i' ligeramente alto y hueco moderado hacia '='.
+        QVector<Stroke> sinStrokes;
+        sinStrokes.append(strokeFrom({{80, 92}, {92, 92}, {80, 114}, {92, 114}}, 0)); // s
+        sinStrokes.append(strokeFrom({{102, 92}, {102, 114}}, 0));                    // i (palo)
+        const Stroke iDot = strokeFrom({{102, 80}}, 0);                               // i (punto)
+        sinStrokes.append(iDot);
+        sinStrokes.append(strokeFrom({{112, 92}, {112, 114}, {124, 92}, {124, 114}}, 0)); // n
+        sinStrokes.append(strokeFrom({{140, 88}, {156, 88}, {148, 114}}, 0));             // 3
+        sinStrokes.append(strokeFrom({{164, 88}, {178, 88}, {178, 114}, {164, 114}, {164, 88}}, 0)); // 0
+        sinStrokes += makeEquals(225.0, 36.0, 96.0, 12.0, 1000); // hueco ~47 px (< 2.4 * lineHeight)
+        const EqualsSignMatch eqSin = detectEqualsSign(sinStrokes);
+        QVERIFY2(eqSin.found, qPrintable(eqSin.rejectReason));
+        const CalcExpressionGroup gSin = groupExpressionLeftOf(sinStrokes, eqSin);
+        QVERIFY(gSin.found);
+        QCOMPARE(gSin.strokeIds.size(), 6);
+        QVERIFY(gSin.strokeIds.contains(iDot.id));
+    }
 };
 
 QTEST_MAIN(TestSmartCalc)

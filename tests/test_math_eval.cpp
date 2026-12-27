@@ -262,6 +262,36 @@ private slots:
         QCOMPARE(formatMathResult(1000000.5), QStringLiteral("1000000.5"));
     }
 
+    void trigDegreesFractionsUnicodeAndOcrGlitches() {
+        constexpr double kRad = 3.14159265358979323846 / 180.0;
+        expectValue(QStringLiteral("\\frac 1 2"), 0.5);
+        expectValue(QStringLiteral("\\frac{1}2"), 0.5);
+        expectValue(QStringLiteral("\\frac 1{2}"), 0.5);
+        expectValue(QStringLiteral("\\frac \\pi 2"), 3.14159265358979323846 * 0.5);
+        expectValue(QStringLiteral("\\sin(30^o)"), 0.5);
+        expectValue(QStringLiteral("\\sin(30^{o})"), 0.5);
+        expectValue(QStringLiteral("\\tan(30^{\\circ})"), std::tan(30.0 * kRad));
+        expectValue(QStringLiteral("5 i n ( 3 0 )"), 0.5);
+        expectValue(QStringLiteral("\\zeta i n 4 5"), std::sin(45.0 * kRad));
+        expectValue(QStringLiteral("\\tau a n ( 3 0 )"), std::tan(30.0 * kRad));
+        expectValue(QStringLiteral("\\sin -30"), -0.5);
+        expectValue(QStringLiteral("\u221A16"), 4.0);
+        expectValue(QStringLiteral("3\u00B2 + 4\u00B2"), 25.0);
+        expectValue(QStringLiteral("\\sin\\left(30\\right."), 0.5);
+        expectValue(QStringLiteral("\\bigl(2+3\\bigr)*2"), 10.0);
+        expectValue(QStringLiteral("2 \\ast 3"), 6.0);
+        expectValue(QStringLiteral("\\arcsin(0.5)"), 30.0);
+
+        QCOMPARE(formatMathResultAsFraction(evaluateLatex(QStringLiteral("\\sin(30)")).value),
+                 QStringLiteral("1/2"));
+        QCOMPARE(formatMathResultAsFraction(evaluateLatex(QStringLiteral("\\sin(45)")).value),
+                 QStringLiteral("\u221A2/2"));
+        QCOMPARE(formatMathResultAsFraction(evaluateLatex(QStringLiteral("\\tan(30)")).value),
+                 QStringLiteral("\u221A3/3"));
+
+        expectError(QStringLiteral("\\alpha + \\beta"));
+    }
+
 private:
     void expectValue(const QString& expression, double expected) {
         const MathEvalResult result = evaluateLatex(expression);

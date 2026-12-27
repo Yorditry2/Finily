@@ -1,6 +1,7 @@
 #include "engine/TextEngine.h"
 
 #include "core/FontCatalog.h"
+#include "core/Utils.h"
 #include "engine/MathRenderEngine.h"
 
 #include <QPainter>
@@ -397,6 +398,201 @@ bool hitTestTextItem(const TextItem& item, const QPointF& worldPt, double tolera
                         + QPointF(d.x() * ca - d.y() * sa, d.x() * sa + d.y() * ca);
     const double tolerance = std::isfinite(toleranceWorld) ? std::abs(toleranceWorld) : 6.0;
     return layout.localBox.adjusted(-tolerance, -tolerance, tolerance, tolerance).contains(local);
+}
+
+std::optional<QVector<TextItem>> eraseTextWordsAt(const TextItem& item,
+                                                  const QPointF& worldPt,
+                                                  double radiusWorld) {
+    if (item.isLatex || item.text.isEmpty()
+        || !std::isfinite(worldPt.x()) || !std::isfinite(worldPt.y())) {
+        return std::nullopt;
+    }
+    const double r = std::isfinite(radiusWorld) ? std::max(0.0, radiusWorld) : 0.0;
+    const TextLayoutResult layout = layoutTextItem(item);
+    if (layout.lines.isEmpty())
+        return std::nullopt;
+
+    const double angle = qDegreesToRadians(-item.rotationDeg);
+    const double ca = std::cos(angle);
+    const double sa = std::sin(angle);
+    const QPointF d = worldPt - (item.pos + layout.localCenter);
+    const QPointF localPt = layout.localCenter
+                          + QPointF(d.x() * ca - d.y() * sa, d.x() * sa + d.y() * ca);
+
+    if (!layout.localBox.adjusted(-r, -r, r, r).contains(localPt))
+        return std::nullopt;
+
+    double fontScale = 1.0;
+    const QFont font = richFont(item, &fontScale);
+    const QFontMetricsF metrics(font);
+    const double ascent = metrics.ascent() * fontScale;
+    const double descent = metrics.descent() * fontScale;
+
+    struct WordSpan {
+        qsizetype start = 0; // índice en line.rawText
+        qsizetype end = 0;
+        bool hit = false;
+    };
+    struct SurvivingRun {
+        int lineIndex = 0;
+        bool startsAtZero = false;
+        bool singleRunInLine = false;
+        QString text;
+        QPointF localBaseline;
+    };
+
+    bool anyHit = false;
+    bool anyListPrefix = (item.listKind != TextListKind::None);
+    QVector<SurvivingRun> runs;
+
+    for (const PositionedTextLine& line : layout.lines) {
+        const QString& raw = line.rawText;
+        QVector<WordSpan> words;
+        qsizetype i = 0;
+        while (i < raw.size()) {
+            while (i < raw.size() && raw[i].isSpace())
+                ++i;
+            if (i >= raw.size())
+                break;
+            const qsizetype start = i;
+            while (i < raw.size() && !raw[i].isSpace())
+                ++i;
+            words.append({start, i, false});
+        }
+        if (words.isEmpty())
+            continue;
+
+        QTextLayout tl(line.displayText, font);
+        tl.beginLayout();
+        QTextLine qline = tl.createLine();
+        if (qline.isValid())
+            qline.setLineWidth(1e9);
+        tl.endLayout();
+
+        const qsizetype prefixLen = line.prefix.size();
+        auto cursorX = [&](qsizetype charIdx) -> double {
+            if (qline.isValid())
+                return line.baselinePos.x() + qline.cursorToX(int(charIdx)) * fontScale;
+            return line.baselinePos.x()
+                 + metrics.horizontalAdvance(line.displayText.left(charIdx)) * fontScale;
+        };
+
+        double y0 = std::max(line.lineRect.top(), line.baselinePos.y() - ascent);
+        double y1 = std::min(line.lineRect.bottom(), line.baselinePos.y() + descent);
+        if (y1 <= y0) {
+            y0 = line.lineRect.top();
+            y1 = line.lineRect.bottom();
+        }
+
+        bool lineHasHit = false;
+        for (WordSpan& w : words) {
+            double x0 = cursorX(prefixLen + w.start);
+            double x1 = cursorX(prefixLen + w.end);
+            if (x0 > x1)
+                std::swap(x0, x1);
+            const double nx = std::clamp(localPt.x(), x0, x1);
+            const double ny = std::clamp(localPt.y(), y0, y1);
+            if (std::hypot(localPt.x() - nx, localPt.y() - ny) <= r) {
+                w.hit = true;
+                lineHasHit = true;
+                anyHit = true;
+            }
+        }
+
+        // Construir tramos contiguos de palabras sobrevivientes dentro de la línea.
+        struct RunSpan {
+            qsizetype firstWord = 0;
+            qsizetype lastWord = 0;
+        };
+        QVector<RunSpan> lineRuns;
+        qsizetype wi = 0;
+        while (wi < words.size()) {
+            while (wi < words.size() && words[wi].hit)
+                ++wi;
+            if (wi >= words.size())
+                break;
+            const qsizetype first = wi;
+            while (wi < words.size() && !words[wi].hit)
+                ++wi;
+            lineRuns.append({first, wi - 1});
+        }
+        if (lineRuns.isEmpty())
+            continue;
+
+        const bool singleRun = (lineRuns.size() == 1);
+        for (qsizetype ri = 0; ri < lineRuns.size(); ++ri) {
+            const WordSpan& fw = words[lineRuns[ri].firstWord];
+            const WordSpan& lw = words[lineRuns[ri].lastWord];
+            const bool keepPrefix = (ri == 0 && !line.prefix.isEmpty() && !words.front().hit);
+            const QString runRaw = raw.mid(fw.start, lw.end - fw.start);
+            const QString pieceText = keepPrefix ? (line.prefix + runRaw) : runRaw;
+            const double anchorX = keepPrefix
+                ? line.baselinePos.x()
+                : cursorX(prefixLen + fw.start);
+            const bool startsAtZero = (!lineHasHit || (!words.front().hit && ri == 0));
+            runs.append({line.lineIndex, startsAtZero, singleRun, pieceText,
+                         QPointF(anchorX, line.baselinePos.y())});
+        }
+    }
+
+    if (!anyHit)
+        return std::nullopt;
+    if (runs.isEmpty())
+        return QVector<TextItem>{};
+
+    const bool canMergeLines = !anyListPrefix
+        && !(std::isfinite(item.wrapWidth) && item.wrapWidth > 1.0)
+        && item.align == TextAlign::Left;
+
+    auto makePieceFrom = [&](const SurvivingRun& firstRun, const QString& text) {
+        TextItem piece = item;
+        piece.id = freshId();
+        piece.text = text;
+        piece.listKind = TextListKind::None;
+        piece.align = TextAlign::Left;
+        piece.wrapWidth = 0.0;
+        const QPointF worldBaseline = localToWorld(firstRun.localBaseline, layout, item);
+        const TextLayoutResult pieceLayout = layoutTextItem(piece);
+        const QPointF pieceLocalBaseline = pieceLayout.lines.isEmpty()
+            ? QPointF(0.0, 0.0)
+            : pieceLayout.lines.first().baselinePos;
+        piece.pos = worldBaseline - rotateAround(pieceLocalBaseline, pieceLayout.localCenter, piece.rotationDeg);
+        piece.bounds = computeTextWorldBounds(piece);
+        return piece;
+    };
+
+    QVector<TextItem> pieces;
+    if (!canMergeLines) {
+        pieces.reserve(runs.size());
+        for (const SurvivingRun& run : runs)
+            pieces.append(makePieceFrom(run, run.text));
+        return pieces;
+    }
+
+    qsizetype i = 0;
+    while (i < runs.size()) {
+        const SurvivingRun& first = runs[i];
+        QString mergedText = first.text;
+        int prevLineIdx = first.lineIndex;
+        if (first.singleRunInLine && first.startsAtZero) {
+            qsizetype j = i + 1;
+            while (j < runs.size()
+                   && runs[j].singleRunInLine
+                   && runs[j].startsAtZero
+                   && runs[j].lineIndex == prevLineIdx + 1) {
+                mergedText.append(QLatin1Char('\n'));
+                mergedText.append(runs[j].text);
+                prevLineIdx = runs[j].lineIndex;
+                ++j;
+            }
+            pieces.append(makePieceFrom(first, mergedText));
+            i = j;
+        } else {
+            pieces.append(makePieceFrom(first, mergedText));
+            ++i;
+        }
+    }
+    return pieces;
 }
 
 } // namespace finily

@@ -282,6 +282,7 @@ private slots:
             QCOMPARE(out, c.text);
             QVERIFY2(conf > 0.75, qPrintable(QString("Low conf %1 for '%2'").arg(conf).arg(out)));
             QVERIFY2(ms < 400, qPrintable(QString("Slow inference %1 ms").arg(ms)));
+            qInfo() << "[TEXT OCR WARM]" << c.text << "ms=" << ms << "conf=" << conf;
         }
 
         // Unload & reload cleanly
@@ -484,6 +485,138 @@ private slots:
                                     .arg(renderedH).arg(ratio)));
         }
         engine.unloadModel();
+    }
+
+    void multiLineHolaComoEstasConsistentFontSize() {
+        // Dos renglones escritos seguidos con ligera variación (~25-35%) deben unificarse en el refiner.
+        QVector<Stroke> strokes = {
+            // Línea 1 ("hola", altura ~34 px)
+            makePoly(QStringLiteral("l1_h"), {{20, 40}, {20, 74}, {32, 58}, {36, 74}}),
+            makePoly(QStringLiteral("l1_o"), {{46, 52}, {62, 52}, {62, 74}, {46, 74}, {46, 52}}),
+            makePoly(QStringLiteral("l1_l"), {{72, 40}, {72, 74}}),
+            makePoly(QStringLiteral("l1_a"), {{82, 52}, {98, 52}, {98, 74}, {82, 74}, {82, 52}}),
+            // Línea 2 ("esta", altura ~24 px, ~30% más pequeña)
+            makePoly(QStringLiteral("l2_e"), {{22, 118}, {36, 118}, {36, 134}, {22, 134}, {22, 118}}),
+            makePoly(QStringLiteral("l2_s"), {{46, 118}, {58, 118}, {52, 126}, {58, 134}, {46, 134}}),
+            makePoly(QStringLiteral("l2_t"), {{68, 110}, {68, 134}}),
+            makePoly(QStringLiteral("l2_a"), {{80, 118}, {94, 118}, {94, 134}, {80, 134}, {80, 118}}),
+        };
+        QSet<QString> ids;
+        for (const auto& s : strokes)
+            ids.insert(s.id);
+        HandwritingRefinerOptions opts;
+        opts.skipDrawings = false;
+        QVERIFY(refineHandwritingStrokes(strokes, ids, opts));
+        const double h1 = strokes[1].bounds.height(); // 'o' de línea 1
+        const double h2 = strokes[4].bounds.height(); // 'e' de línea 2
+        const double ratio = std::max(h1, h2) / std::max(1.0, std::min(h1, h2));
+        QVERIFY2(ratio < 1.32,
+                 qPrintable(QString("Unbalanced line heights after refiner: h1=%1 h2=%2 ratio=%3")
+                                .arg(h1).arg(h2).arg(ratio)));
+
+        auto& engine = TextOcrEngine::instance();
+        QString rtErr;
+        if (!engine.isRuntimeAvailable(&rtErr) || !engine.isModelReady())
+            return;
+        auto makeGlyphsHola = [](double yTop, double totalH) {
+            const double k = totalH / 36.0;
+            QVector<QPointF> oPts, aPts;
+            for (int i = 0; i <= 14; ++i) {
+                const double ang = (2.0 * M_PI * i) / 14.0;
+                oPts.push_back({(38.0 + 7.0 * std::cos(ang)) * k, yTop + (26.0 + 10.0 * std::sin(ang)) * k});
+                aPts.push_back({(68.0 + 6.5 * std::cos(ang)) * k, yTop + (26.0 + 10.0 * std::sin(ang)) * k});
+            }
+            return QVector<Stroke>{
+                makePoly(freshId(), {{10 * k, yTop}, {10 * k, yTop + 36 * k}}, 2.0),
+                makePoly(freshId(), {{10 * k, yTop + 20 * k}, {15 * k, yTop + 16 * k}, {22 * k, yTop + 18 * k}, {24 * k, yTop + 36 * k}}, 2.0),
+                makePoly(freshId(), oPts, 2.0),
+                makePoly(freshId(), {{54 * k, yTop}, {54 * k, yTop + 36 * k}}, 2.0),
+                makePoly(freshId(), aPts, 2.0),
+                makePoly(freshId(), {{74.5 * k, yTop + 16 * k}, {74.5 * k, yTop + 36 * k}}, 2.0),
+            };
+        };
+        QVector<Stroke> twoBlocks;
+        twoBlocks += makeGlyphsHola(20.0, 32.0);
+        twoBlocks += makeGlyphsHola(90.0, 26.0);
+        QSet<QString> bIds;
+        for (const auto& s : twoBlocks)
+            bIds.insert(s.id);
+        HandwritingBeautifyConfig cfg;
+        cfg.mode = HandwritingMode::Font;
+        cfg.fontIndex = 10;
+        cfg.followWriting = true;
+        const TextOcrResult res = engine.recognizeParagraph(twoBlocks, bIds, cfg, {});
+        QVERIFY2(res.ok && !res.blocks.isEmpty(), qPrintable(res.error));
+        if (res.blocks.size() >= 2) {
+            const double fs0 = res.blocks[0].item.fontSize;
+            const double fs1 = res.blocks[1].item.fontSize;
+            QVERIFY2(std::abs(fs0 - fs1) < 0.01,
+                     qPrintable(QString("Expected unified fontSize across lines: %1 vs %2").arg(fs0).arg(fs1)));
+        }
+        engine.unloadModel();
+    }
+
+    void smallAnnotationPreservesSmallSize() {
+        // Anotación genuinamente pequeña (~6 px de alto) a zoom 1x.
+        QVector<Stroke> tiny = {
+            makePoly(QStringLiteral("n_h"), {{10, 10}, {10, 16}, {12, 13}, {14, 16}}, 0.8),
+            makePoly(QStringLiteral("n_o"), {{16, 12}, {19, 12}, {19, 16}, {16, 16}, {16, 12}}, 0.8),
+            makePoly(QStringLiteral("n_l"), {{22, 10}, {22, 16}}, 0.8),
+            makePoly(QStringLiteral("n_a"), {{25, 12}, {28, 12}, {28, 16}, {25, 16}, {25, 12}}, 0.8),
+        };
+        QSet<QString> ids;
+        for (const auto& s : tiny)
+            ids.insert(s.id);
+        QVERIFY(looksLikeHandwritingStrokes(tiny, ids, 1.0));
+        const auto clusters = TextOcrEngine::segmentParagraphLines(tiny, ids, true, false, 1.0);
+        QCOMPARE(clusters.size(), 1);
+        HandwritingRefinerOptions opts;
+        opts.worldPerScreenPx = 1.0;
+        opts.skipDrawings = true;
+        refineHandwritingStrokes(tiny, ids, opts);
+        QVERIFY2(tiny[1].bounds.height() <= 8.5,
+                 qPrintable(QString("Small annotation blown up: h=%1").arg(tiny[1].bounds.height())));
+    }
+
+    void spanishCorrectorRegressionCasesAndBenchmark() {
+        QCOMPARE(correctRecognizedSpanishLine(QStringLiteral("¿como estos?")),
+                 QStringLiteral("¿cómo estás?"));
+        QCOMPARE(correctRecognizedSpanishLine(QStringLiteral("¿Cómo estas?")),
+                 QStringLiteral("¿Cómo estás?"));
+        QCOMPARE(correctRecognizedSpanishLine(QStringLiteral("¿dónde esta?")),
+                 QStringLiteral("¿dónde está?"));
+        QCOMPARE(correctRecognizedSpanishLine(QStringLiteral("¿estos bien?")),
+                 QStringLiteral("¿estás bien?"));
+        QCOMPARE(correctRecognizedSpanishLine(QStringLiteral("ne alegia mucho")),
+                 QStringLiteral("me alegra mucho"));
+        QCOMPARE(correctRecognizedSpanishLine(QStringLiteral("ho1a b1en a1egra 1ibro fáci1")),
+                 QStringLiteral("hola bien alegra libro fácil"));
+        QCOMPARE(correctRecognizedSpanishLine(QStringLiteral("c0mo e5tás 8ien")),
+                 QStringLiteral("como estás bien"));
+        // Términos técnicos y unidades protegidos.
+        QCOMPARE(correctRecognizedSpanishLine(QStringLiteral("sen cos tan cm pdf svg 30cm 2x 1ro H2O mp3 tema1")),
+                 QStringLiteral("sen cos tan cm pdf svg 30cm 2x 1ro H2O mp3 tema1"));
+        QCOMPARE(correctRecognizedSpanishLine(QStringLiteral("( hola )")),
+                 QStringLiteral("(hola)"));
+
+        // Benchmark: 100 iteraciones con palabras mal escritas.
+        QElapsedTimer timer;
+        timer.start();
+        for (int i = 0; i < 100; ++i) {
+            (void)correctRecognizedSpanishLine(QStringLiteral("hola como estos fodo ben ne alegia mucho"));
+        }
+        qInfo() << "[SPANISH CORRECTOR BENCH] 100 iters ms=" << timer.elapsed();
+    }
+
+    void spanishAcuteAccentNotStolenAsPrime() {
+        // "ás": tilde inclinada sobre la 'a' justo a la izquierda de la 's'.
+        QVector<Stroke> strokes = {
+            makePoly(QStringLiteral("a"), {{10, 42}, {26, 42}, {26, 72}, {10, 72}, {10, 42}}),
+            makePoly(QStringLiteral("acute"), {{28, 28}, {32, 39}}),
+            makePoly(QStringLiteral("s"), {{36, 44}, {52, 44}, {44, 58}, {52, 72}, {36, 72}}),
+        };
+        QSet<QString> ids{QStringLiteral("a"), QStringLiteral("acute"), QStringLiteral("s")};
+        QVERIFY(TextOcrEngine::detectSuperscriptMarks(strokes, ids).isEmpty());
     }
 };
 

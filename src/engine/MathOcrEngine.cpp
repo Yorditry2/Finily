@@ -23,6 +23,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -33,7 +34,7 @@ namespace {
 
 constexpr int kDefaultImageSize = 384;
 constexpr int kMaxGeneratedTokens = 256;
-constexpr int kFastMaxGeneratedTokens = 96;
+constexpr int kFastMaxGeneratedTokens = 64;
 constexpr int kBeamWidth = 2;
 constexpr int kMaxCandidates = 4;
 constexpr double kLengthPenaltyAlpha = 0.6;
@@ -723,6 +724,7 @@ struct MathOcrEngine::Impl {
 
     MathOcrTokenizer tokenizer;
     QString loadedModelDir;
+    std::atomic<bool> modelsLoadedAtomic{false};
     bool modelsLoaded = false;
 
     int inputWidth = kDefaultImageSize;
@@ -730,6 +732,13 @@ struct MathOcrEngine::Impl {
     float rescaleFactor = 1.0f / 255.0f;
     std::array<float, 3> imageMean = {0.5f, 0.5f, 0.5f};
     std::array<float, 3> imageStd = {0.5f, 0.5f, 0.5f};
+    std::array<float, 256> lutR{};
+    std::array<float, 256> lutG{};
+    std::array<float, 256> lutB{};
+    std::vector<float> inputDataBuf;
+    std::vector<float> encHiddenBatchBuf;
+    std::vector<int64_t> idsFlatBuf;
+    std::vector<float> stepLogitsBuf;
     int64_t decoderStartTokenId = 1;
     int64_t eosTokenId = 2;
     int64_t padTokenId = 0;
@@ -745,6 +754,7 @@ struct MathOcrEngine::Impl {
         tokenizer.clear();
         loadedModelDir.clear();
         modelsLoaded = false;
+        modelsLoadedAtomic.store(false, std::memory_order_release);
     }
 
     bool inspectSessionNames(const OrtApi* api,
@@ -907,7 +917,7 @@ struct MathOcrEngine::Impl {
         }
         OrtHandle<OrtSessionOptions> opts(api->ReleaseSessionOptions, rawOpts);
 
-        const int threads = std::clamp(QThread::idealThreadCount() / 2, 1, 3);
+        const int threads = std::clamp(QThread::idealThreadCount() / 2, 1, 4);
         if (!ortCheck(api, api->SetIntraOpNumThreads(opts.get(), threads), errorOut)
             || !ortCheck(api, api->SetInterOpNumThreads(opts.get(), 1), errorOut)
             || !ortCheck(api, api->SetSessionExecutionMode(opts.get(), ORT_SEQUENTIAL), errorOut)
@@ -972,8 +982,18 @@ struct MathOcrEngine::Impl {
                                 ? QByteArrayLiteral("logits")
                                 : decOuts[0];
 
+        const float invStdR = 1.0f / imageStd[0];
+        const float invStdG = 1.0f / imageStd[1];
+        const float invStdB = 1.0f / imageStd[2];
+        for (int v = 0; v < 256; ++v) {
+            const float f = float(v) * rescaleFactor;
+            lutR[size_t(v)] = (f - imageMean[0]) * invStdR;
+            lutG[size_t(v)] = (f - imageMean[1]) * invStdG;
+            lutB[size_t(v)] = (f - imageMean[2]) * invStdB;
+        }
         loadedModelDir = canonical;
         modelsLoaded = true;
+        modelsLoadedAtomic.store(true, std::memory_order_release);
         return true;
     }
 };
@@ -1021,6 +1041,10 @@ bool MathOcrEngine::isModelReady(const QString& modelDir) const {
            && fileNonEmpty(dir.filePath(QStringLiteral("decoder_model.onnx")))
            && fileNonEmpty(dir.filePath(QStringLiteral("tokenizer.json")))
            && fileNonEmpty(dir.filePath(QStringLiteral("config.json")));
+}
+
+bool MathOcrEngine::isModelLoaded() const {
+    return m_impl->modelsLoadedAtomic.load(std::memory_order_acquire);
 }
 
 bool MathOcrEngine::loadModel(const QString& modelDir, QString* errorOut) {
@@ -1255,29 +1279,26 @@ MathOcrResult MathOcrEngine::recognizeImageInternal(const QImage& image, bool fa
 
     rgb = prepareImageForEncoder(rgb, targetW, targetH);
 
-    // Convertir RGB888 HWC -> tensor NCHW float32 [1, 3, H, W]
+    // Convertir RGB888 HWC -> tensor NCHW float32 [1, 3, H, W] reutilizando el buffer y LUTs.
     const size_t planeSize = size_t(targetW) * size_t(targetH);
-    std::vector<float> inputData(3 * planeSize);
-    float* chR = inputData.data();
-    float* chG = inputData.data() + planeSize;
-    float* chB = inputData.data() + 2 * planeSize;
-
-    const float scale = m_impl->rescaleFactor;
-    const float invStdR = 1.0f / m_impl->imageStd[0];
-    const float invStdG = 1.0f / m_impl->imageStd[1];
-    const float invStdB = 1.0f / m_impl->imageStd[2];
-    const float meanR = m_impl->imageMean[0];
-    const float meanG = m_impl->imageMean[1];
-    const float meanB = m_impl->imageMean[2];
+    const size_t inputElems = 3 * planeSize;
+    if (m_impl->inputDataBuf.size() != inputElems)
+        m_impl->inputDataBuf.resize(inputElems);
+    float* chR = m_impl->inputDataBuf.data();
+    float* chG = m_impl->inputDataBuf.data() + planeSize;
+    float* chB = m_impl->inputDataBuf.data() + 2 * planeSize;
+    const auto& lutR = m_impl->lutR;
+    const auto& lutG = m_impl->lutG;
+    const auto& lutB = m_impl->lutB;
 
     for (int y = 0; y < targetH; ++y) {
         const uint8_t* row = rgb.constScanLine(y);
         const size_t rowOffset = size_t(y) * size_t(targetW);
         for (int x = 0; x < targetW; ++x) {
             const size_t idx = rowOffset + size_t(x);
-            chR[idx] = (float(row[3 * x + 0]) * scale - meanR) * invStdR;
-            chG[idx] = (float(row[3 * x + 1]) * scale - meanG) * invStdG;
-            chB[idx] = (float(row[3 * x + 2]) * scale - meanB) * invStdB;
+            chR[idx] = lutR[row[3 * x + 0]];
+            chG[idx] = lutG[row[3 * x + 1]];
+            chB[idx] = lutB[row[3 * x + 2]];
         }
     }
 
@@ -1291,8 +1312,8 @@ MathOcrResult MathOcrEngine::recognizeImageInternal(const QImage& image, bool fa
     OrtValue* rawPixelTensor = nullptr;
     if (!ortCheck(api,
                   api->CreateTensorWithDataAsOrtValue(memInfo,
-                                                       inputData.data(),
-                                                       inputData.size() * sizeof(float),
+                                                       m_impl->inputDataBuf.data(),
+                                                       m_impl->inputDataBuf.size() * sizeof(float),
                                                        encShape.data(),
                                                        encShape.size(),
                                                        ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT,
@@ -1356,10 +1377,12 @@ MathOcrResult MathOcrEngine::recognizeImageInternal(const QImage& image, bool fa
         ? std::min(m_impl->maxNewTokens, kFastMaxGeneratedTokens)
         : m_impl->maxNewTokens;
 
-    // Pre-replicar encoder_hidden_states solo si el modo usa > 1 beam
-    std::vector<float> encHiddenBatchBuf;
+    // Pre-replicar encoder_hidden_states solo si el modo usa > 1 beam (buffer persistente)
+    std::vector<float>& encHiddenBatchBuf = m_impl->encHiddenBatchBuf;
     if (maxBeams > 1) {
-        encHiddenBatchBuf.resize(size_t(maxBeams) * encSingleElems);
+        const size_t need = size_t(maxBeams) * encSingleElems;
+        if (encHiddenBatchBuf.size() < need)
+            encHiddenBatchBuf.resize(need);
         for (int b = 0; b < maxBeams; ++b) {
             std::copy_n(encHiddenSinglePtr, encSingleElems, encHiddenBatchBuf.data() + size_t(b) * encSingleElems);
         }
@@ -1475,7 +1498,10 @@ MathOcrResult MathOcrEngine::recognizeImageInternal(const QImage& image, bool fa
         }
 
         // Intento batched [batchSize, seqLen] con encoder_hidden_states [batchSize, ...]
-        std::vector<int64_t> idsFlat(size_t(batchSize) * size_t(seqLen));
+        std::vector<int64_t>& idsFlat = m_impl->idsFlatBuf;
+        const size_t idsNeed = size_t(batchSize) * size_t(seqLen);
+        if (idsFlat.size() < idsNeed)
+            idsFlat.resize(idsNeed);
         for (int b = 0; b < batchSize; ++b) {
             std::copy_n(seqs[b].data(), size_t(seqLen), idsFlat.data() + size_t(b) * size_t(seqLen));
         }
@@ -1484,7 +1510,7 @@ MathOcrResult MathOcrEngine::recognizeImageInternal(const QImage& image, bool fa
         if (!ortCheck(api,
                       api->CreateTensorWithDataAsOrtValue(memInfo,
                                                            idsFlat.data(),
-                                                           idsFlat.size() * sizeof(int64_t),
+                                                           idsNeed * sizeof(int64_t),
                                                            idsShape.data(),
                                                            idsShape.size(),
                                                            ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64,
@@ -1586,23 +1612,74 @@ MathOcrResult MathOcrEngine::recognizeImageInternal(const QImage& image, bool fa
         return true;
     };
 
-    // Camino ultra-rápido greedy (SmartCalc y trozos grandes): argmax puro sin softmax/beam.
+    // Camino ultra-rápido greedy (SmartCalc y trozos grandes): argmax directo sobre el tensor de salida.
     if (fastMode) {
         QVector<int64_t> tokens;
         tokens.reserve(stepLimit + 1);
         tokens.append(m_impl->decoderStartTokenId);
-        std::vector<float> stepLogits;
-        QVector<QVector<int64_t>> singleBatch(1);
 
         for (int step = 0; step < stepLimit; ++step) {
-            singleBatch[0] = tokens;
-            int64_t vocabSize = 0;
-            if (!runDecoderStep(singleBatch, stepLogits, vocabSize, &err))
+            const std::array<int64_t, 2> idsShape = {1, int64_t(tokens.size())};
+            OrtValue* rawIdsTensor = nullptr;
+            if (!ortCheck(api,
+                          api->CreateTensorWithDataAsOrtValue(memInfo,
+                                                               tokens.data(),
+                                                               size_t(tokens.size()) * sizeof(int64_t),
+                                                               idsShape.data(),
+                                                               idsShape.size(),
+                                                               ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64,
+                                                               &rawIdsTensor),
+                          &err)
+                || !rawIdsTensor) {
+                return {false, {}, err, int(timer.elapsed()), {}};
+            }
+            OrtHandle<OrtValue> idsTensor(api->ReleaseValue, rawIdsTensor);
+
+            const OrtValue* decInputs[] = {idsTensor.get(), encoderHidden.get()};
+            OrtValue* rawLogits = nullptr;
+            if (!ortCheck(api,
+                          api->Run(m_impl->decoderSession.get(),
+                                   nullptr,
+                                   decInputNames,
+                                   decInputs,
+                                   2,
+                                   decOutputNames,
+                                   1,
+                                   &rawLogits),
+                          &err)
+                || !rawLogits) {
+                return {false, {}, err, int(timer.elapsed()), {}};
+            }
+            OrtHandle<OrtValue> logitsTensor(api->ReleaseValue, rawLogits);
+
+            OrtTensorTypeAndShapeInfo* rawShapeInfo = nullptr;
+            if (!ortCheck(api, api->GetTensorTypeAndShape(logitsTensor.get(), &rawShapeInfo), &err)
+                || !rawShapeInfo) {
+                return {false, {}, err, int(timer.elapsed()), {}};
+            }
+            OrtHandle<OrtTensorTypeAndShapeInfo> shapeInfo(api->ReleaseTensorTypeAndShapeInfo, rawShapeInfo);
+
+            size_t dimCount = 0;
+            if (!ortCheck(api, api->GetDimensionsCount(shapeInfo.get(), &dimCount), &err) || dimCount < 2) {
+                return {false, {}, QStringLiteral("Forma de logits inválida del decoder."), int(timer.elapsed()), {}};
+            }
+            std::vector<int64_t> dims(dimCount, 0);
+            if (!ortCheck(api, api->GetDimensions(shapeInfo.get(), dims.data(), dimCount), &err))
                 return {false, {}, err, int(timer.elapsed()), {}};
 
+            const int64_t outSeqLen = dims[dimCount - 2];
+            const int64_t vocabSize = dims[dimCount - 1];
+            if (outSeqLen <= 0 || vocabSize <= 0)
+                return {false, {}, QStringLiteral("Dimensiones vacías en logits del decoder."), int(timer.elapsed()), {}};
+
+            void* rawData = nullptr;
+            if (!ortCheck(api, api->GetTensorMutableData(logitsTensor.get(), &rawData), &err) || !rawData)
+                return {false, {}, err, int(timer.elapsed()), {}};
+
+            const float* logits = static_cast<const float*>(rawData)
+                                + size_t(outSeqLen - 1) * size_t(vocabSize);
             int64_t bestId = m_impl->eosTokenId;
             float bestVal = -std::numeric_limits<float>::infinity();
-            const float* logits = stepLogits.data();
             for (int64_t v = 0; v < vocabSize; ++v) {
                 if (step == 0 && (v == m_impl->eosTokenId || v == m_impl->padTokenId))
                     continue;
@@ -1640,7 +1717,7 @@ MathOcrResult MathOcrEngine::recognizeImageInternal(const QImage& image, bool fa
     activeBeams.append(BeamState{{m_impl->decoderStartTokenId}, 0.0});
     QVector<BeamState> finishedBeams;
 
-    std::vector<float> stepLogits;
+    std::vector<float>& stepLogits = m_impl->stepLogitsBuf;
     int firstEosStep = -1;
 
     for (int step = 0; step < stepLimit; ++step) {

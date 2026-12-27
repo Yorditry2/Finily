@@ -17,6 +17,7 @@
 #include <QDebug>
 #include <QFontMetricsF>
 #include <QGuiApplication>
+#include <QInputMethod>
 #include <QLineEdit>
 #include <QPointF>
 #include <QPolygonF>
@@ -100,8 +101,11 @@ void CanvasWidget::openInlineTextEditor(const TextItem& draft,
     if (draft.isLatex) {
         editor->setFont(textFont(15.0, 2, false, false)); // JetBrains Mono para editar LaTeX
         editor->setPlaceholderText(QStringLiteral(R"(Ej: \frac{-b \pm \sqrt{b^2-4ac}}{2a})"));
+        editor->setInputMethodHints(Qt::ImhMultiLine | Qt::ImhNoAutoUppercase
+                                    | Qt::ImhNoPredictiveText | Qt::ImhPreferLatin);
     } else {
         editor->setFont(textFont(draft.fontSize * zoom, draft.fontFamilyIndex, draft.bold, draft.italic));
+        editor->setInputMethodHints(Qt::ImhMultiLine);
     }
     editor->applyColors(draft.color);
 
@@ -207,19 +211,42 @@ void CanvasWidget::openInlineTextEditor(const TextItem& draft,
     };
 
     editor->show();
+    keepTextEditorInView();
     editor->setFocus(Qt::MouseFocusReason);
     editor->moveCursor(QTextCursor::End);
-    keepTextEditorInView();
+    if (QInputMethod* im = QGuiApplication::inputMethod()) {
+        connect(im, &QInputMethod::keyboardRectangleChanged, editor, [this, editor, im] {
+            if (m_textEditor == editor && editor->isVisible() && im->isVisible())
+                keepTextEditorInView();
+        });
+    }
     invalidateStaticCache();
     update();
 }
 
 // Lo que se escribe nunca queda fuera de la pantalla: la hoja sube (o se corre) lo justo, con sitio para sus opciones.
 void CanvasWidget::keepTextEditorInView() {
-    constexpr int kTop = 72, kBottom = 96, kSide = 24;
+    if (!m_textEditor)
+        return;
+    constexpr int kTop = 72, kSide = 24;
+    int bottomMargin = 96;
+    if (QInputMethod* im = QGuiApplication::inputMethod(); im && im->isVisible()) {
+        const QRectF kbRect = im->keyboardRectangle();
+        if (!kbRect.isEmpty() && window()) {
+            const int kbTopWin = mapFrom(window(), kbRect.topLeft().toPoint()).y();
+            const int kbTopGlobal = mapFromGlobal(kbRect.topLeft().toPoint()).y();
+            if (kbTopWin > 0 && kbTopWin < height())
+                bottomMargin = std::max(bottomMargin, height() - kbTopWin + 16);
+            else if (kbTopGlobal > 0 && kbTopGlobal < height())
+                bottomMargin = std::max(bottomMargin, height() - kbTopGlobal + 16);
+        }
+    }
+    const int maxBottom = height() - kTop - 48;
+    if (maxBottom > 0)
+        bottomMargin = std::min(bottomMargin, maxBottom);
     const QRect box = m_textEditor->geometry();
     const QPoint shift(-std::clamp(box.right() - (width() - kSide), 0, std::max(0, box.left() - kTop)),
-                       -std::clamp(box.bottom() - (height() - kBottom), 0, std::max(0, box.top() - kTop)));
+                       -std::clamp(box.bottom() - (height() - bottomMargin), 0, std::max(0, box.top() - kTop)));
     if (!shift.isNull()) {
         Viewport& vp = m_doc.viewport();
         const QPointF before(vp.x, vp.y);

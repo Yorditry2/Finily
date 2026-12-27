@@ -68,6 +68,7 @@ private:
     QPointer<QWidget> m_target;
     Mode m_mode = Mode::Idle;
     bool m_onCanvas = false;
+    bool m_onTextInput = false;
     bool m_decided = false;   // ya se sabe si este dedo desplaza o arrastra
     bool m_penDown = false;
     bool m_penInProximity = false;
@@ -82,7 +83,7 @@ private:
     bool m_tapPossible = false;
     ulong m_tapStart = 0;
     Viewport m_tapView;             // la hoja antes del toque: los dedos siempre resbalan un poco
-    QElapsedTimer m_clock, m_sincePen, m_sincePenNear, m_touchBeginClock;
+    QElapsedTimer m_clock, m_sincePen, m_sincePenNear, m_sincePenLeave, m_touchBeginClock;
     QPointer<QScrollArea> m_list; // la lista de la que se tira más allá del tope
     double m_listPull = 0.0;
     QVariantAnimation m_listBack;

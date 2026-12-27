@@ -17,6 +17,7 @@
 #include <QDebug>
 #include <QFontMetricsF>
 #include <QGuiApplication>
+#include <QInputMethod>
 #include <QLineEdit>
 #include <QPointF>
 #include <QPolygonF>
@@ -191,9 +192,13 @@ void CanvasWidget::beginInput(const QPointF& screenPos,
     clearPenCursor();
     clearEraserCursor();
     const bool hadTextEditorOpen = (m_textEditor != nullptr)
-        || (m_textEditorClosedMs > 0 && (nowMs() - m_textEditorClosedMs) < 120);
-    setFocus(Qt::MouseFocusReason);
-    finishTextEditor(true);
+        || (m_textEditorClosedMs > 0 && (nowMs() - m_textEditorClosedMs) < 180);
+    const bool mayOpenTextEditor = !hadTextEditorOpen && !isEraserTip && !m_spaceHeld
+        && button == Qt::LeftButton && m_tool == ToolType::Text;
+    if (m_textEditor)
+        finishTextEditor(true);
+    if (!mayOpenTextEditor && !hasFocus())
+        setFocus(Qt::MouseFocusReason);
     m_rightClickPending = false;
     m_rightClickAnchorId.clear();
     if (m_polylineActive && button == Qt::RightButton) {
@@ -207,6 +212,10 @@ void CanvasWidget::beginInput(const QPointF& screenPos,
             m_doc.texts().cbegin(), m_doc.texts().cend(),
             [&](const TextItem& item) { return hitTextBody(item, world, tol); });
         if (!hitExisting) {
+            if (!hasFocus())
+                setFocus(Qt::MouseFocusReason);
+            if (auto* im = QGuiApplication::inputMethod())
+                im->hide();
             clearSelection();
             emit stateChanged();
             update();
@@ -891,7 +900,7 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
             m_hwPendingBounds = m_hwPendingBounds.isEmpty()
                 ? m_activeStroke.bounds
                 : m_hwPendingBounds.united(m_activeStroke.bounds);
-            m_hwAutoTimer->start(1150);
+            m_hwAutoTimer->start(750);
         }
         if (m_smartCalcEnabled
             && (m_activeStroke.tool == ToolType::Pen || m_activeStroke.tool == ToolType::Ballpoint)) {
@@ -910,7 +919,7 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
             m_formulaPendingBounds = m_formulaPendingBounds.isEmpty()
                 ? m_activeStroke.bounds
                 : m_formulaPendingBounds.united(m_activeStroke.bounds);
-            m_formulaAutoTimer->start(1250);
+            m_formulaAutoTimer->start(800);
         }
         m_hasActiveStroke = false;
         skipFullRepaint = appendStrokeToStaticCache(m_activeStroke);
