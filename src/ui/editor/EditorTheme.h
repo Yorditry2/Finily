@@ -213,6 +213,7 @@ public:
     void setActive(bool active);
     void setDanger(bool danger);
     void setIconSizePx(qreal px);
+    void setRound(bool round); // siempre con su círculo gris, no solo al pasar
     void applyEditorTheme(bool dark);
 
     bool isActive() const { return m_active; }
@@ -237,6 +238,7 @@ private:
     bool m_pressed = false;
     bool m_danger = false;
     bool m_enabled = true;
+    bool m_round = false;
     qreal m_iconPx = 17.0;
     bool m_dark = false;
     EditorPalette m_pal;

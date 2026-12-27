@@ -118,6 +118,9 @@ private:
     void placeSplitHeaders();
     void openSplitMoreMenu(int side, const QRect& anchor);
     void openSplitPages(int side, const QRect& anchor);
+    void loadPagesPopover(bool keep);
+    void deletePagesFromPopover(const QVector<int>& pages);
+    void openPopoverPageMenu(int page, const QPoint& globalPos);
     void openSplitMap(int side, const QRect& anchor);
     void rememberCanvasView();
     void mirrorCanvasMove();

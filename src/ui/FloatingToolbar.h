@@ -112,6 +112,8 @@ public:
     bool isDarkUi() const { return m_darkUi; }
     // Menú o tarjeta de la vista dividida, colgados de una zona del contenedor.
     void openMenuAt(const QRect& anchor, const QVector<EditorDropdownItem>& items, std::function<void(int)> cb);
+    void openMenuOver(const QRect& anchor, const QVector<EditorDropdownItem>& items, std::function<void(int)> cb); // sin cerrar la tarjeta abierta
+    void placeOpenCard(); // tras cambiar de alto
     void openCardAt(const QRect& anchor, EditorGlassCard* card);
     void openPagesViewer(); // todas las páginas a pantalla completa
     // Elegir un documento de la biblioteca; recibe su ruta, o vacío si se eligió «este mismo».

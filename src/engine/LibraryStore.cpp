@@ -3,6 +3,7 @@
 #include "core/Utils.h"
 #include "engine/DocumentSerializer.h"
 #include "engine/NotebookDocument.h"
+#include "engine/UserTemplates.h"
 
 #include <QCryptographicHash>
 #include <QDir>
@@ -155,6 +156,16 @@ bool isActiveUiTemplate(int tplValue) {
         || tplValue == int(BackgroundTemplate::Grid)
         || tplValue == int(BackgroundTemplate::Dots)
         || tplValue == int(BackgroundTemplate::Ruled);
+}
+
+// Una pizarra no tiene hoja: solo admite tramas. Una plantilla propia que ya se quitó tampoco vale.
+bool isQuickNoteTemplate(int tplValue, PageFormat format) {
+    if (isActiveUiTemplate(tplValue))
+        return true;
+    if (format == PageFormat::Infinite || !isValidBackground(tplValue))
+        return false;
+    const auto tpl = static_cast<BackgroundTemplate>(tplValue);
+    return tpl != BackgroundTemplate::Cornell && (!isUserTemplate(tpl) || !userTemplateName(tpl).isEmpty());
 }
 
 bool pageObjectHasContent(const QJsonObject& page) {
@@ -610,8 +621,9 @@ NewDocumentSpec LibraryStore::quickNoteSpec() {
     spec.kind = DocumentKind::QuickNote;
     spec.title = defaultQuickNoteTitle();
     spec.theme = static_cast<ThemeId>(themeInt);
-    spec.tpl = isActiveUiTemplate(tplInt) ? static_cast<BackgroundTemplate>(tplInt) : BackgroundTemplate::Dots;
-    spec.format = PageFormat::Infinite;
+    const int format = settings->value(QStringLiteral("home/quickFormat"), int(PageFormat::Infinite)).toInt();
+    spec.format = pageFormatFromInt(format);
+    spec.tpl = isQuickNoteTemplate(tplInt, spec.format) ? static_cast<BackgroundTemplate>(tplInt) : BackgroundTemplate::Dots;
     spec.templateScale = clampTemplateScale(settings->value(from + QStringLiteral("TemplateScale"), 1.0).toDouble());
     spec.customBackground = QColor(settings->value(from + QStringLiteral("Paper")).toString());
     spec.cover = CoverStyle{-1, 0};
@@ -625,6 +637,10 @@ bool LibraryStore::quickNoteFollowsLast() {
 
 void LibraryStore::setQuickNoteFollowsLast(bool on) {
     appSettings()->setValue(QStringLiteral("home/quickLikeLast"), on);
+}
+
+void LibraryStore::setQuickNoteFormat(PageFormat format) {
+    appSettings()->setValue(QStringLiteral("home/quickFormat"), int(format));
 }
 
 void LibraryStore::setQuickNoteStyle(const QColor& paper, BackgroundTemplate tpl, double scale) {

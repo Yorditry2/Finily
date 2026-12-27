@@ -780,6 +780,16 @@ private slots:
         QVERIFY(mine.kind == DocumentKind::QuickNote);
         LibraryStore::setQuickNoteFollowsLast(true);
         QVERIFY(LibraryStore::quickNoteSpec().tpl != BackgroundTemplate::Ruled);
+
+        // Como cuaderno admite plantillas de hoja; al volver a pizarra, solo tramas.
+        LibraryStore::setQuickNoteFollowsLast(false);
+        LibraryStore::setQuickNoteFormat(PageFormat::LetterLandscape);
+        LibraryStore::setQuickNoteStyle(QColor("#ffffff"), BackgroundTemplate::Schedule, 1.0);
+        QCOMPARE(LibraryStore::quickNoteSpec().format, PageFormat::LetterLandscape);
+        QCOMPARE(LibraryStore::quickNoteSpec().tpl, BackgroundTemplate::Schedule);
+        LibraryStore::setQuickNoteFormat(PageFormat::Infinite);
+        QCOMPARE(LibraryStore::quickNoteSpec().format, PageFormat::Infinite);
+        QCOMPARE(LibraryStore::quickNoteSpec().tpl, BackgroundTemplate::Dots);
     }
 };
 

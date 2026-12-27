@@ -1713,6 +1713,16 @@ void FloatingToolbar::applySnapshotScene(const QString& scene) {
 void FloatingToolbar::openMenuAt(const QRect& anchor, const QVector<EditorDropdownItem>& items,
                                  std::function<void(int)> cb) {
     closeTransientPopovers();
+    openMenuOver(anchor, items, std::move(cb));
+}
+
+void FloatingToolbar::placeOpenCard() {
+    if (m_openPopover && m_openPopover->isVisible())
+        positionFloatingCard(m_openPopover, m_openPopoverAnchor);
+}
+
+void FloatingToolbar::openMenuOver(const QRect& anchor, const QVector<EditorDropdownItem>& items,
+                                   std::function<void(int)> cb) {
     m_dropdownMenu->openMenu(items, anchor, size(),
                              [this, cb = std::move(cb)](int id) {
                                  updateOverlayMask();

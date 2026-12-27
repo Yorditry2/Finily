@@ -638,6 +638,15 @@ void MainWindow::openSplitPages(int side, const QRect& anchor) {
             m_canvas->goToPage(at);
             m_toolbar->showToast(count == 1 ? tr("Página agregada") : tr("%1 páginas agregadas").arg(count), true);
         });
+        connect(m_pagesPopover, &EditorPagesPopover::deleteRequested, this, &MainWindow::deletePagesFromPopover);
+        connect(m_pagesPopover, &EditorPagesPopover::menuRequested, this, &MainWindow::openPopoverPageMenu);
+        // Eliminar, duplicar o deshacer con el panel abierto: se pone al día sin moverse de donde estabas.
+        connect(m_canvas, &CanvasWidget::pageStructureChanged, m_pagesPopover, [this] {
+            if (m_pagesPopover->isVisible() && isCanvasSide(m_pagesSide)) {
+                loadPagesPopover(true);
+                m_toolbar->placeOpenCard();
+            }
+        });
         connect(m_pagesPopover, &EditorPagesPopover::expandRequested, m_toolbar, &FloatingToolbar::openPagesViewer);
         connect(m_pagesPopover, &EditorPagesPopover::otherDocumentRequested, this, [this] {
             pickOtherSplitDocument(m_pagesSide, m_splitHeaders[size_t(m_pagesSide)]->geometry());
@@ -648,6 +657,59 @@ void MainWindow::openSplitPages(int side, const QRect& anchor) {
     }
     m_toolbar->closeTransientPopovers();
     m_pagesSide = side;
+    m_pagesPopover->applyEditorTheme(m_toolbar->isDarkUi());
+    loadPagesPopover(false);
+    m_toolbar->openCardAt(anchor, m_pagesPopover);
+}
+
+void MainWindow::deletePagesFromPopover(const QVector<int>& pages) {
+    if (pages.isEmpty() || pages.size() >= m_canvas->pageCount())
+        return;
+    QVector<PageData> all;
+    for (int i = 0; i < m_canvas->pageCount(); ++i)
+        all.append(*m_canvas->pageDataAt(i));
+    const bool broken = leavesBrokenNoteLinks(all, pages);
+    all.clear();
+    m_canvas->deletePages(pages);
+    QString text = pages.size() == 1 ? tr("Página %1 eliminada").arg(pages.first() + 1)
+                                     : tr("%1 páginas eliminadas").arg(pages.size());
+    if (broken)
+        text += tr(". Tenía apuntes enlazados");
+    m_toolbar->showToast(text, true);
+}
+
+void MainWindow::openPopoverPageMenu(int page, const QPoint& globalPos) {
+    const bool several = m_canvas->pageCount() > 1;
+    const QVector<EditorDropdownItem> items = {
+        {1, tr("Nueva página debajo"), {}, QStringLiteral("plus")},
+        {2, tr("Duplicar"), {}, QStringLiteral("copy")},
+        {3, tr("Elegir varias"), {}, QStringLiteral("pages"), QStringLiteral("ui"), false, false, false, several},
+        {4, tr("Eliminar página %1").arg(page + 1), {}, QStringLiteral("trash"), QStringLiteral("ui"), true, true, false, several}};
+    m_toolbar->openMenuOver(QRect(m_toolbar->mapFromGlobal(globalPos), QSize(1, 1)), items, [this, page](int id) {
+        if (page >= m_canvas->pageCount())
+            return;
+        if (id == 3) {
+            m_pagesPopover->choosePages(page);
+            return;
+        }
+        if (id == 4) {
+            deletePagesFromPopover({page});
+            return;
+        }
+        // Se sigue en la página que se estaba viendo.
+        const int reading = m_canvas->currentPageIndex();
+        if (id == 1)
+            m_canvas->insertBlankPages(page + 1, 1);
+        else
+            m_canvas->insertPages(page + 1, independentPageCopies({*m_canvas->pageDataAt(page)}));
+        m_canvas->goToPage(reading > page ? reading + 1 : reading);
+        loadPagesPopover(true);
+        m_toolbar->showToast(id == 1 ? tr("Página agregada") : tr("Página duplicada"), true);
+    });
+}
+
+void MainWindow::loadPagesPopover(bool keep) {
+    const int side = m_pagesSide;
     const bool canvasSide = isCanvasSide(side);
     EditorPagesPopover::Source src;
     src.count = canvasSide ? m_canvas->pageCount() : m_splitPane->pageCount();
@@ -680,9 +742,7 @@ void MainWindow::openSplitPages(int side, const QRect& anchor) {
             if (pageOfPdf.contains(mark.page))
                 marks.append({pageOfPdf.value(mark.page), mark.level, mark.title});
     src.topics = pageTopics(titles, marks);
-    m_pagesPopover->applyEditorTheme(m_toolbar->isDarkUi());
-    m_pagesPopover->load(std::move(src), m_container->height() - 24);
-    m_toolbar->openCardAt(anchor, m_pagesPopover);
+    m_pagesPopover->load(std::move(src), m_container->height() - 24, keep);
 }
 
 // Plano de la pizarra de ese lado, para llevar la vista a otra parte.

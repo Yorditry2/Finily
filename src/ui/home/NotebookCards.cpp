@@ -172,7 +172,7 @@ void NewNoteCard::paintEvent(QPaintEvent*) {
     paintUiIcon(&p, QRectF(tile.center().x() - 14.0, tile.center().y() - 32.0, 28.0, 28.0), QStringLiteral("pen"), tk.accentText);
     p.drawText(QRectF(8.0, tile.center().y() + 6.0, tile.width() - 16.0, 22.0), Qt::AlignCenter, tr("Escribe algo nuevo"));
     p.setPen(tk.text);
-    p.drawText(QRectF(2, tile.bottom() + 11.0, width() - 4, 20), Qt::AlignLeft | Qt::AlignVCenter, tr("Pizarra nueva"));
+    p.drawText(QRectF(2, tile.bottom() + 11.0, width() - 4, 20), Qt::AlignLeft | Qt::AlignVCenter, tr("Nota rápida"));
     font.setPixelSize(13);
     font.setWeight(QFont::Medium);
     p.setFont(font);

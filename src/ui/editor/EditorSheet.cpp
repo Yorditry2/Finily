@@ -67,7 +67,7 @@ void EditorPillButton::paintEvent(QPaintEvent*) {
                         : m_hovered ? m_pal.fill2 : m_pal.subtle);
     p.drawRoundedRect(QRectF(rect()), height() * 0.5, height() * 0.5);
     p.setFont(editorFont(16.0, QFont::DemiBold));
-    p.setPen(m_accent ? m_pal.accentFg : m_pal.text);
+    p.setPen(m_accent ? m_pal.accentFg : m_danger ? m_pal.danger : m_pal.text);
     p.drawText(rect(), Qt::AlignCenter, m_text);
 }
 
@@ -199,6 +199,7 @@ void EditorForm::relayout() {
                                                                    Qt::TextWordWrap, row.text).height();
             break;
         case EditorFormRow::Gap: h = 18.0; break;
+        case EditorFormRow::Picture: h = 212.0; break;
         case EditorFormRow::Segments: h = row.text.isEmpty() ? 40.0 : 50.0; break;
         case EditorFormRow::Tiles: {
             const int lines = (int(row.options.size()) + kTileCols - 1) / kTileCols;
@@ -356,6 +357,11 @@ void EditorForm::paintContent(QPainter& p, const QRectF& visible) {
             break;
         case EditorFormRow::Tiles:
             paintTiles(p, i);
+            break;
+        case EditorFormRow::Picture:
+            p.save();
+            row.tile(p, r, 0, m_pal);
+            p.restore();
             break;
         case EditorFormRow::Field:
             rowText(in.adjusted(0.0, 0.0, -in.width() * 0.68, 0.0));

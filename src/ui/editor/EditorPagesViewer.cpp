@@ -161,6 +161,7 @@ public:
             scrollTo(offset() + std::clamp(step, -18.0, 18.0), false);
             updateDrag(m_pointer);
         });
+        setProperty("longPressMenu", true);
         m_longPress.setSingleShot(true);
         m_longPress.setInterval(400);
         connect(&m_longPress, &QTimer::timeout, this, [this] {
@@ -462,7 +463,8 @@ protected:
             m_velocity = 0.0;
             return;
         }
-        if (itemAt(e->position() + QPointF(0.0, offset())) / kZones == code / kZones)
+        const int at = itemAt(e->position() + QPointF(0.0, offset()));
+        if (at >= 0 && at / kZones == code / kZones)
             itemTapped(code);
     }
 
@@ -963,7 +965,11 @@ void EditorPagesViewer::openViewer() {
     m_grid->reload(false);
     layoutChildren();
     m_grid->showPage(m_canvas->currentPageIndex(), false);
-    playEntry(this);
+    // Al ser opaca, Qt no repinta la cuadrícula con la ventana: sin esto, en un equipo lento se queda lo de detrás.
+    playEntry(this, [this](qreal t) {
+        if (t >= 1.0)
+            m_grid->update();
+    });
 }
 
 void EditorPagesViewer::hideEvent(QHideEvent* event) {

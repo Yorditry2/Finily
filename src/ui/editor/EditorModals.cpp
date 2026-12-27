@@ -6,6 +6,8 @@
 #include "core/Utils.h"
 #include "engine/LibraryStore.h"
 #include "engine/OnnxRuntimeLoader.h"
+#include "engine/PageTemplates.h"
+#include "engine/UserTemplates.h"
 #include "ui/CanvasWidget.h"
 #include "ui/PointerLibrary.h"
 #include "ui/UiIcons.h"
@@ -88,6 +90,57 @@ constexpr std::array<QuickPattern, 4> kQuickPatterns = {{
     {BackgroundTemplate::Grid, "Cuadrícula"}, {BackgroundTemplate::Dots, "Puntos"},
     {BackgroundTemplate::Ruled, "Rayas"}, {BackgroundTemplate::Blank, "Lisa"}}};
 constexpr std::array<double, 3> kQuickScales = {0.75, 1.0, 1.5};
+struct QuickSheet { PageFormat format; const char* name; };
+const QVector<QuickSheet>& quickSheets() {
+    static const QVector<QuickSheet> all = [] {
+        QVector<QuickSheet> sheets;
+        if (tabletUi()) // la que llena la pantalla
+            sheets = {{PageFormat::Tablet, "Tableta"}, {PageFormat::TabletPortrait, "Tableta de pie"}};
+        return sheets + QVector<QuickSheet>{
+            {PageFormat::A4, "A4"}, {PageFormat::A4Landscape, "A4 horizontal"},
+            {PageFormat::Letter, "Carta"}, {PageFormat::LetterLandscape, "Carta horizontal"},
+            {PageFormat::A5, "A5"}, {PageFormat::A5Landscape, "A5 horizontal"}, {PageFormat::Slide16x9, "16:9"}};
+    }();
+    return all;
+}
+
+// Las plantillas de un cuaderno: las de Finily y, detrás, las propias.
+QVector<UserTemplate> quickTemplates() {
+    QVector<UserTemplate> all = {
+        {BackgroundTemplate::Schedule, QStringLiteral("Horario")},
+        {BackgroundTemplate::WeekPlan, QStringLiteral("Semana")},
+        {BackgroundTemplate::CornellNotes, QStringLiteral("Cornell")},
+        {BackgroundTemplate::ClassBoard, QStringLiteral("Pizarra del profe")},
+        {BackgroundTemplate::TodoList, QStringLiteral("Pendientes")},
+        {BackgroundTemplate::Flashcards, QStringLiteral("Fichas")},
+        {BackgroundTemplate::Engineering, QStringLiteral("Milimetrado")},
+        {BackgroundTemplate::Isometric, QStringLiteral("Isométrica")},
+        {BackgroundTemplate::TwoColumn, QStringLiteral("Dos columnas")},
+        {BackgroundTemplate::School, QStringLiteral("Escolar")}};
+    for (UserTemplate& mine : userTemplates()) {
+        if (mine.name.size() > 18)
+            mine.name = mine.name.left(17) + QStringLiteral("…");
+        all.append(mine);
+    }
+    return all;
+}
+
+// Una hoja en pequeño, centrada en `r` y con su forma.
+void paintQuickSheet(QPainter& p, const QRectF& r, const QSizeF& form, const QColor& color, BackgroundTemplate tpl,
+                     double gap, const QColor& edge) {
+    QRectF box(QPointF(), form.scaled(r.size(), Qt::KeepAspectRatio));
+    box.moveCenter(r.center());
+    QPainterPath shape;
+    shape.addRoundedRect(box, 10.0, 10.0);
+    p.fillPath(shape, color);
+    p.save();
+    p.setClipPath(shape);
+    paintPattern(p, shape.boundingRect(), tpl, gap, isDarkPaper(color));
+    p.restore();
+    p.setPen(QPen(edge, 1.0));
+    p.setBrush(Qt::NoBrush);
+    p.drawPath(shape);
+}
 
 QColor quickPaper(const NewDocumentSpec& spec) {
     return effectiveThemeConfig(spec.theme, spec.customBackground).background;
@@ -222,12 +275,30 @@ void EditorSettingsModal::onPicked(const QString& id, int index) {
             return;
         }
         setQuickPaper(QColor(QLatin1String(kQuickPapers[size_t(index)].hex)));
+        goBack();
+        return;
+    } else if (id == QLatin1String("quickKind")) {
+        LibraryStore::setQuickNoteFormat(index == 0 ? PageFormat::Infinite : quickSheets().first().format);
+    } else if (id == QLatin1String("quickFormat")) {
+        LibraryStore::setQuickNoteFormat(quickSheets().at(index).format);
+        goBack();
+        return;
+    } else if (id == QLatin1String("quickTemplate")) {
+        const NewDocumentSpec now = LibraryStore::quickNoteSpec();
+        LibraryStore::setQuickNoteStyle(quickPaper(now), quickTemplates().at(index).tpl, now.templateScale);
+        LibraryStore::setQuickNoteFollowsLast(false);
+        goBack();
+        return;
     } else if (id == QLatin1String("quickTpl") || id == QLatin1String("quickScale")) {
         const NewDocumentSpec now = LibraryStore::quickNoteSpec();
         const bool tpl = id == QLatin1String("quickTpl");
         LibraryStore::setQuickNoteStyle(quickPaper(now), tpl ? kQuickPatterns[size_t(index)].tpl : now.tpl,
                                         tpl ? now.templateScale : kQuickScales[size_t(index)]);
         LibraryStore::setQuickNoteFollowsLast(false);
+        if (tpl) {
+            goBack();
+            return;
+        }
     } else if (id == QLatin1String("calcFormat")) {
         writeAppSetting(QStringLiteral("ink/smartCalcFraction"), index == 0);
     } else if (id == QLatin1String("theme")) {
@@ -355,6 +426,76 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
         rows.append(row);
     };
 
+    if (m_button.startsWith(QLatin1String("quick"))) {
+        const NewDocumentSpec quick = LibraryStore::quickNoteSpec();
+        const QColor paper = quickPaper(quick);
+        const double gap = 9.0 * quick.templateScale;
+        if (m_button == QLatin1String("quickSheets")) {
+            Row sheets{Row::Tiles, QStringLiteral("quickFormat")};
+            for (int i = 0; i < int(quickSheets().size()); ++i) {
+                sheets.options.append(QString::fromUtf8(quickSheets().at(i).name));
+                if (quickSheets().at(i).format == quick.format)
+                    sheets.index = i;
+            }
+            sheets.tile = [quick, paper, gap](QPainter& p, const QRectF& r, int i, const EditorPalette& pal) {
+                paintQuickSheet(p, r, sheetRectForPageFormat(quickSheets().at(i).format).size(), paper, quick.tpl, gap, pal.sep);
+            };
+            rows.append(sheets);
+        } else if (m_button == QLatin1String("quickColors")) {
+            Row papers{Row::Tiles, QStringLiteral("quickPaper")};
+            papers.index = int(kQuickPapers.size());
+            for (int i = 0; i < int(kQuickPapers.size()); ++i) {
+                papers.options.append(QString::fromUtf8(kQuickPapers[size_t(i)].name));
+                if (QColor(QLatin1String(kQuickPapers[size_t(i)].hex)).rgb() == paper.rgb())
+                    papers.index = i;
+            }
+            papers.options.append(QStringLiteral("Otro"));
+            const bool other = papers.index == int(kQuickPapers.size());
+            papers.tile = [paper, other](QPainter& p, const QRectF& r, int i, const EditorPalette& pal) {
+                const bool last = i == int(kQuickPapers.size());
+                const QColor color = !last ? QColor(QLatin1String(kQuickPapers[size_t(i)].hex)) : other ? paper : pal.card;
+                paintQuickSheet(p, r, {1.0, 1.0}, color, BackgroundTemplate::Blank, 0.0, pal.sep);
+                if (last && !other)
+                    paintUiIcon(&p, QRectF(r.center() - QPointF(9.0, 9.0), QSizeF(18.0, 18.0)), QStringLiteral("plus"), pal.text2);
+            };
+            rows.append(papers);
+        } else {
+            title(QStringLiteral("Trama"));
+            Row patterns{Row::Tiles, QStringLiteral("quickTpl")};
+            patterns.index = -1; // con una plantilla no hay trama elegida
+            for (int i = 0; i < int(kQuickPatterns.size()); ++i) {
+                patterns.options.append(QString::fromUtf8(kQuickPatterns[size_t(i)].name));
+                if (kQuickPatterns[size_t(i)].tpl == quick.tpl)
+                    patterns.index = i;
+            }
+            patterns.tile = [paper, gap](QPainter& p, const QRectF& r, int i, const EditorPalette& pal) {
+                paintQuickSheet(p, r, {1.0, 1.0}, paper, kQuickPatterns[size_t(i)].tpl, gap, pal.sep);
+            };
+            rows.append(patterns);
+            if (quick.tpl != BackgroundTemplate::Blank && !isPageTemplate(quick.tpl)) {
+                rows.append(Row{Row::Gap});
+                segments(QStringLiteral("quickScale"), QStringLiteral("Separación"),
+                         {QStringLiteral("Poca"), QStringLiteral("Normal"), QStringLiteral("Mucha")},
+                         quick.templateScale < 0.9 ? 0 : quick.templateScale > 1.2 ? 2 : 1);
+            }
+            if (quick.format == PageFormat::Infinite) // las demás necesitan una hoja
+                return rows;
+            title(QStringLiteral("Plantillas"));
+            const QVector<UserTemplate> all = quickTemplates();
+            Row row{Row::Tiles, QStringLiteral("quickTemplate")};
+            row.index = -1;
+            for (int i = 0; i < all.size(); ++i) {
+                row.options.append(all.at(i).name);
+                if (all.at(i).tpl == quick.tpl)
+                    row.index = i;
+            }
+            row.tile = [all, paper](QPainter& p, const QRectF& r, int i, const EditorPalette& pal) {
+                paintQuickSheet(p, r, {1.0, 1.0}, paper, all.at(i).tpl, 9.0, pal.sep);
+            };
+            rows.append(row);
+        }
+        return rows;
+    }
     if (!m_button.isEmpty()) {
         const TabletAction now = buttonAction(m_button);
         title(QStringLiteral("Al apretarlo"));
@@ -418,55 +559,42 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
     } else if (m_section == QLatin1String("rapida")) {
         const NewDocumentSpec quick = LibraryStore::quickNoteSpec();
         const QColor paper = quickPaper(quick);
-        const auto sheet = [](QPainter& p, const QRectF& r, const QColor& color, BackgroundTemplate tpl, double gap, const QColor& edge) {
-            QPainterPath shape;
-            shape.addRoundedRect(QRectF(r.center().x() - 28.0, r.top(), 56.0, r.height()), 10.0, 10.0);
-            p.fillPath(shape, color);
-            p.save();
-            p.setClipPath(shape);
-            paintPattern(p, shape.boundingRect(), tpl, gap, isDarkPaper(color));
-            p.restore();
-            p.setPen(QPen(edge, 1.0));
-            p.setBrush(Qt::NoBrush);
-            p.drawPath(shape);
+        const bool notebook = quick.format != PageFormat::Infinite;
+        Row preview{Row::Picture}; // así nacerá
+        preview.tile = [quick, paper, notebook](QPainter& p, const QRectF& r, int, const EditorPalette& pal) {
+            p.setPen(Qt::NoPen);
+            p.setBrush(pal.subtle);
+            p.drawRoundedRect(r, 18.0, 18.0);
+            paintQuickSheet(p, r.adjusted(20.0, 18.0, -20.0, -18.0),
+                            notebook ? sheetRectForPageFormat(quick.format).size() : QSizeF(16.0, 9.0), paper, quick.tpl,
+                            12.0 * quick.templateScale, pal.sep);
         };
-        title(QStringLiteral("La de «Escribe algo nuevo»"));
-        toggle(QStringLiteral("quickLast"), QStringLiteral("Como la última que creaste"), LibraryStore::quickNoteFollowsLast());
-        if (tabletUi() && LibraryStore::quickNoteFollowsLast()) // lo demás solo hace falta para elegirla a mano
-            return rows;
-        title(QStringLiteral("Papel"));
-        Row papers{Row::Tiles, QStringLiteral("quickPaper")};
-        papers.index = int(kQuickPapers.size());
-        for (int i = 0; i < int(kQuickPapers.size()); ++i) {
-            papers.options.append(QString::fromUtf8(kQuickPapers[size_t(i)].name));
-            if (QColor(QLatin1String(kQuickPapers[size_t(i)].hex)).rgb() == paper.rgb())
-                papers.index = i;
+        rows.append(preview);
+        rows.append(Row{Row::Gap});
+        segments(QStringLiteral("quickKind"), {}, {QStringLiteral("Pizarra"), QStringLiteral("Cuaderno")}, notebook);
+        rows.append(Row{Row::Gap});
+        if (notebook) {
+            const auto sheet = std::find_if(quickSheets().cbegin(), quickSheets().cend(),
+                                            [&](const QuickSheet& s) { return s.format == quick.format; });
+            rows.append({Row::Link, QStringLiteral("quickSheets"), QStringLiteral("Tamaño"),
+                         sheet == quickSheets().cend() ? QString() : QString::fromUtf8(sheet->name)});
         }
-        papers.options.append(QStringLiteral("Otro"));
-        const bool other = papers.index == int(kQuickPapers.size());
-        papers.tile = [sheet, quick, paper, other](QPainter& p, const QRectF& r, int i, const EditorPalette& pal) {
-            const bool last = i == int(kQuickPapers.size());
-            const QColor color = !last ? QColor(QLatin1String(kQuickPapers[size_t(i)].hex)) : other ? paper : pal.card;
-            sheet(p, r, color, last && !other ? BackgroundTemplate::Blank : quick.tpl, 9.0 * quick.templateScale, pal.sep);
-            if (last && !other)
-                paintUiIcon(&p, QRectF(r.center() - QPointF(9.0, 9.0), QSizeF(18.0, 18.0)), QStringLiteral("plus"), pal.text2);
-        };
-        rows.append(papers);
-        title(QStringLiteral("Trama"));
-        Row patterns{Row::Tiles, QStringLiteral("quickTpl")};
-        for (int i = 0; i < int(kQuickPatterns.size()); ++i) {
-            patterns.options.append(QString::fromUtf8(kQuickPatterns[size_t(i)].name));
-            if (kQuickPatterns[size_t(i)].tpl == quick.tpl)
-                patterns.index = i;
-        }
-        patterns.tile = [sheet, quick, paper](QPainter& p, const QRectF& r, int i, const EditorPalette& pal) {
-            sheet(p, r, paper, kQuickPatterns[size_t(i)].tpl, 9.0 * quick.templateScale, pal.sep);
-        };
-        rows.append(patterns);
-        if (quick.tpl != BackgroundTemplate::Blank) {
-            rows.append(Row{Row::Gap});
-            segments(QStringLiteral("quickScale"), QStringLiteral("Separación"), {QStringLiteral("Poca"), QStringLiteral("Normal"), QStringLiteral("Mucha")},
-                     quick.templateScale < 0.9 ? 0 : quick.templateScale > 1.2 ? 2 : 1);
+        const bool last = LibraryStore::quickNoteFollowsLast();
+        toggle(QStringLiteral("quickLast"), QStringLiteral("Mismo papel que la última vez"), last);
+        if (!last) { // elegirlo a mano solo hace falta entonces
+            const auto color = std::find_if(kQuickPapers.begin(), kQuickPapers.end(), [&](const QuickPaper& option) {
+                return QColor(QLatin1String(option.hex)).rgb() == paper.rgb();
+            });
+            rows.append({Row::Link, QStringLiteral("quickColors"), QStringLiteral("Color"),
+                         color == kQuickPapers.end() ? QStringLiteral("Otro") : QString::fromUtf8(color->name)});
+            QString name;
+            for (const QuickPattern& option : kQuickPatterns)
+                if (option.tpl == quick.tpl)
+                    name = QString::fromUtf8(option.name);
+            for (const UserTemplate& option : quickTemplates())
+                if (option.tpl == quick.tpl)
+                    name = option.name;
+            rows.append({Row::Link, QStringLiteral("quickTemplates"), notebook ? QStringLiteral("Plantilla") : QStringLiteral("Trama"), name});
         }
     } else if (m_section == QLatin1String("calculadora")) {
         title(QStringLiteral("Operaciones escritas a mano"));
@@ -538,7 +666,7 @@ void EditorSettingsModal::rebuild(bool keepScroll) {
         {QStringLiteral("lapiz"), shortcuts::kKeyboard ? QStringLiteral("Lápiz y tableta") : QStringLiteral("Lápiz y dedos"), QStringLiteral("pen"), QStringLiteral("ui")},
     };
     entries.append({QStringLiteral("puntero"), QStringLiteral("Puntero"), QStringLiteral("sel"), QStringLiteral("ui")});
-    entries.append({QStringLiteral("rapida"), QStringLiteral("Pizarra rápida"), QStringLiteral("board"), QStringLiteral("ui")});
+    entries.append({QStringLiteral("rapida"), QStringLiteral("Nota rápida"), QStringLiteral("board"), QStringLiteral("ui")});
     if (calculatorInstalled() || (m_canvas && m_canvas->smartCalcEnabled()))
         entries.append({QStringLiteral("calculadora"), QStringLiteral("Calculadora"), QStringLiteral("calc"), QStringLiteral("folder")});
     entries.append({QStringLiteral("apariencia"), QStringLiteral("Apariencia"), QStringLiteral("palette"), QStringLiteral("ui")});
@@ -554,6 +682,12 @@ void EditorSettingsModal::rebuild(bool keepScroll) {
         name = QStringLiteral("Botón de arriba");
     else if (m_button == QLatin1String("lower"))
         name = QStringLiteral("Botón de abajo");
+    else if (m_button == QLatin1String("quickSheets"))
+        name = QStringLiteral("Tamaño");
+    else if (m_button == QLatin1String("quickColors"))
+        name = QStringLiteral("Color");
+    else if (m_button == QLatin1String("quickTemplates"))
+        name = QStringLiteral("Plantilla");
     else if (!m_button.isEmpty())
         name = QStringLiteral("Botón %1 de la tableta").arg(m_button.mid(3).toInt() + 1);
     setSheetTitle(name);

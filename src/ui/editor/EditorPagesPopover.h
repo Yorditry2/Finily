@@ -2,6 +2,7 @@
 
 #include "ui/editor/EditorPageOps.h"
 #include "ui/editor/EditorPageThumbs.h"
+#include "ui/editor/EditorSheet.h"
 #include "ui/editor/EditorTheme.h"
 
 #include <functional>
@@ -26,12 +27,16 @@ public:
 
     explicit EditorPagesPopover(QWidget* parent = nullptr);
 
-    void load(Source source, int maxHeight);
+    // `keep`: el documento cambió con el panel abierto; no se mueve de donde estabas.
+    void load(Source source, int maxHeight, bool keep = false);
+    void choosePages(int first); // elegir varias para eliminarlas
     void applyEditorTheme(bool dark) override;
 
 signals:
     void picked(int page);
     void addRequested(int count); // hojas en blanco después de la actual
+    void deleteRequested(const QVector<int>& pages); // en orden
+    void menuRequested(int page, const QPoint& globalPos);
     void expandRequested();
     void otherDocumentRequested();
 
@@ -41,15 +46,27 @@ protected:
 private:
     class List;
     void jump();
-    void offerCounts(bool on); // «Varias» cambia la fila por cuántas
+    enum class Foot { Go, Add, Delete }; // la fila de abajo: ir a una página, agregar o eliminar
+    void showFoot(Foot foot);
+    void showChosen();
+    void showCount();
+    void stepCount(int by);
 
     List* m_list = nullptr;
     EditorSegControl* m_seg = nullptr;
-    EditorSearchField* m_edit = nullptr;
-    EditorChipButton* m_addOne = nullptr;
-    EditorChipButton* m_addMany = nullptr;
-    QVector<EditorChipButton*> m_counts;
     EditorIconButton* m_expandBtn = nullptr;
+    EditorSearchField* m_edit = nullptr;
+    EditorIconButton* m_trash = nullptr;
+    EditorIconButton* m_add = nullptr;
+    // Agregar: ×, − 3 + y el botón
+    EditorIconButton* m_back = nullptr;
+    EditorLineEdit* m_number = nullptr;
+    EditorIconButton* m_less = nullptr;
+    EditorIconButton* m_more = nullptr;
+    EditorPillButton* m_addBtn = nullptr;
+    // Eliminar
+    EditorPillButton* m_cancel = nullptr;
+    EditorPillButton* m_delete = nullptr;
     int m_count = 1;
     bool m_canExpand = false;
     bool m_canAdd = false;
