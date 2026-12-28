@@ -240,9 +240,11 @@ void CanvasWidget::beginInput(const QPointF& screenPos,
             return;
         }
     }
-    if (m_pickingZoom && button == Qt::LeftButton && !m_spaceHeld) {
-        m_mode = InteractionMode::AreaPick;
-        m_pickFrom = m_pickTo = world;
+    if (button == Qt::LeftButton && !m_spaceHeld && (m_zoomGrip = zoomGripAt(screenPos)) != ZoomGrip::None) {
+        m_mode = InteractionMode::ZoomDrag;
+        m_zoomGripFrom = world;
+        m_zoomBefore = audienceZoom();
+        updateCursorShape();
         return;
     }
     if (m_touchSelectionActive && !isHardwarePen && !isEraserTip && !m_spaceHeld && button == Qt::LeftButton) {
@@ -310,7 +312,7 @@ void CanvasWidget::beginInput(const QPointF& screenPos,
     }
     m_tapStep = 0;
     if (isPickingSteps() && (m_tool == ToolType::Select || m_tool == ToolType::Lasso)) {
-        m_mode = InteractionMode::AreaPick;
+        m_mode = InteractionMode::StepPick;
         m_pickFrom = m_pickTo = world;
         return;
     }
@@ -423,6 +425,10 @@ void CanvasWidget::movePan(const QPointF& screen) {
 
 void CanvasWidget::updateHoverCursors(const QPointF& world, bool eraser, Qt::KeyboardModifiers mods) {
     const double zoom = m_doc.viewport().zoom;
+    if (const ZoomGrip grip = zoomGripAt(worldToScreen(world)); grip != m_zoomGrip) {
+        m_zoomGrip = grip;
+        updateCursorShape();
+    }
     if (m_polylineActive) {
         m_polylineSnapClose = (m_polylineVertices.size() >= 3
                                && pointDistance(world, m_polylineVertices.front()) * zoom <= 14.0);
@@ -451,7 +457,7 @@ void CanvasWidget::updateHoverCursors(const QPointF& world, bool eraser, Qt::Key
         update();
         return;
     }
-    if (m_tool == ToolType::Select && !m_spaceHeld && !eraser && !m_pickingZoom) {
+    if (m_tool == ToolType::Select && !m_spaceHeld && !eraser && m_zoomGrip == ZoomGrip::None) {
         const auto* shape = std::as_const(*this).findShapeById(m_selectedShapeId);
         const int side = shape ? hitTestResizeHandle(*shape, world, zoom) : -1;
         const Qt::CursorShape nextCursor =
@@ -506,7 +512,7 @@ void CanvasWidget::moveInput(const QPointF& screenPos,
         beginInput(m_tapScreen, pressure, tiltX, tiltY, isHardwarePen, isEraserTip, Qt::LeftButton, mods);
     }
     const QPointF world = screenToWorld(screenPos);
-    if (m_mode == InteractionMode::AreaPick) {
+    if (m_mode == InteractionMode::StepPick) {
         m_pickTo = world;
         update();
         return;
@@ -575,9 +581,12 @@ void CanvasWidget::moveInput(const QPointF& screenPos,
     case InteractionMode::Draw:
         moveFreehandStroke(world, pressure, tiltX, tiltY, mods);
         return;
+    case InteractionMode::ZoomDrag:
+        dragAudienceZoom(world);
+        return;
     case InteractionMode::None:
     case InteractionMode::RevealTap:
-    case InteractionMode::AreaPick:
+    case InteractionMode::StepPick:
         updateHoverCursors(world, isEraserTip, mods);
         return;
     }
@@ -593,13 +602,16 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
         showStep(std::exchange(m_tapStep, 0));
         return;
     }
-    if (m_mode == InteractionMode::AreaPick) {
+    if (m_mode == InteractionMode::StepPick) {
         m_mode = InteractionMode::None;
-        const QPointF world = screenToWorld(screenPos);
-        if (m_pickingZoom)
-            finishZoomPick(world);
-        else
-            finishStepPick(world);
+        finishStepPick(screenToWorld(screenPos));
+        return;
+    }
+    if (m_mode == InteractionMode::ZoomDrag) {
+        m_mode = InteractionMode::None;
+        m_lastZoomWidth = m_audienceZoom.width();
+        updateCursorShape();
+        emit audienceZoomChanged();
         return;
     }
     if (m_mode == InteractionMode::LaserTrail) {
@@ -620,7 +632,8 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
     switch (m_mode) {
     case InteractionMode::None:
     case InteractionMode::RevealTap:
-    case InteractionMode::AreaPick:
+    case InteractionMode::StepPick:
+    case InteractionMode::ZoomDrag:
     case InteractionMode::LaserTrail:
         break;
     case InteractionMode::ImageCrop:

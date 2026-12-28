@@ -349,9 +349,10 @@ public:
     void setAudienceWatching(bool on);
     // En pausa los alumnos siguen viendo lo de antes, y tocar lo que falta vuelve a ser editar.
     void setAudienceFrozen(bool on) { m_audienceFrozen = on; }
-    // Acercar solo para los alumnos: se encierra (o se toca) una zona y ellos la ven llenando su ventana.
+    // Acercar solo para los alumnos: un marco sobre la hoja, que se mueve y se agranda, es lo que llena su ventana.
     void toggleAudienceZoom();
-    bool isAudienceZoomOn() const { return m_pickingZoom || !m_audienceZoom.isEmpty(); }
+    bool isAudienceZoomOn() const { return !m_audienceZoom.isEmpty(); }
+    bool isDraggingAudienceZoom() const { return m_mode == InteractionMode::ZoomDrag; }
     QRectF audienceZoom() const; // con la forma de su ventana y sin salirse de la hoja; vacío si ven todo
     void setAudienceAspect(double aspect) { m_audienceAspect = aspect; }
     // Pasos de la página: lo marcado aparece a los alumnos cuando el profesor quiere (CanvasSteps.cpp).
@@ -664,7 +665,8 @@ private:
         LaserTrail,
         Erase,
         Pan,
-        AreaPick,  // encerrar una zona: lo siguiente de la clase, o lo que se acerca a los alumnos
+        StepPick,  // preparando: tocar o encerrar lo siguiente
+        ZoomDrag,  // el marco de lo que se acerca a los alumnos
         RevealTap  // sobre algo por mostrar: si no se arrastra, lo muestra
     };
 
@@ -1218,11 +1220,16 @@ private:
     bool m_magnifierWatching = false;
     bool m_audienceWatching = false;
     bool m_audienceFrozen = false;
-    bool m_pickingZoom = false;
-    QRectF m_audienceZoom; // lo que encerró el profesor
+    enum class ZoomGrip { None, Move, TopLeft, TopRight, BottomRight, BottomLeft };
+    QRectF m_audienceZoom;
+    double m_lastZoomWidth = 0.0; // volver a acercar en la misma clase respeta el tamaño
+    ZoomGrip m_zoomGrip = ZoomGrip::None; // el que se arrastra o está bajo el puntero
+    QPointF m_zoomGripFrom;
+    QRectF m_zoomBefore;
     double m_audienceAspect = 16.0 / 9.0;
-    void setAudienceZoom(const QRectF& world);
-    void finishZoomPick(const QPointF& world);
+    QPointF zoomGripSpot(ZoomGrip grip) const; // en pantalla
+    ZoomGrip zoomGripAt(const QPointF& screen) const;
+    void dragAudienceZoom(const QPointF& world);
     void drawAudienceZoom(QPainter& p) const;
     int m_audienceRun = 0;
     int m_tapStep = 0;

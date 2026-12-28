@@ -100,7 +100,8 @@ void CanvasWidget::setAudienceWatching(bool on) {
     m_audienceWatching = on;
     m_audienceFrozen = false;
     m_audienceZoom = {};
-    m_pickingZoom = false;
+    m_lastZoomWidth = 0.0;
+    m_zoomGrip = ZoomGrip::None;
     updateCursorShape();
     static int runs = 0;
     if (on)
@@ -109,38 +110,72 @@ void CanvasWidget::setAudienceWatching(bool on) {
     emit stepsChanged();
 }
 
+// El marco sale en medio de lo que el profesor tiene a la vista, a la mitad de ancho o como lo dejó la última vez.
 void CanvasWidget::toggleAudienceZoom() {
     if (!m_audienceWatching || m_mode != InteractionMode::None)
         return;
-    const bool on = !isAudienceZoomOn();
-    m_pickingZoom = on;
-    updateCursorShape();
-    if (on)
-        emit stateChanged();
-    else
-        setAudienceZoom({});
-}
-
-void CanvasWidget::setAudienceZoom(const QRectF& world) {
-    m_pickingZoom = false;
-    m_audienceZoom = world;
+    if (isAudienceZoomOn()) {
+        m_audienceZoom = {};
+    } else {
+        QRectF seen = QRectF(screenToWorld({}), screenToWorld(QPointF(width(), height())));
+        if (const QRectF part = seen & currentSheetWorldRect(); !part.isEmpty())
+            seen = part;
+        const double wide = m_lastZoomWidth > 0.0 ? std::min(m_lastZoomWidth, seen.width()) : seen.width() / 2.0;
+        m_audienceZoom = QRectF(0.0, 0.0, wide, wide / m_audienceAspect);
+        m_audienceZoom.moveCenter(seen.center());
+    }
+    m_zoomGrip = ZoomGrip::None;
     updateCursorShape();
     update();
     emit audienceZoomChanged();
     emit stateChanged();
 }
 
-// Un toque acerca lo que hay alrededor. Como mucho a la cuarta parte: más sería ver solo líneas gordas.
-void CanvasWidget::finishZoomPick(const QPointF& world) {
-    const double whole = currentSheetWorldRect().width();
-    QRectF area = QRectF(m_pickFrom, world).normalized();
-    const QPointF center = area.center();
-    if (pointDistance(world, m_pickFrom) * m_doc.viewport().zoom < 6.0)
-        area.setSize({whole * 0.4, 0.0});
-    area.setWidth(std::max(area.width(), whole / 4.0));
-    area.setHeight(std::max(area.height(), area.width() / 100.0)); // la forma final la da su ventana
-    area.moveCenter(center);
-    setAudienceZoom(area);
+// El asa de mover va en el borde de arriba; si queda bajo las barras, en el de abajo.
+QPointF CanvasWidget::zoomGripSpot(ZoomGrip grip) const {
+    const QRectF zoom = audienceZoom();
+    const QRectF r(worldToScreen(zoom.topLeft()), worldToScreen(zoom.bottomRight()));
+    switch (grip) {
+    case ZoomGrip::TopLeft: return r.topLeft();
+    case ZoomGrip::TopRight: return r.topRight();
+    case ZoomGrip::BottomRight: return r.bottomRight();
+    case ZoomGrip::BottomLeft: return r.bottomLeft();
+    default: break;
+    }
+    constexpr double kBars = 80.0;
+    const double y = r.top() >= kBars ? r.top() : std::clamp(r.bottom(), kBars, std::max(kBars, height() - kBars));
+    return {std::clamp(r.center().x(), kBars, std::max(kBars, width() - kBars)), y};
+}
+
+CanvasWidget::ZoomGrip CanvasWidget::zoomGripAt(const QPointF& screen) const {
+    if (!isAudienceZoomOn())
+        return ZoomGrip::None;
+    const QPointF move = screen - zoomGripSpot(ZoomGrip::Move);
+    if (std::abs(move.x()) <= 32.0 && std::abs(move.y()) <= 18.0)
+        return ZoomGrip::Move;
+    for (const ZoomGrip corner : {ZoomGrip::TopLeft, ZoomGrip::TopRight, ZoomGrip::BottomRight, ZoomGrip::BottomLeft})
+        if (pointDistance(screen, zoomGripSpot(corner)) <= 18.0)
+            return corner;
+    return ZoomGrip::None;
+}
+
+// Las esquinas agrandan sin perder la forma de la ventana de los alumnos. Como mucho ocho veces: más serían líneas gordas.
+void CanvasWidget::dragAudienceZoom(const QPointF& world) {
+    const QPointF moved = world - m_zoomGripFrom;
+    QRectF area = m_zoomBefore;
+    if (m_zoomGrip == ZoomGrip::Move) {
+        area.translate(moved);
+    } else {
+        const bool left = m_zoomGrip == ZoomGrip::TopLeft || m_zoomGrip == ZoomGrip::BottomLeft;
+        const bool top = m_zoomGrip == ZoomGrip::TopLeft || m_zoomGrip == ZoomGrip::TopRight;
+        const double dx = left ? -moved.x() : moved.x(), dy = (top ? -moved.y() : moved.y()) * m_audienceAspect;
+        const double wide = std::max(area.width() + (std::abs(dx) > std::abs(dy) ? dx : dy), currentSheetWorldRect().width() / 8.0);
+        const QSizeF size(wide, wide / m_audienceAspect);
+        area = QRectF(QPointF(left ? area.right() - size.width() : area.left(), top ? area.bottom() - size.height() : area.top()), size);
+    }
+    m_audienceZoom = area;
+    m_audienceZoom = audienceZoom(); // sin salirse de la hoja
+    update();
 }
 
 QRectF CanvasWidget::audienceZoom() const {
@@ -500,32 +535,36 @@ void CanvasWidget::drawStepBadges(QPainter& p) const {
         p.setPen(Qt::white);
         p.drawText(badge, Qt::AlignCenter, QString::number(order));
     }
-    p.restore();
-}
-
-// Lo que se está encerrando y, si a los alumnos se les acercó algo, qué parte de la hoja ven.
-void CanvasWidget::drawAudienceZoom(QPainter& p) const {
-    const QRectF zoom = audienceZoom();
-    const bool picking = m_mode == InteractionMode::AreaPick;
-    if (!picking && zoom.isEmpty())
-        return;
-    const auto toScreen = [this](const QRectF& r) { return QRectF(worldToScreen(r.topLeft()), worldToScreen(r.bottomRight())); };
-    p.save();
-    p.resetTransform();
-    p.setClipping(false);
-    p.setRenderHint(QPainter::Antialiasing);
-    if (!zoom.isEmpty()) {
-        p.setPen(QPen(kMarkBlue, 2.0));
-        p.setBrush(Qt::NoBrush);
-        p.drawRoundedRect(toScreen(zoom), 8.0, 8.0);
-    }
-    if (picking) {
+    if (m_mode == InteractionMode::StepPick) {
         QColor tint = kMarkBlue;
         tint.setAlphaF(0.10f);
         p.setPen(QPen(kMarkBlue, 1.2, Qt::DashLine));
         p.setBrush(tint);
-        p.drawRoundedRect(toScreen(QRectF(m_pickFrom, m_pickTo).normalized()), 5.0, 5.0);
+        p.drawRoundedRect(QRectF(worldToScreen(m_pickFrom), worldToScreen(m_pickTo)).normalized(), 5.0, 5.0);
     }
+    p.restore();
+}
+
+// El marco de lo que ven los alumnos, con un asa para moverlo y las esquinas para agrandarlo.
+void CanvasWidget::drawAudienceZoom(QPainter& p) const {
+    if (!isAudienceZoomOn())
+        return;
+    p.save();
+    p.resetTransform();
+    p.setClipping(false);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setPen(QPen(kMarkBlue, 2.0));
+    p.setBrush(Qt::NoBrush);
+    p.drawRect(QRectF(zoomGripSpot(ZoomGrip::TopLeft), zoomGripSpot(ZoomGrip::BottomRight)));
+    for (const ZoomGrip corner : {ZoomGrip::TopLeft, ZoomGrip::TopRight, ZoomGrip::BottomRight, ZoomGrip::BottomLeft})
+        drawSelectionHandle(p, zoomGripSpot(corner), 0.8);
+    const QPointF grip = zoomGripSpot(ZoomGrip::Move);
+    p.setPen(Qt::NoPen);
+    p.setBrush(kMarkBlue);
+    p.drawRoundedRect(QRectF(grip - QPointF(24.0, 11.0), QSizeF(48.0, 22.0)), 11.0, 11.0);
+    p.setBrush(Qt::white);
+    for (const double x : {-8.0, 0.0, 8.0})
+        p.drawEllipse(grip + QPointF(x, 0.0), 2.0, 2.0);
     p.restore();
 }
 

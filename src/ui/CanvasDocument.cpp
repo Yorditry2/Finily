@@ -130,7 +130,6 @@ void CanvasWidget::afterPageLoaded(bool structureChanged) {
     m_lassoPolygon.clear();
     m_pdfRegionSelection = {};
     m_audienceZoom = {}; // cada página empieza entera
-    m_pickingZoom = false;
     m_lastPdfLassoRegion = {};
     m_rightClickPending = false;
 

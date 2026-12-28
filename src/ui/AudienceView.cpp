@@ -140,6 +140,7 @@ QRectF AudienceView::shownWorld() const {
 }
 
 void AudienceView::startZoom() {
+    m_dirty = true; // al soltar el marco se pide la página de PDF a su tamaño
     if (isFrozen() || m_backdrop.isNull() || m_key.page != m_canvas->currentPageIndex())
         return;
     Zoom zoom{m_backdrop, m_key.world, shownWorld(), {}};
@@ -208,6 +209,10 @@ bool AudienceView::eventFilter(QObject* watched, QEvent* event) {
     case QEvent::TabletPress:
     case QEvent::TabletMove:
         if (canvas) {
+            if (m_canvas->isDraggingAudienceZoom()) { // mueve su vista, no señala nada
+                fadePointer(0.0);
+                break;
+            }
             const auto* at = static_cast<QSinglePointEvent*>(event);
             movePointer(at->position(), at->buttons() != Qt::NoButton);
         } else if (watched->isWidgetType() && m_canvas) { // una barra; no lo de dentro del lienzo ni la ventana que lo lleva
@@ -332,6 +337,10 @@ bool AudienceView::drawPdf(QPainter& p, const ImageItem& page) {
                      QSize(std::max(1, int(std::lround(shown.width()))), std::max(1, int(std::lround(shown.height()))))};
     if (m_pdfKey == key && !m_pdf.isNull()) {
         p.drawImage(page.rect, m_pdf);
+        return true;
+    }
+    if (m_canvas->isDraggingAudienceZoom() && !m_pdf.isNull() && m_pdfKey.path == key.path && m_pdfKey.page == key.page) {
+        p.drawImage(page.rect, m_pdf); // a medio agrandar no se pide una nueva en cada cuadro
         return true;
     }
     if (!(m_pdfWanted == key)) {

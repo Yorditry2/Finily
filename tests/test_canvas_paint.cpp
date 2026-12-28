@@ -1322,7 +1322,7 @@ private slots:
         }
     }
 
-    // Acercar solo a los alumnos: se encierra una zona, ellos la ven llenando la ventana y el profesor no se mueve.
+    // Acercar solo a los alumnos: un marco que se mueve y se agranda, ellos lo ven al momento y el profesor no se mueve.
     void audienceZoomsIn() {
         const ScopedTestPaths paths;
         CanvasWidget c;
@@ -1363,26 +1363,31 @@ private slots:
         const auto strokes = [&] { return c.pageDataAt(0)->strokes.size(); };
         for (const ToolType tool : {ToolType::Pen, ToolType::Eraser, ToolType::Select}) {
             c.setTool(tool);
-            c.toggleAudienceZoom();
-            drag({320, 200}, {480, 320}); // la cuarta parte del ancho
+            c.toggleAudienceZoom(); // sale en medio, a la mitad de ancho
+            QCOMPARE(c.audienceZoom(), QRectF(160, 120, 320, 240));
+            QTRY_VERIFY(inkWidth() > 400);
+            drag({320, 120}, {400, 160}); // el asa lo mueve
+            QCOMPARE(c.audienceZoom(), QRectF(240, 160, 320, 240));
+            drag({560, 400}, {400, 280}); // la esquina lo achica: se acerca más
+            QCOMPARE(c.audienceZoom(), QRectF(240, 160, 160, 120));
+            drag({240, 160}, {80, 40}); // y la contraria lo devuelve
+            QCOMPARE(c.audienceZoom(), QRectF(80, 40, 320, 240));
             QCOMPARE(strokes(), 1); // no dibuja ni borra
-            QCOMPARE(c.audienceZoom(), QRectF(320, 200, 160, 120));
-            QTRY_VERIFY(inkWidth() > 900);
             QCOMPARE(c.currentViewport().zoom, 1.0);
             c.toggleAudienceZoom();
             QVERIFY(c.audienceZoom().isEmpty());
             QTRY_VERIFY(inkWidth() < 280);
         }
-        c.setPageFormat(PageFormat::A4); // en una hoja, un toque en la esquina no enseña lo de fuera
+        c.setPageFormat(PageFormat::A4); // en una hoja, el marco no enseña lo de fuera
         c.addPage();
         c.goToPage(0);
-        const QRectF sheet = c.currentSheetWorldRect();
+        const QRectF sheet = c.currentSheetWorldRect().adjusted(-0.01, -0.01, 0.01, 0.01);
         c.toggleAudienceZoom();
-        const QPointF corner = c.worldToScreen(sheet.topLeft() + QPointF(5, 5));
-        mouse(c, QEvent::MouseButtonPress, corner);
-        mouse(c, QEvent::MouseButtonRelease, corner);
-        QVERIFY(!c.audienceZoom().isEmpty() && sheet.contains(c.audienceZoom()));
-        QVERIFY(c.audienceZoom().width() < sheet.width() * 0.5);
+        QVERIFY(c.isAudienceZoomOn() && sheet.contains(c.audienceZoom()));
+        const QPointF corner = c.worldToScreen(c.audienceZoom().bottomRight());
+        drag(corner, corner + QPointF(3000, 3000));
+        QVERIFY(sheet.contains(c.audienceZoom()));
+        QVERIFY(c.audienceZoom().width() > sheet.width() - 1.0);
         c.goToPage(1);
         QVERIFY(!c.isAudienceZoomOn()); // la otra página se ve entera
         view->close();
