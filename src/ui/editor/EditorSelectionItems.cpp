@@ -218,7 +218,17 @@ EditorOptionsBar::Items EditorOptionsBar::selectionItems(bool roomy) {
             }
         });
     };
-    addGroup(items, {more, trash()});
+    Items last{more, trash()};
+    if (!tabletUi()) {
+        const bool later = c->selectionHasStep();
+        last.prepend(icon(QStringLiteral("step"), QStringLiteral("clock"), later ? tr("Mostrar siempre") : tr("Mostrar después"),
+                          later, [this, c, later] {
+            if (!later) // en diferido: al marcar se rehace la barra, y con ella este botón
+                QMetaObject::invokeMethod(this, &EditorOptionsBar::stepMarked, Qt::QueuedConnection);
+            c->toggleSelectionStep();
+        }));
+    }
+    addGroup(items, last);
     return items;
 }
 

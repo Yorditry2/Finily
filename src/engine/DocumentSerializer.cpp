@@ -62,6 +62,8 @@ QJsonObject strokeJson(const Stroke& s) {
         o.insert(QStringLiteral("pressureCurve"), pressureCurveToJson(s.pressureCurve));
     if (s.downstrokeContrast)
         o.insert(QStringLiteral("downstrokeContrast"), true);
+    if (s.step > 0)
+        o.insert(QStringLiteral("step"), s.step);
     if (!s.layerId.isEmpty())
         o.insert(QStringLiteral("layerId"), s.layerId);
     return o;
@@ -83,6 +85,8 @@ QJsonObject shapeJson(const ShapeItem& shape) {
                        {"locked", shape.locked},
                        {"solidKind", shape.solidKind},
                        {"vertices", vertices}};
+    if (shape.step > 0)
+        result.insert("step", shape.step);
     if (shape.baseLayer)
         result.insert("baseLayer", true);
     if (!shape.layerId.isEmpty())
@@ -318,6 +322,8 @@ QJsonObject serializePage(const PageData& document, bool& valid) {
                         {"color", item.color.name(QColor::HexArgb)},
                         {"fontSize", item.fontSize},
                         {"locked", item.locked}};
+        if (item.step > 0)
+            obj.insert(QStringLiteral("step"), item.step);
         if (item.fontFamilyIndex != 0)
             obj.insert(QStringLiteral("fontFamily"), item.fontFamilyIndex);
         if (item.bold)
@@ -374,6 +380,8 @@ QJsonObject serializePage(const PageData& document, bool& valid) {
                           {"pdfPageIndex", image.pdfPageIndex},
                           {"pdfSourcePath", image.pdfSourcePath},
                           {"locked", image.locked}};
+        if (image.step > 0)
+            value.insert(QStringLiteral("step"), image.step);
         if (image.opacity < 0.999)
             value.insert(QStringLiteral("opacity"), image.opacity);
         if (image.baseLayer)
@@ -698,6 +706,7 @@ PageData deserializePage(const QJsonObject& root,
         s.linePattern = LinePattern(pattern);
         s.id = o.value("id").toString();
         s.groupId = o.value("groupId").toString();
+        s.step = std::max(0, o.value("step").toInt());
         s.layerId = o.value("layerId").toString();
         if (s.tool == ToolType::Ballpoint) {
             s.tool = ToolType::Pen;
@@ -783,6 +792,7 @@ PageData deserializePage(const QJsonObject& root,
         if (shape.id.isEmpty())
             shape.id = freshId();
         shape.groupId = o.value("groupId").toString();
+        shape.step = std::max(0, o.value("step").toInt());
         shape.color = QColor(o.value("color").toString());
         shape.size = o.value("size").toDouble(2.6);
         shape.opacity = o.value("opacity").toDouble(1);
@@ -894,6 +904,7 @@ PageData deserializePage(const QJsonObject& root,
         image.isPdfPage = o.value("isPdfPage").toBool();
         if (!image.isPdfPage)
             image.groupId = o.value("groupId").toString();
+        image.step = std::max(0, o.value("step").toInt());
         image.locked = o.value("locked").toBool();
         image.baseLayer = o.value("baseLayer").toBool(false);
         image.layerId = o.value("layerId").toString();
@@ -947,6 +958,7 @@ PageData deserializePage(const QJsonObject& root,
         if (item.id.isEmpty())
             item.id = freshId();
         item.groupId = o.value("groupId").toString();
+        item.step = std::max(0, o.value("step").toInt());
         item.locked = o.value("locked").toBool();
         item.pos = {pos[0].toDouble(), pos[1].toDouble()};
         item.text = o.value("text").toString();

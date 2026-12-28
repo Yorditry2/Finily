@@ -86,6 +86,12 @@ void FloatingToolbar::showSheetMenu(const QPoint& globalPos, const QPointF& worl
             more.append(act(QStringLiteral("group"), ed, tr("Agrupar"), [c] { c->groupSelection(); }, QStringLiteral("Ctrl G")));
         else if (c->canUngroupSelection())
             more.append(act(QStringLiteral("group"), ed, tr("Desagrupar"), [c] { c->ungroupSelection(); }));
+        if (!locked && !tabletUi())
+            more.append(act(QStringLiteral("clock"), ui, c->selectionHasStep() ? tr("Mostrar siempre") : tr("Mostrar después"),
+                            [this, c] {
+                                QMetaObject::invokeMethod(this, [this] { setStepsPanelOpen(true); }, Qt::QueuedConnection);
+                                c->toggleSelectionStep();
+                            }));
         if (c->hasLockableSelection())
             more.append(act(locked ? QStringLiteral("unlock") : QStringLiteral("lock"), ed,
                             locked ? tr("Desbloquear") : tr("Bloquear"), [c] { c->toggleLockSelection(); }));

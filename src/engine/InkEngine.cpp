@@ -1919,7 +1919,7 @@ void drawStroke(QPainter& painter, const Stroke& stroke, bool lightBackground) {
     const double baseOp = (stroke.tool == ToolType::Highlighter
                                ? (stroke.opacity >= 0.99 ? 0.24 : 1.0)
                                : tipBaseOp);
-    painter.setOpacity(std::clamp(stroke.opacity, 0.0, 1.0) * baseOp);
+    painter.setOpacity(painter.opacity() * std::clamp(stroke.opacity, 0.0, 1.0) * baseOp);
     const double size = std::max(0.01, stroke.size);
     if ((stroke.tool == ToolType::Pen || stroke.tool == ToolType::Ballpoint)
         && stroke.linePattern == LinePattern::Solid) {

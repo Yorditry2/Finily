@@ -12,6 +12,7 @@
 #include <QElapsedTimer>
 #include <QHash>
 #include <QImage>
+#include <QMap>
 #include <QPointer>
 #include <QPolygonF>
 #include <QSet>
@@ -341,11 +342,43 @@ public:
     void finishImageCrop(bool apply);
     bool isCroppingImage() const { return !m_cropImageId.isEmpty(); }
     QPointF worldToScreen(const QPointF& world) const;
+    QPointF screenToWorld(const QPointF& screen) const;
     QRectF currentSheetWorldRect() const;
     uint64_t contentRevision() const { return m_doc.revision(); }
     void setMagnifierWatching(bool on);
+    void setAudienceWatching(bool on);
+    // En pausa los alumnos siguen viendo lo de antes, y tocar lo que falta vuelve a ser editar.
+    void setAudienceFrozen(bool on) { m_audienceFrozen = on; }
+    // Pasos de la página: lo marcado aparece a los alumnos cuando el profesor quiere (CanvasSteps.cpp).
+    bool selectionHasStep() const;
+    void toggleSelectionStep();
+    struct StepInfo {
+        int step = 0;
+        QRectF bounds;
+    };
+    QVector<StepInfo> steps() const; // en su orden
+    void moveStep(int from, int to);
+    void joinStep(int index); // con el anterior
+    void removeStep(int step);
+    // Preparando, tocar o encerrar algo con la selección lo pone de siguiente en vez de elegirlo.
+    void setPreparingSteps(bool on);
+    bool isPickingSteps() const;
+    bool isAudienceWatching() const { return m_audienceWatching; }
+    void focusStep(int step); // lo señala en la hoja
+    int focusedStep() const { return m_focusStep; }
+    bool isStepPending(int step) const;
+    void showStep(int step);
+    bool showNextStep();
+    bool hideLastStep();
+    void hideAllSteps();
+    bool renderStep(QPainter& p, const QRectF& worldRect, const QRectF& targetRect, int step, qint64 elapsedMs) const;
+    bool hasFiniteSheet() const { return !activeFiniteSheetRect().isEmpty(); }
+    bool isMovingContent() const; // se arrastra o borra algo ya dibujado, aún sin cambiar la revisión
     void renderWorldRegion(QPainter& p, const QRectF& worldRect, const QRectF& targetRect,
-                           bool includeActive = true) const;
+                           bool includeActive = true,
+                           const std::function<bool(QPainter&, const ImageItem&)>& pdfPainter = {},
+                           const std::function<bool(int step)>& hidden = {}) const;
+    void renderWorldLaser(QPainter& p, const QRectF& worldRect, const QRectF& targetRect) const;
     void renderWorldActiveOverlay(QPainter& p, const QRectF& worldRect, const QRectF& targetRect) const;
     void magnifierPress(const QPointF& worldPos, double pressure, double tiltX, double tiltY, quint64 ts,
                         bool isHardwarePen, bool isEraserTip, Qt::MouseButton button, Qt::KeyboardModifiers mods);
@@ -583,6 +616,9 @@ signals:
     void tabletActionTriggered(TabletAction action, const QPointF& screenPos);
     void inlineTextEditorChanged(bool active, const QRect& screenRect);
     void contentRepainted();
+    void stepShown(int step);
+    void stepsChanged();
+    void stepFocused();
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -621,10 +657,11 @@ private:
         TextMove,
         LaserTrail,
         Erase,
-        Pan
+        Pan,
+        StepPick,  // preparando: tocar o encerrar lo siguiente
+        RevealTap  // sobre algo por mostrar: si no se arrastra, lo muestra
     };
 
-    QPointF screenToWorld(const QPointF& screen) const;
     QSize availableViewportSize() const {
         return QSize(std::max(240, width()), height());
     }
@@ -1173,6 +1210,37 @@ private:
     struct PaintTraceScope;
     void composeFrame(QPainter& p, const QRect& dirty);
     bool m_magnifierWatching = false;
+    bool m_audienceWatching = false;
+    bool m_audienceFrozen = false;
+    int m_audienceRun = 0;
+    int m_tapStep = 0;
+    QPointF m_tapScreen;
+    template <class Visit>
+    void forEachItem(Visit visit) const;
+    QMap<int, QRectF> pageSteps() const; // cada paso y lo que ocupa
+    struct Picked {
+        QString id, group;
+        int step = 0;
+    };
+    Picked itemUnder(const QPointF& world, const std::function<bool(int step)>& accept) const;
+    template <class StepOf>
+    void assignSteps(StepOf stepOf);
+    void renumberSteps(const QHash<int, int>& to);
+    void finishStepPick(const QPointF& world);
+    bool m_preparingSteps = false;
+    int m_focusStep = 0;
+    QPointF m_pickFrom, m_pickTo; // en la hoja
+    void drawStepBadges(QPainter& p) const;
+    void drawFocusedStep(QPainter& p) const;
+    // El profesor ve tenue lo que a los alumnos aún no les ha salido.
+    template <class Draw>
+    void drawByStep(QPainter& p, int step, const Draw& draw) const {
+        const double before = p.opacity();
+        if (isStepPending(step))
+            p.setOpacity(before * 0.3);
+        draw();
+        p.setOpacity(before);
+    }
     void setupGpuCanvas();
     void fallbackToRaster(const QString& reason);
     GpuCanvasSurface* m_gpuSurface = nullptr; // null = raster

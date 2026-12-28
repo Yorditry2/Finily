@@ -20,6 +20,8 @@ class QLineEdit;
 
 namespace finily {
 
+class AudienceView;
+class EditorStepsPanel;
 class AudioSession;
 class CanvasWidget;
 class ConfirmDialog;
@@ -103,6 +105,11 @@ public:
     bool handleEscape();
     void setPresentationMode(bool enabled);
     bool presentationMode() const { return m_presentMode; }
+    // La hoja limpia en otra ventana o pantalla, mientras aquí siguen las barras.
+    void setAudienceVisible(bool visible);
+    // Muestra u oculta un paso; cuando no quedan, cambia de página. Nada si no hay alumnos mirando.
+    void stepAudience(bool forward);
+    void setStepsPanelOpen(bool open);
     void toggleLayers();
 
     void importPdfDialog();
@@ -277,6 +284,11 @@ private:
     EditorLayersPopover* m_layersPopover = nullptr;
     QWidget* m_presentPill = nullptr;
     bool m_presentMode = false;
+    QPointer<AudienceView> m_audience;
+    QWidget* m_audiencePill = nullptr;
+    EditorStepsPanel* m_stepsPanel = nullptr;
+    void placeStepsPanel();
+    void placeAudiencePill(int right, int top);
     std::array<EditorSheet*, 4> sheets() const;
     bool sheetOpen() const;
 

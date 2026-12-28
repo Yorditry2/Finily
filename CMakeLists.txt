@@ -167,8 +167,11 @@ set(FINILY_APP_SOURCES
     src/ui/CanvasRender.cpp
     src/ui/CanvasNotes.cpp
     src/ui/CanvasSelection.cpp
+    src/ui/CanvasSteps.cpp
     src/ui/GpuCanvasSurface.h
     src/ui/GpuCanvasSurface.cpp
+    src/ui/AudienceView.h
+    src/ui/AudienceView.cpp
     src/ui/FloatingToolbar.h
     src/ui/FloatingToolbar.cpp
     src/ui/ToolbarPopovers.cpp
@@ -231,6 +234,8 @@ set(FINILY_APP_SOURCES
     src/ui/editor/EditorAudioPanel.cpp
     src/ui/editor/EditorLayersPopover.h
     src/ui/editor/EditorLayersPopover.cpp
+    src/ui/editor/EditorStepsPanel.h
+    src/ui/editor/EditorStepsPanel.cpp
     src/ui/editor/EditorPaperSheet.h
     src/ui/editor/EditorPaperSheet.cpp
     src/ui/editor/EditorModals.h

@@ -1199,7 +1199,7 @@ int hitTestHandle(const ShapeItem& shape,const QPointF& point,double radius) {
 }
 void drawShape(QPainter& painter,const ShapeItem& shape) {
     if(shape.vertices.isEmpty()||!shape.shadeVisible)return;
-    painter.save();painter.setRenderHint(QPainter::Antialiasing);painter.setOpacity(std::clamp(shape.opacity,0.0,1.0));
+    painter.save();painter.setRenderHint(QPainter::Antialiasing);painter.setOpacity(painter.opacity()*std::clamp(shape.opacity,0.0,1.0));
     if(shape.kind==ShapeKind::ShadedRegion) {
         drawShadedRegion(painter,shape);
         painter.restore();

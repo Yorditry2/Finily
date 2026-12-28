@@ -1,0 +1,359 @@
+#include "ui/AudienceView.h"
+
+#include "engine/PdfPageCache.h"
+#include "ui/CanvasWidget.h"
+#include "ui/PointerLibrary.h"
+
+#include <QApplication>
+#include <QCloseEvent>
+#include <QGuiApplication>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QScreen>
+#include <QTabletEvent>
+#include <QThreadPool>
+
+#include <algorithm>
+#include <cmath>
+
+namespace finily {
+
+AudienceView::AudienceView(CanvasWidget* canvas, QWidget* bars)
+    : QWidget(nullptr, Qt::Window), m_canvas(canvas), m_bars(bars) {
+    setAttribute(Qt::WA_ShowWithoutActivating);
+    setAttribute(Qt::WA_OpaquePaintEvent);
+    setAttribute(Qt::WA_DeleteOnClose);
+    setAttribute(Qt::WA_QuitOnClose, false);
+    setWindowTitle(tr("Finily — Alumnos"));
+    m_rebuild.setSingleShot(true);
+    connect(&m_rebuild, &QTimer::timeout, this, qOverload<>(&QWidget::update));
+    connect(canvas, &CanvasWidget::contentRepainted, this, &AudienceView::refresh);
+    connect(canvas, &QObject::destroyed, this, &QWidget::close);
+    // Al desconectar el proyector, Qt pasaría esta ventana encima de la del profesor.
+    connect(qGuiApp, &QGuiApplication::screenRemoved, this, [this](QScreen* gone) {
+        if (isFullScreen() && (!m_screen || m_screen == gone))
+            close();
+    });
+    connect(canvas, &CanvasWidget::stepShown, this, &AudienceView::startWriting);
+    connect(canvas, &CanvasWidget::stepsChanged, this, &AudienceView::stepsChanged);
+    m_frames.setInterval(16);
+    connect(&m_frames, &QTimer::timeout, this, qOverload<>(&QWidget::update));
+    canvas->setAudienceWatching(true);
+    // En toda la aplicación: con el lápiz, el lienzo no se entera de que pasó a las barras.
+    qApp->installEventFilter(this);
+    m_fade.setInterval(16);
+    connect(&m_fade, &QTimer::timeout, this, [this] {
+        constexpr double kStep = 0.1; // de lleno a nada en unos 160 ms
+        m_opacity += std::clamp(m_opacityTarget - m_opacity, -kStep, kStep);
+        if (std::abs(m_opacityTarget - m_opacity) < 1e-6) {
+            m_opacity = m_opacityTarget;
+            m_fade.stop();
+        }
+        updatePointer();
+    });
+}
+
+QScreen* AudienceView::screenFor(const QWidget* teacher) {
+    const QScreen* own = teacher ? teacher->screen() : QGuiApplication::primaryScreen();
+    for (QScreen* s : QGuiApplication::screens())
+        if (s != own && own && !s->geometry().intersects(own->geometry()))
+            return s;
+    return nullptr;
+}
+
+void AudienceView::showOn(QScreen* screen) {
+    m_screen = screen;
+    setWindowFlags(Qt::Window | Qt::FramelessWindowHint | Qt::WindowDoesNotAcceptFocus);
+    setCursor(Qt::BlankCursor);
+    setScreen(screen);
+    setGeometry(screen->geometry());
+    showFullScreen();
+}
+
+void AudienceView::showAsWindow(QWidget* teacher) {
+    const QRect room = teacher->screen()->availableGeometry();
+    resize(QSize(1280, 720).boundedTo(room.size() * 0.9));
+    move(room.center() - rect().center());
+    show();
+    lower();
+    teacher->raise();
+    teacher->activateWindow();
+}
+
+void AudienceView::closeEvent(QCloseEvent* event) {
+    m_rebuild.stop();
+    m_fade.stop();
+    m_frames.stop();
+    qApp->removeEventFilter(this);
+    if (m_canvas) {
+        m_canvas->disconnect(this);
+        m_canvas->setAudienceWatching(false);
+    }
+    emit closed();
+    QWidget::closeEvent(event);
+}
+
+// La hoja entera; en una pizarra infinita, lo que ve el profesor, ampliado hasta llenar la pantalla.
+QRectF AudienceView::worldRect() const {
+    QRectF world = m_canvas->currentSheetWorldRect();
+    if (world.isEmpty() || m_canvas->hasFiniteSheet() || height() <= 0)
+        return world;
+    const double aspect = double(width()) / height();
+    const QPointF center = world.center();
+    if (world.width() < world.height() * aspect)
+        world.setWidth(world.height() * aspect);
+    else
+        world.setHeight(world.width() / aspect);
+    world.moveCenter(center);
+    return world;
+}
+
+QRectF AudienceView::targetRect(const QRectF& world) const {
+    QRectF target(QPointF(), world.size().scaled(QSizeF(size()), Qt::KeepAspectRatio));
+    target.moveCenter(QRectF(rect()).center());
+    return target;
+}
+
+AudienceView::BackdropKey AudienceView::currentKey() const {
+    return {m_canvas->contentRevision(), m_canvas->currentPageIndex(), worldRect(), size() * devicePixelRatioF(),
+            int(m_canvas->backgroundTemplate()), m_canvas->templateScale(), m_canvas->paperColor().rgba()};
+}
+
+bool AudienceView::backdropStale() const {
+    return m_dirty || m_builtWhileMoving || m_canvas->isMovingContent() || m_backdrop.isNull() || !(m_key == currentKey());
+}
+
+// Lo que se escribe va por encima y es barato. Rehacer el fondo no lo es: se espacia según lo que
+// tarde, y mientras tanto queda el cuadro anterior, para no frenar al profesor.
+void AudienceView::refresh() {
+    if (!m_canvas || !isVisible() || m_rebuild.isActive())
+        return;
+    const qint64 wait = m_sinceBuild.isValid() ? 2 * m_buildMs - m_sinceBuild.elapsed() : 0;
+    if (wait > 0 && backdropStale())
+        m_rebuild.start(int(wait));
+    else
+        update();
+}
+
+// Al compartir esta ventana, el cursor del sistema no sale: está sobre la del profesor.
+bool AudienceView::eventFilter(QObject* watched, QEvent* event) {
+    const bool canvas = watched == m_canvas;
+    switch (event->type()) {
+    case QEvent::MouseButtonPress:
+    case QEvent::MouseMove:
+    case QEvent::TabletPress:
+    case QEvent::TabletMove:
+        if (canvas) {
+            const auto* at = static_cast<QSinglePointEvent*>(event);
+            movePointer(at->position(), at->buttons() != Qt::NoButton);
+        } else if (watched->isWidgetType() && m_canvas && !m_canvas->isAncestorOf(static_cast<QWidget*>(watched))) {
+            fadePointer(0.0);
+        }
+        break;
+    case QEvent::CursorChange:
+        if (canvas)
+            updatePointer();
+        break;
+    case QEvent::Leave:
+        if (canvas)
+            fadePointer(0.0);
+        break;
+    case QEvent::TabletLeaveProximity: // levantó el lápiz de la tableta
+        fadePointer(0.0);
+        break;
+    default:
+        break;
+    }
+    return QWidget::eventFilter(watched, event);
+}
+
+QPointF AudienceView::pointerTip() const {
+    const QRectF target = targetRect(m_key.world);
+    const QPointF world = m_canvas->screenToWorld(*m_pointer) - m_key.world.topLeft();
+    return target.topLeft() + world * (target.width() / m_key.world.width());
+}
+
+// Se apaga poco a poco al acercarse a las barras. Escribiendo o arrastrando no: ahí se mira el lápiz.
+double AudienceView::opacityNearBars(const QPointF& onCanvas) const {
+    constexpr double kGone = 10.0, kFull = 60.0;
+    if (!m_bars || !m_bars->isVisible())
+        return 1.0;
+    const QPointF at = m_bars->mapFromGlobal(m_canvas->mapToGlobal(onCanvas));
+    double nearest = kFull;
+    for (const QRect& r : m_bars->mask()) {
+        const double dx = std::max({r.left() - at.x(), at.x() - r.right(), 0.0});
+        const double dy = std::max({r.top() - at.y(), at.y() - r.bottom(), 0.0});
+        nearest = std::min(nearest, std::hypot(dx, dy));
+    }
+    return std::clamp((nearest - kGone) / (kFull - kGone), 0.0, 1.0);
+}
+
+void AudienceView::movePointer(const QPointF& onCanvas, bool pressed) {
+    m_pointer = onCanvas;
+    fadePointer(pressed ? 1.0 : opacityNearBars(onCanvas));
+    updatePointer();
+}
+
+void AudienceView::fadePointer(double target) {
+    m_opacityTarget = target;
+    if (m_opacity != target && !m_fade.isActive())
+        m_fade.start();
+}
+
+void AudienceView::updatePointer() {
+    const QRect before = m_pointerRect;
+    m_pointerRect = {};
+    if (m_canvas && m_pointer && !m_key.world.isEmpty()) {
+        const double scale = targetRect(m_key.world).width() / m_key.world.width();
+        const double reach = std::max(72.0, m_canvas->eraserSize() * scale / 2.0 + 4.0);
+        m_pointerRect = QRectF(pointerTip() - QPointF(reach, reach), QSizeF(2 * reach, 2 * reach)).toAlignedRect();
+    }
+    if (!m_rebuild.isActive())
+        update(before.united(m_pointerRect));
+}
+
+void AudienceView::drawPointer(QPainter& p) const {
+    if (!m_pointer || m_opacity <= 0.0 || m_key.world.isEmpty())
+        return;
+    const QCursor cursor = m_canvas->cursor();
+    p.save();
+    p.setOpacity(m_opacity);
+    p.translate(pointerTip());
+    if (const QPixmap drawn = cursor.pixmap(); !drawn.isNull()) {
+        p.drawPixmap(-cursor.hotSpot(), drawn);
+    } else if (cursor.shape() == Qt::BlankCursor) { // el borrador
+        const double radius = m_canvas->eraserSize() * targetRect(m_key.world).width() / m_key.world.width() / 2.0;
+        p.setPen(QPen(kMarkBlue, 1.3));
+        p.drawEllipse(QPointF(), radius, radius);
+    } else {
+        const bool dark = m_canvas->isCurrentSheetDark();
+        paintPointer(p, cursor.shape() == Qt::CrossCursor ? PointerStyle::Cross : PointerStyle::Arrow,
+                     dark ? Qt::white : Qt::black, dark);
+    }
+    p.restore();
+}
+
+void AudienceView::rebuildBackdrop() {
+    QElapsedTimer cost;
+    cost.start();
+    const double dpr = devicePixelRatioF();
+    m_key = currentKey();
+    m_dirty = false;
+    m_builtWhileMoving = m_canvas->isMovingContent();
+    if (m_backdrop.size() != m_key.pixels)
+        m_backdrop = QPixmap(m_key.pixels);
+    m_backdrop.setDevicePixelRatio(dpr);
+    m_backdrop.fill(Qt::black);
+    QPainter p(&m_backdrop);
+    p.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
+    m_canvas->renderWorldRegion(p, m_key.world, targetRect(m_key.world), false,
+                                [this](QPainter& painter, const ImageItem& page) { return drawPdf(painter, page); },
+                                [this](int step) { return m_canvas->isStepPending(step) || isWriting(step); });
+    m_buildMs = cost.elapsed();
+    m_sinceBuild.start();
+}
+
+// La caché de PDF guarda un solo tamaño por página: si esta pantalla pidiera el suyo, las dos se
+// lo quitarían sin parar. Aquí se guarda aparte la página que se está viendo.
+bool AudienceView::drawPdf(QPainter& p, const ImageItem& page) {
+    if (page.pdfSourcePath.isEmpty() || page.pdfPageIndex < 0)
+        return false;
+    const QSizeF shown = p.deviceTransform().mapRect(page.rect).size();
+    const PdfKey key{page.pdfSourcePath, page.pdfPageIndex,
+                     QSize(std::max(1, int(std::lround(shown.width()))), std::max(1, int(std::lround(shown.height()))))};
+    if (m_pdfKey == key && !m_pdf.isNull()) {
+        p.drawImage(page.rect, m_pdf);
+        return true;
+    }
+    if (!(m_pdfWanted == key)) {
+        m_pdfWanted = key;
+        QThreadPool::globalInstance()->start([key, view = QPointer<AudienceView>(this)] {
+            const QImage image = PdfPageCache::renderSync(key.path, key.page, key.pixels);
+            QMetaObject::invokeMethod(qGuiApp, [key, view, image] {
+                if (!view || !(view->m_pdfWanted == key) || image.isNull())
+                    return;
+                view->m_pdf = image;
+                view->m_pdfKey = key;
+                view->m_dirty = true;
+                view->update();
+            }, Qt::QueuedConnection);
+        });
+    }
+    // Mientras llega la nítida, la vista previa.
+    const QImage overview = PdfPageCache::instance().cachedOverview(page.pdfSourcePath, page.pdfPageIndex);
+    p.drawImage(page.rect, overview.isNull() ? page.image : overview);
+    return true;
+}
+
+void AudienceView::startWriting(int step) {
+    if (isFrozen())
+        return;
+    if (m_writingPage != m_canvas->currentPageIndex())
+        m_writing.clear();
+    m_writingPage = m_canvas->currentPageIndex();
+    Writing w{step, {}};
+    w.since.start();
+    m_writing.append(w);
+    m_frames.start();
+}
+
+bool AudienceView::isWriting(int step) const {
+    return m_writingPage == m_canvas->currentPageIndex()
+        && std::any_of(m_writing.cbegin(), m_writing.cend(), [step](const Writing& w) { return w.step == step; });
+}
+
+void AudienceView::stepsChanged() {
+    m_writing.clear();
+    m_frames.stop();
+    m_dirty = true;
+    refresh();
+}
+
+void AudienceView::setFrozen(bool frozen) {
+    if (!m_canvas || frozen == isFrozen())
+        return;
+    stepsChanged();
+    if (frozen) {
+        m_opacity = m_opacityTarget = 0.0; // el puntero no se queda clavado en la imagen
+        m_frozen = grab();
+    } else {
+        m_frozen = {};
+    }
+    m_canvas->setAudienceFrozen(frozen);
+    update();
+}
+
+void AudienceView::paintEvent(QPaintEvent*) {
+    QPainter p(this);
+    if (isFrozen()) {
+        QRectF shown(QPointF(), m_frozen.deviceIndependentSize().scaled(QSizeF(size()), Qt::KeepAspectRatio));
+        shown.moveCenter(QRectF(rect()).center());
+        p.fillRect(rect(), Qt::black);
+        p.setRenderHint(QPainter::SmoothPixmapTransform);
+        p.drawPixmap(shown, m_frozen, QRectF(m_frozen.rect()));
+        return;
+    }
+    if (!m_canvas) {
+        p.fillRect(rect(), Qt::black);
+        return;
+    }
+    if (m_writingPage != m_canvas->currentPageIndex())
+        m_writing.clear();
+    if (backdropStale())
+        rebuildBackdrop();
+    p.drawPixmap(0, 0, m_backdrop);
+    p.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
+    const QRectF target = targetRect(m_key.world);
+    const auto finished = m_writing.removeIf([&](const Writing& w) {
+        return m_canvas->renderStep(p, m_key.world, target, w.step, w.since.elapsed());
+    });
+    if (finished > 0)
+        m_dirty = true; // el próximo cuadro ya lo lleva en el fondo
+    if (m_writing.isEmpty() && m_frames.isActive() && finished == 0)
+        m_frames.stop();
+    m_canvas->renderWorldActiveOverlay(p, m_key.world, target);
+    m_canvas->renderWorldLaser(p, m_key.world, target);
+    drawPointer(p);
+}
+
+} // namespace finily

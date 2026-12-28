@@ -296,6 +296,19 @@ void CanvasWidget::beginInput(const QPointF& screenPos,
     if (button != Qt::LeftButton) {
         return;
     }
+    if (m_audienceWatching && !m_audienceFrozen && !m_polylineActive && !isCroppingImage()
+        && m_tapStep == 0
+        && (m_tapStep = itemUnder(world, [this](int step) { return isStepPending(step); }).step) > 0) {
+        m_mode = InteractionMode::RevealTap;
+        m_tapScreen = screenPos;
+        return;
+    }
+    m_tapStep = 0;
+    if (isPickingSteps() && (m_tool == ToolType::Select || m_tool == ToolType::Lasso)) {
+        m_mode = InteractionMode::StepPick;
+        m_pickFrom = m_pickTo = world;
+        return;
+    }
 
     m_activeGuides.clear();
     if (isCroppingImage()) {
@@ -481,8 +494,18 @@ void CanvasWidget::moveInput(const QPointF& screenPos,
                              bool isHardwarePen,
                              bool isEraserTip,
                              Qt::KeyboardModifiers mods) {
-    Q_UNUSED(isHardwarePen);
+    if (m_mode == InteractionMode::RevealTap) {
+        if (pointDistance(screenPos, m_tapScreen) < 6.0)
+            return;
+        m_mode = InteractionMode::None; // no era un toque: se escribe desde donde empezó
+        beginInput(m_tapScreen, pressure, tiltX, tiltY, isHardwarePen, isEraserTip, Qt::LeftButton, mods);
+    }
     const QPointF world = screenToWorld(screenPos);
+    if (m_mode == InteractionMode::StepPick) {
+        m_pickTo = world;
+        update();
+        return;
+    }
     switch (m_mode) {
     case InteractionMode::LaserTrail:
         if (m_laserLines.isEmpty())
@@ -548,6 +571,8 @@ void CanvasWidget::moveInput(const QPointF& screenPos,
         moveFreehandStroke(world, pressure, tiltX, tiltY, mods);
         return;
     case InteractionMode::None:
+    case InteractionMode::RevealTap:
+    case InteractionMode::StepPick:
         updateHoverCursors(world, isEraserTip, mods);
         return;
     }
@@ -556,6 +581,16 @@ void CanvasWidget::moveInput(const QPointF& screenPos,
 void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods) {
     m_holdTimer->stop();
     if (m_mode == InteractionMode::None) {
+        return;
+    }
+    if (m_mode == InteractionMode::RevealTap) {
+        m_mode = InteractionMode::None;
+        showStep(std::exchange(m_tapStep, 0));
+        return;
+    }
+    if (m_mode == InteractionMode::StepPick) {
+        m_mode = InteractionMode::None;
+        finishStepPick(screenToWorld(screenPos));
         return;
     }
     if (m_mode == InteractionMode::LaserTrail) {
@@ -575,6 +610,8 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
 
     switch (m_mode) {
     case InteractionMode::None:
+    case InteractionMode::RevealTap:
+    case InteractionMode::StepPick:
     case InteractionMode::LaserTrail:
         break;
     case InteractionMode::ImageCrop:

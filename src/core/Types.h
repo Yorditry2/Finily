@@ -416,6 +416,7 @@ struct Stroke {
     QVector<StrokePoint> points;
     QRectF bounds;
     QString groupId;
+    int step = 0; // en qué paso aparece a los alumnos; 0 = desde el principio
     QString layerId;
     mutable QPainterPath cachedPath;
     mutable QPointF cachedOrigin;
@@ -459,6 +460,7 @@ struct ShapeItem {
     int shadeLayer = 0; // 0 = base, 1..2 = capas superpuestas (desplazadas/alternadas)
     QVector<int> shadeContourStarts; // Offsets of additional subpaths in vertices.
     QString groupId;
+    int step = 0; // en qué paso aparece a los alumnos; 0 = desde el principio
     QVector<ShapeAttachment> attachments;
     bool attachmentsKnown = false;
     QHash<QString, int> shadeBoundary;
@@ -504,6 +506,7 @@ struct ImageItem {
     int pdfPageIndex = -1;
     QString pdfSourcePath;
     QString groupId;
+    int step = 0; // en qué paso aparece a los alumnos; 0 = desde el principio
     bool locked = false;
     bool baseLayer = false; // Parte del diseño base de la diapositiva
     double opacity = 1.0;
@@ -528,6 +531,7 @@ struct TextItem {
     double fontSize = 22.0;   // World pixels
     QRectF bounds;            // AABB en mundo (incluye rotación y efectos)
     QString groupId;
+    int step = 0; // en qué paso aparece a los alumnos; 0 = desde el principio
     bool locked = false;
     int fontFamilyIndex = 0;  // 0..9 (FontCatalog): 0=Inter, 1=Caveat, 2=JetBrains Mono
     bool bold = false;
@@ -594,6 +598,8 @@ struct PageData {
     QRectF notesSheetRect;                // Tamaño fijo de hoja (igual al PDF origen) para que no sea pizarra infinita
     QVector<PageLayer> layers;            // Vacío = una única capa implícita (retrocompatible)
     QString activeLayerId;
+    QVector<int> shownSteps; // pasos ya mostrados, en orden; no se guarda
+    int shownRun = 0;        // a qué clase corresponden: en la siguiente ya no cuentan
 };
 
 struct NotebookSession {

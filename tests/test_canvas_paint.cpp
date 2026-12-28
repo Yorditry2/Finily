@@ -6,6 +6,7 @@
 #include "engine/GeometryEngine.h"
 #include "engine/NotebookDocument.h"
 #include "platform/AudioSession.h"
+#include "ui/AudienceView.h"
 #include "ui/CanvasWidget.h"
 #include "ui/FloatingToolbar.h"
 #include "engine/FormulaCatalog.h"
@@ -48,6 +49,7 @@
 #include <QLineEdit>
 #include <QMovie>
 #include <QScopeGuard>
+#include <QScreen>
 #include <QScrollArea>
 #include <QMouseEvent>
 #include <QPointingDevice>
@@ -993,6 +995,362 @@ private slots:
         CanvasWidget restored;
         QCOMPARE(restored.laserMode(), LaserMode::Dot);
         QCOMPARE(restored.laserDurationMs(), 3000);
+    }
+
+    // El proyector muestra la tinta en vivo, la ya escrita y el láser, y al deshacer se limpia.
+    void audienceSeesTheSheet() {
+        const ScopedTestPaths paths;
+        CanvasWidget c;
+        c.resize(640, 480);
+        c.show();
+        auto* view = new AudienceView(&c);
+        view->resize(1280, 720);
+        view->show();
+        const auto shot = [&] {
+            frame(c);
+            QTest::qWait(260); // lo que tarda el puntero en apagarse
+            return view->grab().toImage();
+        };
+        const auto leave = [&] {
+            QEvent away(QEvent::Leave);
+            QApplication::sendEvent(&c, &away);
+        };
+        const QImage blank = shot();
+        QCOMPARE(shot(), blank);
+        for (const ToolType tool : {ToolType::Pen, ToolType::Eraser, ToolType::Select}) { // el puntero sale y se va
+            c.setTool(tool);
+            QMouseEvent hover(QEvent::MouseMove, QPointF(320, 240), c.mapToGlobal(QPointF(320, 240)),
+                              Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(&c, &hover);
+            const QImage pointed = shot();
+            QVERIFY(pointed != blank);
+            QCOMPARE(pointed.copy(0, 0, 300, 720), blank.copy(0, 0, 300, 720)); // y solo donde señala
+            leave();
+            QCOMPARE(shot(), blank);
+        }
+        c.setTool(ToolType::Pen);
+        mouse(c, QEvent::MouseButtonPress, {200, 200});
+        mouse(c, QEvent::MouseMove, {300, 220});
+        mouse(c, QEvent::MouseMove, {400, 240});
+        QVERIFY(shot() != blank);
+        mouse(c, QEvent::MouseButtonRelease, {400, 240});
+        leave();
+        const QImage written = shot();
+        QVERIFY(written != blank);
+        c.setTool(ToolType::Laser);
+        mouse(c, QEvent::MouseButtonPress, {200, 350});
+        mouse(c, QEvent::MouseMove, {400, 350});
+        QVERIFY(shot() != written);
+        mouse(c, QEvent::MouseButtonRelease, {400, 350});
+        leave();
+        QTRY_COMPARE_WITH_TIMEOUT(shot(), written, 4000);
+        c.undo();
+        QCOMPARE(shot(), blank);
+        QPointer<AudienceView> gone(view);
+        view->close();
+        QTRY_VERIFY(gone.isNull());
+        frame(c);
+    }
+
+    // Lo marcado no lo ven los alumnos hasta que sale: con Siguiente o tocándolo, y se escribe poco a poco.
+    void stepsAppearToTheAudience() {
+        const ScopedTestPaths paths;
+        CanvasWidget c;
+        c.newDocument(); // sin lo que dejó guardado otra prueba
+        c.resize(640, 480);
+        c.show();
+        c.setPageFormat(PageFormat::Infinite);
+        c.setViewport({0.0, 0.0, 1.0});
+        const auto line = [&](double y) {
+            mouse(c, QEvent::MouseButtonPress, {200, y});
+            for (int x = 210; x <= 400; x += 10)
+                mouse(c, QEvent::MouseMove, {double(x), y});
+            mouse(c, QEvent::MouseButtonRelease, {400, y});
+        };
+        const auto mark = [&](double y) {
+            c.setTool(ToolType::Select);
+            mouse(c, QEvent::MouseButtonPress, {300, y});
+            mouse(c, QEvent::MouseButtonRelease, {300, y});
+            QVERIFY(c.hasSelection());
+            c.toggleSelectionStep();
+            QVERIFY(c.selectionHasStep());
+            c.clearSelection();
+        };
+        const auto stepOf = [&](int stroke) { return c.pageDataAt(0)->strokes.at(stroke).step; };
+        c.setTool(ToolType::Pen);
+        line(100);
+        line(200);
+        line(300);
+        mark(200);
+        mark(300);
+        QVERIFY(stepOf(0) == 0 && stepOf(1) == 1 && stepOf(2) == 2);
+        c.undo();
+        QCOMPARE(stepOf(2), 0);
+        c.redo();
+        QCOMPARE(stepOf(2), 2);
+
+        QTemporaryDir dir; // se guarda en el cuaderno
+        const QString file = dir.filePath("pasos.finily");
+        QVERIFY(c.saveToFile(file, true, true));
+        CanvasWidget reopened;
+        QVERIFY(reopened.loadFromFile(file));
+        QCOMPARE(reopened.pageDataAt(0)->strokes.at(1).step, 1);
+
+        c.setTool(ToolType::Pen);
+        auto* view = new AudienceView(&c);
+        view->resize(1280, 960); // el doble: y = 200 cae en 400
+        view->show();
+        const auto shot = [&] {
+            frame(c);
+            QTest::qWait(60);
+            return view->grab().toImage();
+        };
+        const auto inkIn = [&](const QImage& img, int y, int x0, int x1) {
+            const int paper = qGray(img.pixel(20, 20));
+            int n = 0;
+            for (int py = y * 2 - 8; py <= y * 2 + 8; ++py)
+                for (int px = x0 * 2; px < x1 * 2; ++px)
+                    n += qAbs(qGray(img.pixel(px, py)) - paper) > 90;
+            return n;
+        };
+        const auto brightest = [&](double y) { // el profesor ve tenue lo que falta
+            const QImage at = frame(c).copy(250, int(y) - 6, 100, 12);
+            int top = 0;
+            for (int py = 0; py < at.height(); ++py)
+                for (int px = 0; px < at.width(); ++px)
+                    top = std::max(top, qAbs(qGray(at.pixel(px, py)) - qGray(at.pixel(0, 0))));
+            return top;
+        };
+        QImage img = shot();
+        QVERIFY(brightest(200) > 20);
+        QVERIFY(brightest(200) < brightest(100) / 2);
+        QVERIFY(inkIn(img, 100, 200, 400) > 100);
+        QCOMPARE(inkIn(img, 200, 200, 400), 0);
+        QCOMPARE(inkIn(img, 300, 200, 400), 0);
+
+        // Tocar el segundo lo adelanta, sin dejar ningún punto escrito.
+        const auto count = [&] { return c.pageDataAt(0)->strokes.size(); };
+        const auto written = count();
+        mouse(c, QEvent::MouseButtonPress, {300, 300});
+        mouse(c, QEvent::MouseButtonRelease, {300, 300});
+        QCOMPARE(count(), written);
+        QVERIFY(c.isStepPending(1) && !c.isStepPending(2));
+        QTest::qWait(90);
+        img = view->grab().toImage(); // a medio escribir: empezó por la izquierda
+        QVERIFY(inkIn(img, 300, 200, 220) > 0);
+        QCOMPARE(inkIn(img, 300, 380, 400), 0);
+        QTest::qWait(500);
+        img = shot();
+        QVERIFY(inkIn(img, 300, 380, 400) > 0);
+        QCOMPARE(inkIn(img, 200, 200, 280), 0);
+
+        // Escribir empezando encima de algo por mostrar escribe, no lo muestra.
+        mouse(c, QEvent::MouseButtonPress, {300, 200});
+        mouse(c, QEvent::MouseMove, {300, 220});
+        mouse(c, QEvent::MouseMove, {300, 240});
+        mouse(c, QEvent::MouseButtonRelease, {300, 240});
+        QCOMPARE(count(), written + 1);
+        QVERIFY(c.isStepPending(1));
+        c.undo();
+
+        // En pausa no cambia nada; al quitarla sale el resultado.
+        const auto leave = [&] {
+            QEvent away(QEvent::Leave);
+            QApplication::sendEvent(&c, &away);
+            QTest::qWait(260);
+        };
+        leave();
+        const QImage before = shot();
+        view->setFrozen(true);
+        QVERIFY(c.showNextStep());
+        QVERIFY(!c.showNextStep());
+        line(400);
+        QCOMPARE(shot(), before);
+        view->setFrozen(false);
+        leave();
+        img = shot();
+        QVERIFY(inkIn(img, 200, 380, 400) > 0);
+        QVERIFY(inkIn(img, 400, 200, 400) > 100);
+
+        QVERIFY(c.hideLastStep());
+        QVERIFY(c.isStepPending(1) && !c.isStepPending(2));
+        QCOMPARE(inkIn(shot(), 200, 200, 400), 0);
+        c.hideAllSteps();
+        QCOMPARE(inkIn(shot(), 300, 200, 400), 0);
+        view->close();
+        QVERIFY(!c.isStepPending(1)); // sin alumnos, todo normal
+    }
+
+    // Con el panel abierto basta tocar o encerrar para ir poniendo pasos; allí se ordenan y se juntan.
+    void stepsArePickedInOrder() {
+        const ScopedTestPaths paths;
+        QWidget window;
+        window.resize(1200, 760);
+        CanvasWidget c(&window);
+        c.resize(window.size());
+        c.newDocument();
+        FloatingToolbar bar(&c, &window);
+        bar.resize(window.size());
+        window.show();
+        c.setPageFormat(PageFormat::Infinite);
+        c.setViewport({0.0, 0.0, 1.0});
+        c.setTool(ToolType::Pen);
+        const auto drag = [&](QPointF a, QPointF b) {
+            mouse(c, QEvent::MouseButtonPress, a);
+            for (int i = 1; i <= 10; ++i)
+                mouse(c, QEvent::MouseMove, a + (b - a) * (i / 10.0));
+            mouse(c, QEvent::MouseButtonRelease, b);
+        };
+        const auto tap = [&](QPointF at) {
+            mouse(c, QEvent::MouseButtonPress, at);
+            mouse(c, QEvent::MouseButtonRelease, at);
+        };
+        for (int i = 0; i < 4; ++i)
+            drag({300.0, 200.0 + i * 80}, {400.0, 200.0 + i * 80});
+        const auto order = [&] {
+            QVector<int> steps;
+            for (const Stroke& s : c.pageDataAt(0)->strokes)
+                steps.append(s.step);
+            return steps;
+        };
+        bar.setStepsPanelOpen(true);
+        auto* panel = bar.findChild<QWidget*>("stepsPanel");
+        QVERIFY(panel && panel->isVisible() && bar.mask().contains(panel->geometry().center()));
+        QCOMPARE(c.tool(), ToolType::Select);
+        tap({350, 360});
+        tap({350, 200});
+        QCOMPARE(order(), (QVector<int>{2, 0, 1, 0}));
+        tap({350, 200}); // tocar otra vez solo lo señala
+        QCOMPARE(order(), (QVector<int>{2, 0, 1, 0}));
+        const QPointF before(c.pageDataAt(0)->strokes[1].points[0].x, c.pageDataAt(0)->strokes[1].points[0].y);
+        drag({250, 260}, {460, 460}); // encierra los que quedan sueltos: un solo paso, y nada se mueve
+        QCOMPARE(order(), (QVector<int>{2, 3, 1, 3}));
+        QCOMPARE(QPointF(c.pageDataAt(0)->strokes[1].points[0].x, c.pageDataAt(0)->strokes[1].points[0].y), before);
+        QVERIFY(!c.hasSelection());
+
+        c.moveStep(2, 0);
+        QCOMPARE(order(), (QVector<int>{3, 1, 2, 1}));
+        c.undo();
+        QCOMPARE(order(), (QVector<int>{2, 3, 1, 3}));
+        c.joinStep(1);
+        QCOMPARE(order(), (QVector<int>{1, 3, 1, 3}));
+        QCOMPARE(c.steps().size(), 2);
+        c.removeStep(3);
+        QCOMPARE(order(), (QVector<int>{1, 0, 1, 0}));
+
+        bar.setStepsPanelOpen(false); // y la flecha vuelve a elegir
+        tap({350, 280});
+        QVERIFY(c.hasSelection());
+        QCOMPARE(order(), (QVector<int>{1, 0, 1, 0}));
+    }
+
+    // En una figura llena de cosas se elige cada una: el triángulo ya puesto no le gana a lo que falta.
+    void eachPartOfAFigureIsItsOwnStep() {
+        const ScopedTestPaths paths;
+        CanvasWidget c;
+        c.resize(900, 700);
+        NotebookDocument made;
+        made.resetNew();
+        made.shapes() = {makeShape(ShapeKind::Triangle, {{200, 600}, {700, 600}, {400, 200}}),
+                         makeShape(ShapeKind::AngleMarker, {{200, 600}, {320, 600}, {272, 504}})};
+        const QString path = paths.path(QStringLiteral("figura.finily"));
+        QVERIFY(made.saveToFile(path, {}) && c.loadFromFile(path));
+        c.setViewport({0.0, 0.0, 1.0});
+        const auto tap = [&](QPointF at) {
+            mouse(c, QEvent::MouseButtonPress, at);
+            mouse(c, QEvent::MouseButtonRelease, at);
+        };
+        const auto order = [&] {
+            const auto& s = c.pageDataAt(0)->shapes;
+            return QPair(s[0].step, s[1].step);
+        };
+        c.setTool(ToolType::Select);
+        c.setPreparingSteps(true);
+        tap({550, 400});
+        QCOMPARE(order(), QPair(1, 0));
+        tap({225, 598}); // junto al vértice, sobre el lado del triángulo
+        QCOMPARE(order(), QPair(1, 2));
+        c.joinStep(1);
+        QCOMPARE(order(), QPair(1, 1));
+        QCOMPARE(c.focusedStep(), 1);
+        mouse(c, QEvent::MouseButtonPress, {180, 460}); // rodear una parte de lo señalado la separa
+        mouse(c, QEvent::MouseMove, {300, 560});
+        mouse(c, QEvent::MouseButtonRelease, {360, 640});
+        QCOMPARE(order(), QPair(1, 2));
+    }
+
+    // Con una sola pantalla es una ventana normal, para compartirla; con dos, llena la otra.
+    void audienceOpensWhereItFits() {
+        const ScopedTestPaths paths;
+        QWidget window;
+        window.resize(900, 640);
+        CanvasWidget c(&window);
+        c.newDocument();
+        c.resize(window.size());
+        FloatingToolbar bar(&c, &window);
+        bar.resize(window.size());
+        window.show();
+        const auto view = [] {
+            for (QWidget* w : QApplication::topLevelWidgets())
+                if (auto* v = qobject_cast<AudienceView*>(w); v && v->isVisible())
+                    return v;
+            return static_cast<AudienceView*>(nullptr);
+        };
+        bar.setAudienceVisible(true);
+        QVERIFY(view());
+        if (QGuiApplication::screens().size() < 2) {
+            QVERIFY(!view()->isFullScreen());
+            QVERIFY(!(view()->windowFlags() & (Qt::FramelessWindowHint | Qt::WindowDoesNotAcceptFocus)));
+        } else {
+            QVERIFY(view()->screen() != window.screen());
+            QCOMPARE(view()->geometry(), view()->screen()->geometry());
+        }
+        auto* pill = bar.findChild<QWidget*>("audiencePill");
+        QVERIFY(pill && pill->isVisible() && bar.mask().contains(pill->geometry().center()));
+        c.setPageFormat(PageFormat::A4);
+        c.addPage();
+        c.goToPage(0);
+        bar.stepAudience(true);
+        QCOMPARE(c.currentPageIndex(), 1);
+        bar.stepAudience(false);
+        QCOMPARE(c.currentPageIndex(), 0);
+        // El puntero se atenúa cerca de las barras y se apaga encima, también con el lápiz (que no avisa al salir).
+        static const QPointingDevice stylus(QStringLiteral("pen"), 0xF2, QInputDevice::DeviceType::Stylus,
+                                            QPointingDevice::PointerType::Pen,
+                                            QPointingDevice::Capability::Position | QInputDevice::Capability::Pressure, 1, 3);
+        const auto hover = [&](QWidget* w, const QPointF& at) {
+            QTabletEvent ev(QEvent::TabletMove, &stylus, at, w->mapToGlobal(at), 0, 0, 0, 0, 0, 0,
+                            Qt::NoModifier, Qt::NoButton, Qt::NoButton);
+            QApplication::sendEvent(w, &ev);
+        };
+        auto* tools = bar.findChild<EditorToolsBar*>();
+        QVERIFY(tools->isVisible());
+        const QRegion taken = bar.mask();
+        QPointF away, close; // lejos de todo, y a unos 35 px de alguna barra
+        for (int x = 0; x < c.width(); x += 5)
+            for (int y = 0; y < c.height(); y += 5) {
+                const auto near = [&](int d) { return taken.intersects(QRect(x - d, y - d, 2 * d, 2 * d)); };
+                if (!near(80))
+                    away = {double(x), double(y)};
+                else if (near(36) && !near(30))
+                    close = {double(x), double(y)};
+            }
+        QVERIFY(!away.isNull() && !close.isNull());
+        hover(&c, away);
+        QTRY_COMPARE(view()->pointerOpacity(), 1.0);
+        hover(&c, close);
+        QTRY_VERIFY(view()->pointerOpacity() < 0.9);
+        QTest::qWait(250);
+        QVERIFY(view()->pointerOpacity() > 0.1);
+        hover(tools, {5, 5});
+        QTRY_COMPARE(view()->pointerOpacity(), 0.0);
+        hover(&c, away);
+        QTRY_COMPARE(view()->pointerOpacity(), 1.0);
+        bar.setAudienceVisible(false);
+        QVERIFY(!view());
+        bar.setAudienceVisible(true);
+        QVERIFY(view());
+        bar.setAudienceVisible(false);
     }
 
     // Empezar otro trazo no borra el anterior, y el grosor elegido se nota.

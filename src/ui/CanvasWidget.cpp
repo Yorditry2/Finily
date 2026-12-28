@@ -2230,6 +2230,22 @@ QRectF CanvasWidget::currentSheetWorldRect() const {
     return QRectF(screenToWorld(QPointF(0.0, 0.0)), screenToWorld(QPointF(double(width()), double(height()))));
 }
 
+bool CanvasWidget::isMovingContent() const {
+    switch (m_mode) {
+    case InteractionMode::None:
+    case InteractionMode::Draw:
+    case InteractionMode::ShapeCreate:
+    case InteractionMode::LassoDraw:
+    case InteractionMode::LaserTrail:
+    case InteractionMode::Pan:
+    case InteractionMode::RevealTap:
+    case InteractionMode::StepPick:
+        return false;
+    default:
+        return true;
+    }
+}
+
 void CanvasWidget::setMagnifierWatching(bool on) {
     m_magnifierWatching = on;
 }
@@ -2238,7 +2254,7 @@ void CanvasWidget::magnifierPress(const QPointF& worldPos, double pressure, doub
                                   bool isHardwarePen, bool isEraserTip, Qt::MouseButton button, Qt::KeyboardModifiers mods) {
     m_inputEventTs = ts;
     beginInput(worldToScreen(worldPos), pressure, tiltX, tiltY, isHardwarePen, isEraserTip, button, mods);
-    if (m_magnifierWatching)
+    if (m_magnifierWatching || m_audienceWatching)
         emit contentRepainted();
 }
 
@@ -2250,7 +2266,7 @@ void CanvasWidget::magnifierMove(const QPointF& worldPos, double pressure, doubl
 
 void CanvasWidget::magnifierRelease(const QPointF& worldPos, Qt::KeyboardModifiers mods) {
     endInput(worldToScreen(worldPos), mods);
-    if (m_magnifierWatching)
+    if (m_magnifierWatching || m_audienceWatching)
         emit contentRepainted();
 }
 

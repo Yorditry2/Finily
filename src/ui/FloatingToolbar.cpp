@@ -17,6 +17,7 @@
 #include "ui/UiIcons.h"
 #include "ui/editor/EditorAudioPanel.h"
 #include "ui/editor/EditorLayersPopover.h"
+#include "ui/AudienceView.h"
 #include "ui/editor/EditorChrome.h"
 #include "ui/editor/EditorColorPopover.h"
 #include "ui/editor/EditorEdgeMarkCapsule.h"
@@ -32,6 +33,7 @@
 #include "ui/editor/EditorPenEditor.h"
 #include "ui/editor/EditorSheet.h"
 #include "ui/editor/EditorSidePanels.h"
+#include "ui/editor/EditorStepsPanel.h"
 #include "ui/editor/EditorToolPanels.h"
 #include "ui/editor/EditorToolsBar.h"
 #include "ui/home/HomeMenu.h"
@@ -191,6 +193,97 @@ private:
     ToolType m_tool = ToolType::Pen;
     int m_page = 0;
     int m_totalPages = 1;
+};
+
+// Mientras los alumnos miran: atrás, siguiente, pausa, volver a empezar la página y terminar.
+class AudiencePill : public QWidget {
+public:
+    enum Action { Previous, Next, Pause, Order, Restart, Close, kCount };
+
+    explicit AudiencePill(QWidget* parent) : QWidget(parent), m_pal(editorPaletteFor(false)) {
+        setObjectName(QStringLiteral("audiencePill"));
+        setCursor(Qt::PointingHandCursor);
+        setMouseTracking(true);
+        setFixedSize(int(buttonRect(Close).right()) + 8, 38);
+        hide();
+    }
+
+    std::function<void(Action)> onAction;
+
+    static QRectF buttonRect(int action) {
+        constexpr double kNext = 104.0;
+        const double x = action <= Next ? 8.0 + action * 32.0 : 8.0 + 32.0 + kNext + 4.0 + (action - Pause) * 32.0;
+        return {x, 4.0, action == Next ? kNext : 30.0, 30.0};
+    }
+
+    void applyEditorTheme(bool dark) {
+        m_pal = editorPaletteFor(dark);
+        update();
+    }
+    void setPaused(bool paused) {
+        m_paused = paused;
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        p.setPen(QPen(m_pal.sep, 1.0));
+        p.setBrush(m_pal.panel);
+        p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 19.0, 19.0);
+        const auto icon = [&](int action, const QString& name, const QColor& color) {
+            paintUiIcon(&p, buttonRect(action).adjusted(6.0, 6.0, -6.0, -6.0), name, color);
+        };
+        icon(Previous, QStringLiteral("chevL"), m_pal.text);
+        const QRectF next = buttonRect(Next);
+        p.setPen(Qt::NoPen);
+        p.setBrush(m_pal.selectionBlue);
+        p.drawRoundedRect(next, 15.0, 15.0);
+        p.setPen(Qt::white);
+        p.setFont(editorFont(13.0, QFont::DemiBold));
+        p.drawText(next, Qt::AlignCenter, FloatingToolbar::tr("Siguiente"));
+
+        const QRectF pause = buttonRect(Pause);
+        if (m_paused) {
+            p.setPen(Qt::NoPen);
+            p.setBrush(m_pal.selectionBlue);
+            p.drawEllipse(pause);
+        }
+        const QPointF c = pause.center();
+        p.setPen(QPen(m_paused ? QColor(Qt::white) : m_pal.text, 1.8, Qt::SolidLine, Qt::RoundCap));
+        p.drawLine(c + QPointF(-3.0, -5.0), c + QPointF(-3.0, 5.0));
+        p.drawLine(c + QPointF(3.0, -5.0), c + QPointF(3.0, 5.0));
+        icon(Order, QStringLiteral("sort"), m_pal.text);
+        icon(Restart, QStringLiteral("refresh"), m_pal.text);
+        icon(Close, QStringLiteral("x"), m_pal.danger);
+    }
+    void mouseMoveEvent(QMouseEvent* event) override {
+        const QString tips[kCount] = {FloatingToolbar::tr("Ocultar lo último"), {},
+                                      m_paused ? FloatingToolbar::tr("Seguir") : FloatingToolbar::tr("Pausar lo que ven"),
+                                      FloatingToolbar::tr("Orden de la clase"),
+                                      FloatingToolbar::tr("Empezar la página de nuevo"), FloatingToolbar::tr("Terminar")};
+        const int at = actionAt(event->position());
+        setToolTip(at < 0 ? QString() : tips[at]);
+    }
+    void mousePressEvent(QMouseEvent* event) override { event->accept(); }
+    void mouseReleaseEvent(QMouseEvent* event) override {
+        const int at = actionAt(event->position());
+        if (event->button() == Qt::LeftButton && at >= 0 && onAction)
+            onAction(Action(at));
+    }
+    void tabletEvent(QTabletEvent* event) override { event->ignore(); }
+
+private:
+    static int actionAt(const QPointF& at) {
+        for (int i = 0; i < kCount; ++i)
+            if (buttonRect(i).contains(at))
+                return i;
+        return -1;
+    }
+
+    EditorPalette m_pal;
+    bool m_paused = false;
 };
 
 // El hueco donde caería una barra al soltarla.
@@ -654,6 +747,9 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
     m_audioPill = new EditorAudioPill(m_audioSession, this);
     m_audioPopover = new EditorAudioPopover(m_audioSession, this);
     m_layersPopover = new EditorLayersPopover(m_canvas, this);
+    m_stepsPanel = new EditorStepsPanel(m_canvas, this);
+    connect(m_stepsPanel, &EditorStepsPanel::closeRequested, this, [this] { setStepsPanelOpen(false); });
+    connect(m_optionsBar, &EditorOptionsBar::stepMarked, this, [this] { setStepsPanelOpen(true); });
     connect(m_audioSession, &AudioSession::errorOccurred, this, [this](const QString& msg) {
         showToast(msg, false);
     });
@@ -690,6 +786,24 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
             const int target = std::clamp(m_canvas->currentPageIndex() + step, 0, std::max(0, m_canvas->pageCount() - 1));
             m_canvas->goToPage(target);
             refreshFromCanvas();
+        }
+    };
+    auto* audiencePill = new AudiencePill(this);
+    m_audiencePill = audiencePill;
+    audiencePill->onAction = [this, audiencePill](AudiencePill::Action action) {
+        if (!m_audience || !m_canvas)
+            return;
+        switch (action) {
+        case AudiencePill::Previous: stepAudience(false); break;
+        case AudiencePill::Next: stepAudience(true); break;
+        case AudiencePill::Pause:
+            m_audience->setFrozen(!m_audience->isFrozen());
+            audiencePill->setPaused(m_audience->isFrozen());
+            m_stepsPanel->update();
+            break;
+        case AudiencePill::Order: setStepsPanelOpen(!m_stepsPanel->isVisible()); break;
+        case AudiencePill::Restart: m_canvas->hideAllSteps(); break;
+        default: setAudienceVisible(false); break;
         }
     };
     presentPill->onExit = [this] { setPresentationMode(false); };
@@ -943,6 +1057,7 @@ void FloatingToolbar::openElements(int tab) {
     closeTransientPopovers();
     if (m_pagesViewer->isVisible())
         m_pagesViewer->hide();
+    setStepsPanelOpen(false);
     const bool entering = !m_elementsPanel->isVisible();
     placeSidePanel(m_elementsPanel);
     m_elementsPanel->openTab(tab);
@@ -1049,6 +1164,10 @@ bool FloatingToolbar::handleEscape() {
             closeElements();
         return true;
     }
+    if (m_stepsPanel->isVisible()) {
+        setStepsPanelOpen(false);
+        return true;
+    }
     if (m_magnifier && m_magnifier->isOpen()) {
         m_magnifier->closeMagnifier();
         return true;
@@ -1073,6 +1192,75 @@ void FloatingToolbar::setPresentationMode(bool enabled) {
     if (enabled && m_presentPill)
         static_cast<EditorPresentPill*>(m_presentPill)->setCollapsed(false);
     positionAll();
+}
+
+void FloatingToolbar::setAudienceVisible(bool visible) {
+    if (!m_canvas || visible == !m_audience.isNull())
+        return;
+    if (!visible) {
+        m_audience->close();
+        return;
+    }
+    m_audience = new AudienceView(m_canvas, this);
+    static_cast<AudiencePill*>(m_audiencePill)->setPaused(false);
+    positionAll();
+    connect(m_audience, &AudienceView::closed, this, [this] {
+        m_audience = nullptr;
+        positionAll();
+        showToast(tr("Los alumnos ya no ven la hoja"));
+    });
+    if (QScreen* screen = AudienceView::screenFor(window())) {
+        m_audience->showOn(screen);
+        showToast(tr("Los alumnos ven la hoja"));
+    } else {
+        m_audience->showAsWindow(window());
+        showToast(tr("Comparte la ventana «Finily — Alumnos»"));
+    }
+}
+
+void FloatingToolbar::stepAudience(bool forward) {
+    if (!m_audience || !m_canvas || (forward ? m_canvas->showNextStep() : m_canvas->hideLastStep()))
+        return;
+    const int page = m_canvas->currentPageIndex() + (forward ? 1 : -1);
+    if (page >= 0 && page < m_canvas->pageCount()) {
+        m_canvas->goToPage(page);
+        refreshFromCanvas();
+    }
+}
+
+void FloatingToolbar::setStepsPanelOpen(bool open) {
+    if (!m_canvas || open == m_stepsPanel->isVisible())
+        return;
+    if (!open) {
+        m_stepsPanel->hide();
+        positionAll();
+        return;
+    }
+    closeTransientPopovers();
+    closeElements();
+    if (!m_canvas->isAudienceWatching())
+        m_canvas->setTool(ToolType::Select);
+    placeStepsPanel();
+    m_stepsPanel->show();
+    m_stepsPanel->raise();
+    playEntry(m_stepsPanel);
+    refreshFromCanvas();
+}
+
+void FloatingToolbar::placeStepsPanel() {
+    placeSidePanel(m_stepsPanel);
+    m_stepsPanel->setGeometry(m_stepsPanel->geometry().adjusted(m_stepsPanel->width() - EditorStepsPanel::kWidth, 0, 0, 0));
+}
+
+void FloatingToolbar::placeAudiencePill(int right, int top) {
+    if (m_stepsPanel->isVisible())
+        right = m_stepsPanel->x() - 10;
+    const bool show = m_audience && !sheetOpen() && !(m_pagesViewer && m_pagesViewer->isVisible());
+    if (show) {
+        m_audiencePill->move(right - m_audiencePill->width(), top);
+        m_audiencePill->raise();
+    }
+    m_audiencePill->setVisible(show);
 }
 
 void FloatingToolbar::toggleMagnifier() {
@@ -1159,7 +1347,10 @@ void FloatingToolbar::applyThemeToAll(bool dark) {
         m_layersPopover->applyEditorTheme(dark);
     if (m_presentPill)
         static_cast<EditorPresentPill*>(m_presentPill)->applyEditorTheme(dark);
+    if (m_audiencePill)
+        static_cast<AudiencePill*>(m_audiencePill)->applyEditorTheme(dark);
     m_elementsPanel->applyEditorTheme(dark);
+    m_stepsPanel->applyEditorTheme(dark);
     if (m_pagesViewer)
         m_pagesViewer->applyEditorTheme(dark);
     m_edgeMarkCapsule->applyEditorTheme(dark);
@@ -1193,6 +1384,7 @@ void FloatingToolbar::refreshFromCanvas() {
         && (m_openPopover == m_sliderPopover || m_openPopover == m_penEditor || m_openPopover == m_eraserPanel
             || m_openPopover == m_handwritingPanel || m_openPopover == m_shapesPanel || m_openPopover == m_colorPopover))
         closeTransientPopovers();
+    m_stepsPanel->syncFromCanvas();
     m_topBar->syncFromCanvas(m_canvas);
     m_toolsBar->syncFromCanvas(m_dockMode);
     m_optionsBar->syncFromCanvas(m_optionsMode);
@@ -1507,7 +1699,7 @@ void FloatingToolbar::setTopHidden(bool hidden) {
 }
 
 void FloatingToolbar::openMoreMenu(const QRect& anchor) {
-    enum { Photo, Audio, Present, Stream, Magnifier, Paper, Export, Fit, OneSide, Settings };
+    enum { Photo, Audio, Present, Audience, Steps, Stream, Magnifier, Paper, Export, Fit, OneSide, Settings };
     QVector<EditorDropdownItem> items;
     const bool streamOn = m_canvas && m_canvas->streamMode();
     if (tabletUi()) {
@@ -1525,6 +1717,9 @@ void FloatingToolbar::openMoreMenu(const QRect& anchor) {
             items.append({OneSide, tr("Volver a un solo lado"), {}, QStringLiteral("board")});
         items.append({Settings, tr("Ajustes"), {}, QStringLiteral("gear"), QStringLiteral("ui"), true});
     } else {
+        items.append({Audience, m_audience ? tr("Dejar de mostrar a los alumnos") : tr("Mostrar a los alumnos"),
+                      {}, QStringLiteral("board")});
+        items.append({Steps, tr("Orden de la clase"), {}, QStringLiteral("sort")});
         items.append({Present, tr("Modo enfoque"), {}, QStringLiteral("expand")});
         items.append({Stream, streamOn ? tr("Transmisión fluida (activa)") : tr("Modo transmisión (Meet / Zoom)"),
                       {}, QStringLiteral("refresh")});
@@ -1538,6 +1733,8 @@ void FloatingToolbar::openMoreMenu(const QRect& anchor) {
         case Photo: takePhotoAction(); break;
         case Audio: openAudioPanel(anchor); break;
         case Present: setPresentationMode(true); break;
+        case Audience: setAudienceVisible(!m_audience); break;
+        case Steps: setStepsPanelOpen(!m_stepsPanel->isVisible()); break;
         case Stream: {
             if (!m_canvas)
                 break;
@@ -1623,6 +1820,7 @@ void FloatingToolbar::positionAll() {
                            static_cast<QWidget*>(m_pageCapsule), static_cast<QWidget*>(m_zoomPill),
                            static_cast<QWidget*>(m_audioPill), static_cast<QWidget*>(m_magnifier),
                            static_cast<QWidget*>(m_magnifierFrame), static_cast<QWidget*>(m_elementsPanel),
+                           static_cast<QWidget*>(m_stepsPanel),
                            static_cast<QWidget*>(m_pagesViewer)}) {
             if (w && w->isVisible())
                 w->hide();
@@ -1637,6 +1835,7 @@ void FloatingToolbar::positionAll() {
             m_presentPill->show();
             m_presentPill->raise();
         }
+        placeAudiencePill(W - 14, 14);
         m_toast->setArea(rect());
         if (m_confirm->isVisible())
             m_confirm->setGeometry(rect());
@@ -1775,6 +1974,8 @@ void FloatingToolbar::positionAll() {
 
     if (m_elementsPanel->isVisible())
         placeSidePanel(m_elementsPanel);
+    if (m_stepsPanel->isVisible())
+        placeStepsPanel();
     if (m_pagesViewer && m_pagesViewer->isVisible())
         m_pagesViewer->setGeometry(rect());
 
@@ -1790,6 +1991,8 @@ void FloatingToolbar::positionAll() {
     } else if (m_audioPill && m_audioPill->isVisible()) {
         m_audioPill->hide();
     }
+
+    placeAudiencePill(rightEdge, topPillY);
 
     if (m_zoomPill) {
         if (!tabletUi() || sheetOpen() || (m_pagesViewer && m_pagesViewer->isVisible())) {
@@ -1874,18 +2077,20 @@ void FloatingToolbar::updateOverlayMask() {
                            static_cast<QWidget*>(m_zoomPill),
                            static_cast<QWidget*>(m_audioPill),
                            m_presentPill,
+                           m_audiencePill,
                            static_cast<QWidget*>(m_magnifier),
                            static_cast<QWidget*>(m_magnifierFrame),
                            static_cast<QWidget*>(m_tooltipPill),
                            static_cast<QWidget*>(m_toast),
                            static_cast<QWidget*>(m_elementsPanel),
+                           static_cast<QWidget*>(m_stepsPanel),
                            m_topLine, m_dockHint}) {
             if (w && w->isVisibleTo(this)) {
                 const QPoint tl = (w->parentWidget() == this) ? w->pos() : w->mapTo(this, QPoint(0, 0));
                 const auto* bar = qobject_cast<EditorBar*>(w);
-                if ((bar && bar->seat() == EditorBar::Seat::Loose) || w == m_pageCapsule || w == m_zoomPill || w == m_audioPill || w == m_presentPill) {
+                if ((bar && bar->seat() == EditorBar::Seat::Loose) || w == m_pageCapsule || w == m_zoomPill || w == m_audioPill || w == m_presentPill || w == m_audiencePill) {
                     const QRect exp = QRect(tl, w->size()).adjusted(-2, -2, 2, 2);
-                    const int rad = std::clamp(int(std::lround((w == m_pageCapsule ? 25.0 : (w == m_zoomPill || w == m_audioPill || w == m_presentPill) ? 19.0 : std::min(w->width(), w->height()) * 0.5))) + 2,
+                    const int rad = std::clamp(int(std::lround((w == m_pageCapsule ? 25.0 : (w == m_zoomPill || w == m_audioPill || w == m_presentPill || w == m_audiencePill) ? 19.0 : std::min(w->width(), w->height()) * 0.5))) + 2,
                                                0, std::min(exp.width(), exp.height()) / 2);
                     const int d = rad * 2;
                     region += QRegion(exp.left() + rad, exp.top(), std::max(0, exp.width() - d), exp.height());

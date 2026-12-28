@@ -1147,8 +1147,10 @@ void MainWindow::showHomePage() {
         flushLeftTabs();
     if (m_canvas)
         m_canvas->waitForAutosave(); // en la biblioteca se renombra y mueve: nada debe quedar escribiéndose
-    if (m_toolbar)
+    if (m_toolbar) {
         m_toolbar->closeTransientPopovers();
+        m_toolbar->setAudienceVisible(false);
+    }
     if (m_stack) {
         m_homeScreen->setDarkMode(savedThemeMode() == ThemeDark); // pudo cambiar en los Ajustes del editor
         m_homeScreen->refreshLibrary(); // el autoguardado cambia miniaturas y fechas mientras se escribe
@@ -1316,6 +1318,8 @@ void MainWindow::closeEvent(QCloseEvent* event) {
         event->ignore();
         return;
     }
+    if (m_toolbar)
+        m_toolbar->setAudienceVisible(false);
     QMainWindow::closeEvent(event);
     event->accept();
 }
@@ -1567,6 +1571,10 @@ void MainWindow::installShortcuts() {
         if (m_toolbar)
             m_toolbar->toggleLayers();
     });
+
+    // Pasos de la clase; es también lo que mandan los controles de diapositivas.
+    addShortcut(QKeySequence(Qt::Key_PageDown), [this] { m_toolbar->stepAudience(true); });
+    addShortcut(QKeySequence(Qt::Key_PageUp), [this] { m_toolbar->stepAudience(false); });
 
     // 1 a 7: los lápices del estuche, en su orden.
     for (int i = 0; i < 7; ++i) {

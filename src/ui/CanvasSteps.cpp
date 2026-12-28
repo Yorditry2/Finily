@@ -1,0 +1,460 @@
+// Pasos de una clase: qué se guarda para mostrar después y cómo va apareciendo a los alumnos.
+// Solo cuentan con la vista de alumnos abierta; el profesor ve siempre todo, tenue lo que falta.
+
+#include "engine/GeometryEngine.h"
+#include "engine/GeometryInternal.h"
+#include "engine/InkEngine.h"
+#include "engine/TextEngine.h"
+#include "ui/CanvasWidget.h"
+#include "ui/editor/EditorTheme.h"
+
+#include <QPainter>
+#include <QSet>
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <tuple>
+
+namespace finily {
+
+namespace {
+
+double inkLength(const Stroke& s) {
+    double length = 0.0;
+    for (qsizetype i = 1; i < s.points.size(); ++i)
+        length += std::hypot(s.points[i].x - s.points[i - 1].x, s.points[i].y - s.points[i - 1].y);
+    return length;
+}
+
+// El trazo hasta donde habría llegado la mano tras recorrer `length`.
+Stroke inkUpTo(const Stroke& s, double length) {
+    Stroke part = s;
+    part.cachedPath = {};
+    part.cachedShapeHash = 0;
+    for (qsizetype i = 1; i < s.points.size(); ++i) {
+        const StrokePoint& a = s.points[i - 1];
+        const StrokePoint& b = s.points[i];
+        const double leg = std::hypot(b.x - a.x, b.y - a.y);
+        if (leg < length) {
+            length -= leg;
+            continue;
+        }
+        const double t = leg > 0.0 ? length / leg : 0.0;
+        part.points.resize(i + 1);
+        part.points[i].x = a.x + (b.x - a.x) * t;
+        part.points[i].y = a.y + (b.y - a.y) * t;
+        break;
+    }
+    part.bounds = computeBounds(part.points, strokeBoundsPadding(part));
+    return part;
+}
+
+bool insideAngle(const ShapeItem& s, const QPointF& at) {
+    if ((s.kind != ShapeKind::AngleMarker && s.kind != ShapeKind::Sector) || s.vertices.size() < 3)
+        return false;
+    QPolygonF wedge = geometry_detail::shapePath(s).toSubpathPolygons().value(0);
+    wedge.append(s.vertices[0]);
+    return wedge.containsPoint(at, Qt::OddEvenFill);
+}
+
+// El número va sobre la propia figura; en la esquina de un triángulo quedaría en el aire.
+QPointF badgeSpot(const ShapeItem& s, const QRectF& bounds) {
+    const bool sided = s.kind == ShapeKind::Line || s.kind == ShapeKind::Triangle || s.kind == ShapeKind::Polyline;
+    return sided && s.vertices.size() >= 2 ? (s.vertices[0] + s.vertices[1]) / 2.0 : bounds.topLeft();
+}
+
+} // namespace
+
+template <class Visit>
+void CanvasWidget::forEachItem(Visit visit) const {
+    for (const auto& image : m_doc.images())
+        visit(image, image.rect);
+    for (const auto& shape : m_doc.shapes())
+        visit(shape, shape.bounds);
+    for (const auto& stroke : m_doc.strokes())
+        visit(stroke, stroke.bounds);
+    for (const auto& text : m_doc.texts())
+        visit(text, text.bounds);
+}
+
+QMap<int, QRectF> CanvasWidget::pageSteps() const {
+    QMap<int, QRectF> steps;
+    forEachItem([&](const auto& item, const QRectF& bounds) {
+        if (item.step > 0)
+            steps[item.step] |= bounds;
+    });
+    return steps;
+}
+
+bool CanvasWidget::isStepPending(int step) const {
+    if (step <= 0 || !m_audienceWatching)
+        return false;
+    const PageData& page = m_doc.currentPage();
+    return page.shownRun != m_audienceRun || !page.shownSteps.contains(step);
+}
+
+void CanvasWidget::setAudienceWatching(bool on) {
+    if (m_audienceWatching == on)
+        return;
+    m_audienceWatching = on;
+    m_audienceFrozen = false;
+    static int runs = 0;
+    if (on)
+        m_audienceRun = ++runs; // cada clase empieza con todo por mostrar
+    invalidateStaticCache();
+    emit stepsChanged();
+}
+
+bool CanvasWidget::selectionHasStep() const {
+    const auto ids = selectedItemIds();
+    bool found = false;
+    forEachItem([&](const auto& item, const QRectF&) { found = found || (item.step > 0 && ids.contains(item.id)); });
+    return found;
+}
+
+// Un solo cambio que se puede deshacer. `stepOf` da el paso nuevo de cada elemento.
+template <class StepOf>
+void CanvasWidget::assignSteps(StepOf stepOf) {
+    pushUndoSnapshot(currentSnapshot());
+    const auto assign = [&](auto& items) {
+        for (auto& item : items)
+            item.step = stepOf(item);
+    };
+    assign(m_doc.strokes());
+    assign(m_doc.shapes());
+    assign(m_doc.texts());
+    assign(m_doc.images());
+    invalidateStaticCache();
+    saveAutosave();
+    emit stepsChanged();
+    emit stateChanged();
+}
+
+void CanvasWidget::toggleSelectionStep() {
+    const auto ids = selectedItemIds();
+    if (m_mode != InteractionMode::None || ids.isEmpty())
+        return;
+    const auto steps = pageSteps();
+    const int step = selectionHasStep() ? 0 : (steps.isEmpty() ? 1 : steps.lastKey() + 1);
+    assignSteps([&](const auto& item) { return ids.contains(item.id) ? step : item.step; });
+}
+
+QVector<CanvasWidget::StepInfo> CanvasWidget::steps() const {
+    QVector<StepInfo> list;
+    const auto steps = pageSteps();
+    for (auto it = steps.cbegin(); it != steps.cend(); ++it)
+        list.append({it.key(), it.value()});
+    return list;
+}
+
+void CanvasWidget::renumberSteps(const QHash<int, int>& to) {
+    PageData& page = m_doc.currentPage(); // lo ya mostrado sigue mostrado con su número nuevo
+    QVector<int> shown;
+    for (const int step : std::as_const(page.shownSteps))
+        if (const int now = to.value(step, step); !shown.contains(now))
+            shown.append(now);
+    page.shownSteps = shown;
+    m_focusStep = to.value(m_focusStep, m_focusStep);
+    assignSteps([&](const auto& item) { return to.value(item.step, item.step); });
+}
+
+void CanvasWidget::moveStep(int from, int to) {
+    auto order = pageSteps().keys();
+    if (from < 0 || to < 0 || from >= order.size() || to >= order.size() || from == to)
+        return;
+    order.move(from, to);
+    QHash<int, int> now;
+    for (int i = 0; i < order.size(); ++i)
+        now.insert(order.at(i), i + 1);
+    renumberSteps(now);
+}
+
+void CanvasWidget::joinStep(int index) {
+    const auto order = pageSteps().keys();
+    if (index > 0 && index < order.size())
+        renumberSteps({{order.at(index), order.at(index - 1)}});
+}
+
+void CanvasWidget::removeStep(int step) {
+    if (step > 0)
+        assignSteps([&](const auto& item) { return item.step == step ? 0 : item.step; });
+}
+
+void CanvasWidget::setPreparingSteps(bool on) {
+    if (m_preparingSteps == on)
+        return;
+    m_preparingSteps = on;
+    m_focusStep = 0;
+    clearSelection();
+    update();
+    emit stateChanged();
+}
+
+bool CanvasWidget::isPickingSteps() const {
+    return m_preparingSteps && (!m_audienceWatching || m_audienceFrozen);
+}
+
+void CanvasWidget::focusStep(int step) {
+    m_focusStep = m_focusStep == step ? 0 : step;
+    update();
+    emit stepFocused();
+}
+
+void CanvasWidget::finishStepPick(const QPointF& world) {
+    const double zoom = std::max(0.05, m_doc.viewport().zoom);
+    QSet<QString> ids, groups;
+    if (pointDistance(world, m_pickFrom) * zoom < 6.0) {
+        const Picked hit = itemUnder(world, [](int) { return true; });
+        if (hit.step > 0) {
+            focusStep(hit.step);
+            return;
+        }
+        if (!hit.id.isEmpty())
+            ids.insert(hit.id);
+        if (!hit.group.isEmpty())
+            groups.insert(hit.group);
+    } else { // solo lo que queda entero dentro: rodear una letra no se lleva el triángulo
+        const QRectF area = QRectF(m_pickFrom, world).normalized();
+        const auto enclose = [&](int step, bool inside) {
+            QSet<QString> found;
+            forEachItem([&](const auto& item, const QRectF& bounds) {
+                if (item.step == step && isLayerVisible(item.layerId) && area.contains(bounds) == inside)
+                    found.insert(item.id);
+            });
+            return found;
+        };
+        ids = enclose(0, true);
+        // Rodear una parte del paso señalado la saca a un paso propio.
+        if (ids.isEmpty() && m_focusStep > 0 && !enclose(m_focusStep, false).isEmpty())
+            ids = enclose(m_focusStep, true);
+        else
+            forEachItem([&](const auto& item, const QRectF&) {
+                if (!item.groupId.isEmpty() && ids.contains(item.id))
+                    groups.insert(item.groupId);
+            });
+    }
+    if (ids.isEmpty()) {
+        update();
+        return;
+    }
+    const auto steps = pageSteps();
+    const int next = steps.isEmpty() ? 1 : steps.lastKey() + 1;
+    m_focusStep = next;
+    assignSteps([&](const auto& item) {
+        const bool picked = ids.contains(item.id) || (item.step == 0 && groups.contains(item.groupId));
+        return picked ? next : item.step;
+    });
+}
+
+void CanvasWidget::showStep(int step) {
+    if (!isStepPending(step))
+        return;
+    PageData& page = m_doc.currentPage();
+    if (page.shownRun != m_audienceRun)
+        page.shownSteps.clear();
+    page.shownRun = m_audienceRun;
+    page.shownSteps.append(step);
+    invalidateStaticCache();
+    emit stepShown(step);
+}
+
+bool CanvasWidget::showNextStep() {
+    const auto steps = pageSteps();
+    for (auto it = steps.cbegin(); it != steps.cend(); ++it) {
+        if (isStepPending(it.key())) {
+            showStep(it.key());
+            return true;
+        }
+    }
+    return false;
+}
+
+bool CanvasWidget::hideLastStep() {
+    PageData& page = m_doc.currentPage();
+    if (!m_audienceWatching || page.shownRun != m_audienceRun || page.shownSteps.isEmpty())
+        return false;
+    page.shownSteps.removeLast();
+    invalidateStaticCache();
+    emit stepsChanged();
+    return true;
+}
+
+void CanvasWidget::hideAllSteps() {
+    m_doc.currentPage().shownSteps.clear();
+    invalidateStaticCache();
+    emit stepsChanged();
+}
+
+// Lo más pequeño bajo ese punto; antes lo que aún no tiene paso, y los fondos (sombreados, imágenes) al final.
+// Entre las letras de una palabra y dentro de un ángulo también vale.
+CanvasWidget::Picked CanvasWidget::itemUnder(const QPointF& world,
+                                             const std::function<bool(int step)>& accept) const {
+    const double px = 1.0 / std::max(0.05, m_doc.viewport().zoom), reach = 10.0 * px;
+    Picked best;
+    auto bestRank = std::make_tuple(true, true, std::numeric_limits<double>::max());
+    const auto consider = [&](const auto& item, const QRectF& bounds, bool touched, bool backdrop = false) {
+        const auto rank = std::make_tuple(backdrop, item.step > 0, bounds.width() * bounds.height());
+        if (touched && rank < bestRank && isLayerVisible(item.layerId)) {
+            best = {item.id, item.groupId, item.step};
+            bestRank = rank;
+        }
+    };
+    const auto small = [&](const QRectF& b) {
+        return std::max(b.width(), b.height()) < 70.0 * px && b.adjusted(-reach, -reach, reach, reach).contains(world);
+    };
+    for (const auto& s : m_doc.strokes())
+        if (accept(s.step))
+            consider(s, s.bounds, small(s.bounds) || hitTestStroke(s, world, reach));
+    for (const auto& s : m_doc.shapes())
+        if (accept(s.step))
+            consider(s, s.bounds, small(s.bounds) || insideAngle(s, world) || hitTestShape(s, world, reach),
+                     s.kind == ShapeKind::ShadedRegion);
+    for (const auto& t : m_doc.texts())
+        if (accept(t.step))
+            consider(t, t.bounds, hitTestTextItem(t, world, reach));
+    for (const auto& i : m_doc.images())
+        if (!i.isPdfPage && accept(i.step))
+            consider(i, i.rect, i.rect.contains(world), true);
+    return best;
+}
+
+// Un paso apareciendo: la tinta se vuelve a escribir en su orden y lo demás asoma suave.
+bool CanvasWidget::renderStep(QPainter& p, const QRectF& worldRect, const QRectF& targetRect, int step,
+                              qint64 elapsedMs) const {
+    constexpr double kFadeMs = 280.0, kInkPerMs = 0.7;
+    double total = 0.0;
+    for (const auto& s : m_doc.strokes())
+        if (s.step == step)
+            total += inkLength(s);
+    const double inkMs = total > 0.0 ? std::clamp(total / kInkPerMs, 300.0, 2600.0) : 0.0;
+    const double fade = std::clamp(double(elapsedMs) / kFadeMs, 0.0, 1.0);
+    double left = inkMs > 0.0 ? total * std::min(1.0, double(elapsedMs) / inkMs) : 0.0;
+
+    const auto layerOpacity = [&](const QString& layerId) {
+        const QString key = itemLayerKey(layerId);
+        for (const auto& layer : m_doc.currentPage().layers)
+            if (layer.id == key)
+                return layer.visible ? std::clamp(layer.opacity, 0.05, 1.0) : 0.0;
+        return 1.0;
+    };
+    const bool dark = isCurrentSheetDark();
+    p.save();
+    p.setClipRect(targetRect, Qt::IntersectClip);
+    p.translate(targetRect.topLeft());
+    p.scale(targetRect.width() / worldRect.width(), targetRect.height() / worldRect.height());
+    p.translate(-worldRect.topLeft());
+    const auto appear = [&](const auto& item, auto draw) {
+        if (item.step != step)
+            return;
+        p.save();
+        p.setOpacity(fade * layerOpacity(item.layerId));
+        draw();
+        p.restore();
+    };
+    for (const auto& image : m_doc.images())
+        if (!image.isPdfPage && !image.image.isNull())
+            appear(image, [&] { drawImageItem(p, image, image.image); });
+    for (const auto& shape : m_doc.shapes())
+        appear(shape, [&] { drawShape(p, shape); });
+    for (const auto& stroke : m_doc.strokes()) {
+        if (stroke.step != step)
+            continue;
+        const double length = inkLength(stroke);
+        p.save();
+        p.setOpacity(layerOpacity(stroke.layerId));
+        drawStroke(p, length <= left ? stroke : inkUpTo(stroke, left), !dark);
+        p.restore();
+        left -= length;
+        if (left < 0.0)
+            break;
+    }
+    for (const auto& text : m_doc.texts())
+        appear(text, [&] { drawRichTextItem(p, text, dark); });
+    p.restore();
+    return double(elapsedMs) >= std::max(kFadeMs, inkMs);
+}
+
+// Resalta la forma de lo señalado, no su recuadro: el de un triángulo taparía todo lo que lleva dentro.
+void CanvasWidget::drawFocusedStep(QPainter& p) const {
+    if (m_focusStep <= 0)
+        return;
+    const auto& view = m_doc.viewport();
+    const double px = 1.0 / std::max(0.05, view.zoom);
+    p.save();
+    p.translate(worldToScreen(QPointF()));
+    p.scale(view.zoom, view.zoom);
+    p.setBrush(Qt::NoBrush);
+    QColor halo = kMarkBlue;
+    halo.setAlphaF(0.35f);
+    const auto outline = [&](const QPainterPath& path, double size) {
+        p.setPen(QPen(halo, size + 9.0 * px, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.drawPath(path);
+    };
+    for (const auto& s : m_doc.strokes()) {
+        if (s.step != m_focusStep || s.points.isEmpty())
+            continue;
+        QPolygonF line;
+        for (const auto& point : s.points)
+            line.append({point.x, point.y});
+        if (line.size() == 1)
+            line.append(line.first() + QPointF(0.01 * px, 0.0));
+        QPainterPath path;
+        path.addPolygon(line);
+        outline(path, s.size);
+    }
+    for (const auto& s : m_doc.shapes())
+        if (s.step == m_focusStep)
+            outline(geometry_detail::shapePath(s), s.size);
+    p.setPen(QPen(kMarkBlue, 1.3 * px));
+    const auto frame = [&](const QRectF& r) { p.drawRoundedRect(r.adjusted(-6 * px, -6 * px, 6 * px, 6 * px), 8 * px, 8 * px); };
+    for (const auto& t : m_doc.texts())
+        if (t.step == m_focusStep)
+            frame(t.bounds);
+    for (const auto& i : m_doc.images())
+        if (i.step == m_focusStep)
+            frame(i.rect);
+    p.restore();
+}
+
+// Con el panel abierto: el número de cada paso, el señalado y lo que se está encerrando.
+void CanvasWidget::drawStepBadges(QPainter& p) const {
+    if (!m_preparingSteps || isMovingContent())
+        return;
+    const auto toScreen = [this](const QRectF& r) { return QRectF(worldToScreen(r.topLeft()), worldToScreen(r.bottomRight())); };
+    QColor tint = kMarkBlue;
+    tint.setAlphaF(0.10f);
+    const auto steps = pageSteps();
+    QMap<int, QPointF> spots; // solo de los pasos de una única figura
+    QMap<int, int> count;
+    forEachItem([&](const auto& item, const QRectF&) { ++count[item.step]; });
+    for (const auto& s : m_doc.shapes())
+        if (s.step > 0 && count.value(s.step) == 1)
+            spots.insert(s.step, badgeSpot(s, s.bounds));
+    int order = 0;
+    p.save();
+    p.resetTransform();
+    p.setClipping(false);
+    p.setRenderHint(QPainter::Antialiasing);
+    drawFocusedStep(p);
+    p.setFont(editorTabularFont(11.0, QFont::DemiBold));
+    for (auto it = steps.cbegin(); it != steps.cend(); ++it) {
+        ++order;
+        const QPointF at = spots.contains(it.key()) ? worldToScreen(spots.value(it.key()))
+                                                    : worldToScreen(it.value().topLeft()) - QPointF(8.0, 8.0);
+        const QRectF badge = QRectF(-9.0, -9.0, 18.0, 18.0).translated(at);
+        p.setPen(Qt::NoPen);
+        p.setBrush(kMarkBlue);
+        p.drawEllipse(badge);
+        p.setPen(Qt::white);
+        p.drawText(badge, Qt::AlignCenter, QString::number(order));
+    }
+    if (m_mode == InteractionMode::StepPick) {
+        p.setPen(QPen(kMarkBlue, 1.2, Qt::DashLine));
+        p.setBrush(tint);
+        p.drawRoundedRect(toScreen(QRectF(m_pickFrom, m_pickTo).normalized()), 5.0, 5.0);
+    }
+    p.restore();
+}
+
+} // namespace finily
