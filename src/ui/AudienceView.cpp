@@ -21,19 +21,36 @@ namespace finily {
 
 namespace {
 
-// Hyprland deja de refrescar lo que no está a la vista, y en Meet se quedaba congelado; además la abría en media
-// pantalla. Esta regla, que dura lo que la sesión, la mantiene viva, en Full HD y en un espacio vacío.
-// En otros escritorios, o si la orden no existe, no pasa nada: se abre como una ventana normal.
-void keepAliveOnHyprland(const QString& title) {
+// Hyprland deja de refrescar lo que no está a la vista, y en Meet se quedaba congelada. Por eso allí la ventana
+// nace oculta (regla) y enseguida se coloca con un solo píxel dentro de la pantalla, fijada en todos los espacios:
+// así nunca cuenta como oculta y tampoco estorba. En otros escritorios, o sin Hyprland con Lua, es una ventana normal.
+bool hyprland(const QString& lua) {
     if (!qEnvironmentVariableIsSet("HYPRLAND_INSTANCE_SIGNATURE") || !QGuiApplication::platformName().startsWith(QLatin1String("wayland")))
-        return;
+        return false;
     QProcess hyprctl;
-    hyprctl.start(QStringLiteral("hyprctl"), {QStringLiteral("eval"),
-        QStringLiteral("hl.window_rule({ name = 'finily-alumnos', match = { title = '^%1$' }, render_unfocused = true, "
-                       "float = true, size = {1920, 1080}, workspace = 'empty silent', no_initial_focus = true }) "
-                       "hl.config({ misc = { render_unfocused_fps = 30 } })").arg(title)});
-    if (!hyprctl.waitForFinished(800))
+    hyprctl.start(QStringLiteral("hyprctl"), {QStringLiteral("eval"), lua});
+    if (!hyprctl.waitForFinished(800)) {
         hyprctl.kill();
+        hyprctl.waitForFinished(100);
+        return false;
+    }
+    return hyprctl.exitStatus() == QProcess::NormalExit && hyprctl.exitCode() == 0;
+}
+
+bool openHidden(const QString& title) {
+    return hyprland(QStringLiteral(
+        "hl.window_rule({ name = 'finily-ventana-alumnos', match = { title = '^%1$' }, render_unfocused = true, float = true, "
+        "size = {1920, 1080}, workspace = 'special:alumnos silent', no_initial_focus = true, no_focus = true, no_anim = true }) "
+        "hl.config({ misc = { render_unfocused_fps = 30 } })").arg(title));
+}
+
+// Falla mientras la ventana no exista todavía.
+bool parkAtCorner(const QString& title, QPoint corner) {
+    return hyprland(QStringLiteral(
+        "local w = 'title:^%1$' if not hl.get_window(w) then error('aun no') end "
+        "hl.dispatch(hl.dsp.window.move({ workspace = tostring(hl.get_active_workspace().id), follow = false, window = w })) "
+        "hl.dispatch(hl.dsp.window.move({ x = %2, y = %3, window = w })) "
+        "hl.dispatch(hl.dsp.window.pin({ action = 'on', window = w }))").arg(title).arg(corner.x()).arg(corner.y()));
 }
 
 } // namespace
@@ -44,7 +61,7 @@ AudienceView::AudienceView(CanvasWidget* canvas, QWidget* bars)
     setAttribute(Qt::WA_OpaquePaintEvent);
     setAttribute(Qt::WA_DeleteOnClose);
     setAttribute(Qt::WA_QuitOnClose, false);
-    setWindowTitle(tr("Finily — Alumnos"));
+    setWindowTitle(tr("Alumnos — Finily")); // acabado en el nombre del programa: si no, Qt lo añade y la regla no la reconoce
     m_rebuild.setSingleShot(true);
     connect(&m_rebuild, &QTimer::timeout, this, qOverload<>(&QWidget::update));
     connect(canvas, &CanvasWidget::contentRepainted, this, &AudienceView::refresh);
@@ -85,7 +102,7 @@ QScreen* AudienceView::screenFor(const QWidget* teacher) {
 
 void AudienceView::showOn(QScreen* screen) {
     m_screen = screen;
-    setWindowTitle(tr("Finily — Pantalla de los alumnos")); // otro nombre: aquí no va la regla de showAsWindow
+    setWindowTitle(tr("Pantalla de los alumnos — Finily")); // otro nombre: aquí no va la regla de showAsWindow
     setWindowFlags(Qt::Window | Qt::FramelessWindowHint | Qt::WindowDoesNotAcceptFocus);
     setCursor(Qt::BlankCursor);
     setScreen(screen);
@@ -97,7 +114,15 @@ void AudienceView::showAsWindow(QWidget* teacher) {
     const QRect room = teacher->screen()->availableGeometry();
     resize(QSize(1920, 1080).scaled(QSize(1920, 1080).boundedTo(room.size() * 0.9), Qt::KeepAspectRatio));
     move(room.center() - rect().center());
-    keepAliveOnHyprland(windowTitle());
+    if (openHidden(windowTitle())) {
+        setFixedSize(1920, 1080); // si cambia de tamaño mientras se comparte, la transmisión se queda clavada
+        auto* park = new QTimer(this);
+        connect(park, &QTimer::timeout, this, [this, park, corner = teacher->screen()->geometry().bottomRight(), tries = 0]() mutable {
+            if (parkAtCorner(windowTitle(), corner) || ++tries == 30)
+                park->deleteLater();
+        });
+        park->start(100);
+    }
     show();
     lower();
     teacher->raise();

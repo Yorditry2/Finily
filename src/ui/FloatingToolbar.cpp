@@ -1234,7 +1234,7 @@ void FloatingToolbar::setAudienceVisible(bool visible) {
         showToast(tr("Los alumnos ven la hoja"));
     } else {
         m_audience->showAsWindow(window());
-        showToast(tr("Comparte la ventana «Finily — Alumnos»"));
+        showToast(tr("Comparte la ventana «Alumnos — Finily»"));
     }
 }
 
