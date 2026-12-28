@@ -198,7 +198,7 @@ private:
 // Mientras los alumnos miran: atrás, siguiente, pausa, volver a empezar la página y terminar.
 class AudiencePill : public QWidget {
 public:
-    enum Action { Previous, Next, Pause, Order, Restart, Close, kCount };
+    enum Action { Previous, Next, Pause, Zoom, Order, Restart, Close, kCount };
 
     explicit AudiencePill(QWidget* parent) : QWidget(parent), m_pal(editorPaletteFor(false)) {
         setObjectName(QStringLiteral("audiencePill"));
@@ -224,6 +224,10 @@ public:
         m_paused = paused;
         update();
     }
+    void setZoomed(bool zoomed) {
+        if (std::exchange(m_zoomed, zoomed) != zoomed)
+            update();
+    }
 
 protected:
     void paintEvent(QPaintEvent*) override {
@@ -244,14 +248,23 @@ protected:
         p.setFont(editorFont(13.0, QFont::DemiBold));
         p.drawText(next, Qt::AlignCenter, FloatingToolbar::tr("Siguiente"));
 
-        const QRectF pause = buttonRect(Pause);
-        if (m_paused) {
-            p.setPen(Qt::NoPen);
-            p.setBrush(m_pal.selectionBlue);
-            p.drawEllipse(pause);
-        }
-        const QPointF c = pause.center();
-        p.setPen(QPen(m_paused ? QColor(Qt::white) : m_pal.text, 1.8, Qt::SolidLine, Qt::RoundCap));
+        const auto toggle = [&](int action, bool on) { // deja puesto el trazo de su dibujo
+            if (on) {
+                p.setPen(Qt::NoPen);
+                p.setBrush(m_pal.selectionBlue);
+                p.drawEllipse(buttonRect(action));
+            }
+            p.setPen(QPen(on ? QColor(Qt::white) : m_pal.text, 1.8, Qt::SolidLine, Qt::RoundCap));
+            p.setBrush(Qt::NoBrush);
+            return buttonRect(action).center();
+        };
+        const QPointF lens = toggle(Zoom, m_zoomed) - QPointF(1.5, 1.5);
+        p.drawEllipse(lens, 6.0, 6.0);
+        p.drawLine(lens + QPointF(4.6, 4.6), lens + QPointF(9.0, 9.0));
+        p.drawLine(lens - QPointF(2.6, 0.0), lens + QPointF(2.6, 0.0));
+        if (!m_zoomed)
+            p.drawLine(lens - QPointF(0.0, 2.6), lens + QPointF(0.0, 2.6));
+        const QPointF c = toggle(Pause, m_paused);
         p.drawLine(c + QPointF(-3.0, -5.0), c + QPointF(-3.0, 5.0));
         p.drawLine(c + QPointF(3.0, -5.0), c + QPointF(3.0, 5.0));
         icon(Order, QStringLiteral("sort"), m_pal.text);
@@ -261,6 +274,7 @@ protected:
     void mouseMoveEvent(QMouseEvent* event) override {
         const QString tips[kCount] = {FloatingToolbar::tr("Ocultar lo último"), {},
                                       m_paused ? FloatingToolbar::tr("Seguir") : FloatingToolbar::tr("Pausar lo que ven"),
+                                      m_zoomed ? FloatingToolbar::tr("Que vean toda la hoja") : FloatingToolbar::tr("Acercar a los alumnos"),
                                       FloatingToolbar::tr("Orden de la clase"),
                                       FloatingToolbar::tr("Empezar la página de nuevo"), FloatingToolbar::tr("Terminar")};
         const int at = actionAt(event->position());
@@ -284,6 +298,7 @@ private:
 
     EditorPalette m_pal;
     bool m_paused = false;
+    bool m_zoomed = false;
 };
 
 // El hueco donde caería una barra al soltarla.
@@ -800,6 +815,11 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
             m_audience->setFrozen(!m_audience->isFrozen());
             audiencePill->setPaused(m_audience->isFrozen());
             m_stepsPanel->update();
+            break;
+        case AudiencePill::Zoom:
+            m_canvas->toggleAudienceZoom();
+            if (m_canvas->isAudienceZoomOn())
+                showToast(tr("Encierra lo que quieres acercar"));
             break;
         case AudiencePill::Order: setStepsPanelOpen(!m_stepsPanel->isVisible()); break;
         case AudiencePill::Restart: m_canvas->hideAllSteps(); break;
@@ -1384,6 +1404,7 @@ void FloatingToolbar::refreshFromCanvas() {
         && (m_openPopover == m_sliderPopover || m_openPopover == m_penEditor || m_openPopover == m_eraserPanel
             || m_openPopover == m_handwritingPanel || m_openPopover == m_shapesPanel || m_openPopover == m_colorPopover))
         closeTransientPopovers();
+    static_cast<AudiencePill*>(m_audiencePill)->setZoomed(m_canvas->isAudienceZoomOn());
     m_stepsPanel->syncFromCanvas();
     m_topBar->syncFromCanvas(m_canvas);
     m_toolsBar->syncFromCanvas(m_dockMode);

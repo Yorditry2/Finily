@@ -99,11 +99,65 @@ void CanvasWidget::setAudienceWatching(bool on) {
         return;
     m_audienceWatching = on;
     m_audienceFrozen = false;
+    m_audienceZoom = {};
+    m_pickingZoom = false;
+    updateCursorShape();
     static int runs = 0;
     if (on)
         m_audienceRun = ++runs; // cada clase empieza con todo por mostrar
     invalidateStaticCache();
     emit stepsChanged();
+}
+
+void CanvasWidget::toggleAudienceZoom() {
+    if (!m_audienceWatching || m_mode != InteractionMode::None)
+        return;
+    const bool on = !isAudienceZoomOn();
+    m_pickingZoom = on;
+    updateCursorShape();
+    if (on)
+        emit stateChanged();
+    else
+        setAudienceZoom({});
+}
+
+void CanvasWidget::setAudienceZoom(const QRectF& world) {
+    m_pickingZoom = false;
+    m_audienceZoom = world;
+    updateCursorShape();
+    update();
+    emit audienceZoomChanged();
+    emit stateChanged();
+}
+
+// Un toque acerca lo que hay alrededor. Como mucho a la cuarta parte: más sería ver solo líneas gordas.
+void CanvasWidget::finishZoomPick(const QPointF& world) {
+    const double whole = currentSheetWorldRect().width();
+    QRectF area = QRectF(m_pickFrom, world).normalized();
+    const QPointF center = area.center();
+    if (pointDistance(world, m_pickFrom) * m_doc.viewport().zoom < 6.0)
+        area.setSize({whole * 0.4, 0.0});
+    area.setWidth(std::max(area.width(), whole / 4.0));
+    area.setHeight(std::max(area.height(), area.width() / 100.0)); // la forma final la da su ventana
+    area.moveCenter(center);
+    setAudienceZoom(area);
+}
+
+QRectF CanvasWidget::audienceZoom() const {
+    if (m_audienceZoom.isEmpty())
+        return {};
+    QRectF area = m_audienceZoom;
+    const QPointF center = area.center();
+    area.setSize({std::max(area.width(), area.height() * m_audienceAspect), std::max(area.height(), area.width() / m_audienceAspect)});
+    area.moveCenter(center);
+    if (!hasFiniteSheet())
+        return area;
+    const QRectF sheet = currentSheetWorldRect();
+    area.setSize(area.size().boundedTo(sheet.size()));
+    area.moveCenter(center);
+    area.moveLeft(std::clamp(area.left(), sheet.left(), sheet.right() - area.width()));
+    area.moveTop(std::clamp(area.top(), sheet.top(), sheet.bottom() - area.height()));
+    return area;
 }
 
 bool CanvasWidget::selectionHasStep() const {
@@ -421,9 +475,6 @@ void CanvasWidget::drawFocusedStep(QPainter& p) const {
 void CanvasWidget::drawStepBadges(QPainter& p) const {
     if (!m_preparingSteps || isMovingContent())
         return;
-    const auto toScreen = [this](const QRectF& r) { return QRectF(worldToScreen(r.topLeft()), worldToScreen(r.bottomRight())); };
-    QColor tint = kMarkBlue;
-    tint.setAlphaF(0.10f);
     const auto steps = pageSteps();
     QMap<int, QPointF> spots; // solo de los pasos de una única figura
     QMap<int, int> count;
@@ -449,7 +500,28 @@ void CanvasWidget::drawStepBadges(QPainter& p) const {
         p.setPen(Qt::white);
         p.drawText(badge, Qt::AlignCenter, QString::number(order));
     }
-    if (m_mode == InteractionMode::StepPick) {
+    p.restore();
+}
+
+// Lo que se está encerrando y, si a los alumnos se les acercó algo, qué parte de la hoja ven.
+void CanvasWidget::drawAudienceZoom(QPainter& p) const {
+    const QRectF zoom = audienceZoom();
+    const bool picking = m_mode == InteractionMode::AreaPick;
+    if (!picking && zoom.isEmpty())
+        return;
+    const auto toScreen = [this](const QRectF& r) { return QRectF(worldToScreen(r.topLeft()), worldToScreen(r.bottomRight())); };
+    p.save();
+    p.resetTransform();
+    p.setClipping(false);
+    p.setRenderHint(QPainter::Antialiasing);
+    if (!zoom.isEmpty()) {
+        p.setPen(QPen(kMarkBlue, 2.0));
+        p.setBrush(Qt::NoBrush);
+        p.drawRoundedRect(toScreen(zoom), 8.0, 8.0);
+    }
+    if (picking) {
+        QColor tint = kMarkBlue;
+        tint.setAlphaF(0.10f);
         p.setPen(QPen(kMarkBlue, 1.2, Qt::DashLine));
         p.setBrush(tint);
         p.drawRoundedRect(toScreen(QRectF(m_pickFrom, m_pickTo).normalized()), 5.0, 5.0);

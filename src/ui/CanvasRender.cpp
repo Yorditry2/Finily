@@ -1574,6 +1574,7 @@ void CanvasWidget::composeFrame(QPainter& p, const QRect& dirty) {
 
     drawSmartGuides(p, m_activeGuides, vp.zoom);
     drawStepBadges(p);
+    drawAudienceZoom(p);
     p.restore();
 
     if (m_showEraserCursor) {

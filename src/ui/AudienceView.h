@@ -40,6 +40,7 @@ signals:
 
 protected:
     void paintEvent(QPaintEvent*) override;
+    void resizeEvent(QResizeEvent* event) override;
     void closeEvent(QCloseEvent* event) override;
     bool eventFilter(QObject* watched, QEvent* event) override;
 
@@ -63,6 +64,9 @@ private:
 
     QRectF worldRect() const;
     QRectF targetRect(const QRectF& world) const;
+    QRectF shownWorld() const; // lo que se ve en este cuadro, también a medio acercarse
+    void startZoom();
+    void drawBackdrop(QPainter& p);
     BackdropKey currentKey() const;
     bool backdropStale() const;
     void rebuildBackdrop();
@@ -100,6 +104,15 @@ private:
     QVector<Writing> m_writing;
     int m_writingPage = -1;
     QTimer m_frames;
+    // Al acercar, del fondo de antes al de ahora sin volver a dibujar la hoja en cada cuadro.
+    struct Zoom {
+        QPixmap from;
+        QRectF fromWorld; // lo que abarca esa imagen
+        QRectF start;     // desde dónde se mueve la vista
+        QElapsedTimer since;
+    };
+    std::optional<Zoom> m_zoom;
+    double zoomProgress() const;
     QPixmap m_frozen;
     QImage m_pdf;
     PdfKey m_pdfKey, m_pdfWanted;

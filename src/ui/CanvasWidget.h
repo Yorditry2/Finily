@@ -349,6 +349,11 @@ public:
     void setAudienceWatching(bool on);
     // En pausa los alumnos siguen viendo lo de antes, y tocar lo que falta vuelve a ser editar.
     void setAudienceFrozen(bool on) { m_audienceFrozen = on; }
+    // Acercar solo para los alumnos: se encierra (o se toca) una zona y ellos la ven llenando su ventana.
+    void toggleAudienceZoom();
+    bool isAudienceZoomOn() const { return m_pickingZoom || !m_audienceZoom.isEmpty(); }
+    QRectF audienceZoom() const; // con la forma de su ventana y sin salirse de la hoja; vacío si ven todo
+    void setAudienceAspect(double aspect) { m_audienceAspect = aspect; }
     // Pasos de la página: lo marcado aparece a los alumnos cuando el profesor quiere (CanvasSteps.cpp).
     bool selectionHasStep() const;
     void toggleSelectionStep();
@@ -618,6 +623,7 @@ signals:
     void contentRepainted();
     void stepShown(int step);
     void stepsChanged();
+    void audienceZoomChanged();
     void stepFocused();
 
 protected:
@@ -658,7 +664,7 @@ private:
         LaserTrail,
         Erase,
         Pan,
-        StepPick,  // preparando: tocar o encerrar lo siguiente
+        AreaPick,  // encerrar una zona: lo siguiente de la clase, o lo que se acerca a los alumnos
         RevealTap  // sobre algo por mostrar: si no se arrastra, lo muestra
     };
 
@@ -1212,6 +1218,12 @@ private:
     bool m_magnifierWatching = false;
     bool m_audienceWatching = false;
     bool m_audienceFrozen = false;
+    bool m_pickingZoom = false;
+    QRectF m_audienceZoom; // lo que encerró el profesor
+    double m_audienceAspect = 16.0 / 9.0;
+    void setAudienceZoom(const QRectF& world);
+    void finishZoomPick(const QPointF& world);
+    void drawAudienceZoom(QPainter& p) const;
     int m_audienceRun = 0;
     int m_tapStep = 0;
     QPointF m_tapScreen;

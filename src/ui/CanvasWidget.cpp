@@ -449,6 +449,8 @@ void CanvasWidget::setTool(ToolType tool) {
     finishTextEditor(true);
     if (tool != m_tool && m_mode != InteractionMode::None)
         cancelInteraction();
+    if (tool != m_tool)
+        m_pickingZoom = false;
     if (m_polylineActive && tool != m_tool)
         finishActivePolyline();
     // Lo elegido solo sigue elegido con Seleccionar: con otra herramienta ya se va a hacer otra cosa.
@@ -2239,7 +2241,7 @@ bool CanvasWidget::isMovingContent() const {
     case InteractionMode::LaserTrail:
     case InteractionMode::Pan:
     case InteractionMode::RevealTap:
-    case InteractionMode::StepPick:
+    case InteractionMode::AreaPick:
         return false;
     default:
         return true;
@@ -3150,6 +3152,8 @@ void CanvasWidget::keyPressEvent(QKeyEvent* event) {
     }
     if (event->key() == Qt::Key_Escape) {
         cancelInteraction();
+        if (m_pickingZoom)
+            toggleAudienceZoom();
         event->accept();
         return;
     }
@@ -3368,6 +3372,8 @@ void CanvasWidget::updateCursorShape() {
     CursorKey key;
     if (m_mode == InteractionMode::Pan) {
         key.kind = 1;
+    } else if (m_pickingZoom && !m_spaceHeld) {
+        key.kind = 5;
     } else if (m_spaceHeld || m_tool == ToolType::Hand) {
         key.kind = 2;
     } else if (m_mode == InteractionMode::Draw && m_hasActiveStroke && m_tabletActive

@@ -1322,6 +1322,72 @@ private slots:
         }
     }
 
+    // Acercar solo a los alumnos: se encierra una zona, ellos la ven llenando la ventana y el profesor no se mueve.
+    void audienceZoomsIn() {
+        const ScopedTestPaths paths;
+        CanvasWidget c;
+        c.newDocument();
+        c.resize(640, 480);
+        c.show();
+        c.setPageFormat(PageFormat::Infinite);
+        c.setViewport({0.0, 0.0, 1.0});
+        const auto drag = [&](QPointF a, QPointF b) {
+            mouse(c, QEvent::MouseButtonPress, a);
+            for (int i = 1; i <= 10; ++i)
+                mouse(c, QEvent::MouseMove, a + (b - a) * (i / 10.0));
+            mouse(c, QEvent::MouseButtonRelease, b);
+        };
+        c.setTool(ToolType::Pen);
+        drag({340, 260}, {460, 260});
+        c.toggleAudienceZoom();
+        QVERIFY(!c.isAudienceZoomOn()); // sin alumnos no hay a quién acercar
+        auto* view = new AudienceView(&c);
+        view->resize(1280, 960);
+        view->show();
+        const auto inkWidth = [&] { // ancho de la raya que ven
+            frame(c);
+            QTest::qWait(60);
+            const QImage img = view->grab().toImage();
+            const int paper = qGray(img.pixel(5, 5));
+            int n = 0;
+            for (int x = 0; x < img.width(); ++x)
+                for (int y = 0; y < img.height(); ++y)
+                    if (qAbs(qGray(img.pixel(x, y)) - paper) > 90) {
+                        ++n;
+                        break;
+                    }
+            return n;
+        };
+        const int whole = inkWidth();
+        QVERIFY(whole > 200 && whole < 280);
+        const auto strokes = [&] { return c.pageDataAt(0)->strokes.size(); };
+        for (const ToolType tool : {ToolType::Pen, ToolType::Eraser, ToolType::Select}) {
+            c.setTool(tool);
+            c.toggleAudienceZoom();
+            drag({320, 200}, {480, 320}); // la cuarta parte del ancho
+            QCOMPARE(strokes(), 1); // no dibuja ni borra
+            QCOMPARE(c.audienceZoom(), QRectF(320, 200, 160, 120));
+            QTRY_VERIFY(inkWidth() > 900);
+            QCOMPARE(c.currentViewport().zoom, 1.0);
+            c.toggleAudienceZoom();
+            QVERIFY(c.audienceZoom().isEmpty());
+            QTRY_VERIFY(inkWidth() < 280);
+        }
+        c.setPageFormat(PageFormat::A4); // en una hoja, un toque en la esquina no enseña lo de fuera
+        c.addPage();
+        c.goToPage(0);
+        const QRectF sheet = c.currentSheetWorldRect();
+        c.toggleAudienceZoom();
+        const QPointF corner = c.worldToScreen(sheet.topLeft() + QPointF(5, 5));
+        mouse(c, QEvent::MouseButtonPress, corner);
+        mouse(c, QEvent::MouseButtonRelease, corner);
+        QVERIFY(!c.audienceZoom().isEmpty() && sheet.contains(c.audienceZoom()));
+        QVERIFY(c.audienceZoom().width() < sheet.width() * 0.5);
+        c.goToPage(1);
+        QVERIFY(!c.isAudienceZoomOn()); // la otra página se ve entera
+        view->close();
+    }
+
     // Con una sola pantalla es una ventana normal, para compartirla; con dos, llena la otra.
     void audienceOpensWhereItFits() {
         const ScopedTestPaths paths;
