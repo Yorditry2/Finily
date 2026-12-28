@@ -107,6 +107,8 @@ public:
     bool presentationMode() const { return m_presentMode; }
     // La hoja limpia en otra ventana o pantalla, mientras aquí siguen las barras.
     void setAudienceVisible(bool visible);
+    // En la biblioteca los alumnos siguen viendo la última hoja, sin cerrar su ventana. Respeta una pausa del profesor.
+    void setAudienceAway(bool away);
     // Muestra u oculta un paso; cuando no quedan, cambia de página. Nada si no hay alumnos mirando.
     void stepAudience(bool forward);
     void setStepsPanelOpen(bool open);
@@ -285,6 +287,7 @@ private:
     QWidget* m_presentPill = nullptr;
     bool m_presentMode = false;
     QPointer<AudienceView> m_audience;
+    bool m_audienceAway = false; // en pausa por estar en la biblioteca
     QWidget* m_audiencePill = nullptr;
     EditorStepsPanel* m_stepsPanel = nullptr;
     void placeStepsPanel();

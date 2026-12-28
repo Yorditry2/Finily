@@ -64,6 +64,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 
 namespace finily {
@@ -1080,8 +1081,22 @@ void MainWindow::showEditorPage() {
     if (m_toolbar) {
         m_toolbar->raise();
         m_toolbar->refreshFromCanvas();
+        m_toolbar->setAudienceAway(false);
+        if (std::exchange(m_audiencePending, false))
+            m_toolbar->setAudienceVisible(true);
     }
     updateWindowTitle();
+}
+
+void MainWindow::setClassMode(bool on) {
+    m_classMode = on;
+    m_audiencePending = false;
+    if (!m_toolbar || !m_stack)
+        return;
+    if (on && m_stack->currentWidget() != m_container)
+        m_audiencePending = true;
+    else
+        m_toolbar->setAudienceVisible(on);
 }
 
 bool MainWindow::saveAndShowHome() {
@@ -1149,7 +1164,10 @@ void MainWindow::showHomePage() {
         m_canvas->waitForAutosave(); // en la biblioteca se renombra y mueve: nada debe quedar escribiéndose
     if (m_toolbar) {
         m_toolbar->closeTransientPopovers();
-        m_toolbar->setAudienceVisible(false);
+        if (m_classMode)
+            m_toolbar->setAudienceAway(true);
+        else
+            m_toolbar->setAudienceVisible(false);
     }
     if (m_stack) {
         m_homeScreen->setDarkMode(savedThemeMode() == ThemeDark); // pudo cambiar en los Ajustes del editor

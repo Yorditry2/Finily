@@ -58,6 +58,35 @@ void runSplitCheck(MainWindow& window, const QString& docA, const QString& out);
 #include <malloc.h>
 #endif
 
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+#include <QSocketNotifier>
+#include <csignal>
+#include <fcntl.h>
+#include <unistd.h>
+
+// «Iniciar clase» y «Terminar clase» avisan con SIGUSR1 y SIGUSR2: así no hay que buscar el botón.
+static int classPipe[2] = {-1, -1};
+
+static void listenForClass(finily::MainWindow& window) {
+    if (pipe2(classPipe, O_CLOEXEC | O_NONBLOCK) != 0)
+        return;
+    auto* notifier = new QSocketNotifier(classPipe[0], QSocketNotifier::Read, &window);
+    QObject::connect(notifier, &QSocketNotifier::activated, &window, [&window] {
+        char order = 0;
+        while (read(classPipe[0], &order, 1) == 1)
+            window.setClassMode(order == '1');
+    });
+    struct sigaction action = {};
+    action.sa_flags = SA_RESTART;
+    action.sa_handler = [](int signal) {
+        const char order = signal == SIGUSR1 ? '1' : '0';
+        [[maybe_unused]] const auto sent = write(classPipe[1], &order, 1);
+    };
+    sigaction(SIGUSR1, &action, nullptr);
+    sigaction(SIGUSR2, &action, nullptr);
+}
+#endif
+
 int main(int argc, char* argv[]) {
 #ifdef __GLIBC__
     // Guardar, dibujar y las miniaturas usan varios hilos y cada uno abriría su propia reserva de memoria,
@@ -128,6 +157,9 @@ int main(int argc, char* argv[]) {
         window.openInitialFile(path);
     else if (firstLaunch)
         window.showWelcome();
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+    listenForClass(window);
+#endif
 
 #ifdef FINILY_DEV_SNAPSHOTS
     // Solo desarrollo: FINILY_SNAPSHOT=archivo.png guarda una captura de la

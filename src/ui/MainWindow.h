@@ -52,6 +52,8 @@ public:
     // si no hay archivo válido, arranca limpio en la pantalla de inicio.
     void openInitialFile(const QString& path);
     void applyImeBottomInset(int logicalPx);
+    // Modo clase: muestra la hoja a los alumnos (al abrir una, si se está en la biblioteca) y no los corta al cambiar de hoja.
+    void setClassMode(bool on);
 #ifdef FINILY_DEV_SNAPSHOTS
     void snapshotSplit(const QString& path); // abre la vista dividida con ese archivo al lado
 #endif
@@ -79,6 +81,8 @@ private:
     NewBoardSheet* m_boardSheet = nullptr; // las mismas del Inicio, encima de la clase
     NewNotebookSheet* m_notebookSheet = nullptr;
     bool m_closeWithoutSaving = false;
+    bool m_classMode = false;
+    bool m_audiencePending = false; // falta abrir una hoja que mostrar
     bool openInReusableOrNewTab(const std::function<bool()>& loader);
     void openHomeSettings();
     void launchNewDocument(const NewDocumentSpec& spec);

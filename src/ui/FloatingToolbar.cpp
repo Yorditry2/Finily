@@ -1222,6 +1222,7 @@ void FloatingToolbar::setAudienceVisible(bool visible) {
         return;
     }
     m_audience = new AudienceView(m_canvas, this);
+    m_audienceAway = false;
     static_cast<AudiencePill*>(m_audiencePill)->setPaused(false);
     positionAll();
     connect(m_audience, &AudienceView::closed, this, [this] {
@@ -1236,6 +1237,14 @@ void FloatingToolbar::setAudienceVisible(bool visible) {
         m_audience->showAsWindow(window());
         showToast(tr("Comparte la ventana «Alumnos — Finily»"));
     }
+}
+
+void FloatingToolbar::setAudienceAway(bool away) {
+    if (!m_audience || (away ? m_audience->isFrozen() : !m_audienceAway))
+        return;
+    m_audienceAway = away;
+    m_audience->setFrozen(away);
+    static_cast<AudiencePill*>(m_audiencePill)->setPaused(away);
 }
 
 void FloatingToolbar::stepAudience(bool forward) {
