@@ -1279,6 +1279,49 @@ private slots:
         QCOMPARE(order(), QPair(1, 2));
     }
 
+    // Con el lápiz óptico: tras elegir en la barra, la ventana muestra el puntero de escribir y no la flecha.
+    void penPointerComesBackFromTheBars() {
+        const ScopedTestPaths paths;
+        QWidget window;
+        window.resize(1200, 760);
+        CanvasWidget c(&window);
+        c.resize(window.size());
+        c.newDocument();
+        FloatingToolbar bar(&c, &window);
+        bar.resize(window.size());
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        QWindow* const native = window.windowHandle();
+        static const QPointingDevice stylus(QStringLiteral("pen"), 0xF3, QInputDevice::DeviceType::Stylus,
+                                            QPointingDevice::PointerType::Pen,
+                                            QPointingDevice::Capability::Position | QInputDevice::Capability::Pressure, 1, 3);
+        const auto hover = [&](const QPoint& at) { // como Qt: el lápiz que nadie acepta llega como ratón
+            QTabletEvent ev(QEvent::TabletMove, &stylus, at, native->mapToGlobal(at), 0, 0, 0, 0, 0, 0,
+                            Qt::NoModifier, Qt::NoButton, Qt::NoButton);
+            ev.ignore();
+            QApplication::sendEvent(native, &ev);
+            if (!ev.isAccepted())
+                QTest::mouseMove(native, at);
+            QCoreApplication::processEvents();
+            return ev.isAccepted();
+        };
+        const auto* tools = bar.findChild<EditorToolsBar*>();
+        QVERIFY(tools && tools->isVisible());
+        const QPoint onBar = tools->mapTo(&window, tools->rect().center()), onSheet(600, 400);
+        hover(onSheet);
+        for (int i = 0; i < 2; ++i) {
+            hover(onBar);
+            bar.selectTool(ToolType::Select);
+            hover(onSheet);
+            QCOMPARE(native->cursor().shape(), Qt::ArrowCursor);
+            hover(onBar);
+            bar.selectTool(ToolType::Pen);
+            hover(onSheet);
+            QCOMPARE(native->cursor().shape(), Qt::BitmapCursor);
+            QVERIFY(hover(onSheet + QPoint(20, 20))); // ya dentro, solo cuenta el lápiz
+        }
+    }
+
     // Con una sola pantalla es una ventana normal, para compartirla; con dos, llena la otra.
     void audienceOpensWhereItFits() {
         const ScopedTestPaths paths;

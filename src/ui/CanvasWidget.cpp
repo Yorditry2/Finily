@@ -2797,6 +2797,10 @@ void CanvasWidget::tabletEvent(QTabletEvent* event) {
         updateHoverCursors(screenToWorld(event->position()), useEraser);
         updateCursorShape();
     }
+    // Al volver de una barra, Qt solo cambia el puntero de la ventana si le llega un ratón:
+    // sin aceptar este, lo crea él (mouseMoveEvent lo descarta) y deja de verse la flecha de la barra.
+    if (!tabletUi() && !underMouse())
+        event->ignore();
 }
 
 CanvasWidget::HoveredPdfLink CanvasWidget::pdfLinkAtWorld(const QPointF& world) const {

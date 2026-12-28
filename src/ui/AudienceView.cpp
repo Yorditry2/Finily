@@ -146,8 +146,10 @@ bool AudienceView::eventFilter(QObject* watched, QEvent* event) {
         if (canvas) {
             const auto* at = static_cast<QSinglePointEvent*>(event);
             movePointer(at->position(), at->buttons() != Qt::NoButton);
-        } else if (watched->isWidgetType() && m_canvas && !m_canvas->isAncestorOf(static_cast<QWidget*>(watched))) {
-            fadePointer(0.0);
+        } else if (watched->isWidgetType() && m_canvas) { // una barra; no lo de dentro del lienzo ni la ventana que lo lleva
+            auto* widget = static_cast<QWidget*>(watched);
+            if (!m_canvas->isAncestorOf(widget) && !widget->isAncestorOf(m_canvas))
+                fadePointer(0.0);
         }
         break;
     case QEvent::CursorChange:

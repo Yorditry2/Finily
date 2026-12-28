@@ -1727,6 +1727,7 @@ bool CanvasWidget::insertStickerFile(const QString& filePath) {
     m_tool = ToolType::Select;
     invalidateStaticCache();
     saveAutosave();
+    updateCursorShape();
     emit stateChanged();
     return true;
 }
