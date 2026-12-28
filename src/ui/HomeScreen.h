@@ -279,10 +279,12 @@ private:
     std::future<void> m_pdfImportFuture;
     std::shared_ptr<std::atomic_bool> m_alive = std::make_shared<std::atomic_bool>(true);
 
-    // Tienda: se crea la primera vez que se abre.
+    // Tienda: conectada al catálogo remoto en GitHub Releases.
     void filterStore();
+    void syncStoreCardsStatus();
     SegControl* m_storeCategories = nullptr; // 0 = todas
-    QVector<int> m_storeCategoryIds;         // categoría real de cada pestaña (sin las vacías)
+    QStringList m_storeCategoryNames;        // categorías reales presentes en el catálogo
+    QString m_storeCatalogKey;               // firma de IDs para reconstruir solo si cambió el catálogo
     QVector<StoreCard*> m_storeCards;
 
     ViewMode m_viewMode = ViewMode::Todos;

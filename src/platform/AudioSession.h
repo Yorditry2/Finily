@@ -15,6 +15,7 @@ namespace finily {
 
 // Controlador multiplataforma de grabación de voz de clase y reproducción ligera.
 // Android: delega en FinilyAudioService (ForegroundService de micrófono, sigue con pantalla apagada).
+// Windows: usa MCI waveaudio nativo (winmm.dll del sistema, sin DLLs extra).
 // Linux escritorio: usa pw-record/arecord y ffplay/pw-play/aplay si están disponibles.
 class AudioSession : public QObject {
     Q_OBJECT
@@ -72,7 +73,7 @@ private:
     double m_speed = 1.0;
 
     QTimer m_tick;
-#ifndef Q_OS_ANDROID
+#if !defined(Q_OS_ANDROID) && !defined(Q_OS_WIN)
     QProcess* m_recProc = nullptr;
     QProcess* m_playProc = nullptr;
     QElapsedTimer m_playClock;

@@ -1147,6 +1147,7 @@ void CanvasWidget::loadToolBanksAndSettings() {
         : settings->value(QStringLiteral("ink/palmRejection"), true).toBool();
     m_palmRejectionEnabled = palmDef;
     m_tabletPointerVisible = settings->value(QStringLiteral("tablet/showPointer"), false).toBool();
+    m_desktopPointerVisible = settings->value(QStringLiteral("cursor/customEnabled"), true).toBool();
     m_streamMode = settings->value(QStringLiteral("render/streamMode"), false).toBool();
     if (qgetenv("FINILY_INK_PACING").isEmpty())
         m_inkFramePacing = tabletUi() || m_streamMode;
@@ -1537,6 +1538,15 @@ void CanvasWidget::setTabletPointerVisible(bool visible) {
         clearPenCursor();
     updateCursorShape();
     update();
+    emit stateChanged();
+}
+
+void CanvasWidget::setDesktopPointerVisible(bool visible) {
+    if (m_desktopPointerVisible == visible)
+        return;
+    m_desktopPointerVisible = visible;
+    writeAppSetting(QStringLiteral("cursor/customEnabled"), visible);
+    updateCursorShape();
     emit stateChanged();
 }
 
@@ -3351,13 +3361,17 @@ void CanvasWidget::updateCursorShape() {
     } else if (m_tool == ToolType::Pen || m_tool == ToolType::Ballpoint
                || m_tool == ToolType::Highlighter || m_tool == ToolType::Fill
                || m_tool == ToolType::Laser) {
-        const QColor col = (m_tool == ToolType::Laser) ? m_laserColor : m_color;
-        key.kind = 7;
-        key.tool = int(m_tool);
-        key.color = col.rgba();
-        key.darkSheet = isCurrentSheetDark();
-        key.size = m_tool == ToolType::Laser ? std::clamp(int(std::lround(5.0 * laserScale())), 3, 24) : m_cursorSize;
-        key.style = m_cursorStyle;
+        if (!tabletUi() && !m_desktopPointerVisible && !m_presentationMode && m_tool != ToolType::Laser) {
+            key.kind = 5;
+        } else {
+            const QColor col = (m_tool == ToolType::Laser) ? m_laserColor : m_color;
+            key.kind = 7;
+            key.tool = int(m_tool);
+            key.color = col.rgba();
+            key.darkSheet = isCurrentSheetDark();
+            key.size = m_tool == ToolType::Laser ? std::clamp(int(std::lround(5.0 * laserScale())), 3, 24) : m_cursorSize;
+            key.style = m_cursorStyle;
+        }
     } else if (m_tool == ToolType::Select) {
         key.kind = 0;
     } else if (m_tool == ToolType::Text) {

@@ -22,6 +22,7 @@ struct StickerTemplate {
     QString id;
     QString title;
     QString category; // "Física", "Mis ★"…
+    QString courseId; // Curso en Fórmulas si vino de la Tienda (p. ej. "geometria")
     QStringList keywords;
     QString formula;
     bool isCustom = false;
@@ -41,6 +42,7 @@ struct InstantiatedSticker {
 
 QVector<StickerTemplate> allStickerTemplates();
 std::optional<StickerTemplate> findStickerTemplate(const QString& id);
+void invalidateStoreStickersCache();
 
 InstantiatedSticker instantiateSticker(const StickerTemplate& tpl,
                                        const QPointF& centerWorld,

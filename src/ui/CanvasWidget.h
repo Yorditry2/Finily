@@ -238,6 +238,8 @@ public:
     void setPresentationMode(bool enabled);
     bool tabletPointerVisible() const { return m_tabletPointerVisible; }
     void setTabletPointerVisible(bool visible);
+    bool desktopPointerVisible() const { return m_desktopPointerVisible; }
+    void setDesktopPointerVisible(bool visible);
     bool streamMode() const { return m_streamMode; }
     void setStreamMode(bool enabled);
 
@@ -1161,6 +1163,7 @@ private:
     bool m_touchSelectionActive = false;
     bool m_presentationMode = false;
     bool m_tabletPointerVisible = false;
+    bool m_desktopPointerVisible = true;
     bool m_streamMode = false;
     QRect m_lastShapeDirtyRect;
     QRect m_lastLassoDirtyRect;

@@ -1,0 +1,103 @@
+{
+  "version": 1,
+  "packs": [
+    {
+      "id": "dibujos-geometria",
+      "kind": "drawings",
+      "category": "Ciencias",
+      "courseId": "geometria",
+      "name": "Dibujos de Geometría",
+      "subtitle": "31 esquemas vectoriales",
+      "itemCount": 31,
+      "preview": "geometria",
+      "asset": "geometria.json",
+      "url": "https://github.com/Yorditry2/Finily/releases/download/tienda-v1/geometria.json",
+      "sizeBytes": 50968,
+      "sha256": "cacf7414d49799cf8d9a1795e4b8c2cb4f917d2f68521d891a180445370bcfec"
+    },
+    {
+      "id": "dibujos-biologia",
+      "kind": "drawings",
+      "category": "Ciencias",
+      "courseId": "biologia",
+      "name": "Dibujos de Biología",
+      "subtitle": "3 esquemas vectoriales",
+      "itemCount": 3,
+      "preview": "biologia",
+      "asset": "biologia.json",
+      "url": "https://github.com/Yorditry2/Finily/releases/download/tienda-v1/biologia.json",
+      "sizeBytes": 8128,
+      "sha256": "2726fd8b81d0aff0da1fe397e3aeb604112cc3b9435801c42e405905e63abe6c"
+    },
+    {
+      "id": "dibujos-quimica",
+      "kind": "drawings",
+      "category": "Ciencias",
+      "courseId": "quimica",
+      "name": "Dibujos de Química",
+      "subtitle": "3 esquemas vectoriales",
+      "itemCount": 3,
+      "preview": "quimica",
+      "asset": "quimica.json",
+      "url": "https://github.com/Yorditry2/Finily/releases/download/tienda-v1/quimica.json",
+      "sizeBytes": 2964,
+      "sha256": "e036104869f311398e8d7ed14702fe06376e80e768ccd523d94d079a0b5cafdd"
+    },
+    {
+      "id": "plantilla-plano-cartesiano",
+      "kind": "template",
+      "category": "Ciencias",
+      "courseId": "",
+      "name": "Plano cartesiano",
+      "subtitle": "Plantilla A4",
+      "itemCount": 1,
+      "preview": "axes",
+      "asset": "plano-cartesiano.svg",
+      "url": "https://github.com/Yorditry2/Finily/releases/download/tienda-v1/plano-cartesiano.svg",
+      "sizeBytes": 9032,
+      "sha256": "8c1cbfe1d031b4ddce096edd3de1deabf91b096fb51a0bf62189b8c0e86242ba"
+    },
+    {
+      "id": "plantilla-papel-polar",
+      "kind": "template",
+      "category": "Ciencias",
+      "courseId": "",
+      "name": "Papel polar",
+      "subtitle": "Plantilla A4",
+      "itemCount": 1,
+      "preview": "polar",
+      "asset": "papel-polar.svg",
+      "url": "https://github.com/Yorditry2/Finily/releases/download/tienda-v1/papel-polar.svg",
+      "sizeBytes": 4372,
+      "sha256": "07aaab034b0eaefc6ef8bd3e5154e0f3aa61cc3c1948ef6442236c804233730d"
+    },
+    {
+      "id": "plantilla-quimica-organica",
+      "kind": "template",
+      "category": "Ciencias",
+      "courseId": "",
+      "name": "Química orgánica",
+      "subtitle": "Plantilla A4 hexagonal",
+      "itemCount": 1,
+      "preview": "hexagons",
+      "asset": "quimica-organica.svg",
+      "url": "https://github.com/Yorditry2/Finily/releases/download/tienda-v1/quimica-organica.svg",
+      "sizeBytes": 43428,
+      "sha256": "b0e7013d139914349fa82ce7d3485f52fe13e9c7aae80cfa5ede3705fac176ad"
+    },
+    {
+      "id": "plantilla-pentagrama",
+      "kind": "template",
+      "category": "Crear",
+      "courseId": "",
+      "name": "Pentagrama",
+      "subtitle": "Plantilla A4 (10 sistemas)",
+      "itemCount": 1,
+      "preview": "music",
+      "asset": "pentagrama.svg",
+      "url": "https://github.com/Yorditry2/Finily/releases/download/tienda-v1/pentagrama.svg",
+      "sizeBytes": 6096,
+      "sha256": "c018c19c7089648faff7328154d08eac2b31c37ef5147bca104ef94bb2fd7723"
+    }
+  ]
+}

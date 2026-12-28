@@ -543,8 +543,12 @@ void EditorTopBar::rebuildHits() {
                                            {HitKind::Layers, QStringLiteral("layers")},
                                            {HitKind::Pages, QStringLiteral("pages")},
                                            {HitKind::More, QStringLiteral("more")}}
-        : QVector<QPair<HitKind, QString>>{{HitKind::Split, {}}, {HitKind::Paper, QStringLiteral("paper")},
-                                           {HitKind::Export, QStringLiteral("export")}, {HitKind::Gear, QStringLiteral("gear")}};
+        : QVector<QPair<HitKind, QString>>{{HitKind::Layers, QStringLiteral("layers")},
+                                           {HitKind::Split, {}},
+                                           {HitKind::Paper, QStringLiteral("paper")},
+                                           {HitKind::Export, QStringLiteral("export")},
+                                           {HitKind::More, QStringLiteral("more")},
+                                           {HitKind::Gear, QStringLiteral("gear")}};
     constexpr int kHistoryW = 5 + 40 + 1 + 40 + 5, kIslandGap = 8;
     const int kActionsW = 5 + int(actions.size()) * 41 - 1 + 5;
     const int rightUsed = kActionsW + kHistoryW + kIslandGap + (winCtrls ? 108 : 0);
@@ -1060,6 +1064,13 @@ QRect EditorTopBar::paperButtonRect() const {
         if (h.kind == HitKind::Paper)
             return QRect(mapTo(parentWidget(), h.rect.topLeft().toPoint()), h.rect.size().toSize());
     return QRect(width() - 180, 50, 40, 40);
+}
+
+QRect EditorTopBar::layersButtonRect() const {
+    for (const auto& h : m_hits)
+        if (h.kind == HitKind::Layers)
+            return QRect(mapTo(parentWidget(), h.rect.topLeft().toPoint()), h.rect.size().toSize());
+    return QRect(width() - 260, 50, 40, 40);
 }
 
 // ---------------- EditorDocsPopover ----------------

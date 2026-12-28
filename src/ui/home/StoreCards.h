@@ -1,48 +1,35 @@
 #pragma once
 
+#include "engine/StoreCatalog.h"
 #include "ui/home/ObjectCard.h"
 
 namespace finily {
-
-// Una plantilla de la Tienda. Las que ya trae la app van con `included`; las demás son solo un avance.
-struct StoreTemplate {
-    using Paint = void (*)(class StorePen&);
-
-    // Cómo pasa el dibujo, pensado de pie, a una hoja acostada.
-    enum class Wide {
-        Spread, // las columnas se ensanchan
-        Crop,   // cuadrículas: mismo dibujo, más cerca
-        Whole,  // lo redondo: entero y centrado
-    };
-
-    int category = 0;
-    QString name;
-    Paint paint = nullptr;
-    bool included = false;
-    Wide wide = Wide::Spread;
-};
-
-const QStringList& storeCategories();
-const QVector<StoreTemplate>& storeTemplates();
 
 class StoreCard : public ObjectCard {
     Q_OBJECT
 
 public:
-    explicit StoreCard(const StoreTemplate& item, QWidget* parent = nullptr);
-    int category() const { return m_item.category; }
+    explicit StoreCard(const StorePackInfo& pack, QWidget* parent = nullptr);
+
+    const StorePackInfo& pack() const { return m_pack; }
+    QString packId() const { return m_pack.id; }
+    QString category() const { return m_pack.category; }
+    void setStatus(bool installed, bool downloading, int progress);
 
 signals:
-    void picked(bool included);
+    void picked(const QString& packId);
 
 protected:
     void paintTile(QPainter& painter, const QRectF& tile) override;
-    QString nameText() const override { return m_item.name; }
+    QString nameText() const override { return m_pack.name; }
     QString detailText() const override;
-    void activate() override { emit picked(m_item.included); }
+    void activate() override { emit picked(m_pack.id); }
 
 private:
-    const StoreTemplate& m_item;
+    StorePackInfo m_pack;
+    bool m_installed = false;
+    bool m_downloading = false;
+    int m_progress = -1;
 };
 
 } // namespace finily

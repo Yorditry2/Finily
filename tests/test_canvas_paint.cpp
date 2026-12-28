@@ -3536,6 +3536,65 @@ private slots:
         QVERIFY(!c.streamMode());
         QVERIFY(!readAppSetting(QStringLiteral("render/streamMode"), true).toBool());
     }
+
+    void desktopUnlocksPresentationPaperLayersAndPointerToggle() {
+        const ScopedTestPaths paths;
+        const bool hadTablet = qEnvironmentVariableIsSet("FINILY_TABLET");
+        const QByteArray oldTablet = qgetenv("FINILY_TABLET");
+        qunsetenv("FINILY_TABLET");
+        auto restore = qScopeGuard([hadTablet, oldTablet] {
+            if (hadTablet)
+                qputenv("FINILY_TABLET", oldTablet);
+            else
+                qunsetenv("FINILY_TABLET");
+        });
+
+        QWidget host;
+        host.resize(1280, 800);
+        CanvasWidget c(&host);
+        c.setGeometry(host.rect());
+        c.newDocument();
+        FloatingToolbar bar(&c, &host);
+        bar.setGeometry(host.rect());
+        bar.setNotebookTabs({{"PC", false, true, false, false, {}}});
+        host.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&host));
+
+        auto* top = bar.findChild<EditorTopBar*>();
+        auto* paper = bar.findChild<EditorPaperSheet*>();
+        auto* layers = bar.findChild<EditorLayersPopover*>();
+        QVERIFY(top && paper && layers);
+        QVERIFY(!top->layersButtonRect().isEmpty());
+
+        // Capas accesible desde PC.
+        bar.toggleLayers();
+        QVERIFY(layers->isVisible());
+        bar.closeTransientPopovers();
+        QVERIFY(!layers->isVisible());
+
+        // Diseñador de papel en vivo accesible desde PC.
+        emit top->paperRequested(top->paperButtonRect());
+        QVERIFY(paper->isVisible());
+        bar.closeOpenModal();
+        QVERIFY(!paper->isVisible());
+
+        // Modo enfoque funciona en PC.
+        bar.setPresentationMode(true);
+        QVERIFY(bar.presentationMode());
+        QVERIFY(c.presentationMode());
+        QVERIFY(!top->isVisible());
+        bar.setPresentationMode(false);
+        QVERIFY(!bar.presentationMode());
+        QVERIFY(top->isVisible());
+
+        // Puntero adaptable desactivable y persistente en PC.
+        QVERIFY(c.desktopPointerVisible());
+        c.setDesktopPointerVisible(false);
+        QVERIFY(!c.desktopPointerVisible());
+        QVERIFY(!readAppSetting(QStringLiteral("cursor/customEnabled"), true).toBool());
+        c.setDesktopPointerVisible(true);
+        QVERIFY(c.desktopPointerVisible());
+    }
 };
 
 QTEST_MAIN(TestCanvasPaint)

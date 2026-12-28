@@ -103,6 +103,7 @@ public:
     bool handleEscape();
     void setPresentationMode(bool enabled);
     bool presentationMode() const { return m_presentMode; }
+    void toggleLayers();
 
     void importPdfDialog();
     void exportPdfDialog();
@@ -184,6 +185,7 @@ private:
     void openPaperPanel(const QRect& anchorRect);
     void openAudioPanel(const QRect& anchorRect);
     void openLayersPopover(const QRect& anchorRect);
+    void toggleMagnifier();
     void showSheetMenu(const QPoint& globalPos, const QPointF& world);
     void openColorPopover(ToolType tool, const QRect& anchorRect);
     void openSelectionColor(const QRect& anchorRect);

@@ -9,6 +9,7 @@
 #include "ui/editor/ElementsThumbs.h"
 #include "ui/home/HomeTheme.h"
 #include "engine/SealLibrary.h"
+#include "engine/StoreCatalog.h"
 
 #include <QApplication>
 #include <QFile>
@@ -37,6 +38,7 @@ struct ElementItem {
     QString id;    // ruta, texto del sello, paquete de la Tienda o acción
     QString text;
     QString sub;
+    QString actionLabel; // vacío = «Quitar» / «Agregar»
     QColor color;
     bool own = false;      // suyo: se puede quitar
     bool favorite = false;
@@ -174,7 +176,10 @@ protected:
                 fillRound(p, pill, 17.0, it.on ? (hov ? m_pal.fill2 : m_pal.fill1) : (hov ? m_pal.accent.lighter(112) : m_pal.accent));
                 p.setFont(editorFont(14.0, QFont::DemiBold));
                 p.setPen(it.on ? m_pal.text : m_pal.accentFg);
-                p.drawText(pill, Qt::AlignCenter, it.on ? QStringLiteral("Quitar") : QStringLiteral("Agregar"));
+                const QString pillText = it.actionLabel.isEmpty()
+                    ? (it.on ? QStringLiteral("Quitar") : QStringLiteral("Agregar"))
+                    : it.actionLabel;
+                p.drawText(pill, Qt::AlignCenter, pillText);
                 break;
             }
             case ElementItem::Button:
@@ -454,6 +459,37 @@ EditorElementsPanel::EditorElementsPanel(CanvasWidget* canvas, QWidget* parent)
 
     m_menuAnchor = new QWidget(this);
     m_menuAnchor->hide();
+
+    auto& store = StoreCatalog::instance();
+    const auto refreshIfStore = [this] {
+        if (m_store)
+            rebuild();
+    };
+    connect(&store, &StoreCatalog::catalogLoadingChanged, this, refreshIfStore);
+    connect(&store, &StoreCatalog::catalogUpdated, this, refreshIfStore);
+    connect(&store, &StoreCatalog::catalogError, this, refreshIfStore);
+    connect(&store, &StoreCatalog::packDownloadProgress, this, [this](const QString&, int) {
+        if (m_store)
+            rebuild();
+    });
+    connect(&store, &StoreCatalog::packInstalled, this, [this](const QString& packId) {
+        if (const auto info = StoreCatalog::instance().findPack(packId);
+            info && info->kind == StorePackKind::Drawings && !info->courseId.isEmpty()) {
+            setLibraryPackOn(QStringLiteral("for:") + info->courseId, true);
+        }
+        m_library->refresh();
+        if (m_store)
+            rebuild();
+    });
+    connect(&store, &StoreCatalog::packRemoved, this, [this](const QString&) {
+        m_library->refresh();
+        if (m_store)
+            rebuild();
+    });
+    connect(&store, &StoreCatalog::packError, this, [this](const QString&, const QString&) {
+        if (m_store)
+            rebuild();
+    });
 }
 
 EditorElementsPanel::~EditorElementsPanel() = default;
@@ -509,6 +545,8 @@ bool EditorElementsPanel::goBack() {
 
 void EditorElementsPanel::setStore(bool on) {
     m_store = on;
+    if (on)
+        StoreCatalog::instance().refreshCatalog();
     {
         const QSignalBlocker blocker(m_search);
         m_search->clear();
@@ -909,12 +947,66 @@ void EditorElementsPanel::rebuildStore(QVector<ElementItem>& items, qreal& y) {
         y += 76.0;
         return items.last();
     };
+    auto& store = StoreCatalog::instance();
+    const auto addRemoteDrawings = [&] {
+        QVector<StorePackInfo> drawingPacks;
+        for (const StorePackInfo& p : store.packs())
+            if (p.kind == StorePackKind::Drawings)
+                drawingPacks.append(p);
+        if (drawingPacks.isEmpty()) {
+            if (store.isLoading()) {
+                items.append(elementNote(QStringLiteral("Cargando paquetes de GitHub…"), y));
+            } else {
+                const QString msg = store.lastError().isEmpty()
+                    ? QStringLiteral("No hay paquetes de dibujos disponibles por ahora.")
+                    : store.lastError();
+                items.append(elementNote(msg, y));
+                items.append(elementButton(QStringLiteral("store:retry"), QStringLiteral("Reintentar"), y));
+            }
+            return;
+        }
+        for (const StorePackInfo& pack : std::as_const(drawingPacks)) {
+            const bool installed = store.isInstalled(pack.id);
+            const bool downloading = store.isDownloading(pack.id);
+            const int pct = store.downloadProgress(pack.id);
+            ElementItem it;
+            it.kind = ElementItem::Pack;
+            it.rect = QRectF(kElLeft, y, kElInner, 68.0);
+            it.id = QStringLiteral("store:") + pack.id;
+            const QString statusLine = downloading
+                ? QStringLiteral("Descargando %1%…").arg(std::max(0, pct))
+                : installed ? QStringLiteral("Instalado · %1").arg(pack.subtitle)
+                            : QStringLiteral("%1 · %2").arg(pack.subtitle, formatStoreSize(pack.sizeBytes));
+            it.sub = pack.name + QLatin1Char('\n') + statusLine;
+            it.on = installed;
+            it.actionLabel = downloading ? QStringLiteral("%1%").arg(std::max(0, pct))
+                           : installed ? QStringLiteral("Quitar")
+                                       : QStringLiteral("Descargar");
+            if (pack.courseId == QLatin1String("geometria")) {
+                it.text = QStringLiteral("△");
+                it.color = QColor("#16A34A");
+            } else if (pack.courseId == QLatin1String("biologia")) {
+                it.text = QStringLiteral("ADN");
+                it.color = QColor("#15803D");
+            } else if (pack.courseId == QLatin1String("quimica")) {
+                it.text = QStringLiteral("H₂O");
+                it.color = QColor("#9333EA");
+            } else {
+                it.text = QStringLiteral("↓");
+                it.color = m_pal.accent;
+            }
+            items.append(it);
+            y += 76.0;
+        }
+    };
     if (m_tab == Formulas) {
         for (const FormulaCourse& course : allFormulaCourses()) {
             ElementItem& it = add("for:", course.id, course.name, QStringLiteral("%1 fórmulas").arg(formulaCountForCourse(course.id)));
             it.text = course.badge;
             it.color = course.color;
         }
+        items.append(elementHeader(QStringLiteral("Descargables (GitHub)"), {}, y));
+        addRemoteDrawings();
     } else if (m_tab == Stickers) {
         items.append(elementButton(kNewPack, QStringLiteral("Nuevo paquete"), y));
         y += 10.0;
@@ -933,7 +1025,7 @@ void EditorElementsPanel::rebuildStore(QVector<ElementItem>& items, qreal& y) {
             add("sel:", first.category, first.category, QStringLiteral("%1 sellos").arg(n)).thumbs = {sealThumbKey(first.text, first.color)};
         }
     } else {
-        items.append(elementNote(QStringLiteral("Aquí podrás descargar imágenes y dibujos. Muy pronto."), y));
+        addRemoteDrawings();
     }
 }
 
@@ -1027,7 +1119,9 @@ bool EditorElementsPanel::place(const std::function<bool()>& insert) {
 void EditorElementsPanel::useItem(const ElementItem& item) {
     const PackKind kind = m_tab == Stickers ? PackKind::Stickers : PackKind::Images;
     if (item.kind == ElementItem::Button) {
-        if (item.id == kLooseImage)
+        if (item.id == QLatin1String("store:retry"))
+            StoreCatalog::instance().refreshCatalog(true);
+        else if (item.id == kLooseImage)
             emit imageRequested();
         else
             emit packRequested(kind, {});
@@ -1039,6 +1133,18 @@ void EditorElementsPanel::useItem(const ElementItem& item) {
             if (pack.name == name)
                 return emit packRequested(kind, MediaPack(pack));
     } else if (item.kind == ElementItem::Pack) {
+        if (item.id.startsWith(QLatin1String("store:"))) {
+            const QString packId = item.id.mid(6);
+            auto& store = StoreCatalog::instance();
+            if (store.isDownloading(packId))
+                return;
+            if (store.isInstalled(packId))
+                store.removePack(packId);
+            else
+                store.downloadPack(packId);
+            rebuild();
+            return;
+        }
         setLibraryPackOn(item.id, !item.on);
         rebuild();
     } else if (item.kind == ElementItem::Seal) {

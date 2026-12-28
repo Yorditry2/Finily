@@ -132,6 +132,7 @@ public:
     void startInlineRenameActiveTab();
 
     QRect paperButtonRect() const;
+    QRect layersButtonRect() const;
 
 signals:
     void undoRequested();

@@ -1559,6 +1559,14 @@ void MainWindow::installShortcuts() {
         else
             showFullScreen();
     });
+    addShortcut(QKeySequence("F5"), [this] {
+        if (m_toolbar)
+            m_toolbar->setPresentationMode(!m_toolbar->presentationMode());
+    });
+    addShortcut(QKeySequence("Ctrl+Shift+L"), [this] {
+        if (m_toolbar)
+            m_toolbar->toggleLayers();
+    });
 
     // 1 a 7: los lápices del estuche, en su orden.
     for (int i = 0; i < 7; ++i) {

@@ -77,6 +77,8 @@ add_library(finily_engine STATIC
     src/engine/StickerCatalog.h
     src/engine/StickerCatalog.cpp
     src/engine/StickerLibrary.cpp
+    src/engine/StoreCatalog.h
+    src/engine/StoreCatalog.cpp
     src/engine/FormulaCatalog.h
     src/engine/FormulaCatalog.cpp
     src/engine/SealLibrary.h
@@ -339,6 +341,7 @@ endif()
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/finily-version.txt" "${PROJECT_VERSION}\n")
 
 if(WIN32)
+    target_link_libraries(finily_engine PUBLIC winmm)
     add_executable(finily-setup-ui WIN32 windows/InstallerWindow.cpp windows/finily.rc)
     target_link_libraries(finily-setup-ui PRIVATE finily_welcome Qt6::Svg user32)
     qt_add_resources(finily-setup-ui "finily_setup_logo"
@@ -406,6 +409,8 @@ if(FINILY_BUILD_TESTS)
     finily_add_test(test_math_eval tests/test_math_eval.cpp)
     finily_add_test(test_smart_calc tests/test_smart_calc.cpp)
     finily_add_test(test_library_store tests/test_library_store.cpp)
+    finily_add_test(test_store_catalog tests/test_store_catalog.cpp)
+    target_compile_definitions(test_store_catalog PRIVATE FINILY_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     finily_add_test(test_page_ops tests/test_page_ops.cpp)
     finily_add_test(test_updates tests/test_updates.cpp)
     finily_add_test(test_gpu_canvas tests/test_gpu_canvas.cpp)

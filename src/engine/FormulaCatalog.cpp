@@ -213,10 +213,16 @@ QVector<FormulaEntry> allFormulaEntries() {
     static const QVector<FormulaEntry> kLatex = builtinLatexFormulas();
     QVector<FormulaEntry> all = kLatex;
 
-    // Los dibujos de Física que trae StickerLibrary.
-    for (const StickerTemplate& tpl : allStickerTemplates())
-        if (!tpl.isCustom)
-            all.append(entryForTemplate(tpl, QStringLiteral("fisica"), QStringLiteral("Dibujos")));
+    // Los dibujos de Física que trae StickerLibrary y los packs de la Tienda instalados.
+    for (const StickerTemplate& tpl : allStickerTemplates()) {
+        if (!tpl.isCustom) {
+            const QString course = tpl.courseId.isEmpty() ? QStringLiteral("fisica") : tpl.courseId;
+            const QString topic = (tpl.courseId.isEmpty() || tpl.category.isEmpty())
+                ? QStringLiteral("Dibujos")
+                : tpl.category;
+            all.append(entryForTemplate(tpl, course, topic));
+        }
+    }
     return all;
 }
 

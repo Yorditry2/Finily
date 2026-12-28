@@ -380,23 +380,7 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
         openSettingsModal(QStringLiteral("lapiz"));
     });
     connect(m_topBar, &EditorTopBar::pagesRequested, this, &FloatingToolbar::pagesMenuRequested);
-    connect(m_topBar, &EditorTopBar::magnifierRequested, this, [this] {
-        if (!m_magnifier)
-            return;
-        closeTransientPopovers();
-        if (m_magnifier->isOpen()) {
-            m_magnifier->closeMagnifier();
-        } else {
-            const int activeRight = width() - m_splitRightWidth;
-            const int mw = std::max(320, activeRight - m_splitLeftOffset);
-            const int mh = m_magnifier->preferredHeight(height());
-            const int minY = (m_topBar && !m_topBar->isHidden()) ? (topBarHeight() + 8) : 14;
-            m_magnifier->setGeometry(m_splitLeftOffset, m_magnifier->preferredY(height(), minY, mh), mw, mh);
-            m_magnifier->openAtDefault();
-        }
-        m_topBar->setMagnifierOpen(m_magnifier->isOpen());
-        positionAll();
-    });
+    connect(m_topBar, &EditorTopBar::magnifierRequested, this, &FloatingToolbar::toggleMagnifier);
     connect(m_topBar, &EditorTopBar::layersRequested, this, &FloatingToolbar::openLayersPopover);
     connect(m_topBar, &EditorTopBar::moreRequested, this, &FloatingToolbar::openMoreMenu);
     connect(m_topBar, &EditorTopBar::swipedUp, this, [this] { setTopHidden(true); });
@@ -1077,10 +1061,6 @@ bool FloatingToolbar::handleEscape() {
 }
 
 void FloatingToolbar::setPresentationMode(bool enabled) {
-    if (!tabletUi()) {
-        m_presentMode = false;
-        return;
-    }
     if (m_presentMode == enabled)
         return;
     m_presentMode = enabled;
@@ -1093,6 +1073,29 @@ void FloatingToolbar::setPresentationMode(bool enabled) {
     if (enabled && m_presentPill)
         static_cast<EditorPresentPill*>(m_presentPill)->setCollapsed(false);
     positionAll();
+}
+
+void FloatingToolbar::toggleMagnifier() {
+    if (!m_magnifier)
+        return;
+    closeTransientPopovers();
+    if (m_magnifier->isOpen()) {
+        m_magnifier->closeMagnifier();
+    } else {
+        const int activeRight = width() - m_splitRightWidth;
+        const int mw = std::max(320, activeRight - m_splitLeftOffset);
+        const int mh = m_magnifier->preferredHeight(height());
+        const int minY = (m_topBar && !m_topBar->isHidden()) ? (topBarHeight() + 8) : 14;
+        m_magnifier->setGeometry(m_splitLeftOffset, m_magnifier->preferredY(height(), minY, mh), mw, mh);
+        m_magnifier->openAtDefault();
+    }
+    if (m_topBar)
+        m_topBar->setMagnifierOpen(m_magnifier->isOpen());
+    positionAll();
+}
+
+void FloatingToolbar::toggleLayers() {
+    openLayersPopover(m_topBar ? m_topBar->layersButtonRect() : QRect(width() - 260, 50, 40, 40));
 }
 
 void FloatingToolbar::setNotebookTabs(const QVector<TabEntry>& tabs) {
@@ -1261,7 +1264,7 @@ void FloatingToolbar::openToolPanel(ToolType tool, const QRect& anchorRect) {
 }
 
 void FloatingToolbar::openPaperPanel(const QRect& anchorRect) {
-    if (tabletUi() && m_paperSheet) {
+    if (m_paperSheet) {
         closeTransientPopovers();
         m_paperSheet->setGeometry(rect());
         m_paperSheet->openPaper();
@@ -1504,24 +1507,32 @@ void FloatingToolbar::setTopHidden(bool hidden) {
 }
 
 void FloatingToolbar::openMoreMenu(const QRect& anchor) {
-    enum { Photo, Audio, Present, Stream, Paper, Export, Fit, OneSide, Settings };
+    enum { Photo, Audio, Present, Stream, Magnifier, Paper, Export, Fit, OneSide, Settings };
     QVector<EditorDropdownItem> items;
-#ifdef Q_OS_ANDROID
-    items.append({Photo, tr("Tomar foto"), {}, QStringLiteral("camera")});
-#endif
-    items.append({Audio, tr("Grabar clase"), {}, QStringLiteral("mic")});
+    const bool streamOn = m_canvas && m_canvas->streamMode();
     if (tabletUi()) {
+#ifdef Q_OS_ANDROID
+        items.append({Photo, tr("Tomar foto"), {}, QStringLiteral("camera")});
+#endif
+        items.append({Audio, tr("Grabar clase"), {}, QStringLiteral("mic")});
         items.append({Present, tr("Modo enfoque"), {}, QStringLiteral("expand")});
-        const bool streamOn = m_canvas && m_canvas->streamMode();
         items.append({Stream, streamOn ? tr("Transmisión fluida (activa)") : tr("Modo transmisión (Meet)"),
                       {}, QStringLiteral("refresh")});
+        items.append({Paper, tr("Papel"), {}, QStringLiteral("paper")});
+        items.append({Export, tr("Exportar"), {}, QStringLiteral("export")});
+        items.append({Fit, tr("Centrar la hoja"), {}, QStringLiteral("expand")});
+        if (m_splitLeftOffset > 0 || m_splitRightWidth > 0)
+            items.append({OneSide, tr("Volver a un solo lado"), {}, QStringLiteral("board")});
+        items.append({Settings, tr("Ajustes"), {}, QStringLiteral("gear"), QStringLiteral("ui"), true});
+    } else {
+        items.append({Present, tr("Modo enfoque"), {}, QStringLiteral("expand")});
+        items.append({Stream, streamOn ? tr("Transmisión fluida (activa)") : tr("Modo transmisión (Meet / Zoom)"),
+                      {}, QStringLiteral("refresh")});
+        items.append({Magnifier, (m_magnifier && m_magnifier->isOpen()) ? tr("Cerrar lupa") : tr("Lupa para escribir"),
+                      {}, QStringLiteral("search")});
+        items.append({Audio, tr("Grabar clase"), {}, QStringLiteral("mic")});
+        items.append({Fit, tr("Centrar la hoja"), {}, QStringLiteral("expand"), QStringLiteral("ui"), true});
     }
-    items.append({Paper, tr("Papel"), {}, QStringLiteral("paper")});
-    items.append({Export, tr("Exportar"), {}, QStringLiteral("export")});
-    items.append({Fit, tr("Centrar la hoja"), {}, QStringLiteral("expand")});
-    if (m_splitLeftOffset > 0 || m_splitRightWidth > 0)
-        items.append({OneSide, tr("Volver a un solo lado"), {}, QStringLiteral("board")});
-    items.append({Settings, tr("Ajustes"), {}, QStringLiteral("gear"), QStringLiteral("ui"), true});
     openMenuAt(anchor, items, [this, anchor](int id) {
         switch (id) {
         case Photo: takePhotoAction(); break;
@@ -1536,6 +1547,7 @@ void FloatingToolbar::openMoreMenu(const QRect& anchor) {
                            : tr("Modo transmisión desactivado"));
             break;
         }
+        case Magnifier: toggleMagnifier(); break;
         case Paper: openPaperPanel(anchor); break;
         case Export: exportPdfDialog(); break;
         case Fit: m_canvas->resetViewport(); break;
@@ -1604,7 +1616,7 @@ void FloatingToolbar::positionAll() {
     if (W <= 0 || H <= 0)
         return;
 
-    if (m_presentMode && tabletUi()) {
+    if (m_presentMode) {
         m_strips.clear();
         for (QWidget* w : {static_cast<QWidget*>(m_topBar), m_topLine,
                            static_cast<QWidget*>(m_toolsBar), static_cast<QWidget*>(m_optionsBar),
@@ -1615,7 +1627,7 @@ void FloatingToolbar::positionAll() {
             if (w && w->isVisible())
                 w->hide();
         }
-        if (m_canvas)
+        if (tabletUi() && m_canvas)
             m_canvas->setBarMargins(0, 0);
         if (m_presentPill) {
             if (m_canvas)

@@ -606,11 +606,17 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
             rows.append(Row{Row::Gap});
             toggle(QStringLiteral("tabletPointer"), QStringLiteral("Mostrar puntero al escribir"),
                    m_canvas->tabletPointerVisible());
+        } else {
             rows.append(Row{Row::Gap});
-            title(QStringLiteral("Modo enfoque"));
-            rows.append({Row::Action, QStringLiteral("present"), QStringLiteral("Iniciar modo enfoque")});
-            note(QStringLiteral("Oculta las barras en la tableta mostrando solo tu hoja y el puntero adaptado a cada herramienta."));
+            toggle(QStringLiteral("desktopPointer"), QStringLiteral("Puntero adaptable al escribir"),
+                   m_canvas->desktopPointerVisible());
         }
+        rows.append(Row{Row::Gap});
+        title(QStringLiteral("Modo enfoque"));
+        rows.append({Row::Action, QStringLiteral("present"), QStringLiteral("Iniciar modo enfoque")});
+        note(tabletUi()
+                 ? QStringLiteral("Oculta las barras en la tableta mostrando solo tu hoja y el puntero adaptado a cada herramienta.")
+                 : QStringLiteral("Oculta las barras para presentar solo la hoja y el puntero adaptado a cada herramienta (F5)."));
     } else if (m_section == QLatin1String("rapida")) {
         const NewDocumentSpec quick = LibraryStore::quickNoteSpec();
         const QColor paper = quickPaper(quick);
@@ -681,12 +687,12 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
             toggle(QStringLiteral("androidPinScreen"), QStringLiteral("Bloquear salida accidental (fijar app)"),
                    readAppSetting(QStringLiteral("android/lockTask"), false).toBool());
             note(QStringLiteral("Fijar app bloquea la barra de notificaciones y gestos de salida hasta que desactives esta opción."));
-            rows.append(Row{Row::Gap});
-            title(QStringLiteral("Transmisión (Meet / Zoom)"));
-            toggle(QStringLiteral("streamMode"), QStringLiteral("Optimizar para transmisión"),
-                   m_canvas && m_canvas->streamMode());
-            note(QStringLiteral("Fija el ritmo en 60 Hz, pausa GIFs animados y suaviza el zoom para evitar tirones al compartir pantalla."));
         }
+        rows.append(Row{Row::Gap});
+        title(QStringLiteral("Transmisión (Meet / Zoom)"));
+        toggle(QStringLiteral("streamMode"), QStringLiteral("Optimizar para transmisión"),
+               m_canvas && m_canvas->streamMode());
+        note(QStringLiteral("Fija el ritmo en 60 Hz, pausa GIFs animados y suaviza el zoom para evitar tirones al compartir pantalla."));
         title(QStringLiteral("Documentos abiertos"));
         segments(QStringLiteral("openDocs"), QStringLiteral("Mostrar arriba"),
                  {QStringLiteral("Solo el actual"), QStringLiteral("Todos")},
@@ -708,18 +714,17 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
         title(QStringLiteral("Siempre iguales"));
         static constexpr const char* kFixed[][2] = {
             {"Tomar un lápiz del estuche", "1 a 7"}, {"Buscar en Elementos", "Ctrl K"},
+            {"Capas", "Ctrl Shift L"}, {"Modo enfoque", "F5"},
             {"Exportar", "Ctrl E"}, {"Copiar", "Ctrl C"}, {"Pegar", "Ctrl V"}, {"Agrupar", "Ctrl G"}, {"Deshacer", "Ctrl Z"}, {"Rehacer", "Ctrl Y"}};
         for (const auto& fixed : kFixed)
             rows.append({Row::Key, {}, QString::fromUtf8(fixed[0]), QString::fromLatin1(fixed[1])});
     } else if (m_section == QLatin1String("avanzado")) {
-        if (tabletUi()) {
-            title(QStringLiteral("Imán entre figuras"));
-            const SmartGuideOptions options = m_canvas ? m_canvas->smartGuideOptions() : SmartGuideOptions{};
-            segments(QStringLiteral("rest"), QStringLiteral("Fuerza"),
-                     {QStringLiteral("No"), QStringLiteral("Suave"), QStringLiteral("Normal"), QStringLiteral("Fuerte")},
-                     options.restOnShapes ? options.restStrength + 1 : 0);
-            note(QStringLiteral("Al mover una figura, se apoya en el lado de otra y toma su inclinación."));
-        }
+        title(QStringLiteral("Imán entre figuras"));
+        const SmartGuideOptions options = m_canvas ? m_canvas->smartGuideOptions() : SmartGuideOptions{};
+        segments(QStringLiteral("rest"), QStringLiteral("Fuerza"),
+                 {QStringLiteral("No"), QStringLiteral("Suave"), QStringLiteral("Normal"), QStringLiteral("Fuerte")},
+                 options.restOnShapes ? options.restStrength + 1 : 0);
+        note(QStringLiteral("Al mover una figura, se apoya en el lado de otra y toma su inclinación."));
         title(QStringLiteral("Apuntes de un PDF"));
         segments(QStringLiteral("notePlacement"), QStringLiteral("Hoja de cada apunte"),
                  {QStringLiteral("Automática"), QStringLiteral("Nueva"), QStringLiteral("Compartida")},
@@ -841,6 +846,7 @@ void EditorSettingsModal::onToggled(const QString& id, bool on) {
     if (id == QLatin1String("hold")) m_canvas->setHoldToShapeEnabled(on);
     else if (id == QLatin1String("streamMode")) m_canvas->setStreamMode(on);
     else if (id == QLatin1String("tabletPointer")) m_canvas->setTabletPointerVisible(on);
+    else if (id == QLatin1String("desktopPointer")) m_canvas->setDesktopPointerVisible(on);
     else if (id == QLatin1String("guides")) m_canvas->setSmartGuidesEnabled(on);
     else if (id == QLatin1String("calc")) m_canvas->setSmartCalcEnabled(on);
     else if (id == QLatin1String("formulaAuto")) m_canvas->setFormulaAutoEnabled(on);

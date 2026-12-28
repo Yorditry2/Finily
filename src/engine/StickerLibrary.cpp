@@ -6,6 +6,7 @@
 #include "engine/DocumentSerializer.h"
 #include "engine/InkEngine.h"
 #include "engine/StickerCatalog.h"
+#include "engine/StoreCatalog.h"
 
 #include <QDateTime>
 #include <QDir>
@@ -307,7 +308,9 @@ TextItem deserializeText(const QJsonObject& o) {
     return t;
 }
 
-QVector<StickerTemplate> loadCustomTemplatesFromFile(const QString& path) {
+QVector<StickerTemplate> loadCustomTemplatesFromFile(const QString& path,
+                                                   bool isCustom = true,
+                                                   const QString& courseId = {}) {
     QVector<StickerTemplate> out;
     QFile f(path);
     if (!f.exists() || !f.open(QIODevice::ReadOnly))
@@ -325,9 +328,10 @@ QVector<StickerTemplate> loadCustomTemplatesFromFile(const QString& path) {
             continue;
         tpl.title = obj[QStringLiteral("title")].toString(QStringLiteral("Sticker"));
         const QString cat = obj[QStringLiteral("category")].toString().trimmed();
-        tpl.category = cat.isEmpty() ? QStringLiteral("Mis ★") : cat;
+        tpl.category = cat.isEmpty() ? (isCustom ? QStringLiteral("Mis ★") : QStringLiteral("Dibujos")) : cat;
+        tpl.courseId = courseId;
         tpl.formula = obj[QStringLiteral("formula")].toString();
-        tpl.isCustom = true;
+        tpl.isCustom = isCustom;
         const double rawW = obj[QStringLiteral("baseW")].toDouble(220.0);
         const double rawH = obj[QStringLiteral("baseH")].toDouble(140.0);
         tpl.baseSize = QSizeF(std::isfinite(rawW) ? std::max(1.0, rawW) : 220.0,
@@ -436,6 +440,40 @@ QVector<StickerTemplate> cachedCustomTemplates() {
     return ensureCustomCacheLocked(cache, customStickersFilePath());
 }
 
+struct StoreStickerCache {
+    QMutex mutex;
+    QVector<StickerTemplate> templates;
+    QString loadedDir;
+    bool loaded = false;
+};
+
+StoreStickerCache& storeStickerCache() {
+    static StoreStickerCache cache;
+    return cache;
+}
+
+QVector<StickerTemplate> cachedStoreTemplates() {
+    const QString dir = StoreCatalog::drawingsDir();
+    StoreStickerCache& cache = storeStickerCache();
+    QMutexLocker locker(&cache.mutex);
+    if (!cache.loaded || cache.loadedDir != dir) {
+        cache.templates.clear();
+        for (const InstalledStorePack& pack : StoreCatalog::loadInstalledPacks()) {
+            if (pack.kind != StorePackKind::Drawings)
+                continue;
+            const QString fileName = pack.fileName.isEmpty() ? (pack.id + QStringLiteral(".json")) : pack.fileName;
+            if (!isSafeStoreAssetName(fileName))
+                continue;
+            const QString path = dir + QLatin1Char('/') + fileName;
+            const QVector<StickerTemplate> loaded = loadCustomTemplatesFromFile(path, false, pack.courseId);
+            cache.templates.append(loaded);
+        }
+        cache.loadedDir = dir;
+        cache.loaded = true;
+    }
+    return cache.templates;
+}
+
 QRectF unionContentBounds(const QVector<ShapeItem>& shapes,
                           const QVector<Stroke>& strokes,
                           const QVector<TextItem>& texts) {
@@ -458,12 +496,21 @@ QRectF unionContentBounds(const QVector<ShapeItem>& shapes,
 
 } // namespace
 
+void invalidateStoreStickersCache() {
+    StoreStickerCache& cache = storeStickerCache();
+    QMutexLocker locker(&cache.mutex);
+    cache.loaded = false;
+    cache.templates.clear();
+}
+
 QVector<StickerTemplate> allStickerTemplates() {
     const QVector<StickerTemplate>& builtins = builtinTemplates();
+    const QVector<StickerTemplate> store = cachedStoreTemplates();
     const QVector<StickerTemplate> customs = cachedCustomTemplates();
     QVector<StickerTemplate> result;
-    result.reserve(builtins.size() + customs.size());
+    result.reserve(builtins.size() + store.size() + customs.size());
     result.append(builtins);
+    result.append(store);
     result.append(customs);
     return result;
 }
@@ -472,6 +519,11 @@ std::optional<StickerTemplate> findStickerTemplate(const QString& id) {
     if (id.isEmpty())
         return std::nullopt;
     for (const auto& tpl : builtinTemplates()) {
+        if (tpl.id == id)
+            return tpl;
+    }
+    const QVector<StickerTemplate> store = cachedStoreTemplates();
+    for (const auto& tpl : store) {
         if (tpl.id == id)
             return tpl;
     }
