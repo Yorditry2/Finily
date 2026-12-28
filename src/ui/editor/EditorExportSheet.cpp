@@ -186,6 +186,8 @@ private:
 
 // De una pizarra sin límites sale todo lo dibujado, aunque esté lejos. Devuelve la proporción de la imagen.
 static double frameForImage(const CanvasWidget& canvas, int index, PageData& page) {
+    if (isEndlessPage(canvas, index) && !page.notesSheetRect.isEmpty()) // ya encuadrada, con sus huecos
+        return page.notesSheetRect.width() / page.notesSheetRect.height();
     QRectF used = isEndlessPage(canvas, index) ? contentBounds(page) : QRectF();
     if (used.isEmpty())
         return pageAspect(canvas, index);
@@ -241,6 +243,8 @@ void EditorExportSheet::onPicked(const QString& id, int index) {
         m_jpg = index == 1;
     } else if (id == QLatin1String("quality")) {
         m_quality = index;
+    } else if (id == QLatin1String("practice")) {
+        m_practice = Practice(index);
     }
     rebuild();
 }
@@ -306,6 +310,7 @@ void EditorExportSheet::openExport(Format format) {
     m_picked.clear();
     m_pickedText.clear();
     m_split = false;
+    m_practice = Complete;
     m_picker->load(m_canvas);
     rebuild();
     openSheet();
@@ -370,7 +375,21 @@ QVector<int> EditorExportSheet::chosenPages() const {
     return out;
 }
 
-QVector<PageData> EditorExportSheet::pagesData() const {
+bool EditorExportSheet::hasSteps(const QVector<int>& pages) const {
+    const auto any = [](const auto& items) {
+        return std::any_of(items.cbegin(), items.cend(), [](const auto& item) { return item.step > 0; });
+    };
+    return std::any_of(pages.cbegin(), pages.cend(), [&](int i) {
+        const PageData& page = *m_canvas->pageDataAt(i);
+        return any(page.strokes) || any(page.shapes) || any(page.texts) || any(page.images);
+    });
+}
+
+EditorExportSheet::Practice EditorExportSheet::practice() const {
+    return m_format == Pdf && m_notes && hasSteps(chosenPages()) ? m_practice : Complete;
+}
+
+QVector<PageData> EditorExportSheet::pagesData(bool blanks) const {
     QVector<PageData> out;
     const BackgroundTemplate tpl = pageLookOf(*m_canvas).tpl;
     for (int i : chosenPages()) {
@@ -386,6 +405,15 @@ QVector<PageData> EditorExportSheet::pagesData() const {
                 page.noteAnchors.clear();
                 page.images.removeIf([](const ImageItem& image) { return !image.isPdfPage; });
             }
+        }
+        if (blanks) {
+            if (isEndlessPage(*m_canvas, i))
+                frameForImage(*m_canvas, i, page); // el hueco también ocupa su sitio
+            const auto saved = [](const auto& item) { return item.step > 0; };
+            page.strokes.removeIf(saved);
+            page.shapes.removeIf(saved);
+            page.texts.removeIf(saved);
+            page.images.removeIf(saved);
         }
         out.append(detachedPage(page));
     }
@@ -448,7 +476,15 @@ void EditorExportSheet::rebuild() {
         quality.options = {QStringLiteral("Ligera"), QStringLiteral("Buena"), QStringLiteral("Máxima")};
         quality.index = m_quality;
         rows.append(quality);
-    } else if (m_format == Pdf && pages.size() > 1) {
+    }
+    if (m_format == Pdf && m_notes && hasSteps(pages)) {
+        rows.append({Row::Title, QString(), QStringLiteral("Lo guardado en «Orden de la clase»")});
+        Row practice{Row::Segments, QStringLiteral("practice")};
+        practice.options = {QStringLiteral("Incluir"), QStringLiteral("Dejar huecos"), QStringLiteral("Los dos")};
+        practice.index = m_practice;
+        rows.append(practice);
+    }
+    if (m_format == Pdf && pages.size() > 1) {
         rows.append(Row{Row::Gap});
         Row split{Row::Switch, QStringLiteral("split"), QStringLiteral("Un PDF por página")};
         split.on = m_split;
@@ -484,7 +520,7 @@ void EditorExportSheet::rebuild() {
         const int first = std::clamp(here - 3, 0, int(pages.size()) - 4);
         shown = pages.mid(first, 4);
     }
-    QVector<PageData> data = pagesData();
+    QVector<PageData> data = pagesData(practice() != Complete);
     QVector<ExportStack::Sheet> sheets;
     for (int i : std::as_const(shown)) {
         PageData& page = data[pages.indexOf(i)];
@@ -566,32 +602,43 @@ bool EditorExportSheet::exportTo(const QString& path) {
         return false;
     }
 
-    QVector<PageData> pages = pagesData();
+    const Practice kind = practice();
+    QVector<PageData> pages = pagesData(kind != Complete);
     const PageLook look = pageLookOf(*m_canvas);
     const bool many = manyFiles();
     // En una carpeta no se pisa nada que ya estuviera.
-    const auto fileFor = [path, many, numbers, base = baseName(), ext = extension()](int k) {
-        if (!many)
-            return path;
-        const QString name = QStringLiteral("%1-pag-%2").arg(base).arg(numbers.at(k) + 1);
-        QString file = QDir(path).filePath(name + ext);
+    const auto freeFile = [ext = extension()](const QDir& dir, const QString& name) {
+        QString file = dir.filePath(name + ext);
         for (int copy = 2; QFileInfo::exists(file); ++copy)
-            file = QDir(path).filePath(QStringLiteral("%1 (%2)%3").arg(name).arg(copy).arg(ext));
+            file = dir.filePath(QStringLiteral("%1 (%2)%3").arg(name).arg(copy).arg(ext));
         return file;
+    };
+    const auto fileFor = [path, many, numbers, freeFile, base = baseName()](int k, const QString& extra = {}) {
+        if (many)
+            return freeFile(QDir(path), QStringLiteral("%1-pag-%2").arg(base).arg(numbers.at(k) + 1) + extra);
+        const QFileInfo chosen(path);
+        return extra.isEmpty() ? path : freeFile(chosen.absoluteDir(), chosen.completeBaseName() + extra);
     };
     std::function<QString()> job; // devuelve el aviso final
     if (m_format == Pdf) {
-        job = [path, pages, look, many, numbers, fileFor] {
+        QVector<PageData> answers = kind == Both ? pagesData(false) : QVector<PageData>();
+        for (int k = 0; k < answers.size(); ++k)
+            answers[k].notesSheetRect = pages.at(k).notesSheetRect; // las dos hojas, iguales
+        job = [pages, answers, look, many, numbers, fileFor] {
             const ThemeConfig theme = effectiveThemeConfig(look.theme, look.customBackground);
             const auto write = [&](const QString& file, const QVector<PageData>& part) {
                 return exportPagesToPdf(file, part, theme, look.tpl, look.format, look.templateScale);
             };
-            if (!many)
-                return write(path, pages) ? files::savedNotice(tr("PDF guardado ✓")) : tr("No se pudo guardar el PDF");
+            const QString extra = tr(" - respuestas");
+            if (!many) {
+                if (!write(fileFor(0), pages) || (!answers.isEmpty() && !write(fileFor(0, extra), answers)))
+                    return tr("No se pudo guardar el PDF");
+                return files::savedNotice(answers.isEmpty() ? tr("PDF guardado ✓") : tr("Práctica y respuestas guardadas ✓"));
+            }
             for (int k = 0; k < pages.size(); ++k)
-                if (!write(fileFor(k), {pages.at(k)}))
+                if (!write(fileFor(k), {pages.at(k)}) || (!answers.isEmpty() && !write(fileFor(k, extra), {answers.at(k)})))
                     return tr("No se pudo guardar la página %1").arg(numbers.at(k) + 1);
-            return files::savedNotice(tr("%1 PDF guardados ✓").arg(pages.size()));
+            return files::savedNotice(tr("%1 PDF guardados ✓").arg(pages.size() + answers.size()));
         };
     } else if (m_format == Image) {
         QVector<double> aspects;

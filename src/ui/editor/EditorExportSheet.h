@@ -20,6 +20,8 @@ class EditorExportSheet : public EditorSheet {
 
 public:
     enum Format { Pdf = 0, Image = 1, Finily = 2 };
+    // Con huecos: sin lo que se guardó para mostrar después (los pasos de la clase).
+    enum Practice { Complete = 0, Blanks = 1, Both = 2 };
     enum Range { All = 0, Current = 1, Marked = 2, Custom = 3 };
 
     explicit EditorExportSheet(CanvasWidget* canvas, QWidget* parent = nullptr);
@@ -52,7 +54,9 @@ private:
     void askWhere();
     bool hasMarkedPages() const;
     QVector<int> chosenPages() const;
-    QVector<PageData> pagesData() const; // con las opciones ya aplicadas
+    QVector<PageData> pagesData(bool blanks) const; // con las opciones ya aplicadas
+    bool hasSteps(const QVector<int>& pages) const;
+    Practice practice() const; // la elegida, si se ofrece aquí
     QString baseName() const;
     QString extension() const;
     bool manyFiles() const; // salen varios: se pide una carpeta
@@ -68,6 +72,7 @@ private:
     QString m_name;        // el que se escribió; vacío, el del cuaderno
     QVector<int> m_picked; // las de «Elegir»
     QString m_pickedText;
+    Practice m_practice = Complete;
     bool m_split = false;  // un PDF por página
     bool m_wide = true;    // cabe la parte de las miniaturas
     bool m_jpg = false;

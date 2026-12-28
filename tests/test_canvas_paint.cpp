@@ -24,6 +24,7 @@
 #include "ui/editor/EditorChrome.h"
 #include "ui/editor/EditorColorPopover.h"
 #include "ui/editor/EditorEdgeMarkCapsule.h"
+#include "engine/PdfPageCache.h"
 #include "ui/editor/EditorExportSheet.h"
 #include "ui/editor/EditorLayersPopover.h"
 #include "ui/editor/EditorPagesPopover.h"
@@ -2662,6 +2663,56 @@ private slots:
         QCOMPARE(QDir(folder).entryList({QStringLiteral("*.jpg")}, QDir::Files).size(), 3);
         const QSize size = QImageReader(QDir(folder).filePath(QStringLiteral("Clase 5 B-pag-2.jpg"))).size();
         QCOMPARE(std::max(size.width(), size.height()), 1600);
+    }
+
+    // Lo guardado para mostrar después sirve de práctica: un PDF con el hueco y otro con la respuesta.
+    void exportLeavesBlanksForPractice() {
+        const ScopedTestPaths paths;
+        NotebookDocument made;
+        made.resetNew();
+        ShapeItem seen = makeShape(ShapeKind::Rectangle, {{100, -300}, {200, -200}});
+        ShapeItem answer = makeShape(ShapeKind::Rectangle, {{100, 200}, {200, 300}});
+        seen.color = answer.color = Qt::red;
+        seen.size = answer.size = 12.0;
+        answer.step = 1;
+        made.shapes() = {seen, answer};
+        const QString path = paths.path(QStringLiteral("practica.finily"));
+        QVERIFY(made.saveToFile(path, {}));
+        QWidget host;
+        host.resize(1200, 800);
+        CanvasWidget c(&host);
+        QVERIFY(c.loadFromFile(path));
+        const auto reds = [](const QString& pdf) { // cuánto rojo hay arriba y abajo
+            const QImage page = PdfPageCache::renderSync(pdf, 0, QSize(700, 990));
+            QPair<int, int> n;
+            for (int y = 0; y < page.height(); ++y)
+                for (int x = 0; x < page.width(); ++x)
+                    if (const QColor at = page.pixelColor(x, y); at.red() > 180 && at.green() < 90)
+                        ++(y < page.height() / 2 ? n.first : n.second);
+            return n;
+        };
+        EditorExportSheet sheet(&c, &host);
+        sheet.resize(host.size());
+        host.show();
+        for (const PageFormat format : {PageFormat::A4, PageFormat::Infinite}) {
+            c.setPageFormat(format);
+            const QString name = QStringLiteral("clase%1").arg(int(format));
+            sheet.openExport(EditorExportSheet::Pdf);
+            emit sheet.findChild<EditorForm*>()->segmentPicked(QStringLiteral("practice"), EditorExportSheet::Both);
+            QVERIFY(sheet.exportTo(paths.path(name + ".pdf")));
+            QTRY_VERIFY_WITH_TIMEOUT(!sheet.busy(), 20000);
+            const auto blank = reds(paths.path(name + ".pdf")), full = reds(paths.path(name + " - respuestas.pdf"));
+            QVERIFY2(blank.first > 100 && blank.second == 0, qPrintable(QStringLiteral("%1 %2").arg(blank.first).arg(blank.second)));
+            QVERIFY(full.first > 100 && full.second > 100);
+        }
+        QCOMPARE(c.pageDataAt(0)->shapes.size(), 2); // la hoja no cambia
+        QVERIFY(sheet.exportTo(paths.path(QStringLiteral("clase.pdf"))));
+        QTRY_VERIFY_WITH_TIMEOUT(!sheet.busy(), 20000);
+        c.removeStep(1); // sin nada guardado no se ofrece, y sale todo
+        emit sheet.findChild<EditorForm*>()->segmentPicked(QStringLiteral("practice"), EditorExportSheet::Blanks);
+        QVERIFY(sheet.exportTo(paths.path(QStringLiteral("sin.pdf"))));
+        QTRY_VERIFY_WITH_TIMEOUT(!sheet.busy(), 20000);
+        QVERIFY(reds(paths.path(QStringLiteral("sin.pdf"))).second > 100);
     }
 
     void libraryFiltersBySizePagesAndAge() {
