@@ -1245,11 +1245,23 @@ void HomeScreen::filterStore() {
     const bool open = m_viewMode == ViewMode::Store;
     if (open && !m_storeCategories) {
         const HomePalette pal = homePaletteFor(m_dark);
-        m_storeCategories = new SegControl(QStringList{QStringLiteral("Todas")} + storeCategories(), m_gridContent);
+        // Solo lo que ya existe: nada de «Próximamente». Las categorías vacías no se muestran.
+        QStringList names{QStringLiteral("Todas")};
+        m_storeCategoryIds.clear();
+        for (int c = 0; c < storeCategories().size(); ++c) {
+            const auto& all = storeTemplates();
+            if (std::any_of(all.begin(), all.end(), [c](const StoreTemplate& t) { return t.included && t.category == c; })) {
+                names << storeCategories().at(c);
+                m_storeCategoryIds.append(c);
+            }
+        }
+        m_storeCategories = new SegControl(names, m_gridContent);
         m_storeCategories->setUnder(pal.bg);
         m_storeCategories->setDark(m_dark);
         connect(m_storeCategories, &SegControl::picked, this, &HomeScreen::refreshLibrary);
         for (const StoreTemplate& item : storeTemplates()) {
+            if (!item.included)
+                continue;
             auto* card = new StoreCard(item, m_gridContent);
             card->setPalette(pal, m_dark);
             connect(card, &StoreCard::picked, this, [this](bool included) {
@@ -1262,7 +1274,8 @@ void HomeScreen::filterStore() {
     if (!m_storeCategories)
         return;
     m_storeCategories->setVisible(open);
-    const int category = m_storeCategories->current() - 1;
+    const int picked = m_storeCategories->current() - 1;
+    const int category = picked >= 0 && picked < m_storeCategoryIds.size() ? m_storeCategoryIds.at(picked) : -1;
     const QString needle = m_header ? m_header->searchText().trimmed() : QString();
     for (StoreCard* card : std::as_const(m_storeCards))
         card->setVisible(open && (category < 0 || card->category() == category)

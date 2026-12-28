@@ -282,6 +282,7 @@ private:
     // Tienda: se crea la primera vez que se abre.
     void filterStore();
     SegControl* m_storeCategories = nullptr; // 0 = todas
+    QVector<int> m_storeCategoryIds;         // categoría real de cada pestaña (sin las vacías)
     QVector<StoreCard*> m_storeCards;
 
     ViewMode m_viewMode = ViewMode::Todos;
