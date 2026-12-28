@@ -2,6 +2,7 @@
 
 #include "ui/CanvasWidget.h"
 #include "ui/UiIcons.h"
+#include "ui/editor/EditorSheet.h"
 
 #include <QHash>
 #include <QMouseEvent>
@@ -196,10 +197,12 @@ private:
 
 EditorStepsPanel::EditorStepsPanel(CanvasWidget* canvas, QWidget* parent)
     : EditorGlassCard(parent), m_canvas(canvas), m_list(new StepList(canvas, this)),
-      m_close(new EditorIconButton(QStringLiteral("x"), QStringLiteral("ui"), this)) {
+      m_close(new EditorIconButton(QStringLiteral("x"), QStringLiteral("ui"), this)),
+      m_order(new EditorPillButton(tr("Ordenar como lo hice"), true, this)) {
     setObjectName(QStringLiteral("stepsPanel"));
     setCornerRadius(18.0);
     connect(m_close, &EditorIconButton::clicked, this, &EditorStepsPanel::closeRequested);
+    connect(m_order, &EditorPillButton::clicked, canvas, &CanvasWidget::orderStepsAsMade);
     connect(canvas, &CanvasWidget::stepsChanged, this, &EditorStepsPanel::syncFromCanvas);
     connect(canvas, &CanvasWidget::stepFocused, this, &EditorStepsPanel::syncFromCanvas);
     connect(canvas, &CanvasWidget::stepShown, this, &EditorStepsPanel::syncFromCanvas);
@@ -210,6 +213,7 @@ void EditorStepsPanel::syncFromCanvas() {
     if (!isVisible() || !m_canvas)
         return;
     m_list->sync();
+    m_order->setVisible(m_canvas->canOrderSteps());
     update();
 }
 
@@ -217,6 +221,7 @@ void EditorStepsPanel::applyEditorTheme(bool dark) {
     EditorGlassCard::applyEditorTheme(dark);
     m_list->applyEditorTheme(dark);
     m_close->applyEditorTheme(dark);
+    m_order->applyEditorTheme(dark);
 }
 
 void EditorStepsPanel::showEvent(QShowEvent* event) {
@@ -234,6 +239,8 @@ void EditorStepsPanel::hideEvent(QHideEvent* event) {
 void EditorStepsPanel::resizeEvent(QResizeEvent* event) {
     EditorGlassCard::resizeEvent(event);
     m_close->move(width() - m_close->width() - 10, (kHeader - m_close->height()) / 2 + 2);
+    m_order->resize(m_order->sizeHint());
+    m_order->move((width() - m_order->width()) / 2, 250);
     m_list->setGeometry(10, kHeader, width() - 20, std::max(0, height() - kHeader - kHint));
 }
 

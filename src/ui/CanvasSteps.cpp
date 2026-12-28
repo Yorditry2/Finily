@@ -13,8 +13,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <limits>
 #include <tuple>
+#include <vector>
 
 namespace finily {
 
@@ -282,6 +284,130 @@ void CanvasWidget::joinStep(int index) {
     const auto order = pageSteps().keys();
     if (index > 0 && index < order.size())
         renumberSteps({{order.at(index), order.at(index - 1)}});
+}
+
+// Lo que hay en la página, por partes y en el orden en que se hizo. Lo escrito a mano va por renglones; cada figura o
+// texto, aparte. Entre una figura y un renglón no se sabe qué fue antes: primero lo de arriba y, a la par, la figura.
+QVector<QSet<QString>> CanvasWidget::madeInOrder() const {
+    struct Part {
+        QSet<QString> ids;
+        QRectF area;
+        QString group;
+    };
+    const auto usable = [&](const auto& item) { return item.step == 0 && isLayerVisible(item.layerId); };
+
+    std::vector<double> heights;
+    for (const auto& s : m_doc.strokes())
+        if (usable(s))
+            heights.push_back(s.bounds.height());
+    double letter = 1.0;
+    if (!heights.empty()) {
+        std::nth_element(heights.begin(), heights.begin() + heights.size() / 2, heights.end());
+        letter = std::max(1.0, heights[heights.size() / 2]);
+    }
+
+    QVector<Part> parts;
+    const auto joinGroup = [](QVector<Part>& to, const auto& item, const QRectF& bounds) {
+        if (item.groupId.isEmpty())
+            return false;
+        for (Part& part : to)
+            if (part.group == item.groupId) {
+                part.ids.insert(item.id);
+                part.area |= bounds;
+                return true;
+            }
+        return false;
+    };
+    // Detrás de lo anterior de su clase, y antes de lo que le quede claramente debajo. Lo que se toca es una
+    // sola figura: un renglón no se cuela entre sus partes.
+    const auto merge = [&](const QVector<Part>& made) {
+        QVector<QRectF> figures;
+        for (const Part& part : std::as_const(parts)) {
+            QRectF whole = part.area;
+            for (qsizetype i = 0; i < figures.size();) {
+                if (!figures[i].intersects(whole)) {
+                    ++i;
+                    continue;
+                }
+                whole |= figures.takeAt(i);
+                i = 0;
+            }
+            figures.append(whole);
+        }
+        const auto topOf = [&](const Part& part) {
+            for (const QRectF& figure : std::as_const(figures))
+                if (figure.contains(part.area))
+                    return figure.top();
+            return part.area.top();
+        };
+        qsizetype at = 0;
+        for (const Part& part : made) {
+            qsizetype after = parts.size();
+            while (after > at && topOf(parts[after - 1]) > part.area.bottom() + letter * 1.5)
+                --after;
+            parts.insert(after, part);
+            at = after + 1;
+        }
+    };
+    const auto each = [&](const auto& items, const auto& boundsOf, const auto& skip) {
+        QVector<Part> made;
+        for (const auto& item : items)
+            if (usable(item) && !item.baseLayer && !skip(item) && !joinGroup(parts, item, boundsOf(item))
+                && !joinGroup(made, item, boundsOf(item)))
+                made.append({{item.id}, boundsOf(item), item.groupId});
+        merge(made);
+    };
+    const auto bounds = [](const auto& item) { return item.bounds; };
+    const auto none = [](const auto&) { return false; };
+    each(m_doc.images(), [](const ImageItem& i) { return i.rect; }, [](const ImageItem& i) { return i.isPdfPage; });
+    // Los sombreados se guardan debajo de todo, pero se hacen después de lo que rellenan.
+    const auto isShade = [](const ShapeItem& s) { return s.kind == ShapeKind::ShadedRegion; };
+    each(m_doc.shapes(), bounds, isShade);
+    each(m_doc.shapes(), bounds, std::not_fn(isShade));
+    each(m_doc.texts(), bounds, none);
+
+    QVector<Part> lines;
+    for (const auto& s : m_doc.strokes()) {
+        if (!usable(s) || joinGroup(parts, s, s.bounds) || joinGroup(lines, s, s.bounds))
+            continue;
+        qsizetype line = lines.size() - 1;
+        const QRectF near = s.bounds.adjusted(-letter * 3.0, -letter * 0.5, letter * 3.0, letter * 0.5);
+        if (line >= 0 && !near.intersects(lines[line].area)) // una tilde o un arreglo vuelve a su renglón
+            for (--line; line >= 0 && !lines[line].area.contains(s.bounds.center());)
+                --line;
+        if (line < 0) {
+            lines.append({{s.id}, s.bounds, s.groupId});
+        } else {
+            lines[line].ids.insert(s.id);
+            lines[line].area |= s.bounds;
+        }
+    }
+    // Un punto suelto suele ser un roce del lápiz: no gasta un paso.
+    lines.removeIf([&](const Part& part) { return std::max(part.area.width(), part.area.height()) < letter * 0.4; });
+    merge(lines);
+
+    QVector<QSet<QString>> order;
+    for (const Part& part : std::as_const(parts))
+        order.append(part.ids);
+    return order;
+}
+
+bool CanvasWidget::canOrderSteps() const {
+    return isPickingSteps() && pageSteps().isEmpty() && !madeInOrder().isEmpty();
+}
+
+void CanvasWidget::orderStepsAsMade() {
+    if (m_mode != InteractionMode::None || !canOrderSteps())
+        return;
+    QHash<QString, int> steps;
+    int step = 0;
+    for (const auto& ids : madeInOrder()) {
+        ++step;
+        for (const QString& id : ids)
+            steps.insert(id, step);
+    }
+    m_focusStep = 0;
+    assignSteps([&](const auto& item) { return steps.value(item.id, item.step); });
 }
 
 void CanvasWidget::removeStep(int step) {

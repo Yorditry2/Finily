@@ -1421,6 +1421,93 @@ private slots:
         view->close();
     }
 
+    // Una clase preparada de un toque: renglón a renglón, cada figura aparte, y se deshace de una vez.
+    void stepsFollowTheOrderTheyWereMade() {
+        const ScopedTestPaths paths;
+        CanvasWidget c;
+        c.resize(1000, 800);
+        NotebookDocument made;
+        made.resetNew();
+        const auto letter = [](double x, double y, double size = 20.0) {
+            Stroke s;
+            s.id = freshId();
+            for (int i = 0; i <= 10; ++i)
+                s.points.append(StrokePoint{x + size * 0.6 * i / 10.0, y + size * i / 10.0, 0.5});
+            s.bounds = computeBounds(s.points, strokeBoundsPadding(s));
+            return s;
+        };
+        // Un título encima, dos renglones junto al triángulo, una tilde tardía en el primero y un roce suelto.
+        made.strokes() = {letter(100, 40), letter(130, 40), letter(500, 210), letter(530, 210), letter(560, 210),
+                          letter(500, 270), letter(530, 270), letter(536, 214, 6.0), letter(900, 700, 1.0)};
+        made.shapes() = {makeShape(ShapeKind::Triangle, {{100, 400}, {400, 400}, {200, 200}}),
+                         makeShape(ShapeKind::AngleMarker, {{100, 400}, {160, 400}, {140, 340}})};
+        const QString path = paths.path(QStringLiteral("clase.finily"));
+        QVERIFY(made.saveToFile(path, {}) && c.loadFromFile(path));
+        const auto ink = [&] {
+            QVector<int> steps;
+            for (const Stroke& s : c.pageDataAt(0)->strokes)
+                steps.append(s.step);
+            return steps;
+        };
+        QVERIFY(!c.canOrderSteps()); // solo con el panel abierto
+        c.setPreparingSteps(true);
+        QVERIFY(c.canOrderSteps());
+        c.orderStepsAsMade();
+        QCOMPARE(ink(), (QVector<int>{1, 1, 4, 4, 4, 5, 5, 4, 0}));
+        QCOMPARE(c.pageDataAt(0)->shapes[0].step, 2);
+        QCOMPARE(c.pageDataAt(0)->shapes[1].step, 3);
+        QVERIFY(!c.canOrderSteps()); // lo ya ordenado no se pisa
+        c.undo();
+        QCOMPARE(ink(), QVector<int>(9, 0));
+        QVERIFY(c.canOrderSteps());
+    }
+
+    // El botón que vuelve al lápiz, con el lápiz ya en la mano y en clase, saca el siguiente paso.
+    void penButtonShowsTheNextStep() {
+        const ScopedTestPaths paths;
+        CanvasWidget c;
+        c.resize(900, 700);
+        NotebookDocument made;
+        made.resetNew();
+        made.shapes() = {makeShape(ShapeKind::Line, {{100, 100}, {300, 100}}), makeShape(ShapeKind::Line, {{100, 300}, {300, 300}})};
+        made.shapes()[0].step = 1;
+        made.shapes()[1].step = 2;
+        const QString path = paths.path(QStringLiteral("boton.finily"));
+        QVERIFY(made.saveToFile(path, {}) && c.loadFromFile(path));
+        c.setStylusLowerAction(TabletAction::LastWriteTool);
+        c.setStylusUpperAction(TabletAction::Eraser);
+        static const QPointingDevice pen(QStringLiteral("pen"), 0xF7, QInputDevice::DeviceType::Stylus, QPointingDevice::PointerType::Pen,
+                                         QPointingDevice::Capability::Position | QInputDevice::Capability::Pressure, 1, 3);
+        const auto click = [&](Qt::MouseButton button) {
+            const QPointF at(500, 500);
+            const auto send = [&](QEvent::Type type, Qt::MouseButton changed, Qt::MouseButtons down) {
+                QTabletEvent e(type, &pen, at, at, 0, 0, 0, 0, 0, 0, Qt::NoModifier, changed, down);
+                QApplication::sendEvent(&c, &e);
+            };
+            send(QEvent::TabletPress, button, button);
+            send(QEvent::TabletMove, Qt::NoButton, button); // mantenerlo apretado cuenta una vez
+            send(QEvent::TabletRelease, button, Qt::NoButton);
+        };
+        const auto pending = [&] { return QPair(c.isStepPending(1), c.isStepPending(2)); };
+        c.setTool(ToolType::Pen);
+        click(Qt::MiddleButton); // sin alumnos no pasa nada
+        QCOMPARE(c.tool(), ToolType::Pen);
+        c.setAudienceWatching(true);
+        QCOMPARE(pending(), QPair(true, true));
+        click(Qt::MiddleButton);
+        QCOMPARE(pending(), QPair(false, true));
+        click(Qt::RightButton); // el de borrar sigue igual
+        QCOMPARE(c.tool(), ToolType::Eraser);
+        click(Qt::MiddleButton); // y este primero devuelve el lápiz
+        QCOMPARE(c.tool(), ToolType::Pen);
+        QCOMPARE(pending(), QPair(false, true));
+        click(Qt::MiddleButton);
+        QCOMPARE(pending(), QPair(false, false));
+        click(Qt::MiddleButton); // al acabar no salta de página
+        QCOMPARE(c.currentPageIndex(), 0);
+        QVERIFY(c.pageDataAt(0)->strokes.isEmpty());
+    }
+
     // Con una sola pantalla es una ventana normal, para compartirla; con dos, llena la otra.
     void audienceOpensWhereItFits() {
         const ScopedTestPaths paths;

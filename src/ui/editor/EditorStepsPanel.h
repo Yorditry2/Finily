@@ -8,6 +8,7 @@ namespace finily {
 
 class CanvasWidget;
 class EditorIconButton;
+class EditorPillButton;
 
 // El orden de la clase: una miniatura por paso, de lo primero a lo último. Preparando se arrastran
 // para cambiarlas de sitio; con los alumnos mirando, tocar una la muestra.
@@ -37,6 +38,7 @@ private:
     QPointer<CanvasWidget> m_canvas;
     StepList* m_list = nullptr;
     EditorIconButton* m_close = nullptr;
+    EditorPillButton* m_order = nullptr; // solo con la lista vacía
 };
 
 } // namespace finily

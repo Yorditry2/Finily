@@ -2564,7 +2564,12 @@ void CanvasWidget::tabletEvent(QTabletEvent* event) {
     auto handleButtonTrigger = [&](TabletAction action) -> bool {
         if (action == TabletAction::None || action == TabletAction::HoldEraser)
             return false;
-        executeTabletAction(action, event->position());
+        // En clase y ya con el lápiz en la mano, el botón que vuelve a él no haría nada: saca el siguiente paso.
+        const bool backToPen = action == TabletAction::LastWriteTool || action == TabletAction::Pen;
+        if (m_audienceWatching && backToPen && (m_tool == ToolType::Pen || m_tool == ToolType::Ballpoint))
+            showNextStep();
+        else
+            executeTabletAction(action, event->position());
         return true;
     };
 

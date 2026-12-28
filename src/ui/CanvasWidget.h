@@ -365,6 +365,8 @@ public:
     QVector<StepInfo> steps() const; // en su orden
     void moveStep(int from, int to);
     void joinStep(int index); // con el anterior
+    bool canOrderSteps() const; // hay cosas en la página y ninguna con paso
+    void orderStepsAsMade();
     void removeStep(int step);
     // Preparando, tocar o encerrar algo con la selección lo pone de siguiente en vez de elegirlo.
     void setPreparingSteps(bool on);
@@ -1250,6 +1252,7 @@ private:
         int step = 0;
     };
     Picked itemUnder(const QPointF& world, const std::function<bool(int step)>& accept) const;
+    QVector<QSet<QString>> madeInOrder() const;
     template <class StepOf>
     void assignSteps(StepOf stepOf);
     void renumberSteps(const QHash<int, int>& to);
