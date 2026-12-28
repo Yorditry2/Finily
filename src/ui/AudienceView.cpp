@@ -9,6 +9,7 @@
 #include <QGuiApplication>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QProcess>
 #include <QScreen>
 #include <QTabletEvent>
 #include <QThreadPool>
@@ -17,6 +18,25 @@
 #include <cmath>
 
 namespace finily {
+
+namespace {
+
+// Hyprland deja de refrescar lo que no está a la vista, y en Meet se quedaba congelado; además la abría en media
+// pantalla. Esta regla, que dura lo que la sesión, la mantiene viva, en Full HD y en un espacio vacío.
+// En otros escritorios, o si la orden no existe, no pasa nada: se abre como una ventana normal.
+void keepAliveOnHyprland(const QString& title) {
+    if (!qEnvironmentVariableIsSet("HYPRLAND_INSTANCE_SIGNATURE") || !QGuiApplication::platformName().startsWith(QLatin1String("wayland")))
+        return;
+    QProcess hyprctl;
+    hyprctl.start(QStringLiteral("hyprctl"), {QStringLiteral("eval"),
+        QStringLiteral("hl.window_rule({ name = 'finily-alumnos', match = { title = '^%1$' }, render_unfocused = true, "
+                       "float = true, size = {1920, 1080}, workspace = 'empty silent', no_initial_focus = true }) "
+                       "hl.config({ misc = { render_unfocused_fps = 30 } })").arg(title)});
+    if (!hyprctl.waitForFinished(800))
+        hyprctl.kill();
+}
+
+} // namespace
 
 AudienceView::AudienceView(CanvasWidget* canvas, QWidget* bars)
     : QWidget(nullptr, Qt::Window), m_canvas(canvas), m_bars(bars) {
@@ -65,6 +85,7 @@ QScreen* AudienceView::screenFor(const QWidget* teacher) {
 
 void AudienceView::showOn(QScreen* screen) {
     m_screen = screen;
+    setWindowTitle(tr("Finily — Pantalla de los alumnos")); // otro nombre: aquí no va la regla de showAsWindow
     setWindowFlags(Qt::Window | Qt::FramelessWindowHint | Qt::WindowDoesNotAcceptFocus);
     setCursor(Qt::BlankCursor);
     setScreen(screen);
@@ -74,8 +95,9 @@ void AudienceView::showOn(QScreen* screen) {
 
 void AudienceView::showAsWindow(QWidget* teacher) {
     const QRect room = teacher->screen()->availableGeometry();
-    resize(QSize(1280, 720).boundedTo(room.size() * 0.9));
+    resize(QSize(1920, 1080).scaled(QSize(1920, 1080).boundedTo(room.size() * 0.9), Qt::KeepAspectRatio));
     move(room.center() - rect().center());
+    keepAliveOnHyprland(windowTitle());
     show();
     lower();
     teacher->raise();
