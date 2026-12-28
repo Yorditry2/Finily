@@ -816,7 +816,11 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
             audiencePill->setPaused(m_audience->isFrozen());
             m_stepsPanel->update();
             break;
-        case AudiencePill::Zoom: m_canvas->toggleAudienceZoom(); break;
+        case AudiencePill::Zoom:
+            if (!m_canvas->isAudienceZoomOn())
+                showToast(tr("Marca lo que verán de cerca"));
+            m_canvas->toggleAudienceZoom();
+            break;
         case AudiencePill::Order: setStepsPanelOpen(!m_stepsPanel->isVisible()); break;
         case AudiencePill::Restart: m_canvas->hideAllSteps(); break;
         default: setAudienceVisible(false); break;

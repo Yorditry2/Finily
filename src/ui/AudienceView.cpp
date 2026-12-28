@@ -35,6 +35,7 @@ AudienceView::AudienceView(CanvasWidget* canvas, QWidget* bars)
             close();
     });
     connect(canvas, &CanvasWidget::stepShown, this, &AudienceView::startWriting);
+    connect(canvas, &CanvasWidget::stepFocused, this, qOverload<>(&QWidget::update));
     connect(canvas, &CanvasWidget::audienceZoomChanged, this, &AudienceView::startZoom);
     connect(canvas, &CanvasWidget::stepsChanged, this, &AudienceView::stepsChanged);
     m_frames.setInterval(16);
@@ -430,6 +431,8 @@ void AudienceView::paintEvent(QPaintEvent*) {
         m_dirty = true; // el próximo cuadro ya lo lleva en el fondo
     if (m_writing.isEmpty() && !m_zoom && m_frames.isActive() && finished == 0)
         m_frames.stop();
+    if (!m_canvas->isStepPending(m_canvas->focusedStep()))
+        m_canvas->renderFocusedStep(p, world, target);
     m_canvas->renderWorldActiveOverlay(p, world, target);
     m_canvas->renderWorldLaser(p, world, target);
     drawPointer(p);

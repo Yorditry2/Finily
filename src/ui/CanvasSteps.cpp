@@ -100,6 +100,8 @@ void CanvasWidget::setAudienceWatching(bool on) {
     m_audienceWatching = on;
     m_audienceFrozen = false;
     m_audienceZoom = {};
+    m_markingZoom = false;
+    m_focusStep = 0; // lo señalado al preparar no se les enciende al empezar
     m_lastZoomWidth = 0.0;
     m_zoomGrip = ZoomGrip::None;
     updateCursorShape();
@@ -110,21 +112,38 @@ void CanvasWidget::setAudienceWatching(bool on) {
     emit stepsChanged();
 }
 
-// El marco sale en medio de lo que el profesor tiene a la vista, a la mitad de ancho o como lo dejó la última vez.
+void CanvasWidget::setAudienceFrozen(bool on) {
+    m_audienceFrozen = on;
+    m_focusStep = 0; // tampoco lo que se señaló durante la pausa
+    update();
+}
+
 void CanvasWidget::toggleAudienceZoom() {
     if (!m_audienceWatching || m_mode != InteractionMode::None)
         return;
-    if (isAudienceZoomOn()) {
-        m_audienceZoom = {};
-    } else {
-        QRectF seen = QRectF(screenToWorld({}), screenToWorld(QPointF(width(), height())));
-        if (const QRectF part = seen & currentSheetWorldRect(); !part.isEmpty())
-            seen = part;
-        const double wide = m_lastZoomWidth > 0.0 ? std::min(m_lastZoomWidth, seen.width()) : seen.width() / 2.0;
-        m_audienceZoom = QRectF(0.0, 0.0, wide, wide / m_audienceAspect);
-        m_audienceZoom.moveCenter(seen.center());
-    }
+    m_markingZoom = !isAudienceZoomOn();
+    m_audienceZoom = {};
     m_zoomGrip = ZoomGrip::None;
+    updateCursorShape();
+    update();
+    if (!m_markingZoom)
+        emit audienceZoomChanged();
+    emit stateChanged();
+}
+
+// Con un toque sin arrastrar, el marco sale ahí, a la mitad de lo que se ve o como quedó la última vez.
+void CanvasWidget::finishZoomMark(const QPointF& world) {
+    QRectF area = QRectF(m_pickFrom, world).normalized();
+    const QPointF center = area.center();
+    double wide = std::max({area.width(), area.height() * m_audienceAspect, currentSheetWorldRect().width() / 8.0});
+    if (pointDistance(world, m_pickFrom) * m_doc.viewport().zoom < 6.0)
+        wide = m_lastZoomWidth > 0.0 ? m_lastZoomWidth : std::min(width() / m_doc.viewport().zoom, currentSheetWorldRect().width()) / 2.0;
+    area.setSize({wide, wide / m_audienceAspect});
+    area.moveCenter(center);
+    m_markingZoom = false;
+    m_audienceZoom = area;
+    m_audienceZoom = audienceZoom(); // sin salirse de la hoja
+    m_lastZoomWidth = m_audienceZoom.width();
     updateCursorShape();
     update();
     emit audienceZoomChanged();
@@ -148,7 +167,7 @@ QPointF CanvasWidget::zoomGripSpot(ZoomGrip grip) const {
 }
 
 CanvasWidget::ZoomGrip CanvasWidget::zoomGripAt(const QPointF& screen) const {
-    if (!isAudienceZoomOn())
+    if (m_audienceZoom.isEmpty())
         return ZoomGrip::None;
     const QPointF move = screen - zoomGripSpot(ZoomGrip::Move);
     if (std::abs(move.x()) <= 32.0 && std::abs(move.y()) <= 18.0)
@@ -344,6 +363,7 @@ void CanvasWidget::showStep(int step) {
         page.shownSteps.clear();
     page.shownRun = m_audienceRun;
     page.shownSteps.append(step);
+    m_focusStep = 0; // lo nuevo ya llama la atención
     invalidateStaticCache();
     emit stepShown(step);
 }
@@ -465,19 +485,20 @@ bool CanvasWidget::renderStep(QPainter& p, const QRectF& worldRect, const QRectF
 }
 
 // Resalta la forma de lo señalado, no su recuadro: el de un triángulo taparía todo lo que lleva dentro.
-void CanvasWidget::drawFocusedStep(QPainter& p) const {
-    if (m_focusStep <= 0)
+void CanvasWidget::renderFocusedStep(QPainter& p, const QRectF& worldRect, const QRectF& targetRect) const {
+    if (m_focusStep <= 0 || worldRect.isEmpty())
         return;
-    const auto& view = m_doc.viewport();
-    const double px = 1.0 / std::max(0.05, view.zoom);
+    const double scale = targetRect.width() / worldRect.width(), px = 1.0 / scale;
     p.save();
-    p.translate(worldToScreen(QPointF()));
-    p.scale(view.zoom, view.zoom);
+    p.setClipRect(targetRect, Qt::IntersectClip);
+    p.translate(targetRect.topLeft());
+    p.scale(scale, scale);
+    p.translate(-worldRect.topLeft());
     p.setBrush(Qt::NoBrush);
     QColor halo = kMarkBlue;
     halo.setAlphaF(0.35f);
     const auto outline = [&](const QPainterPath& path, double size) {
-        p.setPen(QPen(halo, size + 9.0 * px, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.setPen(QPen(halo, size + 12.0 * px, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         p.drawPath(path);
     };
     for (const auto& s : m_doc.strokes()) {
@@ -522,7 +543,8 @@ void CanvasWidget::drawStepBadges(QPainter& p) const {
     p.resetTransform();
     p.setClipping(false);
     p.setRenderHint(QPainter::Antialiasing);
-    drawFocusedStep(p);
+    const QRectF screen(rect());
+    renderFocusedStep(p, QRectF(screenToWorld(screen.topLeft()), screenToWorld(screen.bottomRight())), screen);
     p.setFont(editorTabularFont(11.0, QFont::DemiBold));
     for (auto it = steps.cbegin(); it != steps.cend(); ++it) {
         ++order;
@@ -535,24 +557,34 @@ void CanvasWidget::drawStepBadges(QPainter& p) const {
         p.setPen(Qt::white);
         p.drawText(badge, Qt::AlignCenter, QString::number(order));
     }
-    if (m_mode == InteractionMode::StepPick) {
-        QColor tint = kMarkBlue;
-        tint.setAlphaF(0.10f);
-        p.setPen(QPen(kMarkBlue, 1.2, Qt::DashLine));
-        p.setBrush(tint);
-        p.drawRoundedRect(QRectF(worldToScreen(m_pickFrom), worldToScreen(m_pickTo)).normalized(), 5.0, 5.0);
-    }
+    if (m_mode == InteractionMode::StepPick)
+        drawMarquee(p);
     p.restore();
+}
+
+// Lo que se está encerrando ahora mismo.
+void CanvasWidget::drawMarquee(QPainter& p) const {
+    QColor tint = kMarkBlue;
+    tint.setAlphaF(0.10f);
+    p.setPen(QPen(kMarkBlue, 1.2, Qt::DashLine));
+    p.setBrush(tint);
+    p.drawRoundedRect(QRectF(worldToScreen(m_pickFrom), worldToScreen(m_pickTo)).normalized(), 5.0, 5.0);
 }
 
 // El marco de lo que ven los alumnos, con un asa para moverlo y las esquinas para agrandarlo.
 void CanvasWidget::drawAudienceZoom(QPainter& p) const {
-    if (!isAudienceZoomOn())
+    const bool marking = m_mode == InteractionMode::ZoomMark;
+    if (!marking && m_audienceZoom.isEmpty())
         return;
     p.save();
     p.resetTransform();
     p.setClipping(false);
     p.setRenderHint(QPainter::Antialiasing);
+    if (marking) {
+        drawMarquee(p);
+        p.restore();
+        return;
+    }
     p.setPen(QPen(kMarkBlue, 2.0));
     p.setBrush(Qt::NoBrush);
     p.drawRect(QRectF(zoomGripSpot(ZoomGrip::TopLeft), zoomGripSpot(ZoomGrip::BottomRight)));

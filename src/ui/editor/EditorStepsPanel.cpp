@@ -247,7 +247,7 @@ void EditorStepsPanel::paintEvent(QPaintEvent* event) {
         return;
     }
     p.drawText(QRect(10, height() - kHint, width() - 20, kHint - 4), Qt::AlignCenter,
-               !picking ? tr("Toca un paso para mostrarlo")
+               !picking ? tr("Toca para mostrar o resaltar")
                : arrow ? tr("Toca o encierra para añadir") : tr("Con la flecha, toca para añadir"));
 }
 

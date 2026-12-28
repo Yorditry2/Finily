@@ -240,6 +240,11 @@ void CanvasWidget::beginInput(const QPointF& screenPos,
             return;
         }
     }
+    if (m_markingZoom && button == Qt::LeftButton && !m_spaceHeld) {
+        m_mode = InteractionMode::ZoomMark;
+        m_pickFrom = m_pickTo = world;
+        return;
+    }
     if (button == Qt::LeftButton && !m_spaceHeld && (m_zoomGrip = zoomGripAt(screenPos)) != ZoomGrip::None) {
         m_mode = InteractionMode::ZoomDrag;
         m_zoomGripFrom = world;
@@ -457,7 +462,7 @@ void CanvasWidget::updateHoverCursors(const QPointF& world, bool eraser, Qt::Key
         update();
         return;
     }
-    if (m_tool == ToolType::Select && !m_spaceHeld && !eraser && m_zoomGrip == ZoomGrip::None) {
+    if (m_tool == ToolType::Select && !m_spaceHeld && !eraser && !m_markingZoom && m_zoomGrip == ZoomGrip::None) {
         const auto* shape = std::as_const(*this).findShapeById(m_selectedShapeId);
         const int side = shape ? hitTestResizeHandle(*shape, world, zoom) : -1;
         const Qt::CursorShape nextCursor =
@@ -512,7 +517,7 @@ void CanvasWidget::moveInput(const QPointF& screenPos,
         beginInput(m_tapScreen, pressure, tiltX, tiltY, isHardwarePen, isEraserTip, Qt::LeftButton, mods);
     }
     const QPointF world = screenToWorld(screenPos);
-    if (m_mode == InteractionMode::StepPick) {
+    if (m_mode == InteractionMode::StepPick || m_mode == InteractionMode::ZoomMark) {
         m_pickTo = world;
         update();
         return;
@@ -587,6 +592,7 @@ void CanvasWidget::moveInput(const QPointF& screenPos,
     case InteractionMode::None:
     case InteractionMode::RevealTap:
     case InteractionMode::StepPick:
+    case InteractionMode::ZoomMark:
         updateHoverCursors(world, isEraserTip, mods);
         return;
     }
@@ -605,6 +611,11 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
     if (m_mode == InteractionMode::StepPick) {
         m_mode = InteractionMode::None;
         finishStepPick(screenToWorld(screenPos));
+        return;
+    }
+    if (m_mode == InteractionMode::ZoomMark) {
+        m_mode = InteractionMode::None;
+        finishZoomMark(screenToWorld(screenPos));
         return;
     }
     if (m_mode == InteractionMode::ZoomDrag) {
@@ -633,6 +644,7 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
     case InteractionMode::None:
     case InteractionMode::RevealTap:
     case InteractionMode::StepPick:
+    case InteractionMode::ZoomMark:
     case InteractionMode::ZoomDrag:
     case InteractionMode::LaserTrail:
         break;

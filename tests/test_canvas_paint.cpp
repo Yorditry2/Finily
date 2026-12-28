@@ -1172,6 +1172,20 @@ private slots:
         QVERIFY(inkIn(img, 200, 380, 400) > 0);
         QVERIFY(inkIn(img, 400, 200, 400) > 100);
 
+        const auto lit = [&] { // el brillo azul del paso señalado, junto a la raya de y = 300
+            const QImage now = shot();
+            int n = 0;
+            for (int px = 420; px < 780; ++px) {
+                const QColor at = now.pixelColor(px, 605);
+                n += at.blue() - at.red() > 25;
+            }
+            return n;
+        };
+        const int off = lit();
+        c.focusStep(2);
+        QVERIFY(lit() > off + 200);
+        c.focusStep(2); // otra vez lo apaga
+        QCOMPARE(lit(), off);
         QVERIFY(c.hideLastStep());
         QVERIFY(c.isStepPending(1) && !c.isStepPending(2));
         QCOMPARE(inkIn(shot(), 200, 200, 400), 0);
@@ -1363,7 +1377,9 @@ private slots:
         const auto strokes = [&] { return c.pageDataAt(0)->strokes.size(); };
         for (const ToolType tool : {ToolType::Pen, ToolType::Eraser, ToolType::Select}) {
             c.setTool(tool);
-            c.toggleAudienceZoom(); // sale en medio, a la mitad de ancho
+            c.toggleAudienceZoom(); // no cambia nada hasta que se marca la zona
+            QVERIFY(c.isAudienceZoomOn() && c.audienceZoom().isEmpty());
+            drag({160, 120}, {480, 360});
             QCOMPARE(c.audienceZoom(), QRectF(160, 120, 320, 240));
             QTRY_VERIFY(inkWidth() > 400);
             drag({320, 120}, {400, 160}); // el asa lo mueve
@@ -1383,7 +1399,10 @@ private slots:
         c.goToPage(0);
         const QRectF sheet = c.currentSheetWorldRect().adjusted(-0.01, -0.01, 0.01, 0.01);
         c.toggleAudienceZoom();
-        QVERIFY(c.isAudienceZoomOn() && sheet.contains(c.audienceZoom()));
+        const QPointF edge = c.worldToScreen(sheet.topLeft() + QPointF(5, 5)); // un toque también lo pone
+        mouse(c, QEvent::MouseButtonPress, edge);
+        mouse(c, QEvent::MouseButtonRelease, edge);
+        QVERIFY(!c.audienceZoom().isEmpty() && sheet.contains(c.audienceZoom()));
         const QPointF corner = c.worldToScreen(c.audienceZoom().bottomRight());
         drag(corner, corner + QPointF(3000, 3000));
         QVERIFY(sheet.contains(c.audienceZoom()));

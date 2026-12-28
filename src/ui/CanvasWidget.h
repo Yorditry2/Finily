@@ -348,10 +348,10 @@ public:
     void setMagnifierWatching(bool on);
     void setAudienceWatching(bool on);
     // En pausa los alumnos siguen viendo lo de antes, y tocar lo que falta vuelve a ser editar.
-    void setAudienceFrozen(bool on) { m_audienceFrozen = on; }
-    // Acercar solo para los alumnos: un marco sobre la hoja, que se mueve y se agranda, es lo que llena su ventana.
+    void setAudienceFrozen(bool on);
+    // Acercar solo para los alumnos: se marca una zona y ese marco, que luego se mueve y se agranda, llena su ventana.
     void toggleAudienceZoom();
-    bool isAudienceZoomOn() const { return !m_audienceZoom.isEmpty(); }
+    bool isAudienceZoomOn() const { return m_markingZoom || !m_audienceZoom.isEmpty(); }
     bool isDraggingAudienceZoom() const { return m_mode == InteractionMode::ZoomDrag; }
     QRectF audienceZoom() const; // con la forma de su ventana y sin salirse de la hoja; vacío si ven todo
     void setAudienceAspect(double aspect) { m_audienceAspect = aspect; }
@@ -372,6 +372,8 @@ public:
     bool isAudienceWatching() const { return m_audienceWatching; }
     void focusStep(int step); // lo señala en la hoja
     int focusedStep() const { return m_focusStep; }
+    // El brillo del paso señalado; en clase también lo ven los alumnos.
+    void renderFocusedStep(QPainter& p, const QRectF& worldRect, const QRectF& targetRect) const;
     bool isStepPending(int step) const;
     void showStep(int step);
     bool showNextStep();
@@ -666,6 +668,7 @@ private:
         Erase,
         Pan,
         StepPick,  // preparando: tocar o encerrar lo siguiente
+        ZoomMark,  // marcando qué parte se acerca a los alumnos
         ZoomDrag,  // el marco de lo que se acerca a los alumnos
         RevealTap  // sobre algo por mostrar: si no se arrastra, lo muestra
     };
@@ -1223,14 +1226,17 @@ private:
     enum class ZoomGrip { None, Move, TopLeft, TopRight, BottomRight, BottomLeft };
     QRectF m_audienceZoom;
     double m_lastZoomWidth = 0.0; // volver a acercar en la misma clase respeta el tamaño
+    bool m_markingZoom = false; // la lupa está puesta y falta marcar la zona
     ZoomGrip m_zoomGrip = ZoomGrip::None; // el que se arrastra o está bajo el puntero
     QPointF m_zoomGripFrom;
     QRectF m_zoomBefore;
     double m_audienceAspect = 16.0 / 9.0;
     QPointF zoomGripSpot(ZoomGrip grip) const; // en pantalla
     ZoomGrip zoomGripAt(const QPointF& screen) const;
+    void finishZoomMark(const QPointF& world);
     void dragAudienceZoom(const QPointF& world);
     void drawAudienceZoom(QPainter& p) const;
+    void drawMarquee(QPainter& p) const;
     int m_audienceRun = 0;
     int m_tapStep = 0;
     QPointF m_tapScreen;
@@ -1250,7 +1256,6 @@ private:
     int m_focusStep = 0;
     QPointF m_pickFrom, m_pickTo; // en la hoja
     void drawStepBadges(QPainter& p) const;
-    void drawFocusedStep(QPainter& p) const;
     // El profesor ve tenue lo que a los alumnos aún no les ha salido.
     template <class Draw>
     void drawByStep(QPainter& p, int step, const Draw& draw) const {

@@ -458,8 +458,10 @@ void CanvasWidget::setTool(ToolType tool) {
         update(); // los tiradores de lo elegido cambian con la herramienta
     if (tool == ToolType::Pen || tool == ToolType::Ballpoint)
         m_lastWriteTool = tool;
-    if (tool != m_tool)
+    if (tool != m_tool) {
         m_lastFillId.clear();
+        m_markingZoom = false;
+    }
     m_tool = tool;
     if (tool == ToolType::Eraser || tool == ToolType::Hand) {
         if (m_hwAutoTimer)
@@ -2240,6 +2242,7 @@ bool CanvasWidget::isMovingContent() const {
     case InteractionMode::Pan:
     case InteractionMode::RevealTap:
     case InteractionMode::StepPick:
+    case InteractionMode::ZoomMark:
     case InteractionMode::ZoomDrag:
         return false;
     default:
@@ -3151,6 +3154,8 @@ void CanvasWidget::keyPressEvent(QKeyEvent* event) {
     }
     if (event->key() == Qt::Key_Escape) {
         cancelInteraction();
+        if (m_markingZoom)
+            toggleAudienceZoom();
         event->accept();
         return;
     }
@@ -3369,6 +3374,8 @@ void CanvasWidget::updateCursorShape() {
     CursorKey key;
     if (m_mode == InteractionMode::Pan) {
         key.kind = 1;
+    } else if (m_markingZoom && !m_spaceHeld) {
+        key.kind = 5;
     } else if (m_zoomGrip != ZoomGrip::None && !m_spaceHeld) {
         key.kind = 9;
         key.style = int(m_zoomGrip);
