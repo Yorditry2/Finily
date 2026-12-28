@@ -1,0 +1,3 @@
+tienda/catalog.json text eol=lf
+tienda/dibujos/*.json text eol=lf
+tienda/plantillas/*.svg text eol=lf
