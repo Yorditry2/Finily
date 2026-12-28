@@ -39,7 +39,7 @@ public:
     bool isEmpty() const { return m_steps.isEmpty(); }
 
 protected:
-    enum Part { Body, Join, Remove, kParts };
+    enum Part { Body, Join, Remove, Repeat, kParts };
     static constexpr qreal kRow = 66.0;
 
     QRectF rowRect(int row) const { return {0.0, row * kRow + 3.0, double(width()), kRow - 6.0}; }
@@ -53,6 +53,8 @@ protected:
         const int row = int(std::floor(pos.y() / kRow));
         if (row < 0 || row >= m_steps.size())
             return -1;
+        if (m_canvas->canRepeatStep(m_steps.at(row).step)) // lo ya visto en clase se repite, no se reordena
+            return row * kParts + (partRect(row, Repeat).contains(pos) ? Repeat : Body);
         for (const Part part : {Join, Remove})
             if (partRect(row, part).contains(pos) && !(part == Join && row == 0))
                 return row * kParts + part;
@@ -67,6 +69,7 @@ protected:
         switch (code % kParts) {
         case Join: m_canvas->joinStep(row); break;
         case Remove: m_canvas->removeStep(step); break;
+        case Repeat: m_canvas->repeatStep(step); break;
         default:
             if (m_canvas->isStepPending(step))
                 m_canvas->showStep(step);
@@ -95,6 +98,7 @@ protected:
             EditorScrollView::mouseMoveEvent(event);
         const int code = itemAt(event->position() + QPointF(0.0, offset()));
         setToolTip(code < 0 || code % kParts == Body ? QString()
+                   : code % kParts == Repeat ? EditorStepsPanel::tr("Repetir")
                    : code % kParts == Join ? EditorStepsPanel::tr("Que salga junto al anterior")
                                            : EditorStepsPanel::tr("Mostrar siempre"));
     }
@@ -138,11 +142,15 @@ protected:
             }
             const QRectF at = thumbRect(row);
             p.drawPixmap(at.topLeft(), thumb(info, at.size()));
-            if (row > 0)
+            const bool repeat = m_canvas->canRepeatStep(info.step);
+            if (row > 0 && !repeat)
                 paintUiIcon(&p, partRect(row, Join).adjusted(6.0, 6.0, -6.0, -6.0), QStringLiteral("group"),
                             m_pal.text2, QStringLiteral("editor"));
-            paintUiIcon(&p, partRect(row, Remove).adjusted(7.0, 7.0, -7.0, -7.0), QStringLiteral("x"), m_pal.text2);
+            if (!repeat)
+                paintUiIcon(&p, partRect(row, Remove).adjusted(7.0, 7.0, -7.0, -7.0), QStringLiteral("x"), m_pal.text2);
             p.restore();
+            if (repeat)
+                paintUiIcon(&p, partRect(row, Repeat).adjusted(6.0, 6.0, -6.0, -6.0), QStringLiteral("refresh"), m_pal.text);
         }
         if (m_drop >= 0) {
             const qreal y = std::clamp(m_drop * kRow, 2.0, m_steps.size() * kRow - 2.0);

@@ -368,6 +368,18 @@ void CanvasWidget::showStep(int step) {
     emit stepShown(step);
 }
 
+bool CanvasWidget::canRepeatStep(int step) const {
+    return step > 0 && m_audienceWatching && !m_audienceFrozen && !isStepPending(step);
+}
+
+void CanvasWidget::repeatStep(int step) {
+    if (!canRepeatStep(step))
+        return;
+    m_focusStep = 0;
+    update();
+    emit stepShown(step);
+}
+
 bool CanvasWidget::showNextStep() {
     const auto steps = pageSteps();
     for (auto it = steps.cbegin(); it != steps.cend(); ++it) {

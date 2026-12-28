@@ -370,6 +370,8 @@ void AudienceView::startWriting(int step) {
     if (m_writingPage != m_canvas->currentPageIndex())
         m_writing.clear();
     m_writingPage = m_canvas->currentPageIndex();
+    m_writing.removeIf([step](const Writing& w) { return w.step == step; }); // repetido a medio escribir: empieza otra vez
+    m_dirty = true; // si se repite, hay que quitarlo del fondo
     Writing w{step, {}};
     w.since.start();
     m_writing.append(w);

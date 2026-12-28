@@ -1186,8 +1186,16 @@ private slots:
         QVERIFY(lit() > off + 200);
         c.focusStep(2); // otra vez lo apaga
         QCOMPARE(lit(), off);
+        const int complete = inkIn(shot(), 300, 200, 400);
+        c.repeatStep(2); // se borra y se vuelve a escribir, y al final queda igual
+        QTest::qWait(30);
+        const int again = inkIn(view->grab().toImage(), 300, 200, 400);
+        QVERIFY2(again < complete / 2, qPrintable(QString::number(again)));
+        QVERIFY(!c.isStepPending(2)); // para el profesor sigue mostrado
+        QTRY_COMPARE(inkIn(shot(), 300, 200, 400), complete);
         QVERIFY(c.hideLastStep());
         QVERIFY(c.isStepPending(1) && !c.isStepPending(2));
+        QVERIFY(!c.canRepeatStep(1));
         QCOMPARE(inkIn(shot(), 200, 200, 400), 0);
         c.hideAllSteps();
         QCOMPARE(inkIn(shot(), 300, 200, 400), 0);

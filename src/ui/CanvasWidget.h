@@ -376,6 +376,8 @@ public:
     void renderFocusedStep(QPainter& p, const QRectF& worldRect, const QRectF& targetRect) const;
     bool isStepPending(int step) const;
     void showStep(int step);
+    bool canRepeatStep(int step) const; // ya lo vieron y la clase no está en pausa
+    void repeatStep(int step);          // se vuelve a escribir delante de ellos
     bool showNextStep();
     bool hideLastStep();
     void hideAllSteps();
