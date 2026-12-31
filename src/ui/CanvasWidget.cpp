@@ -2222,8 +2222,10 @@ void CanvasWidget::clampFiniteViewport() {
     Viewport& vp = m_doc.viewport();
     const auto [marginX, marginTop, marginBottom] = sheetMargins();
     constexpr double centerShiftY = kEditorCenterShiftY;
-    // Se puede alejar libremente (la hoja queda centrada); antes el mínimo era "ajustar a pantalla".
-    vp.zoom = std::clamp(vp.zoom, 0.2, 20.0);
+    // Se aleja hasta ver la hoja entera con un poco de aire; más lejos quedaba como una estampilla.
+    const double wholeSheet = std::min((width() - marginX * 2.0) / sheet.width(),
+                                       (height() - marginTop - marginBottom) / sheet.height());
+    vp.zoom = std::clamp(vp.zoom, std::clamp(wholeSheet * 0.9, 0.2, 1.0), 20.0);
 
     const double sheetW = sheet.width() * vp.zoom;
     const double sheetH = sheet.height() * vp.zoom;

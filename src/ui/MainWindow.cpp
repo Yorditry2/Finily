@@ -1601,10 +1601,6 @@ void MainWindow::installShortcuts() {
         else
             showFullScreen();
     });
-    addShortcut(QKeySequence("F5"), [this] {
-        if (m_toolbar)
-            m_toolbar->setPresentationMode(!m_toolbar->presentationMode());
-    });
     addShortcut(QKeySequence("Ctrl+Shift+L"), [this] {
         if (m_toolbar)
             m_toolbar->toggleLayers();
