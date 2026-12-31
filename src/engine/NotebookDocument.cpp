@@ -891,9 +891,10 @@ bool NotebookDocument::executeAutosaveJob(AutosaveJob job) {
     QJsonObject sessionSettings = job.settings;
     sessionSettings.insert("sessionFilePath", job.notebookFile);
     sessionSettings.insert("sessionDirty", notebookSaved ? job.sessionDirty : true);
-    if (!job.autosaveFile.isEmpty() && serializedOk)
-        writeSerializedDocumentToFile(job.autosaveFile, serializedPages, job.currentPage, std::move(sessionSettings));
-    return notebookSaved;
+    const bool recoverySaved = !job.autosaveFile.isEmpty() && serializedOk
+        && writeSerializedDocumentToFile(job.autosaveFile, serializedPages, job.currentPage, std::move(sessionSettings));
+    // Si no hay archivo propio, la copia de recuperación es el único destino.
+    return job.writeNotebook ? notebookSaved : recoverySaved;
 }
 
 BackgroundSave::~BackgroundSave() {

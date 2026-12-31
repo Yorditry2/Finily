@@ -1,4 +1,6 @@
 #include "TestHelpers.h"
+#include "engine/NotebookDocument.h"
+#include "ui/CanvasWidget.h"
 #include "ui/HomeScreen.h"
 #include "ui/MainWindow.h"
 #include "ui/welcome/WelcomeStartup.h"
@@ -6,6 +8,7 @@
 
 #include <QAbstractButton>
 #include <QFile>
+#include <QPlainTextEdit>
 #include <QStackedWidget>
 #include <QTest>
 #include <QWheelEvent>
@@ -19,6 +22,7 @@ private slots:
     void firstLaunch();
     void priorUse_data();
     void priorUse();
+    void saveOpenTextEditorOnExit();
     void navigate();
 };
 
@@ -54,6 +58,36 @@ void TestWelcome::priorUse() {
         QVERIFY(!welcome::consumeFirstLaunch());
     }
     QVERIFY(readAppSetting(QStringLiteral("welcome/seen")).toBool());
+}
+
+// Cerrar y suspender Android comparten saveAllDirtyTabsBeforeExit().
+void TestWelcome::saveOpenTextEditorOnExit() {
+    test::ScopedTestPaths paths;
+    QVERIFY(paths.isValid());
+    const test::ScopedLibraryDir library(paths.path(QStringLiteral("library")));
+    writeAppSetting(QStringLiteral("updates/autoCheck"), false);
+    const QString path = paths.path(QStringLiteral("clase.finily"));
+    NotebookDocument doc;
+    QVERIFY(doc.saveToFile(path, {}));
+    MainWindow window;
+    window.show();
+    window.openInitialFile(path);
+    auto* canvas = window.findChild<CanvasWidget*>();
+    QVERIFY(canvas);
+    QCOMPARE(canvas->currentFilePath(), path);
+    canvas->setTool(ToolType::Text);
+    QTest::mouseClick(canvas, Qt::LeftButton, {}, canvas->rect().center());
+    auto* box = canvas->findChild<QPlainTextEdit*>();
+    QVERIFY(box);
+    const QString text = QStringLiteral("Áreas y perímetros");
+    box->insertPlainText(text);
+    QVERIFY(canvas->isInlineTextEditing());
+    QVERIFY(!canvas->hasUnsavedChanges());
+    QVERIFY(window.close());
+    NotebookDocument reopened;
+    QVERIFY(reopened.loadFromFile(path));
+    QCOMPARE(reopened.texts().size(), 1);
+    QCOMPARE(reopened.texts().first().text, text);
 }
 
 void TestWelcome::navigate() {

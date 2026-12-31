@@ -74,6 +74,8 @@ void CanvasWidget::reportSave(const std::optional<BackgroundSave::Result>& resul
     QMetaObject::invokeMethod(this, [this, r = *result] {
         if (r.requested)
             emit toastRequested(r.ok ? tr("Cuaderno guardado") : tr("No se pudo guardar el cuaderno"));
+        else if (!r.ok && r.current && !r.wroteNotebook)
+            emit toastRequested(tr("No se pudo guardar la copia de recuperación"));
         if (r.current && (r.wroteNotebook || r.requested))
             emit stateChanged();
         if (r.ok && r.current)

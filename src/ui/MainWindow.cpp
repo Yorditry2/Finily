@@ -555,11 +555,16 @@ QStringList MainWindow::saveAllDirtyTabsBeforeExit() {
     QStringList failed;
     m_tabSaveTimer->stop();
     finishTabSave();
+    // Al suspender Android el editor puede seguir abierto, incluso con texto
+    // del IME sin confirmar. Primero incorpóralo antes de mirar qué cambió.
+    if (m_canvas)
+        m_canvas->prepareToLeave();
     if (m_splitActive && !m_splitTabId.isEmpty())
         giveFileToActiveTab();
     materializeEphemeralTabIfNeeded();
     const bool skipFlush = isActiveTabEmptyEphemeral();
     syncActiveTabFromCanvas();
+    releaseActiveTabDuplicatePages();
     for (int i = 0; i < m_tabs.size(); ++i) {
         if (i == m_activeTab)
             continue;

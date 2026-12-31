@@ -1679,6 +1679,23 @@ private slots:
         QVERIFY(QFileInfo::exists(coverThumbnailPath(path))); // y espera también a la portada
     }
 
+    void untitledAutosaveRequiresRecoveryFile() {
+        const ScopedTestPaths paths;
+        QVERIFY(paths.isValid());
+        NotebookDocument doc;
+        doc.appendStrokeWithUndo(makeLineStroke(QPointF(0, 0), QPointF(50, 50)));
+        auto job = doc.prepareAutosave({});
+        QVERIFY(!job.writeNotebook);
+        job.autosaveFile = paths.root(); // un directorio no sirve de archivo
+        QVERIFY(!NotebookDocument::executeAutosaveJob(job));
+        job.autosaveFile = paths.path(QStringLiteral("recovery.json"));
+        QVERIFY(NotebookDocument::executeAutosaveJob(job));
+        NotebookDocument recovered;
+        QVERIFY(recovered.loadFromFile(job.autosaveFile, nullptr, true));
+        QCOMPARE(recovered.strokes().size(), 1);
+        QVERIFY(recovered.isDirty());
+    }
+
     void failedBackgroundSaveStaysDirty() {
         ScopedTestPaths paths;
         QVERIFY(QDir().mkpath(paths.path(QStringLiteral("cerrada"))));
