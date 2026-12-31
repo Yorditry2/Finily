@@ -2237,16 +2237,21 @@ void CanvasWidget::setBarMargins(double top, double bottom) {
     update();
 }
 
-// En la tableta una hoja se aleja hasta verse entera y ahí se para, como el papel. La pizarra, y el PC, hasta el 20 %.
+// En la tableta una hoja se aleja hasta verse entera y ahí se para; en PC deja un pequeño aire alrededor.
+// La pizarra infinita sigue pudiendo alejarse hasta el 20 %.
 double CanvasWidget::minZoom() const {
     constexpr double kFarthest = 0.2;
     const QRectF sheet = activeFiniteSheetRect();
-    if (!tabletUi() || sheet.isEmpty() || width() <= 0 || height() <= 0)
+    if (sheet.isEmpty() || width() <= 0 || height() <= 0)
         return kFarthest;
     const auto [side, top, bottom] = sheetMargins();
     const double whole = std::min((width() - side * 2.0) / sheet.width(), (height() - top - bottom) / sheet.height());
-    // Nunca más cerca de lo que ya la deja «Ajustar».
-    return std::clamp(std::min(whole, wholeViewport().zoom), kFarthest, 20.0);
+    if (tabletUi()) {
+        // Nunca más cerca de lo que ya la deja «Ajustar».
+        return std::clamp(std::min(whole, wholeViewport().zoom), kFarthest, 20.0);
+    }
+    // Se aleja hasta ver la hoja entera con un poco de aire; más lejos quedaba como una estampilla.
+    return std::clamp(whole * 0.9, kFarthest, 1.0);
 }
 
 void CanvasWidget::clampFiniteViewport() {

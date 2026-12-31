@@ -1803,11 +1803,6 @@ void FloatingToolbar::openMoreMenu(const QRect& anchor) {
         items.append({Audience, m_audience ? tr("Dejar de mostrar a los alumnos") : tr("Mostrar a los alumnos"),
                       {}, QStringLiteral("board")});
         items.append({Steps, tr("Orden de la clase"), {}, QStringLiteral("sort")});
-        items.append({Present, tr("Modo enfoque"), {}, QStringLiteral("expand")});
-        items.append({Stream, streamOn ? tr("Transmisión fluida (activa)") : tr("Modo transmisión (Meet / Zoom)"),
-                      {}, QStringLiteral("refresh")});
-        items.append({Magnifier, (m_magnifier && m_magnifier->isOpen()) ? tr("Cerrar lupa") : tr("Lupa para escribir"),
-                      {}, QStringLiteral("search")});
         items.append({Audio, tr("Grabar clase"), {}, QStringLiteral("mic")});
         items.append({Fit, tr("Centrar la hoja"), {}, QStringLiteral("expand"), QStringLiteral("ui"), true});
     }

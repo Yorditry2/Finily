@@ -554,10 +554,8 @@ void CanvasWidget::showStep(int step) {
 }
 
 void CanvasWidget::startAppearing(int step) {
-    if (m_appearingPage != currentPageIndex())
-        m_appearing.clear();
+    m_appearing.clear(); // con prisa, lo de antes queda ya entero: dos cosas escribiéndose a la vez marean
     m_appearingPage = currentPageIndex();
-    m_appearing.removeIf([step](const Appearing& a) { return a.step == step; });
     Appearing now{step, {}};
     if (m_travel && m_zoomAnimation->state() == QAbstractAnimation::Running) // no se escribe hasta llegar
         now.waitMs = m_zoomAnimation->duration() - m_zoomAnimation->currentTime();
@@ -690,7 +688,7 @@ CanvasWidget::Picked CanvasWidget::itemUnder(const QPointF& world,
 // Imágenes y sombreados asoman suave.
 bool CanvasWidget::renderStep(QPainter& p, const QRectF& worldRect, const QRectF& targetRect, int step,
                               qint64 sinceMs) const {
-    constexpr double kFadeMs = 280.0, kInkPerMs = 0.7, kLetterMs = 45.0, kCurveMs = 1400.0;
+    constexpr double kFadeMs = 180.0, kInkPerMs = 1.3, kLetterMs = 25.0, kCurveMs = 850.0;
     if (sinceMs < 0)
         return false; // aún no le toca
     // La mano arranca y frena; a ritmo fijo parece una máquina.
@@ -703,7 +701,7 @@ bool CanvasWidget::renderStep(QPainter& p, const QRectF& worldRect, const QRectF
         if (s.kind == ShapeKind::Axes && !s.label.trimmed().isEmpty())
             restMs = kCurveMs; // la función va recorriendo la gráfica
     }
-    const double figuresMs = outline > 0.0 ? std::clamp(outline / 0.5, 600.0, 2600.0) : 0.0;
+    const double figuresMs = outline > 0.0 ? std::clamp(outline / 0.95, 350.0, 1400.0) : 0.0;
     const double drawn = figuresMs > 0.0 ? double(sinceMs) / figuresMs : 0.0;
     double trace = outline * (drawn < 1.0 ? hand(drawn) : drawn); // pasado el final sigue contando: asoma lo de dentro
     const double elapsedMs = std::max(0.0, double(sinceMs) - figuresMs);
@@ -711,12 +709,12 @@ bool CanvasWidget::renderStep(QPainter& p, const QRectF& worldRect, const QRectF
     for (const auto& s : m_doc.strokes())
         if (s.step == step)
             total += inkLength(s);
-    const double inkMs = total > 0.0 ? std::clamp(total / kInkPerMs, 300.0, 2600.0) : 0.0;
+    const double inkMs = total > 0.0 ? std::clamp(total / kInkPerMs, 200.0, 1500.0) : 0.0;
     double letters = 0.0;
     for (const auto& t : m_doc.texts())
         if (t.step == step)
             letters += letterCount(t);
-    const double textMs = letters > 0.0 ? std::clamp(letters * kLetterMs, 300.0, 4000.0) : 0.0;
+    const double textMs = letters > 0.0 ? std::clamp(letters * kLetterMs, 200.0, 2000.0) : 0.0;
     double written = textMs > 0.0 ? letters * std::min(1.0, elapsedMs / textMs) : 0.0;
     const double fade = CameraTravel::eased(elapsedMs / kFadeMs);
     double left = inkMs > 0.0 ? total * hand(std::min(1.0, elapsedMs / inkMs)) : 0.0;

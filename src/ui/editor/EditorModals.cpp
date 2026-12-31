@@ -622,12 +622,14 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
             toggle(QStringLiteral("desktopPointer"), QStringLiteral("Puntero adaptable al escribir"),
                    m_canvas->desktopPointerVisible());
         }
-        rows.append(Row{Row::Gap});
-        title(QStringLiteral("Modo enfoque"));
-        rows.append({Row::Action, QStringLiteral("present"), QStringLiteral("Iniciar modo enfoque")});
-        note(tabletUi()
-                 ? QStringLiteral("Oculta las barras en la tableta mostrando solo tu hoja y el puntero adaptado a cada herramienta.")
-                 : QStringLiteral("Oculta las barras para presentar solo la hoja y el puntero adaptado a cada herramienta (F5)."));
+        if (tabletUi()) {
+            rows.append(Row{Row::Gap});
+            title(QStringLiteral("Modo enfoque"));
+            rows.append({Row::Action, QStringLiteral("present"), QStringLiteral("Iniciar modo enfoque")});
+            note(tabletUi()
+                     ? QStringLiteral("Oculta las barras en la tableta mostrando solo tu hoja y el puntero adaptado a cada herramienta.")
+                     : QStringLiteral("Oculta las barras para presentar solo la hoja y el puntero adaptado a cada herramienta (F5)."));
+        }
     } else if (m_section == QLatin1String("rapida")) {
         const NewDocumentSpec quick = LibraryStore::quickNoteSpec();
         const QColor paper = quickPaper(quick);
@@ -763,7 +765,7 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
         title(QStringLiteral("Siempre iguales"));
         static constexpr const char* kFixed[][2] = {
             {"Tomar un lápiz del estuche", "1 a 7"}, {"Buscar en Elementos", "Ctrl K"},
-            {"Capas", "Ctrl Shift L"}, {"Modo enfoque", "F5"},
+            {"Capas", "Ctrl Shift L"},
             {"Exportar", "Ctrl E"}, {"Copiar", "Ctrl C"}, {"Pegar", "Ctrl V"}, {"Agrupar", "Ctrl G"}, {"Deshacer", "Ctrl Z"}, {"Rehacer", "Ctrl Y"}};
         for (const auto& fixed : kFixed)
             rows.append({Row::Key, {}, QString::fromUtf8(fixed[0]), QString::fromLatin1(fixed[1])});
