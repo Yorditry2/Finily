@@ -38,6 +38,7 @@ class MICROTEX_EXPORT TextLayout_qt : public TextLayout {
 private:
   QFont _font;
   QString _text;
+  float _scale = 1.0f;
 
 public:
   TextLayout_qt(const std::string& src, FontStyle style, float size);

@@ -292,6 +292,19 @@ private slots:
         expectError(QStringLiteral("\\alpha + \\beta"));
     }
 
+    void phase3SmartCalcFixes() {
+        expectError(QStringLiteral("2x + 3 ="));
+        expectError(QStringLiteral("2x - 3 ="));
+        expectValue(QStringLiteral("2 x 3"), 6.0);
+        expectValue(QStringLiteral("\\sin(\\pi/2)"), 1.0);
+        expectValue(QStringLiteral("\\cos(\\pi)"), -1.0);
+        expectValue(QStringLiteral("\\sin(30)"), 0.5);
+        expectValue(QStringLiteral("\\sin^{-1}(0.5)"), 30.0);
+        expectValue(QStringLiteral("\\log_2 8"), 3.0);
+        expectValue(QStringLiteral("|-5|"), 5.0);
+        expectValue(QStringLiteral("\\exp(0)"), 1.0);
+    }
+
 private:
     void expectValue(const QString& expression, double expected) {
         const MathEvalResult result = evaluateLatex(expression);

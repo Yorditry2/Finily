@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/CameraTravel.h"
+#include "engine/Watermark.h"
 
 #include <QElapsedTimer>
 #include <QImage>
@@ -82,6 +83,7 @@ private:
     void updatePointer();
     double opacityNearBars(const QPointF& onCanvas) const;
     void drawPointer(QPainter& p) const;
+    void drawMark(QPainter& p, const QRectF& target);
     void startWriting(int step);
     bool isWriting(int step) const;
     void stepsChanged();
@@ -105,6 +107,7 @@ private:
     struct Writing {
         int step = 0;
         QElapsedTimer since;
+        qint64 waitMs = 0; // lo que falta para llegar a la escena
     };
     QVector<Writing> m_writing;
     int m_writingPage = -1;
@@ -122,6 +125,9 @@ private:
     bool m_passing = false; // dibujando el camino: no se pide el PDF a ese tamaño
     double zoomProgress() const;
     QPixmap m_frozen;
+    QPixmap m_markLayer; // la marca por toda la hoja, ya dibujada
+    Watermark m_markShown;
+    bool m_markDark = false;
     QImage m_pdf;
     PdfKey m_pdfKey, m_pdfWanted;
     bool m_pdfUsedInRebuild = false;

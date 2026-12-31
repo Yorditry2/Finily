@@ -68,7 +68,6 @@ gracias
 vez
 era
 soy
-sólo
 todos
 porque
 son
@@ -95,7 +94,6 @@ esa
 nunca
 dónde
 va
-oh
 favor
 mucho
 mí
@@ -235,7 +233,6 @@ veces
 serio
 ven
 idea
-eh
 tarde
 problema
 hora
@@ -268,7 +265,6 @@ hermano
 pensé
 sabía
 cabeza
-ah
 cariño
 digo
 van
@@ -338,7 +334,6 @@ gustaría
 minutos
 cuánto
 os
-hey
 muerte
 dejar
 realidad
@@ -448,7 +443,6 @@ auto
 dar
 vivir
 posible
-ok
 hermana
 número
 meses
@@ -562,7 +556,6 @@ murió
 pueblo
 vivo
 venido
-john
 basta
 paso
 deberíamos
@@ -593,7 +586,6 @@ llamado
 hacemos
 llevar
 fuego
-aqui
 tuvo
 poner
 calle
@@ -613,7 +605,6 @@ afuera
 queremos
 perro
 cielo
-jack
 puesto
 viaje
 detrás
@@ -683,14 +674,12 @@ mensaje
 encima
 atención
 diferente
-uh
 cállate
 daño
 sucede
 cambiar
 siguiente
 sino
-the
 seas
 médico
 boca
@@ -706,7 +695,6 @@ secreto
 baño
 mil
 decirte
-sam
 pensaba
 novia
 propia
@@ -793,7 +781,6 @@ caja
 tranquilo
 bonito
 eras
-asi
 pudo
 vive
 vista
@@ -801,7 +788,6 @@ estúpido
 línea
 caballeros
 haremos
-dan
 quédate
 tienda
 comprar
@@ -809,7 +795,6 @@ entendido
 centro
 salvo
 mes
-joe
 sol
 tonto
 hambre
@@ -837,7 +822,6 @@ sean
 tendrá
 barco
 blanco
-tom
 profesor
 servicio
 muchacho
@@ -1090,7 +1074,6 @@ compañero
 llevó
 banco
 existe
-ben
 zona
 destino
 base
@@ -1109,7 +1092,6 @@ coronel
 apuesto
 peligroso
 viva
-max
 vienes
 necesitan
 té
@@ -1137,7 +1119,6 @@ escúchame
 ejemplo
 ése
 radio
-lee
 calma
 hogar
 volveré
@@ -1220,7 +1201,6 @@ santo
 culpable
 ganas
 tuvimos
-you
 verla
 volvió
 libros
@@ -1239,14 +1219,12 @@ esperanza
 cuestión
 molesta
 teniendo
-bill
 informe
 jimmy
 río
 bienvenido
 abrir
 tocar
-bob
 contar
 sigo
 interior
@@ -1261,7 +1239,6 @@ empieza
 londres
 empezó
 vayan
-jim
 llaman
 ojalá
 perdona
@@ -1460,7 +1437,6 @@ asuntos
 fe
 muestra
 trampa
-ray
 billy
 memoria
 johnny
@@ -1588,7 +1564,6 @@ política
 pedí
 sois
 nosotras
-will
 enfermedad
 encontraron
 colega
@@ -1612,7 +1587,6 @@ huellas
 haberte
 debí
 unidad
-estan
 cuchillo
 oigan
 quienes
@@ -1754,7 +1728,6 @@ llegué
 jurado
 casos
 acuerdas
-ahi
 desaparecido
 debió
 hubieras
@@ -1773,7 +1746,6 @@ dará
 seguros
 leo
 adam
-and
 ángeles
 querría
 cerrar
@@ -1920,7 +1892,6 @@ enviar
 impresionante
 proceso
 intentado
-mio
 fuente
 alcalde
 ocurrido
@@ -1932,7 +1903,6 @@ débil
 roma
 sabido
 comienza
-tambien
 intentarlo
 miembro
 perdiendo
@@ -2022,7 +1992,6 @@ descubrir
 gordo
 tribunal
 toque
-wow
 hables
 conocemos
 haberme
@@ -2049,7 +2018,6 @@ gloria
 olvides
 volviendo
 coge
-fué
 llamaba
 pete
 tendrán
@@ -2058,7 +2026,6 @@ disparo
 encuentras
 querían
 hablemos
-dia
 enviado
 pertenece
 sienta
@@ -2163,7 +2130,6 @@ curso
 disco
 probable
 precioso
-tenia
 lago
 leído
 consiguió
@@ -2191,7 +2157,6 @@ guste
 cae
 termine
 entrevista
-sir
 pintura
 quieto
 falso
@@ -2412,7 +2377,6 @@ cola
 estemos
 whisky
 taza
-despues
 gary
 preguntarte
 pelota
@@ -2444,7 +2408,6 @@ alice
 preguntarle
 lucy
 abrigo
-okay
 estudiar
 sonrisa
 cobarde
@@ -2914,7 +2877,6 @@ mantén
 verlos
 biblioteca
 fila
-ésto
 misterio
 ganador
 puerto
@@ -3108,7 +3070,6 @@ nadar
 operaciones
 admitir
 templo
-adios
 maravilla
 quita
 mate
@@ -3275,7 +3236,6 @@ roy
 contesta
 casarte
 manda
-dias
 prisioneros
 echado
 trajiste
@@ -3434,7 +3394,6 @@ cogido
 comunicación
 manzana
 sed
-tio
 joyas
 cojones
 noble
@@ -3481,7 +3440,6 @@ colegas
 periodista
 comprobar
 funcione
-nina
 mereces
 forense
 tensión
@@ -3526,7 +3484,6 @@ magnífico
 trabajadores
 caída
 temperatura
-habia
 dejaría
 encontrará
 ejercicio
@@ -3750,7 +3707,6 @@ peligrosa
 ánimo
 viajes
 lujo
-mia
 cantando
 religión
 nate
@@ -3900,7 +3856,6 @@ influencia
 oxígeno
 experimento
 absurdo
-algun
 habrían
 ponerle
 empiece
@@ -3966,7 +3921,6 @@ aguas
 caminos
 ellen
 permitido
-alli
 cima
 risa
 cumplido
@@ -4170,7 +4124,6 @@ septiembre
 vestidos
 festival
 franceses
-queria
 gustar
 auxilio
 éstos
@@ -4288,7 +4241,6 @@ respiración
 extremo
 historial
 pongan
-yeah
 próximos
 extraordinario
 tigre
@@ -4307,7 +4259,6 @@ indio
 increíblemente
 pierdo
 llevaremos
-ví
 ofrece
 seco
 willie
@@ -4503,7 +4454,6 @@ miguel
 octubre
 sentirme
 riesgos
-dificil
 besar
 lavar
 sacarte
@@ -4525,7 +4475,6 @@ tómate
 pablo
 medidas
 ofreció
-dió
 quizas
 celosa
 instinto
@@ -4743,7 +4692,6 @@ empiezas
 tareas
 gabriel
 vodka
-dí
 terribles
 infeliz
 enormes
@@ -4790,7 +4738,6 @@ necesidades
 bart
 exposición
 negociar
-todavia
 explicarlo
 copas
 golpea
@@ -4971,7 +4918,6 @@ padrino
 vigila
 generalmente
 quedando
-numero
 permiten
 bebo
 contratar
@@ -5579,7 +5525,6 @@ blancas
 audición
 vigilar
 almohada
-oido
 rehabilitación
 increible
 galaxia
@@ -5609,7 +5554,6 @@ ayudarlos
 moderna
 blue
 interrogatorio
-rapido
 merecen
 bonitos
 angel
@@ -5668,7 +5612,6 @@ pesadillas
 galería
 drew
 sacando
-vió
 tanques
 enseña
 editor
@@ -5859,7 +5802,6 @@ verse
 miseria
 conocías
 contenido
-razon
 sana
 ritual
 aliados
@@ -6278,7 +6220,6 @@ reservado
 justamente
 conocidos
 niego
-ningun
 descubre
 adelantado
 blair
@@ -6330,7 +6271,6 @@ patty
 piden
 ficción
 nikki
-fuí
 milagros
 soñado
 pis
@@ -6366,7 +6306,6 @@ diferencias
 escocia
 menuda
 utilizado
-linea
 pelos
 circuito
 agradecida
@@ -6433,7 +6372,6 @@ chofer
 tomarlo
 creéis
 encantará
-dr
 físicamente
 occidental
 ejecutivo
@@ -6555,7 +6493,6 @@ khan
 evidentemente
 joel
 senado
-atras
 caramelos
 ofrezco
 trataré
@@ -6583,7 +6520,6 @@ césped
 inicial
 aplauso
 centímetros
-ordenes
 peggy
 ingresos
 homero
@@ -6635,7 +6571,6 @@ instalaciones
 manejo
 saludo
 compramos
-ultimo
 posee
 castigado
 cohete
@@ -7313,7 +7248,6 @@ facturas
 cortos
 visiones
 habernos
-lena
 comparado
 ponme
 matarle
@@ -7454,7 +7388,6 @@ decidiste
 plaga
 sobredosis
 uses
-corazon
 revólver
 andre
 independencia
@@ -7517,7 +7450,6 @@ sostener
 esperma
 porter
 dados
-bién
 firmó
 alias
 atento
@@ -7629,7 +7561,6 @@ diseñado
 solitaria
 prepare
 salvarla
-facil
 atraparon
 venda
 cacería
@@ -7906,7 +7837,6 @@ incómoda
 patrones
 examinar
 lazos
-mrs
 chantaje
 alquilar
 durmió
@@ -8161,7 +8091,6 @@ estreno
 manteniendo
 cosita
 peste
-podia
 software
 pasajero
 frenos
@@ -8248,8 +8177,6 @@ admite
 comas
 millonario
 sobrevivientes
-éso
-frio
 involucrados
 fumo
 establecido
@@ -9000,7 +8927,6 @@ desaparezca
 mantenernos
 sacan
 relevante
-musica
 respetos
 químico
 duermen
@@ -9164,7 +9090,6 @@ viviente
 acostaste
 prometer
 funcionamiento
-pais
 tribus
 adjunto
 demora
@@ -9360,7 +9285,6 @@ pentágono
 barb
 roosevelt
 guardando
-ademas
 natasha
 matanza
 consiguiendo
@@ -9385,7 +9309,6 @@ misterios
 residuos
 verónica
 rostros
-frances
 besó
 oposición
 aleja
@@ -9984,7 +9907,6 @@ típica
 anónimo
 enviados
 molino
-senor
 despedirte
 alcohólico
 dispárale
@@ -10022,7 +9944,6 @@ recordé
 finca
 pagarte
 únete
-montana
 dea
 rompa
 amigable
@@ -10226,12 +10147,10 @@ separadas
 difícilmente
 antigüedad
 bajé
-detras
 see
 conecta
 cap
 montando
-practica
 utilizan
 bebió
 home
@@ -10455,7 +10374,6 @@ arrastrado
 tolerar
 símbolos
 aliviar
-yes
 visitarme
 pope
 racional
@@ -10839,7 +10757,6 @@ eligieron
 vigilado
 jedi
 marchando
-anos
 sirenas
 bebía
 veterano
@@ -11187,7 +11104,6 @@ aidan
 seguidas
 enviarle
 interese
-cafe
 motivación
 zoey
 verdaderas
@@ -11741,7 +11657,6 @@ latido
 necesitemos
 dilema
 escucharla
-bye
 íntimos
 ocurriría
 edie
@@ -12068,7 +11983,6 @@ bianca
 morrison
 marquesa
 jeannie
-carcel
 rendir
 operador
 controlada
@@ -12144,7 +12058,6 @@ pizzas
 sentiré
 anímate
 bendiciones
-jamas
 michele
 youtube
 módulo
@@ -12349,7 +12262,6 @@ irritante
 cadillac
 griega
 willow
-alguién
 fenómenos
 comieron
 insultos
@@ -12613,7 +12525,6 @@ guardaré
 arrastrar
 enserio
 universitaria
-ingles
 intacta
 comerse
 sujetador
@@ -12669,7 +12580,6 @@ perkins
 pégame
 folleto
 yeso
-habitacion
 africa
 ministros
 prestó
@@ -12776,7 +12686,6 @@ kerry
 producen
 escrituras
 memphis
-nino
 edmund
 agresor
 sobrenatural
@@ -13725,7 +13634,6 @@ sufro
 robadas
 trek
 dudes
-jovenes
 subieron
 sedante
 herb
@@ -13765,7 +13673,6 @@ peleen
 seducir
 divertir
 llenó
-traves
 citación
 improvisar
 problemático
@@ -14213,7 +14120,6 @@ kiki
 delegación
 ansiosos
 recogerte
-area
 consistente
 mediados
 cantina
@@ -14780,7 +14686,6 @@ automóviles
 habra
 funda
 distancias
-atencion
 veníamos
 reg
 taladro
@@ -15117,7 +15022,6 @@ daryl
 wendell
 edén
 encantadores
-cancion
 vomitando
 ancestral
 heredera
@@ -15436,7 +15340,6 @@ mountain
 ajusta
 truenos
 limosna
-informacion
 elliott
 yanqui
 auxilios
@@ -15693,7 +15596,6 @@ becker
 aprendas
 reclutamiento
 too
-pié
 tóxicos
 discreta
 quemadura
@@ -16340,7 +16242,6 @@ identificaciones
 sonrían
 apuntado
 destacamento
-situacion
 natalia
 despertando
 fracción
@@ -16849,7 +16750,6 @@ perteneció
 quebrar
 sacude
 tiranía
-relacion
 platillo
 gale
 cubren
@@ -16880,7 +16780,6 @@ confirman
 feng
 bigotes
 gigantesco
-arbol
 diminuto
 rivers
 amiguita
@@ -16899,7 +16798,6 @@ logo
 alí
 excéntrico
 reclama
-circulo
 pantallas
 salíamos
 pc
@@ -17224,7 +17122,6 @@ australiano
 capitulo
 tendria
 congelar
-manana
 citar
 paremos
 nombró

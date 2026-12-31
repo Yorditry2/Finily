@@ -44,21 +44,23 @@ void drawWatermark(QPainter& p, const QRectF& area, bool darkPaper, const Waterm
     if (!mark.isVisible() || area.isEmpty())
         return;
     const bool corner = mark.place == Watermark::Corner;
-    constexpr double kCorner[3] = {0.30, 0.50, 0.80}, kRepeated[3] = {0.06, 0.11, 0.20};
+    constexpr double kCorner[3] = {0.28, 0.45, 0.75}, kRepeated[3] = {0.05, 0.085, 0.16};
     QColor ink = darkPaper ? QColor(Qt::white) : QColor(20, 20, 24);
-    ink.setAlphaF(float((corner ? kCorner : kRepeated)[std::clamp(mark.strength, 0, 2)]));
+    // Lo claro sobre oscuro se nota menos: con la misma fuerza se perdería.
+    const double lift = darkPaper && !corner ? 1.5 : 1.0;
+    ink.setAlphaF(float((corner ? kCorner : kRepeated)[std::clamp(mark.strength, 0, 2)] * lift));
 
     // A tamaño fijo y luego a escala: en un PDF, las letras de menos de un punto saldrían deformes.
     constexpr double kSize = 40.0;
     const QString text = mark.text.trimmed();
     QFont font = textFont(kSize);
-    font.setBold(true);
+    font.setWeight(QFont::DemiBold);
     const double wide = std::max(1.0, QFontMetricsF(font).horizontalAdvance(text));
     QPainterPath path;
     path.setFillRule(Qt::WindingFill); // la letra tiene trazos que se pisan: si no, quedan huecos
     path.addText(0.0, 0.0, font, text);
     const double side = std::sqrt(area.width() * area.height());
-    const double scale = std::min(side * (corner ? 0.026 : 0.040) / kSize, area.width() * 0.6 / wide);
+    const double scale = std::min(side * (corner ? 0.026 : 0.030) / kSize, area.width() * 0.6 / wide);
 
     p.save();
     p.setClipRect(area, Qt::IntersectClip);
@@ -69,7 +71,7 @@ void drawWatermark(QPainter& p, const QRectF& area, bool darkPaper, const Waterm
         p.scale(scale, scale);
         p.fillPath(path, ink);
     } else {
-        const double stepX = wide * scale + side * 0.12, stepY = side * 0.17;
+        const double stepX = wide * scale + side * 0.16, stepY = side * 0.16;
         const double reach = std::hypot(area.width(), area.height()) / 2.0;
         p.translate(area.center());
         p.rotate(-28.0);

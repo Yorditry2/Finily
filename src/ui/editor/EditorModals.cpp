@@ -724,18 +724,30 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
             segments(QStringLiteral("markStrength"), QStringLiteral("Se nota"),
                      {QStringLiteral("Poco"), QStringLiteral("Normal"), QStringLiteral("Mucho")}, mark.strength);
             Row look{Row::Picture, QStringLiteral("markLook")};
-            look.tile = [](QPainter& p, const QRectF& r, int, const EditorPalette& pal) {
-                QRectF sheet(QPointF(), QSizeF(16.0, 9.0).scaled(r.size() - QSizeF(28.0, 28.0), Qt::KeepAspectRatio));
+            // Sobre su propia hoja, con lo que tenga escrito: así se ve si estorba.
+            look.tile = [canvas = m_canvas, page = QPixmap()](QPainter& p, const QRectF& r, int, const EditorPalette& pal) mutable {
+                const QRectF world = canvas ? canvas->settledSheetWorldRect() : QRectF();
+                QRectF sheet(QPointF(), (world.isEmpty() ? QSizeF(16.0, 9.0) : world.size()).scaled(r.size() - QSizeF(28.0, 28.0), Qt::KeepAspectRatio));
                 sheet.moveCenter(r.center());
-                p.fillRect(sheet, QColor("#f8f4e8"));
-                drawWatermark(p, sheet, false, watermark());
+                const double dpr = p.device()->devicePixelRatioF();
+                if (const QSize pixels = (sheet.size() * dpr).toSize(); page.size() != pixels) {
+                    page = QPixmap(pixels);
+                    page.setDevicePixelRatio(dpr);
+                    page.fill(canvas ? canvas->paperColor() : QColor("#f8f4e8"));
+                    QPainter paper(&page);
+                    paper.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
+                    if (!world.isEmpty())
+                        canvas->renderWorldRegion(paper, world, QRectF(QPointF(), sheet.size()), false);
+                }
+                p.drawPixmap(sheet.topLeft(), page);
+                drawWatermark(p, sheet, canvas && canvas->isCurrentSheetDark(), watermark());
                 p.setPen(pal.sep);
                 p.setBrush(Qt::NoBrush);
                 p.drawRect(sheet);
             };
             rows.append(look);
         }
-        note(QStringLiteral("La ven tus alumnos en clase y sale en los PDF e imágenes que exportes. En tu hoja no estorba."));
+        note(QStringLiteral("La ven tus alumnos en clase y sale en los PDF e imágenes que exportes. En tu hoja no aparece."));
     } else if (m_section == QLatin1String("atajos")) {
         title(QStringLiteral("Herramientas"));
         for (int i = 0; i < shortcuts::kToolCount; ++i) {

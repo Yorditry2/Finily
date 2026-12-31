@@ -35,6 +35,7 @@ enum class TokenType {
     Factorial,
     Underscore,
     Equal,
+    Pipe,
     End,
     Invalid
 };
@@ -50,7 +51,8 @@ enum FunctionId {
     FnLog = 7,
     FnAsin = 8,
     FnAcos = 9,
-    FnAtan = 10
+    FnAtan = 10,
+    FnExp = 11
 };
 
 struct Token {
@@ -113,6 +115,7 @@ bool isPrimaryStart(TokenType type) {
     case TokenType::LParen:
     case TokenType::LBracket:
     case TokenType::LBrace:
+    case TokenType::Pipe:
         return true;
     default:
         return false;
@@ -180,6 +183,8 @@ int functionFromName(const QString& name) {
         return FnLn;
     if (lowered == QStringLiteral("log"))
         return FnLog;
+    if (lowered == QStringLiteral("exp"))
+        return FnExp;
     return -1;
 }
 
@@ -230,6 +235,8 @@ QString tokenName(const Token& token) {
         return QStringLiteral("_");
     case TokenType::Equal:
         return QStringLiteral("=");
+    case TokenType::Pipe:
+        return QStringLiteral("|");
     case TokenType::End:
         return QStringLiteral("fin de la expresión");
     case TokenType::Invalid:
@@ -377,6 +384,10 @@ bool lexLatex(const QString& text, QVector<Token>& out, QString& error) {
                 out.append(makeToken(TokenType::Function, 0.0, FnLog));
                 continue;
             }
+            if (command == QStringLiteral("exp")) {
+                out.append(makeToken(TokenType::Function, 0.0, FnExp));
+                continue;
+            }
             if (command == QStringLiteral("pi")) {
                 out.append(makeToken(TokenType::Constant, kPi));
                 continue;
@@ -459,8 +470,9 @@ bool lexLatex(const QString& text, QVector<Token>& out, QString& error) {
                     }
                 }
                 // Dígitos separados solo por espacios / espaciadores LaTeX forman
-                // un único número ("1 0 0" = 100, "1 2 . 5" = 12.5).
-                const qsizetype spaces = spacingRunLength(text, j);
+                // un único número ("1 0 0" = 100, "1 2 . 5" = 12.5), salvo justo tras `_` ("\log_2 8").
+                const bool afterSubscript = !out.isEmpty() && out.last().type == TokenType::Underscore;
+                const qsizetype spaces = afterSubscript ? 0 : spacingRunLength(text, j);
                 if (spaces > 0) {
                     const qsizetype next = j + spaces;
                     if (next < n && (text.at(next).isDigit()
@@ -485,10 +497,28 @@ bool lexLatex(const QString& text, QVector<Token>& out, QString& error) {
         }
 
         if (c.isLetter()) {
-            if (c == 'x' || c == 'X') {
-                out.append(makeToken(TokenType::Multiply)); // OCR often reads × as x
-                ++i;
-                continue;
+            if ((c == 'x' || c == 'X') && !(i + 1 < n && text.at(i + 1).isLetter())) {
+                const bool prevIsOperand = !out.isEmpty()
+                    && (out.last().type == TokenType::Number
+                        || out.last().type == TokenType::Constant
+                        || out.last().type == TokenType::RParen
+                        || out.last().type == TokenType::RBracket
+                        || out.last().type == TokenType::RBrace
+                        || out.last().type == TokenType::Pipe
+                        || out.last().type == TokenType::Factorial
+                        || out.last().type == TokenType::Percent);
+                qsizetype next = i + 1;
+                while (next < n && text.at(next).isSpace())
+                    ++next;
+                const QChar nc = (next < n) ? text.at(next) : QChar();
+                const bool nextIsOperand = (next < n)
+                    && (nc.isDigit() || nc == '\\' || nc == '(' || nc == '{' || nc == '['
+                        || nc == '|' || nc.unicode() == 0x03C0 || nc.unicode() == 0x221A);
+                if (prevIsOperand && nextIsOperand) {
+                    out.append(makeToken(TokenType::Multiply));
+                    ++i;
+                    continue;
+                }
             }
             qsizetype j = i + 1;
             while (j < n && text.at(j).isLetter()) {
@@ -565,6 +595,9 @@ bool lexLatex(const QString& text, QVector<Token>& out, QString& error) {
             break;
         case '=':
             out.append(makeToken(TokenType::Equal));
+            break;
+        case '|':
+            out.append(makeToken(TokenType::Pipe));
             break;
         case '?':
             if (out.isEmpty() || out.last().type != TokenType::Equal) {
@@ -663,6 +696,8 @@ private:
             const TokenType type = current().type;
             if (type == TokenType::Multiply || type == TokenType::Divide) {
                 advance();
+                if (type == TokenType::Multiply && current().type == TokenType::Plus)
+                    return fail(QStringLiteral("operador + inesperado tras multiplicación"));
                 double rhs = 0.0;
                 if (!parseUnary(rhs)) {
                     return false;
@@ -671,7 +706,7 @@ private:
                     return fail(QStringLiteral("división por cero"));
                 }
                 out = (type == TokenType::Multiply) ? out * rhs : out / rhs;
-            } else if (isPrimaryStart(type)) {
+            } else if (isPrimaryStart(type) && !(type == TokenType::Pipe && m_pipeDepth > 0)) {
                 double rhs = 0.0;
                 if (!parseUnary(rhs)) {
                     return false;
@@ -757,6 +792,18 @@ private:
         case TokenType::LBracket:
         case TokenType::LBrace:
             return parseGroup(out);
+        case TokenType::Pipe: {
+            advance();
+            ++m_pipeDepth;
+            const bool ok = parseExpression(out);
+            --m_pipeDepth;
+            if (!ok)
+                return false;
+            if (!match(TokenType::Pipe))
+                return fail(QStringLiteral("valor absoluto sin cerrar"));
+            out = std::fabs(out);
+            return true;
+        }
         case TokenType::End:
             return fail(QStringLiteral("expresión incompleta"));
         default:
@@ -805,6 +852,14 @@ private:
         if (current().type == TokenType::Number || current().type == TokenType::Constant) {
             out = current().number;
             advance();
+            return true;
+        }
+        if (match(TokenType::Pipe)) {
+            if (!parseExpression(out))
+                return false;
+            if (!match(TokenType::Pipe))
+                return fail(QStringLiteral("valor absoluto sin cerrar"));
+            out = std::fabs(out);
             return true;
         }
         return false;
@@ -885,12 +940,15 @@ private:
             } else if (function != FnLog) {
                 return fail(QStringLiteral("subíndice solo válido en \\log o funciones trigonométricas"));
             } else {
-                if (!isGroupStart(current().type)) {
-                    return fail(QStringLiteral("se esperaba la base de \\log"));
-                }
                 double logBase = 0.0;
-                if (!parseGroup(logBase)) {
-                    return false;
+                if (isGroupStart(current().type)) {
+                    if (!parseGroup(logBase))
+                        return false;
+                } else if (current().type == TokenType::Number) {
+                    logBase = current().number;
+                    advance();
+                } else {
+                    return fail(QStringLiteral("se esperaba la base de \\log"));
                 }
                 if (!(logBase > 0.0) || std::fabs(logBase - 1.0) < 1e-15) {
                     return fail(QStringLiteral("base de logaritmo inválida"));
@@ -919,6 +977,7 @@ private:
             }
         }
 
+        const qsizetype argStart = m_pos;
         if (!argumentResolved) {
             if (match(TokenType::Plus)) {
                 if (!parseAtomOrGroup(x))
@@ -931,11 +990,24 @@ private:
                 return false;
             }
         }
+        bool argHasPi = false;
+        for (qsizetype k = argStart; k < m_pos; ++k) {
+            if (m_tokens[k].type == TokenType::Constant && std::fabs(m_tokens[k].number - kPi) < 1e-9) {
+                argHasPi = true;
+                break;
+            }
+        }
+        int effectiveFn = function;
+        if (hasTrigPower && std::fabs(trigPower + 1.0) < 1e-9) {
+            if (function == FnSin) { effectiveFn = FnAsin; hasTrigPower = false; }
+            else if (function == FnCos) { effectiveFn = FnAcos; hasTrigPower = false; }
+            else if (function == FnTan) { effectiveFn = FnAtan; hasTrigPower = false; }
+        }
 
-        const double rad = x * kPi / 180.0;
+        const double rad = argHasPi ? x : (x * kPi / 180.0);
         // cos 90°, sen 180°, tan 180°… son 0: el resto (6e-17) es error de redondeo.
         const auto exactZero = [](double v) { return std::fabs(v) < 1e-14 ? 0.0 : v; };
-        switch (function) {
+        switch (effectiveFn) {
         case FnAsin:
             if (x < -1.0 || x > 1.0)
                 return fail(QStringLiteral("arcsin fuera de dominio [-1, 1]"));
@@ -1005,6 +1077,11 @@ private:
             }
             out = std::log(x) / std::log(base);
             return true;
+        case FnExp:
+            out = std::exp(x);
+            if (!std::isfinite(out))
+                return fail(QStringLiteral("exp no finita"));
+            return true;
         default:
             return fail(QStringLiteral("función desconocida"));
         }
@@ -1025,6 +1102,7 @@ private:
 
     QVector<Token> m_tokens;
     qsizetype m_pos = 0;
+    int m_pipeDepth = 0;
     QString m_error;
 };
 

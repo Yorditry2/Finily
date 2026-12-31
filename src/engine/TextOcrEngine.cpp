@@ -6,6 +6,7 @@
 #include "engine/InkEngine.h"
 #include "engine/OnnxRuntimeLoader.h"
 #include "engine/SmartCalc.h"
+#include "engine/SpanishLineFusion.h"
 #include "engine/SpanishTextCorrector.h"
 #include "engine/TextEngine.h"
 
@@ -28,6 +29,7 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <optional>
 #include <vector>
 
 namespace finily {
@@ -194,6 +196,41 @@ double polylineLength(const Stroke& s) {
     return total;
 }
 
+// Posición del texto que corresponde a una marca volada, según su x en el renglón.
+qsizetype markPosition(const QString& lineText, const SuperscriptMark& mark) {
+    auto isBreakChar = [](QChar c) {
+        return c.isSpace() || c == u'+' || c == u'-' || c == u'*' || c == u'/' || c == u'='
+               || c == u'×' || c == u'÷' || c == u',' || c == u'.' || c == u';' || c == u':'
+               || c == u'?' || c == u'!' || c == u')' || c == u']';
+    };
+
+    qsizetype insertPos = lineText.size();
+    if (mark.normX >= 0.92) {
+        while (insertPos > 0 && isBreakChar(lineText[insertPos - 1]))
+            --insertPos;
+    } else {
+        qsizetype idx = std::clamp<qsizetype>(
+            qsizetype(std::lround(mark.normX * double(lineText.size()))), 0, lineText.size());
+        while (idx < lineText.size() && !isBreakChar(lineText[idx]))
+            ++idx;
+        while (idx > 0 && lineText[idx - 1].isSpace())
+            --idx;
+        insertPos = idx;
+    }
+    return insertPos;
+}
+
+bool marksFitText(const QString& text, const QVector<SuperscriptMark>& marks) {
+    return std::all_of(marks.cbegin(), marks.cend(), [&](const SuperscriptMark& mark) {
+        const qsizetype pos = markPosition(text, mark);
+        if (pos <= 0)
+            return false;
+        const QChar previous = text[pos - 1];
+        const bool looseLetter = previous.isLetter() && (pos < 2 || !text[pos - 2].isLetter());
+        return previous.isDigit() || looseLetter;
+    });
+}
+
 QString injectSuperscriptMarks(const QString& lineText, const QVector<SuperscriptMark>& marks) {
     if (marks.isEmpty() || lineText.isEmpty())
         return lineText;
@@ -205,26 +242,8 @@ QString injectSuperscriptMarks(const QString& lineText, const QVector<Superscrip
     QVector<Insertion> insertions;
     insertions.reserve(marks.size());
 
-    auto isBreakChar = [](QChar c) {
-        return c.isSpace() || c == u'+' || c == u'-' || c == u'*' || c == u'/' || c == u'='
-               || c == u'×' || c == u'÷' || c == u',' || c == u'.' || c == u';' || c == u':'
-               || c == u'?' || c == u'!' || c == u')' || c == u']';
-    };
-
     for (const auto& mark : marks) {
-        qsizetype insertPos = lineText.size();
-        if (mark.normX >= 0.92) {
-            while (insertPos > 0 && isBreakChar(lineText[insertPos - 1]))
-                --insertPos;
-        } else {
-            qsizetype idx = std::clamp<qsizetype>(
-                qsizetype(std::lround(mark.normX * double(lineText.size()))), 0, lineText.size());
-            while (idx < lineText.size() && !isBreakChar(lineText[idx]))
-                ++idx;
-            while (idx > 0 && lineText[idx - 1].isSpace())
-                --idx;
-            insertPos = idx;
-        }
+        const qsizetype insertPos = markPosition(lineText, mark);
         // Evitar duplicar si el OCR ya incluyó la misma marca en ese punto.
         const bool dupBefore = (insertPos > 0 && lineText.mid(insertPos - 1, 1) == mark.symbol);
         const bool dupAfter = (insertPos < lineText.size() && lineText.mid(insertPos, 1) == mark.symbol);
@@ -378,7 +397,30 @@ QVector<QString> loadDictLines(const QString& dictPath, QString* errorOut) {
         // Preservar espacios literales; solo omitir el segmento vacío posterior al último '\n'.
         if (line.isEmpty() && i == rawLines.size() - 1)
             continue;
-        vocab.append(QString::fromUtf8(line));
+        QString tok = QString::fromUtf8(line);
+        if (tok.size() == 1) {
+            switch (tok.front().unicode()) {
+            case u'à': case u'â': tok = QStringLiteral("á"); break;
+            case u'è': case u'ê': tok = QStringLiteral("é"); break;
+            case u'ì': case u'î': tok = QStringLiteral("í"); break;
+            case u'ò': case u'ô': tok = QStringLiteral("ó"); break;
+            case u'ù': case u'û': tok = QStringLiteral("ú"); break;
+            case u'À': case u'Â': tok = QStringLiteral("Á"); break;
+            case u'È': case u'Ê': tok = QStringLiteral("É"); break;
+            case u'Ì': case u'Î': tok = QStringLiteral("Í"); break;
+            case u'Ò': case u'Ô': tok = QStringLiteral("Ó"); break;
+            case u'Ù': case u'Û': tok = QStringLiteral("Ú"); break;
+            case u'ń': case u'ň': tok = QStringLiteral("ñ"); break;
+            case u'Ń': case u'Ň': tok = QStringLiteral("Ñ"); break;
+            case u'ı': tok = QStringLiteral("i"); break;
+            case u'ç': tok = QStringLiteral("c"); break;
+            case u'Ç': tok = QStringLiteral("C"); break;
+            case u'ł': tok = QStringLiteral("l"); break;
+            case u'Ł': tok = QStringLiteral("L"); break;
+            default: break;
+            }
+        }
+        vocab.append(tok);
     }
     // Última clase en latin_PP-OCRv5_mobile_rec (índice 503 de 504): espacio.
     vocab.append(QStringLiteral(" "));
@@ -562,6 +604,273 @@ TextItem buildParagraphTextItem(const OcrParagraphCluster& cluster,
     return item;
 }
 
+// Renglón ya horizontal y con la inclinación suavizada, listo para dibujarse de varias maneras.
+struct PreparedLine {
+    QVector<QVector<QPointF>> polylines;
+    double refY = 0.0;
+};
+
+// Maneras de dibujar el renglón para el modelo. Una letra manuscrita que falla con un grosor o
+// una proporción suele leerse bien con otra, y las lecturas se combinan después.
+struct RasterStyle {
+    double padY;    // margen vertical, sobre 48 px
+    double stretch; // ensanchado horizontal
+    double pen;     // grosor, sobre 48 px
+    double shear;   // inclinación añadida
+};
+constexpr std::array<RasterStyle, 4> kRasterStyles = {{
+    {2.0, 1.0, 1.6, -0.12},
+    {6.0, 1.4, 1.6, 0.0},
+    {4.0, 1.2, 2.2, -0.12},
+    {4.0, 1.0, 2.2, 0.0},
+}};
+
+PreparedLine prepareLine(const QVector<Stroke>& strokes, const QSet<QString>& lineStrokeIds) {
+    QVector<StrokeItem> items;
+    QVector<double> heights;
+    QRectF allBounds;
+    for (const auto& s : strokes) {
+        if (!lineStrokeIds.contains(s.id) || !isInkStroke(s))
+            continue;
+        const QRectF b = computeBounds(s.points);
+        items.append({&s, b});
+        if (b.height() > 0.5)
+            heights.append(b.height());
+        allBounds = allBounds.isEmpty() ? b : allBounds.united(b);
+    }
+    if (items.isEmpty() || allBounds.isEmpty())
+        return {};
+
+    const double baseH = std::clamp(heights.isEmpty() ? allBounds.height() : medianValue(heights), 1.5, 400.0);
+    const double slope = estimateLineSlope(items, baseH);
+    const double angle = -std::atan(slope);
+    const double cosA = std::cos(angle);
+    const double sinA = std::sin(angle);
+    const QPointF pivot = allBounds.center();
+
+    auto rotatePt = [&](const StrokePoint& p) -> QPointF {
+        if (slope == 0.0)
+            return QPointF(p.x, p.y);
+        const double dx = p.x - pivot.x();
+        const double dy = p.y - pivot.y();
+        return QPointF(pivot.x() + dx * cosA - dy * sinA,
+                       pivot.y() + dx * sinA + dy * cosA);
+    };
+
+    QVector<QVector<QPointF>> polylines;
+    polylines.reserve(items.size());
+    for (const auto& it : items) {
+        QVector<QPointF> pts;
+        pts.reserve(it.stroke->points.size());
+        for (const auto& sp : it.stroke->points) {
+            if (!isFinite(sp.x) || !isFinite(sp.y))
+                continue;
+            pts.append(rotatePt(sp));
+        }
+        if (!pts.isEmpty())
+            polylines.append(std::move(pts));
+    }
+    if (polylines.isEmpty())
+        return {};
+
+    // Enderezado suave (45%) de inclinación vertical en trazos altos.
+    const double slant = estimateMedianStemSlope(polylines, baseH);
+    if (slant != 0.0) {
+        const double corr = slant * 0.45;
+        const double refY = pivot.y();
+        for (auto& poly : polylines) {
+            for (QPointF& p : poly)
+                p.setX(p.x() - (p.y() - refY) * corr);
+        }
+    }
+
+    return {polylines, pivot.y()};
+}
+
+// `xOrigin` y `xPerPixel` dan la recta que lleva cada píxel del resultado a la x de la tinta.
+QImage renderLine(const PreparedLine& line, const RasterStyle& style, double* xOrigin = nullptr,
+                  double* xPerPixel = nullptr) {
+    QVector<QVector<QPointF>> polylines = line.polylines;
+    for (auto& poly : polylines) {
+        for (QPointF& p : poly)
+            p.rx() += (p.y() - line.refY) * style.shear;
+    }
+
+    double minX = 1e9, maxX = -1e9, minY = 1e9, maxY = -1e9;
+    for (const auto& poly : polylines) {
+        for (const QPointF& rp : poly) {
+            minX = std::min(minX, rp.x());
+            maxX = std::max(maxX, rp.x());
+            minY = std::min(minY, rp.y());
+            maxY = std::max(maxY, rp.y());
+        }
+    }
+    if (maxX < minX || maxY < minY)
+        return {};
+
+    // Renderizado a 2x (alto 96 px) y reducción suave a kInputHeight (48 px).
+    constexpr int kInputHeight = TextOcrEngine::kInputHeight;
+    constexpr int kMinInputWidth = TextOcrEngine::kMinInputWidth;
+    constexpr int kMaxInputWidth = TextOcrEngine::kMaxInputWidth;
+    constexpr int kRenderH = kInputHeight * 2;
+    constexpr double kPadX = 32.0;
+    const double targetContentH = double(kRenderH) - 4.0 * style.padY;
+    const double contentW = std::max(1.0, maxX - minX);
+    const double contentH = std::max(1.0, maxY - minY);
+    const double baseScale = targetContentH / contentH;
+    double scale = baseScale;
+    double scaleX = scale * style.stretch;
+    int renderW = int(std::ceil(contentW * scaleX + 2.0 * kPadX));
+    if (renderW > kMaxInputWidth * 2) {
+        renderW = kMaxInputWidth * 2;
+        scaleX = double(kMaxInputWidth * 2 - 2.0 * kPadX) / contentW;
+        scale = std::min(scale, scaleX);
+    }
+    renderW = std::max(kMinInputWidth * 2, renderW);
+
+    const double drawW = contentW * scaleX;
+    const double drawH = contentH * scale;
+    const double offX = (double(renderW) - drawW) * 0.5 - minX * scaleX;
+    const double offY = (double(kRenderH) - drawH) * 0.5 - minY * scale;
+
+    QImage img(renderW, kRenderH, QImage::Format_RGB888);
+    img.fill(Qt::white);
+
+    QPainter painter(&img);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const double strokePx = std::max(1.2, (style.pen * 2.0) * std::min(1.0, scale / std::max(1e-6, baseScale)));
+    const QPen pen(Qt::black, strokePx, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+
+    for (const auto& poly : polylines) {
+        if (poly.size() == 1) {
+            const QPointF p(poly[0].x() * scaleX + offX, poly[0].y() * scale + offY);
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(Qt::black);
+            painter.drawEllipse(p, strokePx * 0.65, strokePx * 0.65);
+            continue;
+        }
+        QPainterPath path;
+        const QPointF p0(poly[0].x() * scaleX + offX, poly[0].y() * scale + offY);
+        path.moveTo(p0);
+        if (poly.size() == 2) {
+            path.lineTo(poly[1].x() * scaleX + offX, poly[1].y() * scale + offY);
+        } else {
+            for (qsizetype i = 1; i + 1 < poly.size(); ++i) {
+                const QPointF pi(poly[i].x() * scaleX + offX, poly[i].y() * scale + offY);
+                const QPointF pn(poly[i + 1].x() * scaleX + offX, poly[i + 1].y() * scale + offY);
+                path.quadTo(pi, 0.5 * (pi + pn));
+            }
+            const QPointF pl(poly.back().x() * scaleX + offX, poly.back().y() * scale + offY);
+            path.lineTo(pl);
+        }
+        painter.setBrush(Qt::NoBrush);
+        painter.setPen(pen);
+        painter.drawPath(path);
+    }
+    painter.end();
+
+    const int outW = std::clamp(renderW / 2, kMinInputWidth, kMaxInputWidth);
+    if (xOrigin && xPerPixel) {
+        *xPerPixel = double(renderW) / double(outW) / scaleX;
+        *xOrigin = -offX / scaleX;
+    }
+    return img.scaled(outW, kInputHeight, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+}
+
+struct LineBullet {
+    QString strokeId;
+    bool tight = false; // pegado a lo que sigue: ante una cifra es un signo menos
+};
+
+// Guion inicial de una lista. El modelo lo pierde a menudo, y en la tinta es inconfundible:
+// una raya corta, a media altura, separada del resto del renglón.
+std::optional<LineBullet> detectLineBullet(const QVector<Stroke>& strokes, const QSet<QString>& lineIds) {
+    QVector<StrokeItem> items;
+    QVector<double> heights;
+    for (const auto& s : strokes) {
+        if (!lineIds.contains(s.id) || !isInkStroke(s))
+            continue;
+        items.append({&s, computeBounds(s.points)});
+        heights.append(items.back().bounds.height());
+    }
+    if (items.size() < 3)
+        return std::nullopt;
+    const double baseH = medianValue(heights);
+    std::sort(items.begin(), items.end(), [](const StrokeItem& a, const StrokeItem& b) {
+        return a.bounds.left() < b.bounds.left();
+    });
+    const QRectF bar = items.front().bounds;
+    if (bar.width() < 0.25 * baseH || bar.width() > 3.2 * baseH || bar.height() > 0.35 * bar.width())
+        return std::nullopt;
+    double nextLeft = 1e18, top = 1e18, bottom = -1e18;
+    for (qsizetype i = 1; i < items.size(); ++i) {
+        const QRectF& b = items[i].bounds;
+        nextLeft = std::min(nextLeft, b.left());
+        if (b.left() < bar.right() + 5.0 * baseH) {
+            top = std::min(top, b.top());
+            bottom = std::max(bottom, b.bottom());
+        }
+    }
+    const double gap = nextLeft - bar.right();
+    const double level = (bar.center().y() - top) / std::max(1e-6, bottom - top);
+    if (gap < 0.2 * baseH || level < 0.25 || level > 0.78)
+        return std::nullopt;
+    // Rechazar signo "=": otro trazo horizontal alineado verticalmente con la barra.
+    for (qsizetype i = 1; i < items.size(); ++i) {
+        const QRectF& b = items[i].bounds;
+        if (b.left() > bar.right() + 0.2 * baseH)
+            break;
+        const bool horiz = b.width() >= 0.2 * baseH && b.height() <= 0.45 * b.width();
+        const bool stacked = b.left() < bar.right() && b.right() > bar.left()
+                             && std::abs(b.center().y() - bar.center().y()) <= 1.2 * baseH;
+        if (horiz && stacked)
+            return std::nullopt;
+    }
+    return LineBullet{items.front().stroke->id, gap < 0.6 * baseH};
+}
+
+// Dos puntos (":"): dos motas apiladas sin ningún otro trazo encima, debajo ni entre ellas.
+LineInkHints detectColons(const QVector<Stroke>& strokes, const QSet<QString>& lineIds) {
+    QVector<QRectF> dots, bodies;
+    QVector<double> heights;
+    for (const auto& s : strokes) {
+        if (!lineIds.contains(s.id) || !isInkStroke(s))
+            continue;
+        const QRectF b = computeBounds(s.points);
+        bodies.append(b);
+        heights.append(b.height());
+    }
+    LineInkHints hints;
+    const double tallest = heights.isEmpty() ? 0.0 : *std::max_element(heights.cbegin(), heights.cend());
+    QVector<double> tall;
+    for (const double h : heights) {
+        if (h > 0.25 * tallest)
+            tall.append(h);
+    }
+    const double baseH = medianValue(tall);
+    if (baseH <= 0.0)
+        return hints;
+    hints.tolerance = 0.35 * baseH;
+    QVector<QRectF> letters;
+    for (const QRectF& b : bodies)
+        (std::max(b.width(), b.height()) <= 0.3 * baseH ? dots : letters).append(b);
+    for (qsizetype i = 0; i < dots.size(); ++i) {
+        for (qsizetype j = i + 1; j < dots.size(); ++j) {
+            const double dx = std::abs(dots[i].center().x() - dots[j].center().x());
+            const double dy = std::abs(dots[i].center().y() - dots[j].center().y());
+            if (dx > 0.25 * baseH || dy < 0.2 * baseH || dy > 1.2 * baseH)
+                continue;
+            const QRectF pair = dots[i].united(dots[j]);
+            const bool alone = std::none_of(letters.cbegin(), letters.cend(), [&](const QRectF& b) {
+                return b.left() < pair.right() + 0.02 * baseH && b.right() > pair.left() - 0.02 * baseH;
+            });
+            if (alone)
+                hints.colonXs.append(pair.center().x());
+        }
+    }
+    return hints;
+}
+
 } // namespace
 
 struct TextOcrEngine::Impl {
@@ -677,16 +986,9 @@ struct TextOcrEngine::Impl {
         return true;
     }
 
-    bool recognizeLineLocked(const QImage& image,
-                             QString& outText,
-                             double& outConfidence,
-                             QString* errorOut,
-                             QStringList* outAlts = nullptr,
-                             bool applySpanishCorrection = true) {
-        outText.clear();
-        outConfidence = 0.0;
-        if (outAlts)
-            outAlts->clear();
+    // Ejecuta el modelo sobre un renglón y deja en `out` las probabilidades por paso.
+    bool readLineLocked(const QImage& image, CtcReading& out, QString* errorOut) {
+        out = {};
         if (image.isNull() || image.width() <= 0 || image.height() <= 0) {
             if (errorOut)
                 *errorOut = QStringLiteral("Imagen vacía para OCR de texto.");
@@ -810,11 +1112,107 @@ struct TextOcrEngine::Impl {
             }
         }
 
+        out.steps = int(steps);
+        out.classes = int(classes);
+        out.probs.assign(probs, probs + steps * classes);
+        if (needsSoftmax) {
+            for (int64_t t = 0; t < steps; ++t) {
+                float* row = out.probs.data() + t * classes;
+                const float top = *std::max_element(row, row + classes);
+                float sum = 0.0f;
+                for (int64_t c = 0; c < classes; ++c)
+                    sum += (row[c] = std::exp(row[c] - top));
+                for (int64_t c = 0; c < classes; ++c)
+                    row[c] /= sum;
+            }
+        }
+        return true;
+    }
+
+    // Lee un renglón de tinta: lo dibuja de varias maneras, combina las lecturas y repasa el texto.
+    bool readHandwrittenLine(const QVector<Stroke>& strokes, QSet<QString> ids, QString& text,
+                             QStringList& alternatives, double& confidence, QString* errorOut) {
+        text.clear();
+        alternatives.clear();
+        confidence = 0.0;
+        const std::optional<LineBullet> bullet = detectLineBullet(strokes, ids);
+        if (bullet)
+            ids.remove(bullet->strokeId);
+        const PreparedLine prepared = prepareLine(strokes, ids);
+        if (prepared.polylines.isEmpty())
+            return true;
+
+        std::vector<CtcReading> readings;
+        {
+            QMutexLocker locker(&mutex);
+            for (const RasterStyle& style : kRasterStyles) {
+                double xOrigin = 0.0;
+                double xPerPixel = 1.0;
+                const QImage img = renderLine(prepared, style, &xOrigin, &xPerPixel);
+                if (img.isNull())
+                    return true;
+                CtcReading reading;
+                if (!readLineLocked(img, reading, errorOut))
+                    return false;
+                if (reading.steps <= 0)
+                    return true;
+                reading.xPerStep = xPerPixel * double(img.width()) / double(reading.steps);
+                reading.xOrigin = xOrigin + reading.xPerStep * 0.5;
+                readings.push_back(std::move(reading));
+                if (readings.size() == 1 && isReadingConclusive(readings.front(), vocab))
+                    break; // letra clara: no hace falta leerla más veces
+            }
+        }
+        const FusedLine fused = fuseSpanishReadings(readings, vocab, detectColons(strokes, ids));
+        confidence = fused.confidence;
+        // La fusión ya decidió las palabras: el corrector solo repasa saludos, cifras y espacios.
+        for (const QString& line : fused.alternatives) {
+            const QVector<OcrCharHypothesis> settled(line.size(), {QString(), 1.0, {}});
+            QString fixed = correctRecognizedSpanishLine(line, settled);
+            if (fixed.isEmpty())
+                continue;
+            if (bullet)
+                fixed.prepend(bullet->tight && fixed.front().isDigit() ? QStringLiteral("-")
+                                                                       : QStringLiteral("- "));
+            if (!alternatives.contains(fixed))
+                alternatives.append(fixed);
+        }
+        if (!alternatives.isEmpty())
+            text = alternatives.first();
+        return true;
+    }
+
+    bool recognizeLineLocked(const QImage& image,
+                             QString& outText,
+                             double& outConfidence,
+                             QString* errorOut,
+                             bool applySpanishCorrection) {
+        outText.clear();
+        outConfidence = 0.0;
+        CtcReading reading;
+        if (!readLineLocked(image, reading, errorOut))
+            return false;
+        const float* probs = reading.probs.data();
+        const int64_t steps = reading.steps;
+        const int64_t classes = reading.classes;
+
         QString rawText;
         QVector<OcrCharHypothesis> rawHyps;
         double confSum = 0.0;
         int emitted = 0;
         int64_t prevId = 0;
+        const auto isAllowedSpanishClass = [&](int64_t c) {
+            if (c <= 0 || c >= vocab.size())
+                return false;
+            const QString& tok = vocab[qsizetype(c)];
+            if (tok.size() != 1)
+                return true;
+            const ushort u = tok.front().unicode();
+            if (u >= 0x20 && u <= 0x7E)
+                return true;
+            static const QString kExtra = QStringLiteral("áéíóúüñÁÉÍÓÚÜÑ¿¡°′″·×÷±−–—«»€");
+            return kExtra.contains(tok.front());
+        };
         for (int64_t t = 0; t < steps; ++t) {
             const float* row = probs + t * classes;
             int64_t bestId = 0;
@@ -822,6 +1220,8 @@ struct TextOcrEngine::Impl {
             std::array<std::pair<int64_t, float>, 3> topAlts = {{{-1, -1e30f}, {-1, -1e30f}, {-1, -1e30f}}};
             if (applySpanishCorrection) {
                 for (int64_t c = 1; c < classes; ++c) {
+                    if (!isAllowedSpanishClass(c))
+                        continue;
                     const float v = row[c];
                     if (v > bestVal) {
                         if (bestId != 0 && bestId < vocab.size()) {
@@ -853,19 +1253,7 @@ struct TextOcrEngine::Impl {
                 }
             }
             if (bestId != 0 && bestId != prevId && bestId < vocab.size()) {
-                double denom = 1.0;
-                if (needsSoftmax) {
-                    denom = 0.0;
-                    for (int64_t c = 0; c < classes; ++c)
-                        denom += std::exp(double(row[c] - bestVal));
-                }
-                const auto probOf = [&](float v) {
-                    const double p = needsSoftmax
-                        ? (denom > 0.0 ? std::exp(double(v - bestVal)) / denom : 0.0)
-                        : double(v);
-                    return std::clamp(p, 0.0, 1.0);
-                };
-
+                const auto probOf = [](float v) { return std::clamp(double(v), 0.0, 1.0); };
                 const double bestProb = probOf(bestVal);
                 const QString bestTok = vocab.at(qsizetype(bestId));
 
@@ -895,16 +1283,8 @@ struct TextOcrEngine::Impl {
         QString cleanedText;
         QVector<OcrCharHypothesis> cleanedHyps;
         cleanOcrTextWithHyps(rawText, rawHyps, cleanedText, cleanedHyps);
-        if (!applySpanishCorrection) {
-            outText = cleanedText;
-            if (outAlts)
-                *outAlts = cleanedText.isEmpty() ? QStringList{} : QStringList{cleanedText};
-        } else if (outAlts) {
-            *outAlts = spanishLineAlternatives(cleanedText, cleanedHyps, 4);
-            outText = outAlts->isEmpty() ? cleanedText : outAlts->first();
-        } else {
-            outText = correctRecognizedSpanishLine(cleanedText, cleanedHyps);
-        }
+        outText = applySpanishCorrection ? correctRecognizedSpanishLine(cleanedText, cleanedHyps)
+                                         : cleanedText;
         outConfidence = emitted > 0 ? (confSum / double(emitted)) : 0.0;
         return true;
     }
@@ -1099,7 +1479,13 @@ QVector<OcrParagraphCluster> TextOcrEngine::segmentParagraphLines(const QVector<
         QVector<QVector<StrokeItem>> chunks;
         double runRight = -1e9;
         for (const auto& it : rowAll) {
-            if (chunks.isEmpty() || it.bounds.left() - runRight > colSplitGap) {
+            // El guion que abre una lista suele quedar lejos de su texto, pero no es otra columna.
+            const bool afterDash = chunks.size() == 1 && chunks.front().size() == 1
+                                   && chunks.front().front().bounds.width() >= baseH * 0.5
+                                   && chunks.front().front().bounds.height()
+                                          <= chunks.front().front().bounds.width() * 0.3;
+            const double maxGap = afterDash ? colSplitGap * 1.8 : colSplitGap;
+            if (chunks.isEmpty() || it.bounds.left() - runRight > maxGap) {
                 chunks.append({it});
                 runRight = it.bounds.right();
             } else {
@@ -1374,134 +1760,7 @@ QVector<SuperscriptMark> TextOcrEngine::detectSuperscriptMarks(const QVector<Str
 
 QImage TextOcrEngine::rasterizeLineForOcr(const QVector<Stroke>& strokes,
                                           const QSet<QString>& lineStrokeIds) {
-    QVector<StrokeItem> items;
-    QVector<double> heights;
-    QRectF allBounds;
-    for (const auto& s : strokes) {
-        if (!lineStrokeIds.contains(s.id) || !isInkStroke(s))
-            continue;
-        const QRectF b = computeBounds(s.points);
-        items.append({&s, b});
-        if (b.height() > 0.5)
-            heights.append(b.height());
-        allBounds = allBounds.isEmpty() ? b : allBounds.united(b);
-    }
-    if (items.isEmpty() || allBounds.isEmpty())
-        return {};
-
-    const double baseH = std::clamp(heights.isEmpty() ? allBounds.height() : medianValue(heights), 1.5, 400.0);
-    const double slope = estimateLineSlope(items, baseH);
-    const double angle = -std::atan(slope);
-    const double cosA = std::cos(angle);
-    const double sinA = std::sin(angle);
-    const QPointF pivot = allBounds.center();
-
-    auto rotatePt = [&](const StrokePoint& p) -> QPointF {
-        if (slope == 0.0)
-            return QPointF(p.x, p.y);
-        const double dx = p.x - pivot.x();
-        const double dy = p.y - pivot.y();
-        return QPointF(pivot.x() + dx * cosA - dy * sinA,
-                       pivot.y() + dx * sinA + dy * cosA);
-    };
-
-    QVector<QVector<QPointF>> polylines;
-    polylines.reserve(items.size());
-    for (const auto& it : items) {
-        QVector<QPointF> pts;
-        pts.reserve(it.stroke->points.size());
-        for (const auto& sp : it.stroke->points) {
-            if (!isFinite(sp.x) || !isFinite(sp.y))
-                continue;
-            pts.append(rotatePt(sp));
-        }
-        if (!pts.isEmpty())
-            polylines.append(std::move(pts));
-    }
-    if (polylines.isEmpty())
-        return {};
-
-    // Enderezado suave (45%) de inclinación vertical en trazos altos.
-    const double slant = estimateMedianStemSlope(polylines, baseH);
-    if (slant != 0.0) {
-        const double corr = slant * 0.45;
-        const double refY = pivot.y();
-        for (auto& poly : polylines) {
-            for (QPointF& p : poly)
-                p.setX(p.x() - (p.y() - refY) * corr);
-        }
-    }
-
-    double minX = 1e9, maxX = -1e9, minY = 1e9, maxY = -1e9;
-    for (const auto& poly : polylines) {
-        for (const QPointF& rp : poly) {
-            minX = std::min(minX, rp.x());
-            maxX = std::max(maxX, rp.x());
-            minY = std::min(minY, rp.y());
-            maxY = std::max(maxY, rp.y());
-        }
-    }
-    if (maxX < minX || maxY < minY)
-        return {};
-
-    // Renderizado a 2x (alto 96 px) y reducción suave a kInputHeight (48 px).
-    constexpr int kRenderH = kInputHeight * 2; // 96 px
-    constexpr double kPadY = 14.0;
-    constexpr double kPadX = 32.0;
-    constexpr double kTargetContentH = double(kRenderH) - 2.0 * kPadY; // 68 px
-    const double contentW = std::max(1.0, maxX - minX);
-    const double contentH = std::max(1.0, maxY - minY);
-    double scale = kTargetContentH / contentH;
-    int renderW = int(std::ceil(contentW * scale + 2.0 * kPadX));
-    if (renderW > kMaxInputWidth * 2) {
-        renderW = kMaxInputWidth * 2;
-        scale = double(kMaxInputWidth * 2 - 2.0 * kPadX) / contentW;
-    }
-    renderW = std::max(kMinInputWidth * 2, renderW);
-
-    const double drawW = contentW * scale;
-    const double drawH = contentH * scale;
-    const double offX = (double(renderW) - drawW) * 0.5 - minX * scale;
-    const double offY = (double(kRenderH) - drawH) * 0.5 - minY * scale;
-
-    QImage img(renderW, kRenderH, QImage::Format_RGB888);
-    img.fill(Qt::white);
-
-    QPainter painter(&img);
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    constexpr double kStrokePx = 4.4;
-    const QPen pen(Qt::black, kStrokePx, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
-
-    for (const auto& poly : polylines) {
-        if (poly.size() == 1) {
-            const QPointF p(poly[0].x() * scale + offX, poly[0].y() * scale + offY);
-            painter.setPen(Qt::NoPen);
-            painter.setBrush(Qt::black);
-            painter.drawEllipse(p, kStrokePx * 0.65, kStrokePx * 0.65);
-            continue;
-        }
-        QPainterPath path;
-        const QPointF p0(poly[0].x() * scale + offX, poly[0].y() * scale + offY);
-        path.moveTo(p0);
-        if (poly.size() == 2) {
-            path.lineTo(poly[1].x() * scale + offX, poly[1].y() * scale + offY);
-        } else {
-            for (qsizetype i = 1; i + 1 < poly.size(); ++i) {
-                const QPointF pi(poly[i].x() * scale + offX, poly[i].y() * scale + offY);
-                const QPointF pn(poly[i + 1].x() * scale + offX, poly[i + 1].y() * scale + offY);
-                path.quadTo(pi, 0.5 * (pi + pn));
-            }
-            const QPointF pl(poly.back().x() * scale + offX, poly.back().y() * scale + offY);
-            path.lineTo(pl);
-        }
-        painter.setBrush(Qt::NoBrush);
-        painter.setPen(pen);
-        painter.drawPath(path);
-    }
-    painter.end();
-
-    const int outW = std::clamp(renderW / 2, kMinInputWidth, kMaxInputWidth);
-    return img.scaled(outW, kInputHeight, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    return renderLine(prepareLine(strokes, lineStrokeIds), kRasterStyles.front());
 }
 
 bool TextOcrEngine::recognizeLineImage(const QImage& image,
@@ -1510,7 +1769,7 @@ bool TextOcrEngine::recognizeLineImage(const QImage& image,
                                        QString* errorOut,
                                        bool applySpanishCorrection) {
     QMutexLocker locker(&m_impl->mutex);
-    return m_impl->recognizeLineLocked(image, outText, outConfidence, errorOut, nullptr,
+    return m_impl->recognizeLineLocked(image, outText, outConfidence, errorOut,
                                        applySpanishCorrection);
 }
 
@@ -1584,7 +1843,7 @@ TextOcrResult TextOcrEngine::recognizeParagraph(const QVector<Stroke>& strokes,
         QSet<QString> consumedIds;
 
         for (const auto& line : cluster.lines) {
-            const QVector<SuperscriptMark> marks = detectSuperscriptMarks(strokes, line.strokeIds);
+            QVector<SuperscriptMark> marks = detectSuperscriptMarks(strokes, line.strokeIds);
             QSet<QString> ocrStrokeIds = line.strokeIds;
             for (const auto& mark : marks) {
                 ocrStrokeIds.remove(mark.strokeId);
@@ -1594,17 +1853,17 @@ TextOcrResult TextOcrEngine::recognizeParagraph(const QVector<Stroke>& strokes,
             if (ocrStrokeIds.isEmpty())
                 continue;
 
-            const QImage img = rasterizeLineForOcr(strokes, ocrStrokeIds);
-            if (img.isNull())
-                continue;
             QString text;
             QStringList lineAlts;
             double conf = 0.0;
             QString err;
-            bool ok = false;
-            {
-                QMutexLocker locker(&m_impl->mutex);
-                ok = m_impl->recognizeLineLocked(img, text, conf, &err, &lineAlts, true);
+            bool ok = m_impl->readHandwrittenLine(strokes, ocrStrokeIds, text, lineAlts, conf, &err);
+            // Un "°" o un "′" solo tienen sentido tras una cifra o una letra suelta. Si caen en medio
+            // de una palabra, esa tinta era una letra ("tengo" -> "teng°"): se devuelve y se relee.
+            if (ok && !marks.isEmpty() && !marksFitText(text, marks)) {
+                marks.clear();
+                ocrStrokeIds = line.strokeIds;
+                ok = m_impl->readHandwrittenLine(strokes, ocrStrokeIds, text, lineAlts, conf, &err);
             }
             if (!ok) {
                 if (blocks.isEmpty() && lineTexts.isEmpty())

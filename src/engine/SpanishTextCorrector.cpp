@@ -21,6 +21,8 @@ constexpr double kSkipAllCharsConf = 0.992;
 constexpr double kCommonMaxCost = 1.10;
 constexpr int kCommonRankLimit = 4000;
 constexpr double kRareMaxCost = 0.65;
+// En una pizarra de clase, "vértice" es tan probable como una palabra corriente.
+constexpr int kSchoolWordRank = 800;
 
 struct LexEntry {
     QString word;
@@ -92,9 +94,36 @@ bool isProtectedTerm(const QString& lower) {
         QStringLiteral("etc"), QStringLiteral("ej"), QStringLiteral("fig"),
         QStringLiteral("cap"), QStringLiteral("pag"), QStringLiteral("pág"),
         QStringLiteral("num"), QStringLiteral("núm"), QStringLiteral("vol"),
-        QStringLiteral("ec"),
+        QStringLiteral("ec"), QStringLiteral("mcd"), QStringLiteral("mcm"),
     };
     return kProtected.contains(lower);
+}
+
+QString foldNonSpanishLatin(const QString& input) {
+    QString out = input;
+    for (QChar& ch : out) {
+        switch (ch.unicode()) {
+        case u'à': case u'â': ch = u'á'; break;
+        case u'è': case u'ê': ch = u'é'; break;
+        case u'ì': case u'î': ch = u'í'; break;
+        case u'ò': case u'ô': ch = u'ó'; break;
+        case u'ù': case u'û': ch = u'ú'; break;
+        case u'À': case u'Â': ch = u'Á'; break;
+        case u'È': case u'Ê': ch = u'É'; break;
+        case u'Ì': case u'Î': ch = u'Í'; break;
+        case u'Ò': case u'Ô': ch = u'Ó'; break;
+        case u'Ù': case u'Û': ch = u'Ú'; break;
+        case u'ń': case u'ň': ch = u'ñ'; break;
+        case u'Ń': case u'Ň': ch = u'Ñ'; break;
+        case u'ı': ch = u'i'; break;
+        case u'ç': ch = u'c'; break;
+        case u'Ç': ch = u'C'; break;
+        case u'ł': ch = u'l'; break;
+        case u'Ł': ch = u'L'; break;
+        default: break;
+        }
+    }
+    return out;
 }
 
 bool matchesModuloOneIndel(const QString& a, const QString& b) {
@@ -154,25 +183,35 @@ const LexiconData& spanishLexicon() {
     static LexiconData data;
     static std::once_flag once;
     std::call_once(once, [] {
-        QFile file(QStringLiteral(":/resources/lexicon/es_common.txt"));
-        if (!file.open(QIODevice::ReadOnly))
+        const auto readWords = [](const QString& path) {
+            QStringList words;
+            QFile file(path);
+            if (!file.open(QIODevice::ReadOnly))
+                return words;
+            for (const QByteArray& raw : file.readAll().split('\n')) {
+                const QString word = QString::fromUtf8(raw.trimmed()).toLower();
+                if (!word.isEmpty() && word.size() <= kMaxLexiconLen)
+                    words.append(word);
+            }
+            return words;
+        };
+        const QStringList common = readWords(QStringLiteral(":/resources/lexicon/es_common.txt"));
+        if (common.isEmpty())
             return;
+        const QStringList school = readWords(QStringLiteral(":/resources/lexicon/es_escolar.txt"));
+        const QSet<QString> schoolSet(school.cbegin(), school.cend());
 
         QHash<QString, QString> accentCandidates;
         QSet<QString> ambiguousAccentKeys;
-        const QByteArray bytes = file.readAll();
-        const QList<QByteArray> lines = bytes.split('\n');
-        int rank = 0;
-        for (const QByteArray& raw : lines) {
-            const QString word = QString::fromUtf8(raw.trimmed()).toLower();
-            if (word.isEmpty() || word.size() > kMaxLexiconLen)
-                continue;
+        int nextRank = 0;
+        for (const QString& word : common + school) {
             if (data.rankByWord.contains(word))
                 continue;
+            const int rank = schoolSet.contains(word) ? std::min(nextRank, kSchoolWordRank) : nextRank;
             data.rankByWord.insert(word, rank);
             if (word.size() >= 2)
                 data.byLen[size_t(word.size())].append({word, wordLetterMask(word), rank});
-            ++rank;
+            ++nextRank;
 
             const QString bare = stripAccents(word);
             if (bare != word && !ambiguousAccentKeys.contains(bare)) {
@@ -411,8 +450,14 @@ QString tryFixDigitInSpanishWord(const QString& seg, const LexiconData& lex) {
         switch (d.unicode()) {
         case u'1': return u"lií";
         case u'0': return u"oó";
+        case u'2': return u"z";
+        case u'3': return u"e";
+        case u'4': return u"a";
         case u'5': return u"s";
+        case u'6': return u"bg";
+        case u'7': return u"t";
         case u'8': return u"b";
+        case u'9': return u"gq";
         default: return u"";
         }
     };
@@ -511,6 +556,15 @@ QString fixSpacing(const QString& input) {
         }
         if (ch.isSpace() && !out.isEmpty() && isTrimAfterPunct(out.back()))
             continue;
+        const qsizetype n = out.size();
+        // "hola,como" -> "hola, como"; la coma decimal ("1,5") no se toca.
+        if (ch.isLetter() && n >= 2 && (out[n - 1] == u',' || out[n - 1] == u';') && !out[n - 2].isDigit())
+            out.append(u' ');
+        // "BC= DB" -> "BC = DB": el igual lleva espacio a ambos lados o a ninguno.
+        if (ch == u'=' && n >= 1 && !out[n - 1].isSpace() && i + 1 < input.size() && input[i + 1].isSpace())
+            out.append(u' ');
+        else if (!ch.isSpace() && n >= 3 && out[n - 1] == u'=' && out[n - 2].isSpace())
+            out.append(u' ');
         out.append(ch);
     }
     return out;
@@ -535,7 +589,7 @@ QString correctLineInternal(const QString& rawLine,
 
     const LexiconData& lex = spanishLexicon();
     const bool useHyps = (!hyps.isEmpty() && hyps.size() == rawLine.size());
-    QString result = rawLine;
+    QString result = foldNonSpanishLatin(rawLine);
     QVector<RunnerUpCandidate> runnerUps;
 
     // Regla 1: corregir confusiones típicas en tokens numéricos/ecuaciones (S0->50, 3O->30, 1O0->100, 5l->51, 2B->28).
@@ -752,8 +806,9 @@ QString correctLineInternal(const QString& rawLine,
             tokens[t].text = fixed;
         }
 
-        // "todo"/"muy"/"está"/"estás"/"que"/"qué" + "ben" (minúscula) -> "bien".
-        if (currLower == QStringLiteral("ben") && !tokens[t].text.front().isUpper()
+        // "todo"/"muy"/"está"/"estás"/"que"/"qué" + "ben"/"ven" (minúscula) -> "bien".
+        if ((currLower == QStringLiteral("ben") || currLower == QStringLiteral("ven"))
+            && !tokens[t].text.front().isUpper()
             && (prevLower == QStringLiteral("todo") || prevLower == QStringLiteral("muy")
                 || prevLower == QStringLiteral("está") || prevLower == QStringLiteral("estas")
                 || prevLower == QStringLiteral("estás") || prevLower == QStringLiteral("que")
@@ -792,6 +847,14 @@ QString correctLineInternal(const QString& rawLine,
 }
 
 } // namespace
+
+const QHash<QString, int>& spanishLexiconRanks() {
+    return spanishLexicon().rankByWord;
+}
+
+bool isProtectedSpanishTerm(const QString& lowerWord) {
+    return isProtectedTerm(lowerWord);
+}
 
 QString correctRecognizedSpanishLine(const QString& rawLine,
                                      const QVector<OcrCharHypothesis>& hyps) {

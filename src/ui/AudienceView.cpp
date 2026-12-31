@@ -1,5 +1,4 @@
 #include "ui/AudienceView.h"
-#include "engine/Watermark.h"
 
 #include "engine/PdfPageCache.h"
 #include "ui/CanvasWidget.h"
@@ -170,6 +169,7 @@ void AudienceView::closeEvent(QCloseEvent* event) {
     m_pdfKey = {};
     m_pdfWanted = {};
     m_frozen = {};
+    m_markLayer = {};
     m_zoom.reset();
     qApp->removeEventFilter(this);
     if (m_canvas) {
@@ -186,6 +186,7 @@ void AudienceView::hideEvent(QHideEvent* event) {
     m_pdfKey = {};
     m_pdfWanted = {};
     m_frozen = {};
+    m_markLayer = {};
     m_zoom.reset();
     QWidget::hideEvent(event);
 }
@@ -410,6 +411,29 @@ void AudienceView::drawPointer(QPainter& p) const {
     p.restore();
 }
 
+// Por toda la hoja son decenas de letreros: se dibujan una vez y luego solo se copian.
+void AudienceView::drawMark(QPainter& p, const QRectF& target) {
+    const Watermark mark = watermark();
+    const bool dark = m_canvas->isCurrentSheetDark();
+    if (!mark.isVisible() || mark.place != Watermark::Repeated) {
+        m_markLayer = {};
+        drawWatermark(p, target, dark, mark);
+        return;
+    }
+    const double dpr = devicePixelRatioF();
+    const QSize pixels = (target.size() * dpr).toSize();
+    if (m_markLayer.size() != pixels || !(m_markShown == mark) || m_markDark != dark) {
+        m_markLayer = QPixmap(pixels);
+        m_markLayer.setDevicePixelRatio(dpr);
+        m_markLayer.fill(Qt::transparent);
+        QPainter layer(&m_markLayer);
+        drawWatermark(layer, QRectF(QPointF(), target.size()), dark, mark);
+        m_markShown = mark;
+        m_markDark = dark;
+    }
+    p.drawPixmap(target.topLeft(), m_markLayer);
+}
+
 void AudienceView::rebuildBackdrop() {
     QElapsedTimer cost;
     cost.start();
@@ -504,7 +528,7 @@ void AudienceView::startWriting(int step) {
     m_writingPage = m_canvas->currentPageIndex();
     m_writing.removeIf([step](const Writing& w) { return w.step == step; }); // repetido a medio escribir: empieza otra vez
     m_dirty = true; // si se repite, hay que quitarlo del fondo
-    Writing w{step, {}};
+    Writing w{step, {}, m_zoom ? std::max<qint64>(0, qint64(m_zoom->path.ms()) - m_zoom->since.elapsed()) : 0};
     w.since.start();
     m_writing.append(w);
     m_frames.start();
@@ -560,7 +584,7 @@ void AudienceView::paintEvent(QPaintEvent*) {
     p.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
     const QRectF world = shownWorld(), target = targetRect(world);
     const auto finished = m_writing.removeIf([&](const Writing& w) {
-        return m_canvas->renderStep(p, world, target, w.step, w.since.elapsed());
+        return m_canvas->renderStep(p, world, target, w.step, w.since.elapsed() - w.waitMs);
     });
     if (finished > 0)
         m_dirty = true; // el próximo cuadro ya lo lleva en el fondo
@@ -569,7 +593,7 @@ void AudienceView::paintEvent(QPaintEvent*) {
     if (!m_canvas->isStepPending(m_canvas->focusedStep()))
         m_canvas->renderFocusedStep(p, world, target);
     m_canvas->renderWorldActiveOverlay(p, world, target);
-    drawWatermark(p, target, m_canvas->isCurrentSheetDark(), watermark());
+    drawMark(p, target);
     m_canvas->renderWorldLaser(p, world, target);
     drawPointer(p);
 }

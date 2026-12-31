@@ -1701,6 +1701,25 @@ private slots:
         c.hideAllSteps();
         QCOMPARE(at(), QPair(-1, 0));
 
+        // Lo que sale tras un viaje no se escribe hasta llegar.
+        QTest::qWait(1100);
+        const auto figure = [&] {
+            const QImage img = view->grab().toImage();
+            const QRgb paper = img.pixel(3, 3);
+            int n = 0;
+            for (int y = 0; y < img.height(); ++y)
+                for (int x = 0; x < img.width(); ++x)
+                    n += std::abs(qGray(img.pixel(x, y)) - qGray(paper)) > 60;
+            return n;
+        };
+        QVERIFY(c.goToScene(1));
+        c.showStep(3);
+        QTest::qWait(450);
+        const int moving = figure();
+        QTest::qWait(3500);
+        QVERIFY2(moving < figure() / 10, qPrintable(QStringLiteral("%1 y %2").arg(moving).arg(figure()))); // solo el puntero
+        c.hideAllSteps();
+
         // Por el camino nunca se ve nada negro.
         QTest::qWait(1100);
         QVERIFY(c.goToScene(0));
@@ -1976,11 +1995,16 @@ private slots:
         }
         setWatermark({true, QStringLiteral("  "), 0, 1}); // sin texto no hay marca
         QCOMPARE(view.grab().toImage(), pupils);
-        setWatermark({true, QStringLiteral("Academia Ejemplo"), 0, 1});
+        setWatermark({true, QStringLiteral("Academia Ejemplo"), 1, 1});
+        for (int line = 0; line < 3; ++line) { // algo escrito, para la muestra de Ajustes
+            const QPointF a(220, 220 + line * 110);
+            mouse(c, QEvent::MouseButtonPress, a);
+            for (int i = 1; i <= 60; ++i)
+                mouse(c, QEvent::MouseMove, a + QPointF(i * 12, 22 * std::sin(i * 0.8)));
+            mouse(c, QEvent::MouseButtonRelease, a + QPointF(720, 0));
+        }
+        bar.openSettingsModal(QStringLiteral("marca"));
         auto* settings = bar.findChild<EditorSettingsModal*>();
-        settings->openSection(QStringLiteral("marca"));
-        settings->resize(900, 620);
-        settings->show();
         QTest::qWait(300);
         shoot(*settings, "marca-ajustes");
     }

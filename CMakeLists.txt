@@ -105,6 +105,8 @@ add_library(finily_engine STATIC
     src/engine/MathOcrEngine.cpp
     src/engine/TextOcrEngine.h
     src/engine/TextOcrEngine.cpp
+    src/engine/SpanishLineFusion.h
+    src/engine/SpanishLineFusion.cpp
     src/engine/SpanishTextCorrector.h
     src/engine/SpanishTextCorrector.cpp
     src/engine/MathEvaluator.h
@@ -341,6 +343,7 @@ qt_add_resources(finily_engine "finily_lexicon"
     PREFIX "/"
     FILES
         resources/lexicon/es_common.txt
+        resources/lexicon/es_escolar.txt
 )
 file(GLOB FINILY_ICON_FILES RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/*/*.svg")

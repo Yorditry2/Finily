@@ -689,16 +689,31 @@ private slots:
             QCOMPARE(seg[1].size(), 1);
         }
 
-        // Segmentación: ecuación muy ancha (aspect > 4.2, ancho > 420) -> >= 2 trozos horizontales
+        // Segmentación: 10 símbolos separados por mucho aire se mantienen en 1 trozo; 30 se dividen en >= 2.
         {
             QVector<Stroke> wide;
-            for (int i = 0; i < 10; ++i) {
+            for (int i = 0; i < 10; ++i)
                 wide += shiftedGlyph((i % 2 == 0) ? hwX() : hwPlus(), i * 65.0, 0.0);
-            }
+            QCOMPARE(MathOcrEngine::segmentStrokesForLargeMath(wide, allStrokeIds(wide))[0].size(), 1);
+            for (int i = 10; i < 30; ++i)
+                wide += shiftedGlyph((i % 2 == 0) ? hwX() : hwPlus(), i * 65.0, 0.0);
             const auto seg = MathOcrEngine::segmentStrokesForLargeMath(wide, allStrokeIds(wide));
             QCOMPARE(seg.size(), 1);
             QVERIFY2(seg[0].size() >= 2, qPrintable(QStringLiteral("chunks=%1").arg(seg[0].size())));
         }
+    }
+
+    void phase3CleanLatexMicroTexCompatAndSpanishText() {
+        QCOMPARE(MathOcrEngine::cleanRecognizedLatex(QStringLiteral(R"(\begin{align*} x+1 &= 2 \tag{1} \label{eq1} \notag \\ y &= 3 \end{align*})")),
+                 QStringLiteral(R"(\begin{align} x+1 &= 2 \\ y &= 3 \end{align})"));
+        QCOMPARE(MathOcrEngine::cleanRecognizedLatex(QStringLiteral(R"(\operatorname*{lim}_{x\to 0} x)")),
+                 QStringLiteral(R"(\operatorname{lim}_{x\to 0} x)"));
+        const QString unmatched = MathOcrEngine::cleanRecognizedLatex(QStringLiteral(R"(\left(x+1}})"));
+        QVERIFY(!unmatched.contains(QStringLiteral("\\left")));
+        QCOMPARE(unmatched.count(u'{'), unmatched.count(u'}'));
+        QVERIFY(validateLatexFormula(QStringLiteral(R"(\text{función años})")));
+        const QSizeF sz = measureLatexFormula(QStringLiteral(R"(\text{función años})"), 24.0, true);
+        QVERIFY(sz.isValid() && sz.width() > 10.0 && sz.height() > 10.0);
     }
 };
 

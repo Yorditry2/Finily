@@ -15,6 +15,7 @@ struct Watermark {
     int place = Corner;
     int strength = 1; // 0 suave, 1 normal, 2 fuerte
 
+    bool operator==(const Watermark&) const = default;
     bool isVisible() const { return on && !text.trimmed().isEmpty(); }
 };
 

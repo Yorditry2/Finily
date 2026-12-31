@@ -547,6 +547,8 @@ void CanvasWidget::startAppearing(int step) {
     m_appearingPage = currentPageIndex();
     m_appearing.removeIf([step](const Appearing& a) { return a.step == step; });
     Appearing now{step, {}};
+    if (m_travel && m_zoomAnimation->state() == QAbstractAnimation::Running) // no se escribe hasta llegar
+        now.waitMs = m_zoomAnimation->duration() - m_zoomAnimation->currentTime();
     now.since.start();
     m_appearing.append(now);
     if (m_appearFrames.interval() != 16) {
@@ -587,7 +589,7 @@ void CanvasWidget::drawAppearing(QPainter& p) {
     const QRectF screen(rect()), world(screenToWorld(screen.topLeft()), screenToWorld(screen.bottomRight()));
     for (Appearing& a : m_appearing)
         if (!isStepPending(a.step))
-            a.done = renderStep(p, world, screen, a.step, a.since.elapsed());
+            a.done = renderStep(p, world, screen, a.step, a.since.elapsed() - a.waitMs);
     p.restore();
 }
 
@@ -677,6 +679,10 @@ CanvasWidget::Picked CanvasWidget::itemUnder(const QPointF& world,
 bool CanvasWidget::renderStep(QPainter& p, const QRectF& worldRect, const QRectF& targetRect, int step,
                               qint64 sinceMs) const {
     constexpr double kFadeMs = 280.0, kInkPerMs = 0.7, kLetterMs = 45.0, kCurveMs = 1400.0;
+    if (sinceMs < 0)
+        return false; // aún no le toca
+    // La mano arranca y frena; a ritmo fijo parece una máquina.
+    const auto hand = [](double t) { return 0.4 * t + 0.6 * CameraTravel::eased(t); };
     double outline = 0.0, restMs = kFadeMs;
     for (const auto& s : m_doc.shapes()) {
         if (s.step != step)
@@ -686,7 +692,8 @@ bool CanvasWidget::renderStep(QPainter& p, const QRectF& worldRect, const QRectF
             restMs = kCurveMs; // la función va recorriendo la gráfica
     }
     const double figuresMs = outline > 0.0 ? std::clamp(outline / 0.5, 600.0, 2600.0) : 0.0;
-    double trace = figuresMs > 0.0 ? outline * double(sinceMs) / figuresMs : 0.0;
+    const double drawn = figuresMs > 0.0 ? double(sinceMs) / figuresMs : 0.0;
+    double trace = outline * (drawn < 1.0 ? hand(drawn) : drawn); // pasado el final sigue contando: asoma lo de dentro
     const double elapsedMs = std::max(0.0, double(sinceMs) - figuresMs);
     double total = 0.0;
     for (const auto& s : m_doc.strokes())
@@ -699,8 +706,8 @@ bool CanvasWidget::renderStep(QPainter& p, const QRectF& worldRect, const QRectF
             letters += letterCount(t);
     const double textMs = letters > 0.0 ? std::clamp(letters * kLetterMs, 300.0, 4000.0) : 0.0;
     double written = textMs > 0.0 ? letters * std::min(1.0, elapsedMs / textMs) : 0.0;
-    const double fade = std::clamp(elapsedMs / kFadeMs, 0.0, 1.0);
-    double left = inkMs > 0.0 ? total * std::min(1.0, elapsedMs / inkMs) : 0.0;
+    const double fade = CameraTravel::eased(elapsedMs / kFadeMs);
+    double left = inkMs > 0.0 ? total * hand(std::min(1.0, elapsedMs / inkMs)) : 0.0;
 
     const auto layerOpacity = [&](const QString& layerId) {
         const QString key = itemLayerKey(layerId);

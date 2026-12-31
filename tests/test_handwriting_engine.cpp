@@ -4,6 +4,7 @@
 #include "engine/HandwritingRefiner.h"
 #include "engine/InkEngine.h"
 #include "engine/OcrModelDownloader.h"
+#include "engine/SpanishLineFusion.h"
 #include "engine/SpanishTextCorrector.h"
 #include "engine/TextOcrEngine.h"
 #include "engine/UpdateManager.h"
@@ -617,6 +618,77 @@ private slots:
         };
         QSet<QString> ids{QStringLiteral("a"), QStringLiteral("acute"), QStringLiteral("s")};
         QVERIFY(TextOcrEngine::detectSuperscriptMarks(strokes, ids).isEmpty());
+    }
+
+    void phase3SpanishFusionAndCleanLexicon() {
+        QCOMPARE(correctRecognizedSpanishLine(QStringLiteral("tambien")), QStringLiteral("también"));
+        QCOMPARE(correctRecognizedSpanishLine(QStringLiteral("manana")), QStringLiteral("mañana"));
+        QCOMPARE(correctRecognizedSpanishLine(QStringLiteral("tambièn")), QStringLiteral("también"));
+        QVERIFY(isProtectedSpanishTerm(QStringLiteral("tg")));
+        QVERIFY(isProtectedSpanishTerm(QStringLiteral("ln")));
+        QVERIFY(isProtectedSpanishTerm(QStringLiteral("ej")));
+        QVERIFY(spanishLexiconRanks().contains(QStringLiteral("pitágoras")));
+        QVERIFY(spanishLexiconRanks().contains(QStringLiteral("vértice")));
+
+        // SpanishLineFusion: fusión multi-lectura y pistas de dos puntos ignorando i/l superpuesto.
+        const QVector<QString> vocab = {
+            QString(), QStringLiteral("a"), QStringLiteral("e"), QStringLiteral("i"),
+            QStringLiteral("o"), QStringLiteral("n"), QStringLiteral("t"), QStringLiteral("x"),
+            QStringLiteral(" "), QStringLiteral(":")
+        };
+        auto mkReading = [&](const QString& text, double prob) {
+            CtcReading r;
+            r.classes = vocab.size();
+            r.steps = text.size() * 2;
+            r.xOrigin = 0.0;
+            r.xPerStep = 10.0;
+            r.probs.assign(size_t(r.steps * r.classes), 0.0f);
+            for (int t = 0; t < r.steps; ++t) {
+                if (t % 2 == 0) {
+                    const int c = vocab.indexOf(QString(text[t / 2]));
+                    if (c > 0) {
+                        r.probs[size_t(t * r.classes + c)] = float(prob);
+                        r.probs[size_t(t * r.classes)] = float(1.0 - prob);
+                        continue;
+                    }
+                }
+                r.probs[size_t(t * r.classes)] = 1.0f;
+            }
+            return r;
+        };
+        LineInkHints hints;
+        hints.colonXs = {80.0};
+        hints.tolerance = 6.0;
+        const FusedLine colonFixed = fuseSpanishReadings({mkReading(QStringLiteral("nota i to"), 0.92)}, vocab, hints);
+        QVERIFY2(!colonFixed.text.contains(QStringLiteral("i:")), qPrintable(colonFixed.text));
+        QVERIFY2(colonFixed.text.contains(u':'), qPrintable(colonFixed.text));
+
+        // allClear no debe bloquear la corrección de una palabra que NO está en el léxico.
+        const QVector<QString> v2 = {
+            QString(), QStringLiteral("c"), QStringLiteral("a"), QStringLiteral("s"),
+            QStringLiteral("o"), QStringLiteral("t"), QStringLiteral("e"), QStringLiteral("m"),
+            QStringLiteral("p"), QStringLiteral("n"), QStringLiteral(" ")
+        };
+        auto mk2 = [&](const QString& text, double prob) {
+            CtcReading r;
+            r.classes = v2.size();
+            r.steps = text.size() * 2;
+            r.xOrigin = 0.0;
+            r.xPerStep = 10.0;
+            r.probs.assign(size_t(r.steps * r.classes), 0.0f);
+            for (int t = 0; t < r.steps; ++t) {
+                if (t % 2 == 0) {
+                    const int c = v2.indexOf(QString(text[t / 2]));
+                    r.probs[size_t(t * r.classes + c)] = float(prob);
+                    r.probs[size_t(t * r.classes)] = float(1.0 - prob);
+                } else {
+                    r.probs[size_t(t * r.classes)] = 1.0f;
+                }
+            }
+            return r;
+        };
+        QVERIFY(!isReadingConclusive(mk2(QStringLiteral("esta"), 0.99), v2));
+        QVERIFY(isReadingConclusive(mk2(QStringLiteral("caso"), 0.99), v2));
     }
 };
 

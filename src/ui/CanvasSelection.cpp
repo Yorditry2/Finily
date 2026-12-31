@@ -2960,7 +2960,7 @@ void CanvasWidget::runFormulaToLatex(const QSet<QString>& ids, bool isAuto) {
                         const double byW = (refSz.width() > 4.0)
                             ? 32.0 * (bounds.width() / refSz.width())
                             : byH;
-                        fittedFontSize = std::clamp(std::min(byH, byW * 1.35), 4.0, 140.0);
+                        fittedFontSize = std::clamp(std::min(byH, byW * 1.05), 2.0, 140.0);
                     }
 
                     TextItem formula;
@@ -3176,7 +3176,12 @@ void CanvasWidget::runSmartCalcIfEquals() {
     if (!m_smartCalcEnabled)
         return;
 
-    const QVector<Stroke>& strokes = m_doc.strokes();
+    QVector<Stroke> strokes;
+    strokes.reserve(m_doc.strokes().size());
+    for (const Stroke& s : m_doc.strokes()) {
+        if (isLayerVisible(s.layerId))
+            strokes.append(s);
+    }
     // Los umbrales del detector están en px de pantalla: con zoom alto la tinta
     // mide muy poco en unidades del documento.
     const double zoom = std::max(0.05, m_doc.viewport().zoom);
@@ -3416,9 +3421,9 @@ void CanvasWidget::startNextPendingSmartCalc() {
             }
         }
 
-        // 3) Pasada 2 (solo si falló la pasada 1 y no resolvió TextOcrEngine): lienzo 1:1 con trazo lleno + beam search adaptativo.
+        // 3) Pasada 2 (solo si falló la pasada 1 y no resolvió TextOcrEngine): reintento con encuadre nativo del modelo.
         MathOcrResult altRes;
-        if (!firstTryOk && !preferTextOverride) {
+        if (!firstTryOk && !preferTextOverride && !ocr.isLineMode()) {
             const QImage boldImg =
                 MathOcrEngine::rasterizeStrokesForOcrBold(job.exprStrokes, job.groupIds);
             if (!boldImg.isNull())

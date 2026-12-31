@@ -278,8 +278,12 @@ protected:
                 && (k == Qt::Key_C || k == Qt::Key_V || k == Qt::Key_X
                     || k == Qt::Key_A || k == Qt::Key_Z || k == Qt::Key_Y
                     || k == Qt::Key_Return || k == Qt::Key_Enter);
+            const bool isAltGr = ke->modifiers().testFlag(Qt::GroupSwitchModifier)
+                || (ke->modifiers().testFlag(Qt::ControlModifier)
+                    && ke->modifiers().testFlag(Qt::AltModifier)
+                    && !ke->text().isEmpty());
             if (k == Qt::Key_Escape || k == Qt::Key_Return || k == Qt::Key_Enter || k == Qt::Key_Tab
-                || k == Qt::Key_Backspace || k == Qt::Key_Delete || ctrlTextEdit
+                || k == Qt::Key_Backspace || k == Qt::Key_Delete || ctrlTextEdit || isAltGr
                 || (!ke->modifiers().testFlag(Qt::ControlModifier)
                     && !ke->modifiers().testFlag(Qt::AltModifier))) {
                 event->accept();
@@ -298,6 +302,11 @@ protected:
         if ((event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter)
             && event->modifiers().testFlag(Qt::ControlModifier)) {
             finish(true);
+            event->accept();
+            return;
+        }
+        if (event->matches(QKeySequence::Redo)) {
+            redo();
             event->accept();
             return;
         }
@@ -398,6 +407,8 @@ private:
     // Escribir "- ", "* " o "1. " al iniciar línea activa la lista sin estorbar
     // la edición normal: se retira el prefijo tecleado y lo aplica el motor.
     void detectListPrefix() {
+        if (draft.isLatex)
+            return;
         QTextCursor cursor = textCursor();
         const QString line = cursor.block().text();
         TextListKind detected = TextListKind::None;

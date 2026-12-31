@@ -112,11 +112,17 @@ bool CachedFormulaDecoder::complete(const Request& request, QVector<int64_t>& to
         }
 
         const float* scores = static_cast<const float*>(data) + size_t(shape[1] - 1) * size_t(shape[2]);
+        const int64_t vocabLimit = (request.maxValidToken > 0)
+            ? std::min(shape[2], request.maxValidToken)
+            : shape[2];
+        const bool isFirstGenerated = (tokens.size() == 1);
         int64_t best = request.endToken;
         int64_t second = request.endToken;
         float bestScore = -std::numeric_limits<float>::infinity();
         float secondScore = bestScore;
-        for (int64_t token = 0; token < shape[2]; ++token) {
+        for (int64_t token = 0; token < vocabLimit; ++token) {
+            if (isFirstGenerated && (token == request.endToken || token == request.padToken))
+                continue;
             if (scores[token] > bestScore) {
                 second = best;
                 secondScore = bestScore;
@@ -129,9 +135,27 @@ bool CachedFormulaDecoder::complete(const Request& request, QVector<int64_t>& to
         }
         if (doubts && bestScore - secondScore < kDoubtMargin && second != request.endToken)
             doubts->append({tokens.size(), second, bestScore - secondScore});
-        if (best == request.endToken)
+        if (best == request.endToken || (request.padToken >= 0 && best == request.padToken))
             break;
         tokens.append(best);
+        // Guardia contra bucles de repetición.
+        const qsizetype nTok = tokens.size();
+        if (nTok >= 13) {
+            bool same = true;
+            for (qsizetype k = 2; k <= 12; ++k) {
+                if (tokens[nTok - k] != tokens[nTok - 1]) { same = false; break; }
+            }
+            if (same)
+                break;
+        }
+        if (nTok >= 17) {
+            bool cycle = true;
+            for (qsizetype k = 1; k <= 8; ++k) {
+                if (tokens[nTok - k] != tokens[nTok - 8 - k]) { cycle = false; break; }
+            }
+            if (cycle)
+                break;
+        }
     }
     return true;
 }

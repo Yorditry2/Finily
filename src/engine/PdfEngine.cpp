@@ -709,7 +709,7 @@ bool exportPagesToPdf(const QString& path, const QVector<PageData>& notebook,
                 painter.setRenderHint(QPainter::TextAntialiasing);
                 for (const auto& item : layer.texts) {
                     if (textBounds(item).intersects(rect))
-                        drawRichTextItem(painter, item, theme.isDark);
+                        drawRichTextItem(painter, item, pageTheme.isDark);
                 }
                 painter.restore();
             }

@@ -150,7 +150,7 @@ QString cleanOrphanedLeftRight(const QString& s) {
             } else {
                 if (!leftStack.isEmpty()) {
                     leftStack.removeLast();
-                } else if (isDot) {
+                } else {
                     removals.append({i, spanLen});
                 }
             }
@@ -161,8 +161,7 @@ QString cleanOrphanedLeftRight(const QString& s) {
     }
 
     for (const TokenSpan& unmatched : leftStack) {
-        if (unmatched.isDot)
-            removals.append({unmatched.pos, unmatched.len});
+        removals.append({unmatched.pos, unmatched.len});
     }
 
     if (removals.isEmpty())
@@ -176,27 +175,36 @@ QString cleanOrphanedLeftRight(const QString& s) {
     return out;
 }
 
-// Si faltan llaves de cierre `}` al final de una expresión simple, las completa.
+// Si faltan llaves de cierre `}` al final de una expresión simple, las completa,
+// y descarta llaves `}` sobrantes cuando la profundidad bajaría de cero.
 QString balanceClosingBraces(const QString& s) {
     int depth = 0;
+    QString out;
+    out.reserve(s.size() + 4);
     const qsizetype n = s.size();
     for (qsizetype i = 0; i < n; ++i) {
         const QChar ch = s[i];
         if (ch == u'\\') {
+            out.append(ch);
             if (i + 1 < n)
-                ++i;
+                out.append(s[++i]);
             continue;
         }
         if (ch == u'{') {
             ++depth;
+            out.append(ch);
         } else if (ch == u'}') {
-            if (depth > 0)
+            if (depth > 0) {
                 --depth;
+                out.append(ch);
+            }
+        } else {
+            out.append(ch);
         }
     }
     if (depth > 0 && depth <= 6)
-        return s + QString(depth, u'}');
-    return s;
+        out.append(QString(depth, u'}'));
+    return out;
 }
 
 bool isOperandEdgeChar(QChar ch) {
@@ -1070,6 +1078,11 @@ bool MathOcrEngine::isModelLoaded() const {
     return m_impl->modelsLoadedAtomic.load(std::memory_order_acquire);
 }
 
+bool MathOcrEngine::isLineMode() const {
+    QMutexLocker locker(&m_impl->mutex);
+    return m_impl->readsWholeLines;
+}
+
 bool MathOcrEngine::loadModel(const QString& modelDir, QString* errorOut) {
     QMutexLocker locker(&m_impl->mutex);
     return m_impl->loadModelLocked(modelDir, errorOut);
@@ -1295,8 +1308,34 @@ QImage MathOcrEngine::rasterizeStrokesForLines(const QVector<Stroke>& strokes,
     for (const Ink& ink : inks)
         widest = std::max(widest, ink.box.width());
     const double letter = std::max(middle(heights, std::max(tallest, widest)), 1.0);
+    // Detectar si hay >= 2 filas separadas verticalmente con solapamiento horizontal (matrices/sistemas):
+    // en ese caso no colapsar huecos ni estrechar para no fusionar columnas.
+    bool multiRowColumns = false;
+    if (inks.size() >= 2) {
+        QVector<QRectF> rowBoxes;
+        std::vector<Ink> byTop = inks;
+        std::sort(byTop.begin(), byTop.end(), [](const Ink& a, const Ink& b) { return a.box.top() < b.box.top(); });
+        for (const Ink& ink : byTop) {
+            if (rowBoxes.isEmpty() || ink.box.top() > rowBoxes.last().bottom() - letter * 0.15)
+                rowBoxes.append(ink.box);
+            else
+                rowBoxes.last() = rowBoxes.last().united(ink.box);
+        }
+        if (rowBoxes.size() >= 2) {
+            for (qsizetype r1 = 0; r1 < rowBoxes.size() && !multiRowColumns; ++r1) {
+                for (qsizetype r2 = r1 + 1; r2 < rowBoxes.size(); ++r2) {
+                    const double ox = std::min(rowBoxes[r1].right(), rowBoxes[r2].right())
+                                      - std::max(rowBoxes[r1].left(), rowBoxes[r2].left());
+                    if (ox > letter * 0.5) {
+                        multiRowColumns = true;
+                        break;
+                    }
+                }
+            }
+        }
+    }
     // Una letra muy apaisada deja de parecerse a sí misma (la "c" se vuelve "⊂"): se estrecha.
-    const double squeeze = std::min(1.0, 0.8 / middle(proportions, 0.8));
+    const double squeeze = multiRowColumns ? 1.0 : std::min(1.0, 0.8 / middle(proportions, 0.8));
 
     // El aire de más entre símbolos no significa nada y solo encoge la fórmula.
     std::sort(inks.begin(), inks.end(), [](const Ink& a, const Ink& b) { return a.box.left() < b.box.left(); });
@@ -1304,7 +1343,8 @@ QImage MathOcrEngine::rasterizeStrokesForLines(const QVector<Stroke>& strokes,
     double reached = inks.front().box.left() * squeeze;
     QRectF all;
     for (Ink& ink : inks) {
-        removed += std::max(0.0, ink.box.left() * squeeze - reached - letter * kMaxGapRatio);
+        if (!multiRowColumns)
+            removed += std::max(0.0, ink.box.left() * squeeze - reached - letter * kMaxGapRatio);
         reached = std::max(reached, ink.box.right() * squeeze);
         for (QPointF& p : ink.points)
             p.setX(p.x() * squeeze - removed);
@@ -1409,9 +1449,12 @@ MathOcrResult MathOcrEngine::recognizeImageInternal(const QImage& image, bool fa
         const size_t rowOffset = size_t(y) * size_t(targetW);
         for (int x = 0; x < targetW; ++x) {
             const size_t idx = rowOffset + size_t(x);
+            if (m_impl->inputChannels == 1) {
+                const uint8_t lum = uint8_t((77u * row[3 * x + 0] + 150u * row[3 * x + 1] + 29u * row[3 * x + 2]) >> 8);
+                chR[idx] = lutR[lum];
+                continue;
+            }
             chR[idx] = lutR[row[3 * x + 0]];
-            if (m_impl->inputChannels == 1)
-                continue; // la tinta se dibuja en negro: los tres canales son iguales
             chG[idx] = lutG[row[3 * x + 1]];
             chB[idx] = lutB[row[3 * x + 2]];
         }
@@ -1467,7 +1510,11 @@ MathOcrResult MathOcrEngine::recognizeImageInternal(const QImage& image, bool fa
         request.encoded = encoderHidden.get();
         request.startToken = m_impl->decoderStartTokenId;
         request.endToken = m_impl->eosTokenId;
-        request.maxTokens = m_impl->maxNewTokens;
+        request.padToken = m_impl->padTokenId;
+        request.maxValidToken = m_impl->readsWholeLines ? 11500 : -1;
+        request.maxTokens = fastMode
+            ? std::min(m_impl->maxNewTokens, kFastMaxGeneratedTokens)
+            : m_impl->maxNewTokens;
         request.alternatives = fastMode ? 0 : kModelAlternatives;
         QVector<QVector<int64_t>> readings;
         if (!m_impl->cachedDecoder.read(request, readings, &err))
@@ -1487,14 +1534,22 @@ MathOcrResult MathOcrEngine::recognizeImageInternal(const QImage& image, bool fa
             valid.append(invalid);
         if (valid.isEmpty())
             return {false, {}, QStringLiteral("No se pudo extraer ninguna fórmula válida."), int(timer.elapsed()), {}};
-        const QString best = valid.front();
-        QStringList candidates = {best};
+        const QString initialBest = valid.front();
+        QStringList candidates = {initialBest};
         if (!fastMode) {
-            for (const QString& other : buildConfusableAlternatives(best, valid)) {
+            for (const QString& other : buildConfusableAlternatives(initialBest, valid)) {
                 if (!candidates.contains(other) && candidates.size() < kMaxCandidates && validateLatexFormula(other))
                     candidates.append(other);
             }
+            for (qsizetype i = 1; i < candidates.size(); ++i) {
+                if (userPreferenceScoreForTransition(candidates[0], candidates[i]) >= 2
+                    && validateLatexFormula(candidates[i])) {
+                    candidates.swapItemsAt(0, i);
+                    break;
+                }
+            }
         }
+        const QString best = candidates.front();
         return {true, best, {}, int(timer.elapsed()), candidates};
     }
 
@@ -2106,243 +2161,270 @@ MathOcrResult MathOcrEngine::recognizeImageInternal(const QImage& image, bool fa
 QVector<QVector<QSet<QString>>> MathOcrEngine::segmentStrokesForLargeMath(
     const QVector<Stroke>& strokes,
     const QSet<QString>& selectedIds) {
-    struct MathStrokeInfo {
-        QString id;
-        QRectF bounds;
+    constexpr double kMaxChunkGlyphs = 20.0;
+    const auto computeBounds = [](const QVector<StrokePoint>& pts) {
+        double x0 = pts.front().x, x1 = x0, y0 = pts.front().y, y1 = y0;
+        for (const StrokePoint& pt : pts) {
+            if (!isFinite(pt.x) || !isFinite(pt.y)) continue;
+            x0 = std::min(x0, pt.x); x1 = std::max(x1, pt.x);
+            y0 = std::min(y0, pt.y); y1 = std::max(y1, pt.y);
+        }
+        return QRectF(x0, y0, x1 - x0, y1 - y0);
     };
-
-    QVector<MathStrokeInfo> items;
-    QRectF overall;
+    struct Piece {
+        QSet<QString> ids;
+        QRectF box;
+        double level = 0.0; // altura a la que se apoya en su renglón
+        bool bar = false;
+        int line = -1;
+    };
+    QVector<Piece> pieces;
     QVector<double> heights;
     for (const Stroke& s : strokes) {
         if (!selectedIds.contains(s.id) || !isRecognizableInkTool(s.tool) || s.points.isEmpty())
             continue;
-        double minX = std::numeric_limits<double>::infinity();
-        double minY = std::numeric_limits<double>::infinity();
-        double maxX = -std::numeric_limits<double>::infinity();
-        double maxY = -std::numeric_limits<double>::infinity();
-        for (const StrokePoint& pt : s.points) {
-            if (!isFinite(pt.x) || !isFinite(pt.y))
-                continue;
-            minX = std::min(minX, pt.x);
-            minY = std::min(minY, pt.y);
-            maxX = std::max(maxX, pt.x);
-            maxY = std::max(maxY, pt.y);
-        }
-        if (!std::isfinite(minX))
+        const QRectF b = computeBounds(s.points);
+        if (!std::isfinite(b.width()) || !std::isfinite(b.height()))
             continue;
-        const QRectF b(minX, minY, std::max(1.0, maxX - minX), std::max(1.0, maxY - minY));
-        items.append({s.id, b});
-        overall = overall.isEmpty() ? b : overall.united(b);
-        if (b.height() >= 6.0)
+        Piece piece{{s.id}, QRectF(b.topLeft(), QSizeF(std::max(b.width(), 1e-3), std::max(b.height(), 1e-3)))};
+        piece.bar = b.height() <= b.width() * 0.3;
+        piece.level = piece.box.center().y();
+        pieces.append(piece);
+        if (!piece.bar)
             heights.append(b.height());
     }
-    if (items.isEmpty())
+    if (pieces.isEmpty())
         return {};
 
-    double medianH = 28.0;
-    if (!heights.isEmpty()) {
-        std::sort(heights.begin(), heights.end());
-        medianH = std::clamp(heights[heights.size() / 2], 12.0, 120.0);
-    }
-
-    auto makeAllSingle = [&]() -> QVector<QVector<QSet<QString>>> {
-        QSet<QString> all;
-        for (const auto& it : items)
-            all.insert(it.id);
-        return {{all}};
-    };
-
-    // 1) Agrupar trazos en componentes verticalmente ligadas (fracciones, raíces, exponentes,
-    //    sumatorias e integrales) mediante solapamiento horizontal + cercanía vertical.
-    const qsizetype n = items.size();
-    QVector<qsizetype> parent(n);
-    for (qsizetype i = 0; i < n; ++i)
-        parent[i] = i;
-    auto findRoot = [&](qsizetype x) {
-        while (parent[x] != x) {
-            parent[x] = parent[parent[x]];
-            x = parent[x];
-        }
-        return x;
-    };
-    auto unite = [&](qsizetype a, qsizetype b) {
-        a = findRoot(a);
-        b = findRoot(b);
-        if (a != b)
-            parent[b] = a;
-    };
-
-    const double xPad = medianH * 0.20;
-    const double maxVertBindGap = medianH * 0.65;
-    for (qsizetype i = 0; i < n; ++i) {
-        for (qsizetype j = i + 1; j < n; ++j) {
-            const QRectF& a = items[i].bounds;
-            const QRectF& b = items[j].bounds;
-            const bool xOverlap = (a.left() - xPad <= b.right()) && (b.left() - xPad <= a.right());
-            if (!xOverlap)
-                continue;
-            const double yGap = std::max(0.0, std::max(a.top() - b.bottom(), b.top() - a.bottom()));
-            if (yGap <= maxVertBindGap)
-                unite(i, j);
-        }
-    }
-
-    struct GroupBox {
-        QVector<qsizetype> indices;
-        QRectF bounds;
-    };
-    QHash<qsizetype, qsizetype> rootToGroup;
-    QVector<GroupBox> vGroups;
-    for (qsizetype i = 0; i < n; ++i) {
-        const qsizetype r = findRoot(i);
-        auto it = rootToGroup.find(r);
-        if (it == rootToGroup.end()) {
-            rootToGroup.insert(r, vGroups.size());
-            vGroups.append(GroupBox{{i}, items[i].bounds});
-        } else {
-            auto& g = vGroups[*it];
-            g.indices.append(i);
-            g.bounds = g.bounds.united(items[i].bounds);
-        }
-    }
-
-    // 2) Separar en renglones horizontales si hay franjas vacías claras entre bloques.
-    std::sort(vGroups.begin(), vGroups.end(), [](const GroupBox& a, const GroupBox& b) {
-        return a.bounds.top() < b.bounds.top();
-    });
-
-    QVector<GroupBox> lines;
-    const double minLineGap = std::max(medianH * 0.55, 16.0);
-    if (overall.height() > std::max(medianH * 1.85, 65.0) && vGroups.size() >= 2) {
-        GroupBox current = vGroups.front();
-        for (qsizetype i = 1; i < vGroups.size(); ++i) {
-            const GroupBox& next = vGroups[i];
-            const double gap = next.bounds.top() - current.bounds.bottom();
-            if (gap >= minLineGap) {
-                lines.append(std::move(current));
-                current = next;
-            } else {
-                current.indices += next.indices;
-                current.bounds = current.bounds.united(next.bounds);
-            }
-        }
-        lines.append(std::move(current));
+    // Alto de una letra normal; todos los umbrales dependen de él y no del zoom.
+    double glyphH = 0.0;
+    if (heights.isEmpty()) {
+        for (const Piece& piece : pieces)
+            glyphH = std::max(glyphH, piece.box.width());
     } else {
-        GroupBox single;
-        single.bounds = overall;
-        single.indices.reserve(n);
-        for (qsizetype i = 0; i < n; ++i)
-            single.indices.append(i);
-        lines.append(std::move(single));
+        std::sort(heights.begin(), heights.end());
+        const double tallest = heights[heights.size() * 9 / 10];
+        heights.removeIf([&](double h) { return h < tallest * 0.4; });
+        glyphH = heights[heights.size() / 2];
     }
 
-    // 3) Dentro de cada renglón, si es extremadamente ancho (aspecto > 4.2 y ancho > 420),
-    //    dividirlo en trozos horizontales sin cortar nunca dentro de estructuras X-solapadas.
-    QVector<QVector<QSet<QString>>> result;
-    result.reserve(lines.size());
+    for (Piece& piece : pieces)
+        piece.bar = piece.bar && piece.box.height() <= glyphH * 0.45; // una raíz ancha no es una raya
 
-    for (const GroupBox& line : lines) {
-        const double lineH = std::max(1.0, line.bounds.height());
-        const double lineW = line.bounds.width();
-        const double aspect = lineW / lineH;
-
-        if (aspect <= 4.2 || lineW <= 420.0 || line.indices.size() < 4) {
-            QSet<QString> set;
-            for (qsizetype idx : line.indices)
-                set.insert(items[idx].id);
-            result.append({set});
-            continue;
+    // 1) Una fracción o una raíz es una sola pieza, aunque ocupe la altura de dos renglones.
+    const auto absorb = [&](qsizetype into, const QVector<qsizetype>& others) {
+        for (const qsizetype k : others) {
+            pieces[into].ids.unite(pieces[k].ids);
+            pieces[into].box = pieces[into].box.united(pieces[k].box);
         }
-
-        // Fusionar trazos del renglón que se solapan en X (fracciones, raíces, letras compuestas)
-        QVector<QPair<QRectF, QVector<qsizetype>>> xCols;
-        QVector<qsizetype> sortedByX = line.indices;
-        std::sort(sortedByX.begin(), sortedByX.end(), [&](qsizetype a, qsizetype b) {
-            return items[a].bounds.left() < items[b].bounds.left();
-        });
-        const double colMergeTol = std::max(2.0, medianH * 0.08);
-        for (qsizetype idx : sortedByX) {
-            const QRectF& b = items[idx].bounds;
-            if (!xCols.isEmpty() && b.left() <= xCols.back().first.right() + colMergeTol) {
-                xCols.back().first = xCols.back().first.united(b);
-                xCols.back().second.append(idx);
-            } else {
-                xCols.append({b, {idx}});
+        QVector<qsizetype> doomed = others;
+        std::sort(doomed.begin(), doomed.end(), std::greater<>());
+        for (const qsizetype k : doomed)
+            pieces.removeAt(k);
+    };
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (qsizetype i = 0; i < pieces.size() && !changed; ++i) {
+            const Piece& piece = pieces[i];
+            // Una raya larga solo puede ser de fracción: admite numerador y denominador más separados.
+            const double reach = glyphH * (piece.box.width() > 1.5 * glyphH ? 1.1 : 0.7);
+            QVector<qsizetype> above, below, inside;
+            for (qsizetype k = 0; k < pieces.size(); ++k) {
+                if (k == i)
+                    continue;
+                const QRectF& b = pieces[k].box;
+                const double cx = b.center().x();
+                if (piece.box.adjusted(0, -0.1 * glyphH, 0.1 * glyphH, 0.1 * glyphH).contains(b))
+                    inside.append(k);
+                if (!piece.bar || pieces[k].bar || cx < piece.box.left() - 0.1 * glyphH
+                    || cx > piece.box.right() + 0.1 * glyphH) {
+                    continue;
+                }
+                const double up = piece.box.top() - b.bottom();
+                const double down = b.top() - piece.box.bottom();
+                if (up > -0.25 * glyphH && up < reach && b.center().y() < piece.level)
+                    above.append(k);
+                else if (down > -0.25 * glyphH && down < reach && b.center().y() > piece.level)
+                    below.append(k);
+            }
+            const bool fraction = piece.bar && piece.box.width() >= 0.7 * glyphH && !above.isEmpty()
+                                  && !below.isEmpty();
+            const bool container = !piece.bar && piece.box.width() > 1.2 * glyphH && !inside.isEmpty();
+            if (fraction || container) {
+                const double level = fraction ? piece.level : piece.box.center().y();
+                const QVector<qsizetype> members = fraction ? above + below : inside;
+                const qsizetype shift = std::count_if(members.cbegin(), members.cend(),
+                                                      [&](qsizetype k) { return k < i; });
+                absorb(i, members);
+                pieces[i - shift].level = level;
+                pieces[i - shift].bar = false;
+                changed = true;
             }
         }
+    }
 
-        const int desiredChunks = std::clamp(int(std::ceil(aspect / 3.4)), 2, 4);
-        if (xCols.size() < desiredChunks) {
-            QSet<QString> set;
-            for (qsizetype idx : line.indices)
-                set.insert(items[idx].id);
-            result.append({set});
+    // 2) Renglones: las letras de tamaño normal forman grupos por altura, separados por un salto.
+    QVector<qsizetype> bodies;
+    for (qsizetype i = 0; i < pieces.size(); ++i) {
+        const double h = pieces[i].box.height();
+        if (!pieces[i].bar && h >= glyphH * 0.62 && (h < glyphH * 1.9 || pieces[i].ids.size() > 1))
+            bodies.append(i);
+    }
+    std::sort(bodies.begin(), bodies.end(),
+              [&](qsizetype a, qsizetype b) { return pieces[a].level < pieces[b].level; });
+    int lineCount = bodies.isEmpty() ? 1 : 0;
+    double lastLevel = -std::numeric_limits<double>::infinity();
+    for (const qsizetype i : std::as_const(bodies)) {
+        if (pieces[i].level - lastLevel > glyphH * 0.55)
+            ++lineCount;
+        pieces[i].line = lineCount - 1;
+        lastLevel = pieces[i].level;
+    }
+    // Una fila de exponentes también da un salto, pero queda cerca de sus bases y es más pequeña.
+    const auto middle = [](QVector<double> values) {
+        std::sort(values.begin(), values.end());
+        return values[values.size() / 2];
+    };
+    for (int upper = 0; upper + 1 < lineCount;) {
+        std::array<QVector<double>, 2> levels, sizes;
+        for (const qsizetype i : std::as_const(bodies)) {
+            const int side = pieces[i].line - upper;
+            if (side == 0 || side == 1) {
+                levels[size_t(side)].append(pieces[i].level);
+                sizes[size_t(side)].append(pieces[i].box.height());
+            }
+        }
+        const double above = middle(sizes[0]);
+        const double below = middle(sizes[1]);
+        const double distance = middle(levels[1]) - middle(levels[0]);
+        const double needed = std::max(above, below) * (above < below * 0.85 ? 1.5 : 1.0);
+        if (distance >= needed) {
+            ++upper;
             continue;
         }
+        for (const qsizetype i : std::as_const(bodies)) {
+            if (pieces[i].line > upper)
+                --pieces[i].line;
+        }
+        --lineCount;
+    }
+    // El paréntesis de una matriz o la llave de un sistema abarcan varias filas: son una sola fórmula.
+    for (const Piece& piece : std::as_const(pieces)) {
+        if (piece.ids.size() > 1 || piece.box.height() < glyphH * 1.9)
+            continue;
+        int first = lineCount;
+        int last = -1;
+        for (const qsizetype i : std::as_const(bodies)) {
+            if (pieces[i].level > piece.box.top() + 0.25 * glyphH
+                && pieces[i].level < piece.box.bottom() - 0.25 * glyphH) {
+                first = std::min(first, pieces[i].line);
+                last = std::max(last, pieces[i].line);
+            }
+        }
+        if (last <= first)
+            continue;
+        for (const qsizetype i : std::as_const(bodies)) {
+            if (pieces[i].line > last)
+                pieces[i].line -= last - first;
+            else if (pieces[i].line > first)
+                pieces[i].line = first;
+        }
+        lineCount -= last - first;
+    }
+    // Un "renglón" de una sola letra es un exponente grande o un trazo suelto, no otra línea.
+    QVector<int> members(lineCount, 0);
+    for (const qsizetype i : std::as_const(bodies))
+        ++members[pieces[i].line];
+    for (const qsizetype i : std::as_const(bodies)) {
+        if (members[pieces[i].line] < 2)
+            pieces[i].line = -1;
+    }
 
-        // Elegir (desiredChunks - 1) cortes cerca de las divisiones ideales, prefiriendo huecos anchos
-        QVector<qsizetype> splitAfter;
-        const double targetChunkW = lineW / double(desiredChunks);
-        qsizetype searchStart = 0;
-        for (int c = 1; c < desiredChunks; ++c) {
-            const double idealX = line.bounds.left() + targetChunkW * double(c);
-            qsizetype bestSplit = -1;
-            double bestScore = -1e18;
-            for (qsizetype k = searchStart; k + 1 < xCols.size(); ++k) {
-                const double gap = xCols[k + 1].first.left() - xCols[k].first.right();
-                if (gap < 2.0)
-                    continue;
-                const double splitX = 0.5 * (xCols[k].first.right() + xCols[k + 1].first.left());
-                const double distErr = std::abs(splitX - idealX);
-                if (distErr > targetChunkW * 0.45)
-                    continue;
-                const double score = gap * 2.0 - distErr * 0.35;
-                if (score > bestScore) {
-                    bestScore = score;
-                    bestSplit = k;
+    // Exponentes, signos y rayas van con la letra más próxima; lo que queda bajo una letra
+    // cuesta más que lo que queda a su lado o arriba, para no robar los exponentes de la línea de abajo.
+    QVector<int> assigned(pieces.size(), 0);
+    for (qsizetype i = 0; i < pieces.size(); ++i) {
+        if (pieces[i].line >= 0) {
+            assigned[i] = pieces[i].line;
+            continue;
+        }
+        double best = std::numeric_limits<double>::infinity();
+        for (const qsizetype k : std::as_const(bodies)) {
+            if (pieces[k].line < 0 || k == i)
+                continue;
+            const QRectF& a = pieces[i].box;
+            const QRectF& b = pieces[k].box;
+            const double dx = std::max({0.0, a.left() - b.right(), b.left() - a.right()});
+            const double dy = pieces[i].level - pieces[k].level;
+            const double cost = 0.5 * dx + (dy > 0 ? 1.5 * dy : -dy);
+            if (cost < best) {
+                best = cost;
+                assigned[i] = pieces[k].line;
+            }
+        }
+    }
+
+    QVector<QVector<qsizetype>> lines(lineCount);
+    for (qsizetype i = 0; i < pieces.size(); ++i)
+        lines[assigned[i]].append(i);
+    lines.removeIf([](const QVector<qsizetype>& line) { return line.isEmpty(); });
+
+    // 3) Un renglón muy largo se parte para que el modelo lo vea a buen tamaño. Se corta en huecos,
+    //    y a ser posible justo antes de un "=" o un "-", donde la fórmula admite leerse por partes.
+    QVector<QVector<QSet<QString>>> result;
+    for (QVector<qsizetype>& line : lines) {
+        std::sort(line.begin(), line.end(),
+                  [&](qsizetype a, qsizetype b) { return pieces[a].box.left() < pieces[b].box.left(); });
+        struct Column {
+            QSet<QString> ids;
+            double left = 0.0;
+            double right = 0.0;
+            bool bars = true;
+        };
+        QVector<Column> columns;
+        for (const qsizetype i : std::as_const(line)) {
+            const Piece& piece = pieces[i];
+            if (columns.isEmpty() || piece.box.left() > columns.last().right + glyphH * 0.05)
+                columns.append(Column{{}, piece.box.left(), piece.box.right(), true});
+            Column& column = columns.last();
+            column.ids.unite(piece.ids);
+            column.right = std::max(column.right, piece.box.right());
+            column.bars = column.bars && piece.bar;
+        }
+        double length = 0.0; // ancho del renglón con los huecos ya recortados
+        QVector<double> starts;
+        for (qsizetype c = 0; c < columns.size(); ++c) {
+            if (c > 0)
+                length += std::min(columns[c].left - columns[c - 1].right, glyphH * kMaxGapRatio);
+            starts.append(length);
+            length += columns[c].right - columns[c].left;
+        }
+        const int chunkCount = std::clamp(int(std::ceil(length / (glyphH * kMaxChunkGlyphs))), 1, 6);
+        QVector<QSet<QString>> chunks(1);
+        qsizetype from = 0;
+        for (int n = 1; n < chunkCount; ++n) {
+            const double ideal = length * n / chunkCount;
+            qsizetype cut = -1;
+            double best = std::numeric_limits<double>::infinity();
+            for (qsizetype c = from + 1; c < columns.size(); ++c) {
+                const double cost = std::abs(starts[c] - ideal) / glyphH + (columns[c].bars ? 0.0 : 6.0);
+                if (cost < best) {
+                    best = cost;
+                    cut = c;
                 }
             }
-            if (bestSplit >= searchStart) {
-                splitAfter.append(bestSplit);
-                searchStart = bestSplit + 1;
-            }
+            if (cut < 0)
+                break;
+            for (qsizetype c = from; c < cut; ++c)
+                chunks.last().unite(columns[c].ids);
+            chunks.append(QSet<QString>{});
+            from = cut;
         }
-
-        if (splitAfter.isEmpty()) {
-            QSet<QString> set;
-            for (qsizetype idx : line.indices)
-                set.insert(items[idx].id);
-            result.append({set});
-            continue;
-        }
-
-        QVector<QSet<QString>> chunks;
-        qsizetype colStart = 0;
-        for (qsizetype splitIdx : splitAfter) {
-            QSet<QString> set;
-            for (qsizetype k = colStart; k <= splitIdx; ++k) {
-                for (qsizetype idx : xCols[k].second)
-                    set.insert(items[idx].id);
-            }
-            if (!set.isEmpty())
-                chunks.append(std::move(set));
-            colStart = splitIdx + 1;
-        }
-        QSet<QString> tailSet;
-        for (qsizetype k = colStart; k < xCols.size(); ++k) {
-            for (qsizetype idx : xCols[k].second)
-                tailSet.insert(items[idx].id);
-        }
-        if (!tailSet.isEmpty())
-            chunks.append(std::move(tailSet));
-
-        if (chunks.isEmpty())
-            return makeAllSingle();
-        result.append(std::move(chunks));
+        for (qsizetype c = from; c < columns.size(); ++c)
+            chunks.last().unite(columns[c].ids);
+        result.append(chunks);
     }
-
-    return result.isEmpty() ? makeAllSingle() : result;
+    return result;
 }
 
 MathOcrResult MathOcrEngine::recognizeStrokesFast(const QVector<Stroke>& strokes,
@@ -2412,8 +2494,11 @@ MathOcrResult MathOcrEngine::recognizeStrokes(const QVector<Stroke>& strokes,
     }
 
     QString combined;
-    if (recognizedLines.size() == 1) {
-        combined = recognizedLines.front();
+    const bool hasNestedEnv = std::any_of(recognizedLines.cbegin(), recognizedLines.cend(), [](const QString& l) {
+        return l.contains(QLatin1String("\\begin{aligned}")) || l.contains(QLatin1String("\\begin{cases}"));
+    });
+    if (recognizedLines.size() == 1 || hasNestedEnv) {
+        combined = recognizedLines.join(QStringLiteral(" \\\\ "));
     } else {
         combined = QStringLiteral("\\begin{aligned} ")
                    + recognizedLines.join(QStringLiteral(" \\\\ "))
@@ -2461,7 +2546,20 @@ QString MathOcrEngine::cleanRecognizedLatex(const QString& raw) {
         QStringLiteral(R"(\\(?:display|text|script|scriptscript)style(?![A-Za-z])\s*)"));
     s.replace(styleCmdRe, QString());
 
-    // Limpiar \left. / \right. huérfanos o desbalanceados simples
+    // Normalizar entornos y comandos no soportados por MicroTeX.
+    static const QRegularExpression starredEnvRe(
+        QStringLiteral(R"((\\(?:begin|end)\{(?:align|equation|gather|eqnarray))\*\})"));
+    s.replace(starredEnvRe, QStringLiteral(R"(\1})"));
+    static const QRegularExpression opStarRe(QStringLiteral(R"(\\operatorname\*\s*)"));
+    s.replace(opStarRe, QStringLiteral("\\operatorname"));
+    static const QRegularExpression tagLabelRe(
+        QStringLiteral(R"(\\(?:tag|label)\s*\{[^{}]*\})"));
+    s.replace(tagLabelRe, QString());
+    static const QRegularExpression noTagRe(
+        QStringLiteral(R"(\\(?:notag|nonumber)(?![A-Za-z])\s*)"));
+    s.replace(noTagRe, QString());
+
+    // Limpiar \left / \right huérfanos o desbalanceados
     s = cleanOrphanedLeftRight(s);
 
     // Eliminar artefactos de kerning negativo `\!` que emite pix2text-mfr-1.5

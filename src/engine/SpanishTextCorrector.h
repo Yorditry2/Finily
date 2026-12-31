@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QHash>
 #include <QString>
 #include <QStringList>
 #include <QVector>
@@ -28,5 +29,9 @@ QString correctRecognizedSpanishLine(const QString& rawLine,
 QStringList spanishLineAlternatives(const QString& rawLine,
                                     const QVector<OcrCharHypothesis>& hyps = {},
                                     int maxAlts = 4);
+
+// Léxico embebido (vocabulario común + escolar): palabra en minúsculas -> puesto por frecuencia.
+const QHash<QString, int>& spanishLexiconRanks();
+bool isProtectedSpanishTerm(const QString& lowerWord);
 
 } // namespace finily

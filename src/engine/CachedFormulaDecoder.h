@@ -25,6 +25,8 @@ public:
         const OrtValue* encoded = nullptr;
         int64_t startToken = 0;
         int64_t endToken = 2;
+        int64_t padToken = -1;
+        int64_t maxValidToken = -1;
         int maxTokens = 256;
         int alternatives = 0; // lecturas extra, cambiando los símbolos más dudosos
     };

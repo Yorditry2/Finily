@@ -90,38 +90,28 @@ void TextLayout_qt::setFallbackFontFamily(const std::string& family) {
 
 TextLayout_qt::TextLayout_qt(const std::string& src, FontStyle style, float size) {
   _text = QString::fromStdString(src);
-  _font.setPixelSize(std::max(1, static_cast<int>(std::lround(size))));
+  _scale = std::max(0.01f, size) / 100.0f;
+  _font.setPixelSize(100);
+  _font.setHintingPreference(QFont::PreferNoHinting);
 #define QT_BEFORE_513 (QT_VERSION < QT_VERSION_CHECK(5, 13, 0))
 #if QT_BEFORE_513
   // setFamilies was introduce in Qt 5.13.0
   // https://doc.qt.io/qt-6/qfont.html#setFamily
-  QString family;
+  QString family = _fallbackFontFamily.empty()
+      ? QString(microtex::isSansSerif(style) ? "sans-serif" : (microtex::isMono(style) ? "monospace" : "serif"))
+      : QString::fromStdString(_fallbackFontFamily);
 #else
   QStringList families;
-#endif
-  if (microtex::isSansSerif(style)) {
-#if QT_BEFORE_513
-    family = "sans-serif";
-#else
-    families.append("sans-serif");
-#endif
-  } else {
-#if QT_BEFORE_513
-    family = "serif";
-#else
-    families.append("serif");
-#endif
-  }
-  if (microtex::isMono(style)) {
-#if QT_BEFORE_513
-    family = "monospace";
-#else
-    families.append("monospace");
-#endif
-  }
-#if !QT_BEFORE_513
   if (!_fallbackFontFamily.empty()) {
     families.append(QString::fromStdString(_fallbackFontFamily));
+  }
+  if (microtex::isSansSerif(style)) {
+    families.append("sans-serif");
+  } else {
+    families.append("serif");
+  }
+  if (microtex::isMono(style)) {
+    families.append("monospace");
   }
 #endif
 #if QT_BEFORE_513
@@ -136,16 +126,21 @@ TextLayout_qt::TextLayout_qt(const std::string& src, FontStyle style, float size
 void TextLayout_qt::getBounds(Rect& r) {
   QFontMetricsF fm(_font);
   QRectF br(fm.boundingRect(_text));
-  r.x = br.left();
-  r.y = br.top();
-  r.w = br.width();
-  r.h = br.height();
+  r.x = float(br.left()) * _scale;
+  r.y = float(br.top()) * _scale;
+  r.w = float(std::max(br.width(), fm.horizontalAdvance(_text))) * _scale;
+  r.h = float(br.height()) * _scale;
 }
 
 void TextLayout_qt::draw(Graphics2D& g2, float x, float y) {
   auto& g = static_cast<Graphics2D_qt&>(g2);
-  g.getQPainter()->setFont(_font);
-  g.getQPainter()->drawText(QPointF(x, y), _text);
+  QPainter* p = g.getQPainter();
+  p->save();
+  p->translate(x, y);
+  p->scale(_scale, _scale);
+  p->setFont(_font);
+  p->drawText(QPointF(0, 0), _text);
+  p->restore();
 }
 
 /**************************************************************************************************/

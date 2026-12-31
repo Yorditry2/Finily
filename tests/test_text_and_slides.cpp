@@ -357,6 +357,25 @@ private slots:
             }
         }
     }
+
+    void wrappedListCenterAndRightStayInsideLocalBox() {
+        for (TextAlign align : {TextAlign::Center, TextAlign::Right}) {
+            TextItem item;
+            item.id = QStringLiteral("wl");
+            item.text = QStringLiteral("Primera línea bastante larga para envolver en varias filas");
+            item.fontSize = 20.0;
+            item.wrapWidth = 180.0;
+            item.listKind = TextListKind::Bullet;
+            item.align = align;
+            const TextLayoutResult lay = layoutTextItem(item);
+            QVERIFY(lay.lines.size() >= 2);
+            for (const auto& line : lay.lines) {
+                QVERIFY2(line.lineRect.right() <= lay.localBox.right() + 0.5,
+                         qPrintable(QStringLiteral("line right=%1 > box right=%2")
+                                        .arg(line.lineRect.right()).arg(lay.localBox.right())));
+            }
+        }
+    }
 };
 
 QTEST_MAIN(TestTextAndSlides)

@@ -1309,7 +1309,7 @@ private:
     void finishStepPick(const QPointF& world);
     int pendingStepAt(const QPointF& world) const;
     // Lo recién mostrado se dibuja también delante del profesor, encima de lo tenue.
-    struct Appearing { int step; QElapsedTimer since; bool done = false; };
+    struct Appearing { int step; QElapsedTimer since; qint64 waitMs = 0; bool done = false; };
     QVector<Appearing> m_appearing;
     int m_appearingPage = -1;
     QTimer m_appearFrames;

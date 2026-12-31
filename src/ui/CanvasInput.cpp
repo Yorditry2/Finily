@@ -1126,7 +1126,7 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
             m_hwPendingBounds = m_hwPendingBounds.isEmpty()
                 ? m_activeStroke.bounds
                 : m_hwPendingBounds.united(m_activeStroke.bounds);
-            m_hwAutoTimer->start(750);
+            m_hwAutoTimer->start(1150);
         }
         if (m_smartCalcEnabled
             && (m_activeStroke.tool == ToolType::Pen || m_activeStroke.tool == ToolType::Ballpoint)) {

@@ -176,10 +176,9 @@ TextLayoutResult layoutTextItem(const TextItem& item) {
 
     if (item.align != TextAlign::Left) {
         for (auto& line : result.lines) {
-            double dx = referenceWidth - line.lineRect.width();
+            double dx = std::max(0.0, referenceWidth - line.lineRect.right());
             if (item.align == TextAlign::Center)
                 dx *= 0.5;
-            dx = std::max(0.0, dx);
             line.lineRect.translate(dx, 0.0);
             line.baselinePos.rx() += dx;
         }
