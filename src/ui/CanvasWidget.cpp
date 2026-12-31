@@ -35,6 +35,7 @@
 #ifdef Q_OS_ANDROID
 #include <QCoreApplication>
 #include <QJniObject>
+#include <malloc.h>
 #endif
 
 #include <algorithm>
@@ -258,8 +259,21 @@ CanvasWidget::CanvasWidget(QWidget* parent)
             return;
         }
         std::thread([] {
-            MathOcrEngine::instance().unloadModel();
-            TextOcrEngine::instance().unloadModel();
+            auto& math = MathOcrEngine::instance();
+            auto& text = TextOcrEngine::instance();
+#ifdef Q_OS_ANDROID
+            const bool hadModel = math.isModelLoaded() || text.isModelLoaded();
+#endif
+            math.unloadModel();
+            text.unloadModel();
+#ifdef Q_OS_ANDROID
+            // Bionic puede retener las páginas de los tensores tras cerrar la sesión.
+            // Devolverlas solo al quedar inactivo y fuera del hilo del lienzo.
+            if (hadModel) {
+                mallopt(M_PURGE, 0);
+                qInfo() << "[ocr] Modelos liberados por inactividad";
+            }
+#endif
         }).detach();
     });
 
