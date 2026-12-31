@@ -34,6 +34,7 @@ void ink(QPainter& p, const Points& points, double width, QColor color,
 void pen(QPainter& p, const char* name, QPointF tip, double height,
          double opacity = 1, double angle = 3.72);
 const QImage& image(const char* name);
+void clearImages();
 QFont font(double pixels, QFont::Weight weight = QFont::Medium, double tracking = 0);
 void paintScene(QPainter& p, int stop, double time);
 

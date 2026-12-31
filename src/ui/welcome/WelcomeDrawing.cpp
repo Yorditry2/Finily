@@ -52,13 +52,24 @@ void ink(QPainter& p, const Points& points, double width, QColor color,
     }
 }
 
-const QImage& image(const char* name) {
+namespace {
+QHash<QByteArray, QImage>& imageCache() {
     static QHash<QByteArray, QImage> images;
+    return images;
+}
+} // namespace
+
+const QImage& image(const char* name) {
+    auto& images = imageCache();
     const auto it = images.constFind(name);
     if (it != images.cend())
         return it.value();
     return images.insert(name, QImage(QStringLiteral(":/bienvenida/a/%1.png")
                                      .arg(QString::fromLatin1(name)))).value();
+}
+
+void clearImages() {
+    imageCache().clear();
 }
 
 void pen(QPainter& p, const char* name, QPointF tip, double height, double opacity, double angle) {

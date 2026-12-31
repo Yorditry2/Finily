@@ -2165,44 +2165,6 @@ void CanvasWidget::insertLatexFormulaAtCenter() {
     openInlineTextEditor(draft, anchorScreen, {});
 }
 
-void CanvasWidget::editSelectedLatexFormula() {
-    if (m_mode != InteractionMode::None)
-        return;
-    const QString tid = !m_selectedTextId.isEmpty()
-        ? m_selectedTextId
-        : (m_selectedTextIds.size() == 1 ? *m_selectedTextIds.cbegin() : QString());
-    if (tid.isEmpty())
-        return;
-    for (const TextItem& item : m_doc.texts()) {
-        if (item.id == tid) {
-            if (item.locked) {
-                emit toastRequested(QStringLiteral("Fórmula bloqueada · desbloquéala con el candado"));
-                return;
-            }
-            const Viewport& vp = m_doc.viewport();
-            const QPointF anchorScreen = item.pos * vp.zoom + QPointF(vp.x, vp.y);
-            openInlineTextEditor(item, anchorScreen, item.id);
-            return;
-        }
-    }
-}
-
-void CanvasWidget::copySelectedLatex() {
-    const QString tid = !m_selectedTextId.isEmpty()
-        ? m_selectedTextId
-        : (m_selectedTextIds.size() == 1 ? *m_selectedTextIds.cbegin() : QString());
-    if (tid.isEmpty())
-        return;
-    for (const TextItem& item : m_doc.texts()) {
-        if (item.id == tid) {
-            if (QClipboard* cb = QGuiApplication::clipboard())
-                cb->setText(item.text);
-            emit toastRequested(QStringLiteral("LaTeX copiado ✓"));
-            return;
-        }
-    }
-}
-
 bool CanvasWidget::isPresentationDocument() const {
     return m_doc.documentKind() == DocumentKind::Presentation
         || m_doc.pageFormat() == PageFormat::Slide16x9;

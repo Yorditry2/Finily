@@ -80,6 +80,10 @@ WelcomeWidget::WelcomeWidget(QWidget* parent)
     connect(&m_timer, &QTimer::timeout, this, &WelcomeWidget::tick);
 }
 
+WelcomeWidget::~WelcomeWidget() {
+    clearImages();
+}
+
 void WelcomeWidget::start() {
     m_from = 0;
     m_to = 1;

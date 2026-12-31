@@ -83,7 +83,6 @@ signals:
     void openNotebookRequested(const QString& filePath);
     void importNotebookRequested();
     void openNotebookInNewTabRequested(const QString& filePath);
-    void openNotebooksInTabsRequested(const QStringList& filePaths);
     void notebookRenamed(const QString& oldPath, const QString& newPath);
     void notebookMoved(const QString& oldPath, const QString& newPath);
     void notebookDeleted(const QString& filePath);

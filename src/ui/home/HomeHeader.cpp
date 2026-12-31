@@ -250,7 +250,7 @@ void LibraryTop::setTitle(const QString& title, const QColor& dot) {
 }
 
 void LibraryTop::setFiltersVisible(bool visible) {
-    m_filters = visible;
+    Q_UNUSED(visible);
     m_kinds->hide();
 }
 

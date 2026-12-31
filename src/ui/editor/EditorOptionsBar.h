@@ -43,7 +43,6 @@ public:
 
 signals:
     void message(const QString& text);
-    void stepMarked();
     void popoversShouldClose();
     void colorRequested(ToolType tool, const QRect& anchor);
     void selectionColorRequested(const QRect& anchor);

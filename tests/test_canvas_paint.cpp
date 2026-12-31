@@ -23,7 +23,6 @@
 #include "ui/editor/EditorPackSheet.h"
 #include "ui/editor/EditorChrome.h"
 #include "ui/editor/EditorColorPopover.h"
-#include "ui/editor/EditorEdgeMarkCapsule.h"
 #include "engine/PdfPageCache.h"
 #include "ui/editor/EditorExportSheet.h"
 #include "ui/editor/EditorLayersPopover.h"
@@ -5578,6 +5577,46 @@ private slots:
         QCOMPARE(canvas.pageDataAt(0)->shapes.first().lineEnding, LineEnding::None);
         canvas.redo();
         QCOMPARE(canvas.pageDataAt(0)->shapes.first().lineEnding, LineEnding::Arrow);
+    }
+
+    void undoLayerEditsDoNotCorruptSnapshot() {
+        CanvasWidget canvas;
+        canvas.resize(600, 400);
+        const QString layer2 = canvas.addLayer(QStringLiteral("Capa 2"));
+        QCOMPARE(canvas.currentLayers().size(), 2);
+
+        const auto layerById = [&](const QString& id) -> PageLayer {
+            for (const PageLayer& l : canvas.currentLayers()) {
+                if (l.id == id)
+                    return l;
+            }
+            return {};
+        };
+
+        QVERIFY(canvas.renameLayer(layer2, QStringLiteral("Apuntes")));
+        QCOMPARE(layerById(layer2).name, QStringLiteral("Apuntes"));
+        canvas.undo();
+        QCOMPARE(layerById(layer2).name, QStringLiteral("Capa 2"));
+        canvas.redo();
+        QCOMPARE(layerById(layer2).name, QStringLiteral("Apuntes"));
+
+        QVERIFY(canvas.setLayerVisible(layer2, false));
+        QVERIFY(!layerById(layer2).visible);
+        canvas.undo();
+        QVERIFY(layerById(layer2).visible);
+
+        QVERIFY(canvas.setLayerLocked(layer2, true));
+        QVERIFY(layerById(layer2).locked);
+        canvas.undo();
+        QVERIFY(!layerById(layer2).locked);
+
+        QVERIFY(canvas.setLayerOpacity(layer2, 0.35, true));
+        QVERIFY(canvas.setLayerOpacity(layer2, 0.35, false));
+        QVERIFY(std::abs(layerById(layer2).opacity - 0.35) < 1e-3);
+        canvas.undo();
+        QVERIFY(std::abs(layerById(layer2).opacity - 1.0) < 1e-3);
+        canvas.redo();
+        QVERIFY(std::abs(layerById(layer2).opacity - 0.35) < 1e-3);
     }
 };
 

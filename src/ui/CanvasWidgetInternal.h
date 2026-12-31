@@ -445,4 +445,26 @@ inline bool isAngleAttachedTo(const ShapeItem& shape, const QSet<QString>& selec
                        [&](const ShapeAttachment& att) { return selectedIds.contains(att.targetId); });
 }
 
+// Cinco colores fijos y, solo mientras se usa, un sexto que no estaba entre ellos.
+inline void keepActiveColorInBar(ToolStrokeBank& bank) {
+    constexpr int kBarColors = 5;
+    if (bank.activeColorIndex >= kBarColors && bank.activeColorIndex < bank.palette.size()) {
+        bank.palette[kBarColors] = bank.palette.at(bank.activeColorIndex);
+        bank.activeColorIndex = kBarColors;
+        bank.palette.resize(kBarColors + 1);
+    } else if (bank.palette.size() > kBarColors) {
+        bank.palette.resize(kBarColors);
+    }
+}
+
+inline int sanitizeLaserDuration(int ms) {
+    return std::clamp(qRound(ms / 1000.0), 1, 10) * 1000;
+}
+
+inline int sanitizeUiPenTip(int tip) {
+    if (tip == int(PenTip::Ballpoint) || tip == int(PenTip::Fountain) || tip == int(PenTip::Calligraphy))
+        return tip;
+    return int(PenTip::Fountain);
+}
+
 } // namespace finily

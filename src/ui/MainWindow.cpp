@@ -185,16 +185,6 @@ void MainWindow::setupHomeConnections() {
             m_homeScreen->showErrorToast(tr("No se pudo abrir el cuaderno en una nueva pestaña."));
     });
 
-    connect(m_homeScreen, &HomeScreen::openNotebooksInTabsRequested, this, [this](const QStringList& paths) {
-        int failed = 0;
-        for (const QString& p : paths) {
-            if (!openNotebookInTab(p, true))
-                ++failed;
-        }
-        if (failed > 0 && m_homeScreen)
-            m_homeScreen->showErrorToast(tr("Algunos cuadernos no se pudieron abrir."));
-    });
-
     connect(m_homeScreen, &HomeScreen::boardStyleChanged, this, [this](const QString& path) {
         const QString norm = normalizedFilePath(path);
         if (norm.isEmpty() || !m_canvas)
@@ -302,7 +292,6 @@ void MainWindow::setupToolbarConnections() {
     connect(m_toolbar, &FloatingToolbar::splitViewToggled, this, &MainWindow::toggleSplitView);
     connect(m_toolbar, &FloatingToolbar::openPageInSplitRequested, this, &MainWindow::openPageInSplitView);
     connect(m_toolbar, &FloatingToolbar::selectionToOtherSideRequested, this, &MainWindow::sendSelectionToOtherSide);
-    connect(m_toolbar, &FloatingToolbar::exportPageImageRequested, this, &MainWindow::exportCurrentPageImage);
     connect(m_toolbar, &FloatingToolbar::welcomeRequested, this, [this] {
         if (saveAndShowHome())
             showWelcome();
@@ -314,9 +303,6 @@ void MainWindow::setupToolbarConnections() {
     });
 #endif
     connect(m_toolbar, &FloatingToolbar::padActionsChanged, this, &MainWindow::reloadPadActions);
-    if (m_canvas) {
-        connect(m_canvas, &CanvasWidget::tabletActionTriggered, this, &MainWindow::executeTabletAction);
-    }
 
     connect(m_toolbar, &FloatingToolbar::homeRequested, this, &MainWindow::saveAndShowHome);
 
@@ -415,8 +401,6 @@ void MainWindow::setupUpdateCallbacks() {
                 const bool canDirect =
                     kCanInstallInApp && !info.installerUrl.isEmpty() && !info.installerSha256.isEmpty();
                 const bool onHome = (m_stack && m_stack->currentWidget() == m_homeScreen);
-                if (m_toolbar)
-                    m_toolbar->setUpdateAvailable(info.version);
                 if (m_homeScreen)
                     m_homeScreen->showUpdateBanner(info.version, canDirect);
                 if (manual && onHome && m_homeScreen) {
@@ -1481,7 +1465,6 @@ void MainWindow::updateWindowTitle() {
     }
     const QString name = !path.isEmpty() ? QFileInfo(path).fileName()
         : (!pending.isEmpty() ? pending : tr("Sin título"));
-    const QString shortName = !path.isEmpty() ? QFileInfo(path).completeBaseName() : name;
     const bool unsaved = m_canvas && m_canvas->hasUnsavedChanges();
     // "•" marca cambios que aún no están en ningún .finily (Ctrl+S).
     const QString fullTitle = tr("%1%2 — Finily").arg(unsaved ? QStringLiteral("• ") : QString(), name);
@@ -1489,8 +1472,6 @@ void MainWindow::updateWindowTitle() {
         m_lastWindowTitle = fullTitle;
         setWindowTitle(fullTitle);
     }
-    if (m_toolbar)
-        m_toolbar->setDocumentTitle(shortName, unsaved);
 }
 
 void MainWindow::closeEvent(QCloseEvent* event) {
@@ -2016,30 +1997,6 @@ bool MainWindow::tabHasPdf(int index) const {
     return std::any_of(pages.cbegin(), pages.cend(), [](const PageData& page) {
         return std::any_of(page.images.cbegin(), page.images.cend(), [](const ImageItem& img) { return img.isPdfPage; });
     });
-}
-
-void MainWindow::exportCurrentPageImage() {
-    if (!m_canvas || !m_toolbar)
-        return;
-    m_canvas->waitForAutosave();
-    QString baseName = QFileInfo(m_canvas->currentFilePath()).completeBaseName();
-    if (baseName.isEmpty() && !m_tabs.isEmpty())
-        baseName = m_tabs.at(std::clamp(m_activeTab, 0, int(m_tabs.size()) - 1)).pendingTitle;
-    if (baseName.isEmpty())
-        baseName = tr("Finily");
-    const QString docsDir = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
-    const QString suggested = QDir(docsDir.isEmpty() ? QDir::homePath() : docsDir)
-                                  .filePath(QStringLiteral("%1-pag-%2.png")
-                                                .arg(baseName)
-                                                .arg(m_canvas->currentPageIndex() + 1));
-    const QString outPath = files::save(
-        this, tr("Exportar página como PNG"), suggested, tr("Imagen PNG (*.png)"));
-    if (outPath.isEmpty())
-        return;
-    if (m_canvas->exportCurrentPageToPng(outPath))
-        m_toolbar->showToast(files::savedNotice(tr("Página exportada como PNG ✓")));
-    else
-        m_toolbar->showToast(tr("No se pudo exportar la imagen PNG"));
 }
 
 void MainWindow::switchToTab(int index) {

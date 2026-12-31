@@ -20,7 +20,6 @@
 #include "ui/AudienceView.h"
 #include "ui/editor/EditorChrome.h"
 #include "ui/editor/EditorColorPopover.h"
-#include "ui/editor/EditorEdgeMarkCapsule.h"
 #include "ui/editor/EditorExportSheet.h"
 #include "ui/editor/EditorHandwritingPanel.h"
 #include "ui/editor/EditorMagnifier.h"
@@ -28,6 +27,7 @@
 #include "ui/editor/EditorPaperSheet.h"
 #include "ui/editor/EditorModals.h"
 #include "ui/editor/EditorOptionsBar.h"
+#include "ui/editor/EditorOverlayPills.h"
 #include "ui/editor/EditorPagesPopover.h"
 #include "ui/editor/EditorPagesViewer.h"
 #include "ui/editor/EditorPenEditor.h"
@@ -42,7 +42,6 @@
 #include "ui/home/NewNotebookSheet.h"
 
 #include <QApplication>
-#include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
 #include <QKeyEvent>
@@ -71,291 +70,6 @@ bool toolDraws(ToolType t) {
 QPointF pointerPos(const QEvent* event) {
     return static_cast<const QSinglePointEvent*>(event)->position();
 }
-
-// Cápsula mínima para presentar en tableta: pluma, láser, borrador, cambio de página, contraer y salir.
-class EditorPresentPill : public QWidget {
-public:
-    explicit EditorPresentPill(QWidget* parent = nullptr) : QWidget(parent) {
-        m_pal = editorPaletteFor(false);
-        setCursor(Qt::PointingHandCursor);
-        updateSize();
-        hide();
-    }
-
-    std::function<void(ToolType)> onSelectTool;
-    std::function<void(int)> onPageStep;
-    std::function<void()> onExit;
-    std::function<void()> onLayoutChanged;
-
-    void applyEditorTheme(bool dark) {
-        m_dark = dark;
-        m_pal = editorPaletteFor(dark);
-        update();
-    }
-
-    void syncState(ToolType tool, int page, int totalPages) {
-        m_tool = tool;
-        m_page = page;
-        m_totalPages = std::max(1, totalPages);
-        update();
-    }
-
-    void setCollapsed(bool collapsed) {
-        if (m_collapsed == collapsed)
-            return;
-        m_collapsed = collapsed;
-        updateSize();
-        if (onLayoutChanged)
-            onLayoutChanged();
-        update();
-    }
-
-protected:
-    void paintEvent(QPaintEvent*) override {
-        QPainter p(this);
-        p.setRenderHint(QPainter::Antialiasing, true);
-        if (m_collapsed) {
-            p.setOpacity(0.42);
-            const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
-            p.setPen(QPen(m_pal.sep, 1.0));
-            p.setBrush(m_pal.panel);
-            p.drawEllipse(r);
-            paintUiIcon(&p, r.adjusted(9.0, 9.0, -9.0, -9.0), QStringLiteral("expand"), m_pal.text);
-            return;
-        }
-        const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
-        p.setPen(QPen(m_pal.sep, 1.0));
-        p.setBrush(m_pal.panel);
-        p.drawRoundedRect(r, 19.0, 19.0);
-
-        const auto drawBtn = [&](const QRectF& box, const QString& icon, bool active, bool danger = false) {
-            if (active) {
-                p.setPen(Qt::NoPen);
-                p.setBrush(m_pal.selectionBlue);
-                p.drawEllipse(box);
-            }
-            const QColor col = active ? Qt::white : (danger ? m_pal.danger : m_pal.text);
-            paintUiIcon(&p, box.adjusted(6.0, 6.0, -6.0, -6.0), icon, col);
-        };
-        drawBtn(slotRect(0), QStringLiteral("pen"), m_tool == ToolType::Pen || m_tool == ToolType::Ballpoint);
-        drawBtn(slotRect(1), QStringLiteral("laser"), m_tool == ToolType::Laser);
-        drawBtn(slotRect(2), QStringLiteral("er"), m_tool == ToolType::Eraser);
-
-        p.setPen(QPen(m_pal.sep, 1.0));
-        p.drawLine(QPointF(108.0, 9.0), QPointF(108.0, height() - 9.0));
-
-        drawBtn(prevRect(), QStringLiteral("chevL"), false);
-        p.setFont(editorTabularFont(12.0, QFont::DemiBold));
-        p.setPen(m_pal.text2);
-        p.drawText(QRectF(142.0, 0.0, 44.0, height()), Qt::AlignCenter,
-                   QStringLiteral("%1/%2").arg(m_page + 1).arg(m_totalPages));
-        drawBtn(nextRect(), QStringLiteral("chevR"), false);
-
-        p.setPen(QPen(m_pal.sep, 1.0));
-        p.drawLine(QPointF(218.0, 9.0), QPointF(218.0, height() - 9.0));
-
-        drawBtn(collapseRect(), QStringLiteral("minus"), false);
-        drawBtn(exitRect(), QStringLiteral("x"), false, true);
-    }
-
-    void mouseReleaseEvent(QMouseEvent* event) override {
-        if (event->button() != Qt::LeftButton)
-            return;
-        if (m_collapsed) {
-            setCollapsed(false);
-            return;
-        }
-        const QPointF pt = event->position();
-        if (slotRect(0).contains(pt)) { if (onSelectTool) onSelectTool(ToolType::Pen); }
-        else if (slotRect(1).contains(pt)) { if (onSelectTool) onSelectTool(ToolType::Laser); }
-        else if (slotRect(2).contains(pt)) { if (onSelectTool) onSelectTool(ToolType::Eraser); }
-        else if (prevRect().contains(pt)) { if (onPageStep) onPageStep(-1); }
-        else if (nextRect().contains(pt)) { if (onPageStep) onPageStep(1); }
-        else if (collapseRect().contains(pt)) { setCollapsed(true); }
-        else if (exitRect().contains(pt)) { if (onExit) onExit(); }
-    }
-
-    void tabletEvent(QTabletEvent* event) override {
-        event->ignore();
-    }
-
-private:
-    void updateSize() { setFixedSize(m_collapsed ? 36 : 292, m_collapsed ? 36 : 38); }
-    static QRectF slotRect(int i) { return QRectF(8.0 + i * 32.0, 4.0, 30.0, 30.0); }
-    static QRectF prevRect() { return QRectF(112.0, 4.0, 30.0, 30.0); }
-    static QRectF nextRect() { return QRectF(186.0, 4.0, 30.0, 30.0); }
-    static QRectF collapseRect() { return QRectF(224.0, 4.0, 30.0, 30.0); }
-    static QRectF exitRect() { return QRectF(256.0, 4.0, 30.0, 30.0); }
-
-    EditorPalette m_pal;
-    bool m_dark = false;
-    bool m_collapsed = false;
-    ToolType m_tool = ToolType::Pen;
-    int m_page = 0;
-    int m_totalPages = 1;
-};
-
-// Mientras los alumnos miran: atrás, siguiente, pausa, volver a empezar la página y terminar.
-class AudiencePill : public QWidget {
-public:
-    enum Action { Previous, Next, Pause, Zoom, Order, Restart, Close, kCount };
-
-    explicit AudiencePill(QWidget* parent) : QWidget(parent), m_pal(editorPaletteFor(false)) {
-        setObjectName(QStringLiteral("audiencePill"));
-        setCursor(Qt::PointingHandCursor);
-        setMouseTracking(true);
-        setFixedSize(int(buttonRect(Close).right()) + (tabletUi() ? 6 : 8), tabletUi() ? 56 : 38);
-        hide();
-    }
-
-    std::function<void(Action)> onAction;
-
-    static QRectF buttonRect(int action) {
-        if (tabletUi()) { // la clase va en la propia hoja: ni pausa, ni lupa, ni orden
-            switch (action) {
-            case Previous: return {6.0, 6.0, 44.0, 44.0};
-            case Next: return {54.0, 6.0, 132.0, 44.0};
-            case Restart: return {190.0, 6.0, 44.0, 44.0};
-            case Close: return {236.0, 6.0, 44.0, 44.0};
-            default: return {};
-            }
-        }
-        constexpr double kNext = 104.0;
-        const double x = action <= Next ? 8.0 + action * 32.0 : 8.0 + 32.0 + kNext + 4.0 + (action - Pause) * 32.0;
-        return {x, 4.0, action == Next ? kNext : 30.0, 30.0};
-    }
-
-    void applyEditorTheme(bool dark) {
-        m_pal = editorPaletteFor(dark);
-        update();
-    }
-    void setPaused(bool paused) {
-        m_paused = paused;
-        update();
-    }
-    void setZoomed(bool zoomed) {
-        if (std::exchange(m_zoomed, zoomed) != zoomed)
-            update();
-    }
-
-protected:
-    void paintEvent(QPaintEvent*) override {
-        QPainter p(this);
-        p.setRenderHint(QPainter::Antialiasing, true);
-        p.setPen(QPen(m_pal.sep, 1.0));
-        p.setBrush(m_pal.panel);
-        p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), height() / 2.0, height() / 2.0);
-        const auto icon = [&](int action, const QString& name, const QColor& color) {
-            const double in = tabletUi() ? 12.0 : 6.0;
-            paintUiIcon(&p, buttonRect(action).adjusted(in, in, -in, -in), name, color);
-        };
-        icon(Previous, QStringLiteral("chevL"), m_pal.text);
-        const QRectF next = buttonRect(Next);
-        p.setPen(Qt::NoPen);
-        p.setBrush(tabletUi() ? m_pal.accent : m_pal.selectionBlue);
-        p.drawRoundedRect(next, next.height() / 2.0, next.height() / 2.0);
-        p.setPen(tabletUi() ? m_pal.accentFg : QColor(Qt::white));
-        p.setFont(editorFont(tabletUi() ? 16.0 : 13.0, QFont::DemiBold));
-        p.drawText(next, Qt::AlignCenter, FloatingToolbar::tr("Siguiente"));
-        if (tabletUi()) {
-            icon(Restart, QStringLiteral("refresh"), m_pal.text);
-            icon(Close, QStringLiteral("x"), m_pal.text);
-            return;
-        }
-
-        const auto toggle = [&](int action, bool on) { // deja puesto el trazo de su dibujo
-            if (on) {
-                p.setPen(Qt::NoPen);
-                p.setBrush(m_pal.selectionBlue);
-                p.drawEllipse(buttonRect(action));
-            }
-            p.setPen(QPen(on ? QColor(Qt::white) : m_pal.text, 1.8, Qt::SolidLine, Qt::RoundCap));
-            p.setBrush(Qt::NoBrush);
-            return buttonRect(action).center();
-        };
-        const QPointF lens = toggle(Zoom, m_zoomed) - QPointF(1.5, 1.5);
-        p.drawEllipse(lens, 6.0, 6.0);
-        p.drawLine(lens + QPointF(4.6, 4.6), lens + QPointF(9.0, 9.0));
-        p.drawLine(lens - QPointF(2.6, 0.0), lens + QPointF(2.6, 0.0));
-        if (!m_zoomed)
-            p.drawLine(lens - QPointF(0.0, 2.6), lens + QPointF(0.0, 2.6));
-        const QPointF c = toggle(Pause, m_paused);
-        p.drawLine(c + QPointF(-3.0, -5.0), c + QPointF(-3.0, 5.0));
-        p.drawLine(c + QPointF(3.0, -5.0), c + QPointF(3.0, 5.0));
-        icon(Order, QStringLiteral("sort"), m_pal.text);
-        icon(Restart, QStringLiteral("refresh"), m_pal.text);
-        icon(Close, QStringLiteral("x"), m_pal.danger);
-    }
-    void mouseMoveEvent(QMouseEvent* event) override {
-        const QString tips[kCount] = {FloatingToolbar::tr("Ocultar lo último"), {},
-                                      m_paused ? FloatingToolbar::tr("Seguir") : FloatingToolbar::tr("Pausar lo que ven"),
-                                      m_zoomed ? FloatingToolbar::tr("Que vean toda la hoja") : FloatingToolbar::tr("Acercar a los alumnos"),
-                                      FloatingToolbar::tr("Orden de la clase"),
-                                      FloatingToolbar::tr("Empezar la página de nuevo"), FloatingToolbar::tr("Terminar")};
-        const int at = actionAt(event->position());
-        setToolTip(at < 0 ? QString() : tips[at]);
-    }
-    void mousePressEvent(QMouseEvent* event) override { event->accept(); }
-    void mouseReleaseEvent(QMouseEvent* event) override {
-        const int at = actionAt(event->position());
-        if (event->button() == Qt::LeftButton && at >= 0 && onAction)
-            onAction(Action(at));
-    }
-    void tabletEvent(QTabletEvent* event) override { event->ignore(); }
-
-private:
-    static int actionAt(const QPointF& at) {
-        for (int i = 0; i < kCount; ++i)
-            if (buttonRect(i).contains(at))
-                return i;
-        return -1;
-    }
-
-    EditorPalette m_pal;
-    bool m_paused = false;
-    bool m_zoomed = false;
-};
-
-// Lo que ocupan abajo los botones al reproducir en la tableta.
-constexpr int kPlayRoom = 88;
-
-// El hueco donde caería una barra al soltarla.
-class DockHint : public QWidget {
-public:
-    using QWidget::QWidget;
-
-protected:
-    void paintEvent(QPaintEvent*) override {
-        QPainter p(this);
-        p.setRenderHint(QPainter::Antialiasing, true);
-        QColor blue = editorPaletteFor(false).accent;
-        p.setPen(QPen(blue, 1.5, Qt::DashLine));
-        blue.setAlphaF(0.10f);
-        p.setBrush(blue);
-        const qreal radius = std::min(width(), height()) * 0.5 - 1.0;
-        p.drawRoundedRect(QRectF(rect()).adjusted(1.0, 1.0, -1.0, -1.0), radius, radius);
-    }
-};
-// Lo que queda de la barra de arriba al esconderla: tocarla o deslizarla hacia abajo la trae.
-class TopLine : public QWidget {
-public:
-    explicit TopLine(QWidget* parent) : QWidget(parent) {
-        setFixedSize(160, 24);
-        hide();
-    }
-    std::function<void()> onPulled;
-
-protected:
-    void paintEvent(QPaintEvent*) override {
-        QPainter p(this);
-        p.setRenderHint(QPainter::Antialiasing, true);
-        p.setPen(Qt::NoPen);
-        p.setBrush(QColor(0x8B, 0x8B, 0x92));
-        p.drawRoundedRect(QRectF(width() / 2.0 - 22.0, 5.0, 44.0, 4.0), 2.0, 2.0);
-    }
-    void mousePressEvent(QMouseEvent* event) override { event->accept(); }
-    void mouseReleaseEvent(QMouseEvent*) override { onPulled(); }
-};
 } // namespace
 
 // Todo lo que flota deja el mismo hueco hasta el borde.
@@ -468,7 +182,6 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
             });
             updateOverlayMask();
         });
-        connect(m_canvas, &CanvasWidget::edgeMarkMenuRequested, this, &FloatingToolbar::showEdgeMarkCapsule);
         connect(m_canvas, &CanvasWidget::inlineTextEditorChanged, this, [this](bool writing, const QRect&) {
             if (std::exchange(m_writing, writing) != writing)
                 refreshFromCanvas();
@@ -720,9 +433,6 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
         positionAll();
     });
 
-    m_edgeMarkCapsule = new EditorEdgeMarkCapsule(m_canvas, this);
-    connect(m_edgeMarkCapsule, &EditorEdgeMarkCapsule::visibilityChanged, this, [this] { updateOverlayMask(); });
-
     m_dropdownMenu = new EditorDropdownMenu(this);
     connect(m_dropdownMenu, &EditorDropdownMenu::menuClosed, this, [this] { updateOverlayMask(); });
     m_sheetMenu = new HomeMenu(this);
@@ -786,7 +496,6 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
     m_stepsPanel = new EditorStepsPanel(m_canvas, this);
     connect(m_stepsPanel, &EditorStepsPanel::closeRequested, this, [this] { setStepsPanelOpen(false); });
     connect(m_stepsPanel, &EditorStepsPanel::playRequested, this, [this] { setPlaying(true); });
-    connect(m_optionsBar, &EditorOptionsBar::stepMarked, this, [this] { setStepsPanelOpen(true); });
     connect(m_audioSession, &AudioSession::errorOccurred, this, [this](const QString& msg) {
         showToast(msg, false);
     });
@@ -1200,7 +909,7 @@ bool FloatingToolbar::handleEscape() {
         closeOpenModal();
         return true;
     }
-    if (m_openPopover || m_dropper || (m_edgeMarkCapsule && m_edgeMarkCapsule->isVisible())) {
+    if (m_openPopover || m_dropper) {
         closeTransientPopovers();
         return true;
     }
@@ -1391,14 +1100,6 @@ void FloatingToolbar::setNotebookTabs(const QVector<TabEntry>& tabs) {
     }
 }
 
-void FloatingToolbar::setDocumentTitle(const QString&, bool) {
-    // El título vive ahora en cada pestaña de Fila 1.
-}
-
-void FloatingToolbar::setUpdateAvailable(const QString& version) {
-    m_availableUpdateVersion = version;
-}
-
 void FloatingToolbar::applyThemeToAll(bool dark) {
     m_darkUi = dark;
     if (m_canvas)
@@ -1435,7 +1136,6 @@ void FloatingToolbar::applyThemeToAll(bool dark) {
     m_stepsPanel->applyEditorTheme(dark);
     if (m_pagesViewer)
         m_pagesViewer->applyEditorTheme(dark);
-    m_edgeMarkCapsule->applyEditorTheme(dark);
     m_dropdownMenu->applyEditorTheme(dark);
     m_sheetMenu->applyTheme(dark);
     if (m_docsPopover)
@@ -1639,22 +1339,6 @@ void FloatingToolbar::openDropdown(QWidget* anchor, const QVector<EditorDropdown
     updateOverlayMask();
 }
 
-void FloatingToolbar::showEdgeMarkCapsule(const QPointF& screenPos, const QPointF& worldPos) {
-    if (!m_edgeMarkCapsule || !m_canvas)
-        return;
-    closeTransientPopovers();
-    m_edgeMarkCapsule->showAtWorldPoint(worldPos, m_canvas->inkColor());
-    const QPointF at = mapFromGlobal(m_canvas->mapToGlobal(screenPos)); // en dos lados el lienzo no empieza en 0,0
-    const int x = std::clamp(int(at.x()) - m_edgeMarkCapsule->width() / 2,
-                             12, std::max(12, width() - m_edgeMarkCapsule->width() - 12));
-    int y = int(at.y()) - m_edgeMarkCapsule->height() - 16;
-    const int minY = m_topBar ? m_topBar->geometry().bottom() + 8 : 48;
-    if (y < minY)
-        y = int(at.y()) + 18;
-    m_edgeMarkCapsule->move(x, std::clamp(y, minY, std::max(minY, height() - m_edgeMarkCapsule->height() - 12)));
-    updateOverlayMask();
-}
-
 void FloatingToolbar::closeTransientPopovers() {
     m_sheetMenu->closeMenu();
     if (std::exchange(m_dropper, {})) // se dejó sin elegir color
@@ -1662,7 +1346,7 @@ void FloatingToolbar::closeTransientPopovers() {
     QList<QWidget*> pops = {
         m_eraserPanel, m_handwritingPanel, m_penEditor,
         m_textPanel, m_shapesPanel, m_paperPanel, m_audioPopover, m_layersPopover,
-        m_colorPopover, m_sliderPopover, m_edgeMarkCapsule, m_dropdownMenu, m_docsPopover
+        m_colorPopover, m_sliderPopover, m_dropdownMenu, m_docsPopover
     };
     const QWidget* focused = QApplication::focusWidget();
     bool returnFocus = false;
@@ -1784,7 +1468,7 @@ void FloatingToolbar::setTopHidden(bool hidden) {
 }
 
 void FloatingToolbar::openMoreMenu(const QRect& anchor) {
-    enum { Photo, Audio, Present, Audience, Steps, Stream, Magnifier, Paper, Export, Fit, OneSide, Settings };
+    enum { Photo, Audio, Present, Audience, Steps, Paper, Export, OneSide, Settings };
     QVector<EditorDropdownItem> items;
     if (tabletUi()) {
 #ifdef Q_OS_ANDROID
@@ -1811,19 +1495,8 @@ void FloatingToolbar::openMoreMenu(const QRect& anchor) {
         case Present: setPresentationMode(true); break;
         case Audience: setAudienceVisible(!m_audience); break;
         case Steps: setStepsPanelOpen(!m_stepsPanel->isVisible()); break;
-        case Stream: {
-            if (!m_canvas)
-                break;
-            const bool next = !m_canvas->streamMode();
-            m_canvas->setStreamMode(next);
-            showToast(next ? tr("Modo transmisión activado (60 Hz)")
-                           : tr("Modo transmisión desactivado"));
-            break;
-        }
-        case Magnifier: toggleMagnifier(); break;
         case Paper: openPaperPanel(anchor); break;
         case Export: exportPdfDialog(); break;
-        case Fit: m_canvas->resetViewport(); break;
         case OneSide: emit splitViewToggled(); break;
         default: openSettingsModal(QStringLiteral("lapiz")); break;
         }
@@ -2319,8 +1992,7 @@ bool FloatingToolbar::eventFilter(QObject* watched, QEvent* event) {
     }
     if (event->type() == QEvent::MouseButtonPress) {
         if (auto* w = qobject_cast<QWidget*>(watched)) {
-            if (w == m_settingsModal
-                && ((m_openPopover && m_openPopover->isVisible()) || (m_edgeMarkCapsule && m_edgeMarkCapsule->isVisible())))
+            if (w == m_settingsModal && m_openPopover && m_openPopover->isVisible())
                 closeTransientPopovers();
         }
     }
@@ -2359,8 +2031,7 @@ bool FloatingToolbar::eventFilter(QObject* watched, QEvent* event) {
             positionAll();
         } else if (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::TabletPress) {
             // Con la tira de páginas abierta se sigue escribiendo.
-            const bool anyPop = (m_openPopover && m_openPopover->isVisible() && !m_openPopover->property("edgeStrip").toBool())
-                || (m_edgeMarkCapsule && m_edgeMarkCapsule->isVisible());
+            const bool anyPop = m_openPopover && m_openPopover->isVisible() && !m_openPopover->property("edgeStrip").toBool();
             if (anyPop) {
                 closeTransientPopovers();
                 // Dibujando, el trazo que cierra el menú también vale: nada de repetirlo.
@@ -2402,256 +2073,6 @@ bool FloatingToolbar::eventFilter(QObject* watched, QEvent* event) {
     }
     return QWidget::eventFilter(watched, event);
 }
-
-#ifdef FINILY_DEV_SNAPSHOTS
-// Toca cada opción de Ajustes y de Exportar y mira si cambió de verdad lo que dice.
-void FloatingToolbar::probeSheets() {
-    QFile log(qEnvironmentVariable("FINILY_SNAPSHOT_LOG"));
-    if (!log.open(QIODevice::WriteOnly) || !m_canvas)
-        return;
-    const auto check = [&log](const QString& what, bool ok) {
-        log.write((ok ? QStringLiteral("bien  ") : QStringLiteral("MAL   ")).toUtf8() + what.toUtf8() + '\n');
-    };
-    const auto tap = [](QWidget* w, const QPointF& pos) {
-        for (const auto type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
-            QMouseEvent ev(type, pos, w->mapToGlobal(pos), Qt::LeftButton,
-                           type == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton, Qt::NoModifier);
-            QApplication::sendEvent(w, &ev);
-        }
-    };
-    auto* form = m_settingsModal->findChild<EditorForm*>();
-    const auto row = [&](EditorForm* f, const char* id, qreal fromRight = 40.0) {
-        QRectF r = f->rowRect(QString::fromLatin1(id));
-        f->scrollTo(r.center().y() - f->height() * 0.5, false);
-        r.translate(0.0, -f->offset());
-        tap(f, QPointF(r.right() - fromRight, r.center().y()));
-    };
-    const auto flips = [&](const char* id, const std::function<bool()>& state) {
-        const bool before = state();
-        row(form, id);
-        const bool once = state() != before;
-        row(form, id);
-        check(QStringLiteral("interruptor %1").arg(QString::fromLatin1(id)), once && state() == before);
-    };
-
-    openSettingsModal(QStringLiteral("lapiz"));
-    flips("hold", [this] { return m_canvas->holdToShapeEnabled(); });
-    flips("guides", [this] { return m_canvas->smartGuidesEnabled(); });
-    EditorSegControl* seg = nullptr;
-
-    m_settingsModal->openSection(QStringLiteral("lapiz"));
-    flips("eraserTip", [this] { return m_canvas->stylusEraserTipEnabled(); });
-    flips("palm", [this] { return m_canvas->palmRejectionEnabled(); });
-    const TabletAction upper = m_canvas->stylusUpperAction();
-    row(form, "upper");
-    check("un botón abre su lista de acciones", !form->rowRect(QStringLiteral("act18")).isEmpty());
-    closeOpenModal();
-    check("Escape vuelve sin cerrar Ajustes", m_settingsModal->isVisible() && !form->rowRect(QStringLiteral("upper")).isEmpty());
-    row(form, "upper");
-    row(form, "act17");
-    check("elegir una acción la guarda y vuelve", m_canvas->stylusUpperAction() == TabletAction::NextPage
-          && !form->rowRect(QStringLiteral("upper")).isEmpty());
-    m_canvas->setStylusUpperAction(upper);
-    row(form, "pad2");
-    row(form, "act13");
-    check("botón de la tableta", readAppSetting(QStringLiteral("tablet/padButton2")).toInt() == int(TabletAction::Hand));
-    m_settingsModal->openSection(QStringLiteral("puntero"));
-    const QRectF tiles = form->rowRect(QStringLiteral("cursor"));
-    tap(form, QPointF(tiles.left() + tiles.width() * 0.62, tiles.top() + 40.0));
-    check("puntero de aro", m_canvas->cursorStyle() == int(PointerStyle::Ring));
-    m_canvas->setCursorStyle(0);
-
-    m_settingsModal->openSection(QStringLiteral("calculadora"));
-    if (!form->rowRect(QStringLiteral("calc")).isEmpty()) {
-        flips("calc", [this] { return m_canvas->smartCalcEnabled(); });
-        flips("calc", [this] { return m_canvas->smartCalcEnabled(); });
-    }
-    m_settingsModal->openSection(QStringLiteral("apariencia"));
-    for (EditorSegControl* now : form->findChildren<EditorSegControl*>())
-        if (now->isVisible() && (!seg || now->y() > seg->y()))
-            seg = now;
-    tap(seg, QPointF(seg->width() - 12.0, 17.0));
-    check("documentos abiertos: todos", m_openDocsMode == 1);
-    tap(seg, QPointF(12.0, 17.0));
-    check("documentos abiertos: solo el actual", m_openDocsMode == 0);
-    m_settingsModal->openSection(QStringLiteral("atajos"));
-    const auto press = [this](int key, const QString& text) {
-        QKeyEvent down(QEvent::KeyPress, key, Qt::NoModifier, text);
-        QCoreApplication::sendEvent(m_settingsModal, &down);
-    };
-    const QString penKey = shortcuts::toolKey(2);
-    const QString eraserKey = shortcuts::toolKey(4);
-    row(form, "key2");
-    press(eraserKey.at(0).unicode(), eraserKey.toLower());
-    check("cambiar la tecla del lápiz intercambia", shortcuts::toolKey(2) == eraserKey && shortcuts::toolKey(4) == penKey);
-    row(form, "keysReset");
-    check("volver a las teclas de siempre", shortcuts::allDefault());
-    m_canvas->setTool(ToolType::Pen);
-    m_settingsModal->closeSheet();
-    m_canvas->setTool(ToolType::Hand);
-    usePen(2);
-    check("la tecla 3 pone el tercer lápiz del estuche, el bolígrafo", m_canvas->tool() == ToolType::Pen && m_canvas->penTip() == int(PenTip::Ballpoint));
-
-    exportPdfDialog();
-    form = m_exportSheet->findChild<EditorForm*>();
-    const int all = m_exportSheet->pagesToExport();
-    check("exportar todas", all == m_canvas->pageCount());
-    m_exportSheet->choose(EditorExportSheet::Pdf, EditorExportSheet::Current, true, true);
-    check("exportar solo esta", m_exportSheet->pagesToExport() == 1);
-    m_exportSheet->choose(EditorExportSheet::Pdf, EditorExportSheet::Marked, true, true);
-    int marked = 0;
-    for (int i = 0; i < m_canvas->pageCount(); ++i)
-        marked += m_canvas->pageMarked(i);
-    check("exportar solo las marcadas", m_exportSheet->pagesToExport() == (marked ? marked : all));
-    check("no pisa el cuaderno abierto", !m_exportSheet->exportTo(m_canvas->currentFilePath()));
-    check("con la hoja abierta no actúan los atajos", hasModalOpen());
-    closeOpenModal();
-    check("Escape la cierra", !m_exportSheet->isVisible() && !hasModalOpen());
-}
-
-void FloatingToolbar::applySnapshotScene(const QString& scene) {
-    if (scene == QLatin1String("premium-left") || scene == QLatin1String("premium-bottom")) {
-        const bool bottom = scene == QLatin1String("premium-bottom");
-        setDockMode(bottom ? ToolbarDockMode::Float : ToolbarDockMode::Top);
-        m_optionsMode = bottom ? ToolbarDockMode::Float : ToolbarDockMode::Left;
-        selectTool(bottom ? ToolType::Shape : ToolType::Eraser);
-        if (bottom)
-            m_canvas->setShapeKind(ShapeKind::Triangle);
-        else
-            m_canvas->setEraserMode(EraserMode::Area);
-    } else if (scene == QLatin1String("left")) {
-        setDockMode(ToolbarDockMode::Left);
-    } else if (scene == QLatin1String("float")) {
-        setDockMode(ToolbarDockMode::Float);
-    } else if (scene == QLatin1String("switch")) {
-        selectTool(ToolType::Pen);
-        const ToolType order[] = {ToolType::Hand, ToolType::Shape, ToolType::Eraser, ToolType::Pen};
-        for (int i = 0; i < 4; ++i)
-            QTimer::singleShot(500 + i * 500, this, [this, t = order[i]] { selectTool(t); });
-    } else if (scene == QLatin1String("sel") || scene == QLatin1String("lasso-bar") || scene == QLatin1String("eraser-bar")) {
-        selectTool(scene == QLatin1String("sel") ? ToolType::Select
-                   : scene == QLatin1String("lasso-bar") ? ToolType::Lasso : ToolType::Eraser);
-    } else if (scene == QLatin1String("pen") || scene == QLatin1String("hl") || scene == QLatin1String("eraser")
-               || scene == QLatin1String("fill") || scene == QLatin1String("lasso") || scene == QLatin1String("text")
-               || scene == QLatin1String("shapes")) {
-        const ToolType t = scene == QLatin1String("pen") ? ToolType::Pen
-            : scene == QLatin1String("hl") ? ToolType::Highlighter
-            : scene == QLatin1String("eraser") ? ToolType::Eraser
-            : scene == QLatin1String("fill") ? ToolType::Fill
-            : scene == QLatin1String("lasso") ? ToolType::Lasso
-            : scene == QLatin1String("text") ? ToolType::Text : ToolType::Shape;
-        selectTool(t);
-        openToolPanel(t, m_optionsBar->geometry());
-    } else if (scene.startsWith(QLatin1String("color"))) {
-        // color, color1 (paletas), color2 (a tu gusto)
-        selectTool(ToolType::Pen);
-        openColorPopover(ToolType::Pen, m_optionsBar->colorRect());
-        if (auto* seg = m_colorPopover->findChild<EditorSegControl*>(); seg && scene.size() > 5) {
-            seg->setCurrentIndex(scene.mid(5).toInt());
-            emit seg->currentIndexChanged(seg->currentIndex());
-        }
-    } else if (scene == QLatin1String("width")) {
-        selectTool(ToolType::Pen);
-        emit m_optionsBar->newPenRequested(m_optionsBar->itemRect(QStringLiteral("newPen")));
-    } else if (scene == QLatin1String("paper")) {
-        openPaperPanel(m_topBar->paperButtonRect());
-    } else if (scene == QLatin1String("titlemenu")) {
-        openDocsPopover(m_topBar->titleButtonRect());
-    } else if (scene.startsWith(QLatin1String("elements"))) {
-        // elements0 (fórmulas), 1 (stickers), 2 (sellos), 3 (imágenes); «:texto» escribe en el buscador
-        openElements(scene.mid(8, 1).toInt());
-        if (scene.contains(QLatin1Char(':')))
-            m_elementsPanel->search(scene.section(QLatin1Char(':'), 1));
-    } else if (scene == QLatin1String("right-pen") || scene == QLatin1String("float-pen")) {
-        setDockMode(scene == QLatin1String("right-pen") ? ToolbarDockMode::Right : ToolbarDockMode::Float);
-        openPenEditor(m_optionsBar->itemRect(QStringLiteral("newPen")));
-    } else if (scene.startsWith(QLatin1String("paginas"))) {
-        // paginas0/1/2 (todas, marcadas, índice); «:elegir», «:arrastrar», «:toques» o «:medir»
-        const QString extra = scene.section(QLatin1Char(':'), 1);
-        const bool many = extra == QLatin1String("medir500");
-        if (many) {
-            QVector<PageData> more;
-            for (int i = m_canvas->pageCount(); i < 500; ++i)
-                more.append(*m_canvas->pageDataAt(i % m_canvas->pageCount()));
-            for (int i = 0; i < more.size(); ++i)
-                if (!more.at(i).images.isEmpty())
-                    more[i].images[0].id = freshId(); // que ninguna comparta miniatura
-            m_canvas->insertPages(m_canvas->pageCount(), more);
-        }
-        openPagesViewer();
-        m_pagesViewer->setFilter(scene.mid(7, 1).toInt());
-        if (extra == QLatin1String("elegir")) {
-            m_pagesViewer->selectForSnapshot({2, 7});
-        } else if (extra == QLatin1String("arrastrar") || extra == QLatin1String("soltar")) {
-            QTimer::singleShot(300, this, [this, extra] {
-                m_pagesViewer->dragForSnapshot(1, 7, extra == QLatin1String("soltar"));
-            });
-        } else if (extra == QLatin1String("toques") || extra.startsWith(QLatin1String("medir"))) {
-            QTimer::singleShot(200, this, [this, extra] {
-                QStringList lines;
-                if (extra == QLatin1String("toques"))
-                    m_pagesViewer->probe(lines);
-                else
-                    m_pagesViewer->measure(lines);
-                QFile log(qEnvironmentVariable("FINILY_SNAPSHOT_LOG"));
-                if (log.open(QIODevice::WriteOnly))
-                    log.write(lines.join(QLatin1Char('\n')).toUtf8() + '\n');
-            });
-        }
-    } else if (scene == QLatin1String("left-width") || scene == QLatin1String("left-elements")) {
-        setDockMode(ToolbarDockMode::Left);
-        if (scene == QLatin1String("left-width"))
-            emit m_optionsBar->newPenRequested(m_optionsBar->itemRect(QStringLiteral("newPen")));
-        else
-            openElements();
-    } else if (scene == QLatin1String("carga")) {
-        // Recorre toda la lista de stickers cuadro a cuadro y anota tiempos y memoria.
-        openElements(EditorElementsPanel::Stickers);
-        EditorScrollView* view = nullptr;
-        for (auto* list : m_elementsPanel->findChildren<EditorScrollView*>())
-            if (list->isVisible())
-                view = list;
-        const auto rssKb = [] {
-            QFile f(QStringLiteral("/proc/self/statm"));
-            return f.open(QIODevice::ReadOnly) ? f.readAll().split(' ').value(1).toLongLong() * 4 : 0;
-        };
-        QTimer::singleShot(300, this, [this, view, rssKb] {
-            QFile log(qEnvironmentVariable("FINILY_SNAPSHOT_LOG"));
-            if (!view || !log.open(QIODevice::WriteOnly))
-                return;
-            const qint64 before = rssKb();
-            double total = 0.0, worst = 0.0;
-            int n = 0;
-            for (qreal y = 0.0; y < view->contentHeight(); y += 30.0, ++n) {
-                QElapsedTimer t;
-                t.start();
-                view->scrollTo(y, false);
-                QApplication::processEvents(); // pinta y crea las miniaturas que tocan
-                const double ms = t.nsecsElapsed() / 1e6;
-                total += ms;
-                worst = std::max(worst, ms);
-            }
-            log.write(QStringLiteral("alto %1 px, %2 cuadros, media %3 ms, peor %4 ms, memoria %5 -> %6 MB\n")
-                          .arg(view->contentHeight()).arg(n).arg(total / std::max(1, n), 0, 'f', 2).arg(worst, 0, 'f', 1)
-                          .arg(before / 1024).arg(rssKb() / 1024).toUtf8());
-        });
-    } else if (scene == QLatin1String("hojas")) {
-        probeSheets();
-    } else if (scene.startsWith(QLatin1String("ajustes"))) {
-        openSettingsModal(scene.section(QLatin1Char(':'), 1)); // ajustes:lapiz, ajustes:atajos…
-    } else if (scene.startsWith(QLatin1String("exportar"))) {
-        // exportar:formato,páginas,cuadrícula,apuntes  (0/1/2, 0/1/2, 0/1, 0/1)
-        const QStringList o = scene.section(QLatin1Char(':'), 1).split(QLatin1Char(','));
-        exportPdfDialog();
-        if (o.size() == 4)
-            m_exportSheet->choose(EditorExportSheet::Format(o.at(0).toInt()), EditorExportSheet::Range(o.at(1).toInt()),
-                                  o.at(2) == QLatin1String("1"), o.at(3) == QLatin1String("1"));
-        const QString out = qEnvironmentVariable("FINILY_SNAPSHOT_EXPORT");
-        if (!out.isEmpty())
-            m_exportSheet->exportTo(out);
-    }
-}
-#endif
 
 void FloatingToolbar::openMenuAt(const QRect& anchor, const QVector<EditorDropdownItem>& items,
                                  std::function<void(int)> cb) {

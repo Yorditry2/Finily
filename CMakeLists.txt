@@ -164,6 +164,8 @@ set(FINILY_APP_SOURCES
     src/ui/CanvasWidget.h
     src/ui/CanvasWidgetInternal.h
     src/ui/CanvasWidget.cpp
+    src/ui/CanvasLayers.cpp
+    src/ui/CanvasToolBanks.cpp
     src/ui/PointerLibrary.cpp
     src/ui/CanvasCrop.cpp
     src/ui/CanvasDocument.cpp
@@ -210,6 +212,8 @@ set(FINILY_APP_SOURCES
     src/ui/editor/EditorToolsBar.cpp
     src/ui/editor/EditorOptionsBar.h
     src/ui/editor/EditorOptionsBar.cpp
+    src/ui/editor/EditorOverlayPills.h
+    src/ui/editor/EditorOverlayPills.cpp
     src/ui/editor/EditorSelectionItems.cpp
     src/ui/editor/EditorPenDrawing.h
     src/ui/editor/EditorPenDrawing.cpp
@@ -226,8 +230,6 @@ set(FINILY_APP_SOURCES
     src/ui/editor/EditorSidePanels.cpp
     src/ui/editor/EditorLibraryPage.h
     src/ui/editor/EditorLibraryPage.cpp
-    src/ui/editor/EditorEdgeMarkCapsule.h
-    src/ui/editor/EditorEdgeMarkCapsule.cpp
     src/ui/editor/EditorSheet.h
     src/ui/editor/EditorSheet.cpp
     src/ui/editor/EditorPageOps.h
@@ -356,7 +358,7 @@ qt_add_resources(finily "finily_icons"
 
 if(FINILY_DEV_SNAPSHOTS)
     target_compile_definitions(finily PRIVATE FINILY_DEV_SNAPSHOTS=1)
-    target_sources(finily PRIVATE src/dev/Bench.cpp)
+    target_sources(finily PRIVATE src/dev/Bench.cpp src/ui/ToolbarSnapshots.cpp)
 endif()
 
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/finily-version.txt" "${PROJECT_VERSION}\n")

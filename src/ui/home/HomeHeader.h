@@ -53,7 +53,6 @@ private:
 
     QString m_title;
     QColor m_dot;
-    bool m_filters = true;
     bool m_dark = false;
     QLineEdit* m_edit = nullptr;
     SearchScopeChip* m_scope = nullptr;

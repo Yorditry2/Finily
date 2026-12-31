@@ -104,7 +104,7 @@ private slots:
         NotebookDocument doc;
         NotebookDocument::DocumentToolSettings ts;
         QVERIFY(doc.createNotebook(nbPath, ThemeId::PaperLight, BackgroundTemplate::Ruled,
-                                   PageFormat::A4Landscape, vp, ts, 0.70, CoverStyle{4}));
+                                   PageFormat::A4Landscape, vp, ts, 0.70, CoverStyle{4, 0, {}}));
         QCOMPARE(doc.pageFormat(), PageFormat::A4Landscape);
         QVERIFY(std::abs(doc.templateScale() - 0.70) < 1e-4);
         QCOMPARE(doc.coverStyle().colorIndex, 4);
@@ -142,14 +142,14 @@ private slots:
 
         NotebookDocument d1;
         QVERIFY(d1.createNotebook(nb1Path, ThemeId::DarkBoard, BackgroundTemplate::Dots,
-                                  PageFormat::Infinite, Viewport{}, ts, 1.45, CoverStyle{-1}));
+                                  PageFormat::Infinite, Viewport{}, ts, 1.45, CoverStyle{-1, 0, {}}));
         d1.strokes().push_back(makeLineStroke(QPointF(0, 0), QPointF(120, 40)));
         d1.markDirty();
         QVERIFY(d1.saveToFile(nb1Path, ts));
 
         NotebookDocument d2;
         QVERIFY(d2.createNotebook(nb2Path, ThemeId::PaperCream, BackgroundTemplate::Grid,
-                                  PageFormat::A4, Viewport{}, ts, 0.70, CoverStyle{2}));
+                                  PageFormat::A4, Viewport{}, ts, 0.70, CoverStyle{2, 0, {}}));
 
         LibraryStore::invalidateCache();
         QVector<NotebookMeta> items = LibraryStore::listNotebooksInDirectories({libDir.path()});
@@ -223,7 +223,7 @@ private slots:
 
         NotebookDocument doc;
         doc.configureBlank(ThemeId::DarkBoard, BackgroundTemplate::Grid, PageFormat::Infinite,
-                           1.0, CoverStyle{-1}, Viewport{});
+                           1.0, CoverStyle{-1, 0, {}}, Viewport{});
         QVERIFY(!doc.hasAnyContent());
         QVERIFY(!doc.isDirty());
 
@@ -262,7 +262,7 @@ private slots:
         NotebookDocument doc;
         NotebookDocument::DocumentToolSettings ts;
         QVERIFY(doc.createNotebook(nbPath, ThemeId::PaperLight, BackgroundTemplate::Grid,
-                                   PageFormat::A4, Viewport{}, ts, 1.0, CoverStyle{3, 5}));
+                                   PageFormat::A4, Viewport{}, ts, 1.0, CoverStyle{3, 5, {}}));
         QCOMPARE(doc.coverStyle().colorIndex, 3);
         QCOMPARE(doc.coverStyle().iconIndex, 5);
 
@@ -321,7 +321,7 @@ private slots:
         NotebookDocument doc;
         NotebookDocument::DocumentToolSettings ts;
         QVERIFY(doc.createNotebook(nbRoot, ThemeId::PaperLight, BackgroundTemplate::Grid,
-                                   PageFormat::A4, Viewport{}, ts, 1.0, CoverStyle{0, 1}));
+                                   PageFormat::A4, Viewport{}, ts, 1.0, CoverStyle{0, 1, {}}));
 
         QString movedPath;
         QVERIFY(LibraryStore::moveNotebookToDirectory(
@@ -503,7 +503,7 @@ private slots:
         NotebookDocument doc;
         NotebookDocument::DocumentToolSettings ts;
         QVERIFY(doc.createNotebook(nbPath, ThemeId::DarkBoard, BackgroundTemplate::Dots,
-                                   PageFormat::Infinite, Viewport{}, ts, 1.0, CoverStyle{-1, 0},
+                                   PageFormat::Infinite, Viewport{}, ts, 1.0, CoverStyle{-1, 0, {}},
                                    QColor("#1e293b")));
         QCOMPARE(doc.customBackground(), QColor("#1e293b"));
         for (int i = 0; i < 60; ++i)
@@ -559,7 +559,7 @@ private slots:
         NotebookDocument doc;
         NotebookDocument::DocumentToolSettings ts;
         QVERIFY(doc.createNotebook(origPath, ThemeId::DarkBoard, BackgroundTemplate::Grid,
-                                   PageFormat::Letter, Viewport{}, ts, 1.0, CoverStyle{4, 2},
+                                   PageFormat::Letter, Viewport{}, ts, 1.0, CoverStyle{4, 2, {}},
                                    QColor("#102a43")));
 
         QString dupPath;

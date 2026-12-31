@@ -159,7 +159,6 @@ private:
     void syncTabBarUi();
     void switchToTab(int index);
     void openNewBlankTab();
-    void exportCurrentPageImage();
     void closeTab(int index);
     bool openNotebookInTab(const QString& path, bool forceNewTab = false);
     void applyStartupPreference();

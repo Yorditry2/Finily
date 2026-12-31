@@ -427,7 +427,6 @@ public:
     void magnifierMove(const QPointF& worldPos, double pressure, double tiltX, double tiltY, quint64 ts,
                        bool isHardwarePen, bool isEraserTip, Qt::KeyboardModifiers mods);
     void magnifierRelease(const QPointF& worldPos, Qt::KeyboardModifiers mods);
-    QRectF lastFinishedStrokeBounds() const;
     InlineTextState inlineTextState() const;
     bool setInlineTextStyle(int familyIdx, double fontSize, bool bold, bool italic);
     bool isPresentationDocument() const;
@@ -542,8 +541,6 @@ public:
     void bringSelectionToFront();
     void sendSelectionToBack();
     void insertLatexFormulaAtCenter();
-    void editSelectedLatexFormula();
-    void copySelectedLatex();
     void convertSelectionToLatex();
     QStringList selectedLatexAlternatives() const;
     QString selectedLatexText() const;
@@ -653,13 +650,11 @@ signals:
     void contextMenuRequested(const QPoint& globalPosition, const QPointF& world);
     // Clic derecho sobre un marcador de apunte (① / ↩).
     void noteAnchorMenuRequested(const QPoint& globalPosition, const QString& anchorId);
-    void edgeMarkMenuRequested(const QPointF& screenPos, const QPointF& worldPos);
     void viewportChanged(double zoom);
     void zoomLockChanged(bool locked);
     void zoomBlocked();
     void toastRequested(const QString& message);
     void pdfLinkJumped(int fromPageIndex, int toPageIndex);
-    void tabletActionTriggered(TabletAction action, const QPointF& screenPos);
     void inlineTextEditorChanged(bool active, const QRect& screenRect);
     void contentRepainted();
     void stepShown(int step);

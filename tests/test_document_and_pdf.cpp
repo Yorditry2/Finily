@@ -228,14 +228,26 @@ private slots:
         const QJsonObject settings = documentSettings(
             ShapeKind::Triangle, true, true, false, PressureProfile::Normal, ThemeId::DarkBoard,
             BackgroundTemplate::Dots, Viewport{}, PageFormat::Infinite);
+        auto textAt = [](const QString& id, QPointF pos, const QString& text,
+                         QColor color, double size, QRectF bounds) {
+            TextItem item;
+            item.id = id;
+            item.pos = pos;
+            item.text = text;
+            item.color = color;
+            item.fontSize = size;
+            item.bounds = bounds;
+            item.isLatex = false;
+            return item;
+        };
         PageData page1;
-        page1.texts.push_back(TextItem{"t1", QPointF(10, 10), "Primero", QColor("#ffffff"), 16.0,
-                                       QRectF(10, 10, 50, 20), QString(), false});
+        page1.texts.push_back(textAt(QStringLiteral("t1"), QPointF(10, 10), QStringLiteral("Primero"),
+                                     QColor("#ffffff"), 16.0, QRectF(10, 10, 50, 20)));
         QVERIFY(serializeDocumentToFile(filePath, {page1}, 0, settings, true));
 
         PageData page2;
-        page2.texts.push_back(TextItem{"t2", QPointF(20, 20), "Segundo", QColor("#ffffff"), 16.0,
-                                       QRectF(20, 20, 50, 20), QString(), false});
+        page2.texts.push_back(textAt(QStringLiteral("t2"), QPointF(20, 20), QStringLiteral("Segundo"),
+                                     QColor("#ffffff"), 16.0, QRectF(20, 20, 50, 20)));
         QVERIFY(!serializeDocumentToFile(filePath, {page2}, 0, settings, true));
 
         const QJsonObject loaded = loadDocumentFromFile(filePath);
@@ -829,11 +841,20 @@ private slots:
             makeText(QPointF(40.0, 60.0), QStringLiteral("Línea 1\n\nLínea 3 · α² + β²"), 18.0,
                      Qt::black));
         // Degenerate items that must be handled without crashing or producing invalid PDF state.
-        richPage.texts.push_back(TextItem{QStringLiteral("empty_txt"), QPointF(10.0, 10.0),
-                                          QString(), Qt::black, 0.0, QRectF(), QString(), false});
-        richPage.texts.push_back(TextItem{QStringLiteral("zero_font"), QPointF(20.0, 20.0),
-                                          QStringLiteral("ZeroFont"), Qt::black, -4.0,
-                                          QRectF(), QString(), false});
+        TextItem emptyText;
+        emptyText.id = QStringLiteral("empty_txt");
+        emptyText.pos = QPointF(10.0, 10.0);
+        emptyText.color = Qt::black;
+        emptyText.fontSize = 0.0;
+        richPage.texts.push_back(emptyText);
+
+        TextItem zeroFontText;
+        zeroFontText.id = QStringLiteral("zero_font");
+        zeroFontText.pos = QPointF(20.0, 20.0);
+        zeroFontText.text = QStringLiteral("ZeroFont");
+        zeroFontText.color = Qt::black;
+        zeroFontText.fontSize = -4.0;
+        richPage.texts.push_back(zeroFontText);
 
         Stroke emptyStroke;
         emptyStroke.id = QStringLiteral("empty_st");
@@ -1141,7 +1162,7 @@ private slots:
         const QString nbPath = paths.path(QStringLiteral("libro_12p.finily"));
         NotebookDocument doc;
         doc.configureBlank(ThemeId::PaperLight, BackgroundTemplate::Blank, PageFormat::Infinite,
-                           1.0, CoverStyle{-1, 0});
+                           1.0, CoverStyle{-1, 0, {}});
         doc.insertPdfPages(imported, true);
         QVERIFY(doc.saveToFile(nbPath, NotebookDocument::DocumentToolSettings{}, true));
 
@@ -1411,7 +1432,11 @@ private slots:
         doc.images() = {photo, second, third};
         auto edit = [&doc](int i) {
             const DocumentSnapshot before = doc.currentSnapshot();
-            doc.texts().append(TextItem{QStringLiteral("t%1").arg(i), QPointF(i, i), QStringLiteral("nota")});
+            TextItem note;
+            note.id = QStringLiteral("t%1").arg(i);
+            note.pos = QPointF(i, i);
+            note.text = QStringLiteral("nota");
+            doc.texts().append(note);
             doc.pushUndoSnapshot(before);
         };
         for (int i = 0; i < 20; ++i)
@@ -1464,7 +1489,11 @@ private slots:
     void savedFileIsCanonicalJson() {
         ScopedTestPaths paths;
         PageData page;
-        page.texts.append(TextItem{QStringLiteral("t"), QPointF(1.5, 2), QStringLiteral("trampa \"pages\":\"\" ñ")});
+        TextItem trap;
+        trap.id = QStringLiteral("t");
+        trap.pos = QPointF(1.5, 2);
+        trap.text = QStringLiteral("trampa \"pages\":\"\" ñ");
+        page.texts.append(trap);
         const QString path = paths.path(QStringLiteral("trozos.finily"));
         const QJsonObject settings{{"aaa", QStringLiteral("\"pages\":\"\"")}, {"zzz", 3}};
         QVERIFY(serializeDocumentToFile(path, {page, PageData{}, page}, 7, settings));

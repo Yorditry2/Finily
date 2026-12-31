@@ -34,7 +34,6 @@ class EditorBar;
 class EditorDocsPopover;
 class EditorDropdownMenu;
 class HomeMenu;
-class EditorEdgeMarkCapsule;
 class EditorElementsPanel;
 class EditorExportSheet;
 class EditorMagnifier;
@@ -129,7 +128,6 @@ public:
 
     void showToast(const QString& message, bool withUndo = false);
     // Etiqueta flotante propia para controles de otros widgets (anclaje en coords. del contenedor).
-    void setUpdateAvailable(const QString& version);
     void setSplitViewOpen(bool open);
     void setSplitBounds(int leftOffsetPx, int rightWidthPx);
     void setImeBottomInset(int px);
@@ -169,12 +167,8 @@ signals:
     void pagesMenuRequested(const QRect& anchor);
     void tabDragged(int index, const QPoint& globalPos, bool dropped);
     void openPageInSplitRequested(int pageIndex);
-    void exportPageImageRequested();
     void padActionsChanged();
     void pageNavDirectionChanged(finily::FloatingToolbar::PageNavDirection dir);
-
-public slots:
-    void setDocumentTitle(const QString& title, bool unsaved);
 
 protected:
     void resizeEvent(QResizeEvent* event) override;
@@ -207,7 +201,6 @@ private:
     void openDropdown(QWidget* anchor, const QVector<EditorDropdownItem>& items, std::function<void(int)> cb);
     void showNewTabMenu(const QRect& anchorRect, bool canCreate = true);
     void showTabMenu(int index, const QPoint& globalPos);
-    void showEdgeMarkCapsule(const QPointF& screenPos, const QPointF& worldPos);
 
     // Muestra un panel de la barra (solo uno a la vez) creciendo desde el botón que lo abrió.
     void showToolCard(EditorGlassCard* card, const QRect& anchorRect);
@@ -241,7 +234,6 @@ private:
     QElapsedTimer m_swallowTimer;
     ToolType m_colorTargetTool = ToolType::Pen;
     std::function<void(const QColor&)> m_dropper;
-    QString m_availableUpdateVersion;
     QVector<TabEntry> m_openTabs;
     QStringList m_openTabPaths;
 
@@ -266,8 +258,6 @@ private:
 
     EditorElementsPanel* m_elementsPanel = nullptr;
     EditorPagesViewer* m_pagesViewer = nullptr;
-
-    EditorEdgeMarkCapsule* m_edgeMarkCapsule = nullptr;
 
     EditorDropdownMenu* m_dropdownMenu = nullptr;
     HomeMenu* m_sheetMenu = nullptr; // clic derecho sobre la hoja

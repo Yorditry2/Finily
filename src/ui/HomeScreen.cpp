@@ -226,7 +226,10 @@ HomeScreen::HomeScreen(QWidget* parent)
             else if (snapSheet == QLatin1String("notebook") || snapSheet == QLatin1String("covers")) {
                 m_notebookSheet->openCreate({}, pal, m_dark);
                 if (snapSheet == QLatin1String("covers"))
-                    QTimer::singleShot(500, m_notebookSheet, [this] { m_notebookSheet->showCoverGallery(true); });
+                    QTimer::singleShot(500, this, [this] {
+                        if (m_notebookSheet)
+                            m_notebookSheet->showCoverGallery(true);
+                    });
             }
             else if (snapSheet.startsWith(QLatin1String("notebook-page"))) {
                 // notebook-page: ya abierto en Hoja; notebook-page-anim: la tapa se abre a los 700 ms.

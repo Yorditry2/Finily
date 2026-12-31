@@ -13,6 +13,7 @@ class WelcomeWidget final : public QWidget {
 
 public:
     explicit WelcomeWidget(QWidget* parent = nullptr);
+    ~WelcomeWidget() override;
     void start();
     int currentStop() const { return m_to; }
 
