@@ -197,6 +197,42 @@ private slots:
         QVERIFY(!c.isPulled());
     }
 
+    void fittedPdfSurvivesTabletRotationAndBarChanges() {
+        const ScopedTestPaths paths;
+        const auto oldMargins = tabletSheetMargins();
+        qputenv("FINILY_TABLET", "1");
+        const auto restore = qScopeGuard([&] {
+            tabletSheetMargins() = oldMargins;
+            qunsetenv("FINILY_TABLET");
+        });
+        NotebookDocument doc;
+        doc.resetNew();
+        ImageItem pdf;
+        pdf.id = freshId();
+        pdf.isPdfPage = true;
+        pdf.rect = {0, 0, 1000, 625};
+        pdf.image = QImage(160, 100, QImage::Format_RGB32);
+        pdf.image.fill(Qt::white);
+        doc.images().append(pdf);
+        const QString path = paths.path(QStringLiteral("giro.finily"));
+        QVERIFY(doc.saveToFile(path, {}));
+        CanvasWidget c;
+        const QSize landscape(1408, 880), portrait(880, 1408);
+        c.resize(landscape);
+        c.show();
+        QVERIFY(c.loadFromFile(path));
+        c.resize(portrait);
+        c.setBarMargins(100, 0);
+        QCOMPARE(c.viewport().zoom, fittedPdfViewport(pdf.rect, portrait).zoom);
+        c.resize(landscape);
+        c.setBarMargins(50, 0);
+        QCOMPARE(c.viewport().zoom, fittedPdfViewport(pdf.rect, landscape).zoom);
+        c.setViewport({-200, -100, 2.0});
+        c.setBarMargins(100, 0);
+        c.resize(portrait);
+        QCOMPARE(c.viewport().zoom, 2.0);
+    }
+
     // Cada apunte estrena hoja salvo que quepa holgado, y desde la hoja siempre se vuelve a su página.
     void notesGetTheirOwnSheetAndTheWayBack() {
         const ScopedTestPaths paths;

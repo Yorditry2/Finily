@@ -2205,6 +2205,9 @@ void CanvasWidget::setBarMargins(double top, double bottom) {
         return;
     const QRectF sheet = activeFiniteSheetRect();
     Viewport& vp = m_doc.viewport();
+    // Al girar, las barras suelen cambiar de alto después del resize. Su ajuste
+    // no debe confundirse con un desplazamiento manual en el próximo giro.
+    const bool wasFitted = matchesLastFit(vp);
     // Con la hoja arriba del todo, sigue pegada a la barra.
     const bool atTop = !sheet.isEmpty() && vp.y + sheet.top() * vp.zoom >= margins.top - 1.0;
     margins.top = top;
@@ -2214,6 +2217,8 @@ void CanvasWidget::setBarMargins(double top, double bottom) {
     if (atTop)
         vp.y = top - sheet.top() * vp.zoom;
     clampFiniteViewport();
+    if (wasFitted)
+        rememberFit();
     invalidateStaticCache();
     update();
 }
