@@ -157,6 +157,46 @@ private slots:
         QVERIFY2(moved > 120 && moved < 240, qPrintable(QString::number(moved)));
     }
 
+    void pinchCombinesPanAndZoomAndSettlesOnce() {
+        QWindow* w = m_root->windowHandle();
+        m_canvas->setViewport({0, 0, 1});
+        m_canvas->grab();
+        const auto before = m_canvas->staticCacheRebuilds();
+        QSignalSpy changed(m_canvas, &CanvasWidget::viewportChanged);
+        QTest::touchEvent(w, m_touch).press(0, {550, 350}, w).press(1, {750, 350}, w);
+        QTest::touchEvent(w, m_touch).move(0, {455, 370}, w).move(1, {905, 370}, w);
+        const auto vp = m_canvas->viewport();
+        QCOMPARE(vp.zoom, 2.25);
+        QCOMPARE(vp.x + 350 * vp.zoom, 380.0);
+        QCOMPARE(vp.y + 350 * vp.zoom, 370.0);
+        QTest::qWait(160); // incluso si los dedos se paran más que el temporizador de la rueda
+        m_canvas->grab();
+        QCOMPARE(m_canvas->staticCacheRebuilds(), before);
+        QCOMPARE(changed.count(), 0);
+        QTest::touchEvent(w, m_touch).release(0, {455, 370}, w).release(1, {905, 370}, w);
+        m_canvas->grab();
+        QCOMPARE(m_canvas->staticCacheRebuilds(), before + 1);
+        QCOMPARE(changed.count(), 1);
+    }
+
+    void pinchCancelRestoresWheelAndLockedPan() {
+        QWindow* w = m_root->windowHandle();
+        m_canvas->setViewport({0, 0, 1});
+        m_canvas->setZoomLocked(true);
+        QSignalSpy blocked(m_canvas, &CanvasWidget::zoomBlocked);
+        QTest::touchEvent(w, m_touch).press(0, {550, 350}, w).press(1, {750, 350}, w);
+        QTest::touchEvent(w, m_touch).move(0, {510, 365}, w).move(1, {810, 365}, w);
+        QCOMPARE(m_canvas->viewport().zoom, 1.0);
+        QCOMPARE(m_canvas->viewport().x, 10.0);
+        QCOMPARE(m_canvas->viewport().y, 15.0);
+        QTouchEvent cancel(QEvent::TouchCancel, m_touch);
+        QCoreApplication::sendEvent(w, &cancel);
+        QCOMPARE(blocked.count(), 1);
+        m_canvas->setZoomLocked(false);
+        m_canvas->zoomByFactor(2, {});
+        QCOMPARE(m_canvas->viewport().zoom, 2.0);
+    }
+
     void pinchKeepsTheSpotUnderTheFingers() {
         QWindow* w = m_root->windowHandle();
         const Viewport a = m_canvas->viewport();

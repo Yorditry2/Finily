@@ -232,9 +232,11 @@ CanvasWidget::CanvasWidget(QWidget* parent)
     setMouseTracking(true);
     setAcceptDrops(true);
     connect(&PdfPageCache::instance(), &PdfPageCache::pageRendered, this,
-            [this](const QString& path, int) {
-                for (const auto& im : m_doc.images()) {
-                    if (im.isPdfPage && im.pdfSourcePath == path) {
+            [this](const QString& path, int page) {
+                if (m_zooming)
+                    return; // al terminar el zoom ya se repinta con el último tile
+                for (const auto& im : std::as_const(m_doc).images()) {
+                    if (im.isPdfPage && im.pdfSourcePath == path && im.pdfPageIndex == page) {
                         invalidateStaticCache();
                         return;
                     }
@@ -2369,6 +2371,52 @@ QRectF CanvasWidget::lastFinishedStrokeBounds() const {
     return m_doc.strokes().isEmpty() ? QRectF() : m_doc.strokes().constLast().bounds;
 }
 
+void CanvasWidget::beginPinch() {
+    if (m_pinching || m_mode != InteractionMode::None)
+        return;
+    if (m_textEditor)
+        finishTextEditor(true);
+    m_zoomAnimation->stop();
+    m_viewportSettleTimer->stop();
+    if (m_pullBack)
+        m_pullBack->stop();
+    m_pull = m_pullShown = {};
+    clearPenCursor();
+    // La caché compuesta ya contiene los resaltados terminados.
+    m_hlBackground = {};
+    m_hlInk = {};
+    m_pinchBlocked = false;
+    m_pinching = m_zooming = true;
+}
+
+void CanvasWidget::pinchViewport(double factor, const QPointF& panDelta, const QPointF& anchor) {
+    if (!m_pinching || !isFinite(factor) || factor <= 0.0 || (factor == 1.0 && panDelta.isNull()))
+        return;
+    // El punto bajo el centro anterior debe acabar bajo el centro actual.
+    const QPointF world = screenToWorld(anchor - panDelta);
+    Viewport& vp = m_doc.viewport();
+    if (!m_zoomLocked)
+        vp.zoom = std::clamp(vp.zoom * factor, 0.2, 20.0);
+    else if (factor != 1.0)
+        m_pinchBlocked = true;
+    vp.x = anchor.x() - world.x() * vp.zoom;
+    vp.y = anchor.y() - world.y() * vp.zoom;
+    clampFiniteViewport();
+    requestInkUpdate(rect());
+}
+
+void CanvasWidget::endPinch() {
+    if (!m_pinching)
+        return;
+    m_pinching = false;
+    cancelPendingInkPacing();
+    invalidateStaticCache();
+    // La cápsula, el porcentaje y la lupa se sincronizan una vez al soltar.
+    emit viewportChanged(m_doc.viewport().zoom);
+    if (m_pinchBlocked)
+        emit zoomBlocked();
+}
+
 void CanvasWidget::zoomByFactor(double factor, const QPointF& anchor) {
     if (!isFinite(factor) || factor <= 0.0)
         return;
@@ -2389,6 +2437,10 @@ void CanvasWidget::zoomByFactor(double factor, const QPointF& anchor) {
 }
 
 void CanvasWidget::showZoomed() {
+    if (m_pinching) {
+        requestInkUpdate(rect());
+        return;
+    }
     if (!tabletUi() && !m_streamMode) { // el PC dibuja nítido cada paso salvo en modo transmisión
         m_viewportSettleTimer->stop();
         invalidateStaticCache();
@@ -2396,10 +2448,7 @@ void CanvasWidget::showZoomed() {
     }
     m_zooming = true;
     m_viewportSettleTimer->start(m_streamMode ? 150 : 90);
-    if (m_streamMode)
-        requestInkUpdate(rect());
-    else
-        update();
+    requestInkUpdate(rect());
 }
 
 void CanvasWidget::animateViewport(const Viewport& target) {

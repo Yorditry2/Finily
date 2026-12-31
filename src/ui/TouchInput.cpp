@@ -151,6 +151,7 @@ bool TouchInput::eventFilter(QObject* watched, QEvent* event) {
             m_sincePenLeave.start();
             return false;
         case QEvent::ApplicationDeactivate:
+            endPinch();
             m_penInProximity = false;
             m_penDown = false;
             return false;
@@ -220,6 +221,7 @@ void TouchInput::handleTouch(QTouchEvent* event) {
             down[size_t(downCount++)] = p.scenePosition();
     }
     if (event->type() == QEvent::TouchBegin) {
+        endPinch();
         if (m_mode != Mode::Idle) {
             m_holdTimer.stop();
             m_menuTimer.stop();
@@ -231,6 +233,7 @@ void TouchInput::handleTouch(QTouchEvent* event) {
         m_mode = Mode::Idle;
     }
     if (event->type() == QEvent::TouchEnd || downCount == 0) {
+        endPinch();
         if (!finishTap())
             finish(lifted);
         clearTouchSelection();
@@ -365,6 +368,7 @@ void TouchInput::moveOne(const QPointF& pos) {
         scroll(delta, false);
         return;
     case Mode::Pinch: // se levantó uno de los dos: sigue con el otro, sin salto
+        endPinch();
         m_mode = Mode::Scroll;
         m_last = pos;
         m_trail.clear();
@@ -398,8 +402,10 @@ void TouchInput::moveTwo(const QPointF& a, const QPointF& b) {
             clearTouchSelection();
         }
         m_allowFingerTapSelect = false;
-        if (canvas)
+        if (canvas) {
             m_onCanvas = true;
+            canvas->beginPinch();
+        }
         m_mode = Mode::Pinch;
         m_last = center;
         m_spread = spread;
@@ -408,12 +414,17 @@ void TouchInput::moveTwo(const QPointF& a, const QPointF& b) {
     }
     const QPointF delta = center - m_last;
     m_last = center;
-    scroll(delta, false);
-    m_zoomCarry += std::log(spread / m_spread) / 0.0015; // la escala de Ctrl+rueda del lienzo
+    const double factor = spread / m_spread;
     m_spread = spread;
+    if (canvas) {
+        canvas->pinchViewport(factor, delta, canvas->mapFrom(m_root, center));
+        return;
+    }
+    scroll(delta, false);
+    m_zoomCarry += std::log(factor) / 0.0015; // Ctrl+rueda del panel de referencia
     if (const int zoom = int(m_zoomCarry)) {
         m_zoomCarry -= zoom;
-        if (m_onCanvas || (m_target && m_target->inherits("finily::SplitReferencePane")))
+        if (m_target && m_target->inherits("finily::SplitReferencePane"))
             sendWheel({}, zoom, center);
     }
 }
@@ -484,7 +495,15 @@ void TouchInput::finish(const QPointF& pos) {
     }
 }
 
+void TouchInput::endPinch() {
+    if (m_mode == Mode::Pinch) {
+        if (auto* canvas = qobject_cast<CanvasWidget*>(m_target.data()))
+            canvas->endPinch();
+    }
+}
+
 void TouchInput::cancel() {
+    endPinch();
     m_holdTimer.stop();
     m_menuTimer.stop();
     releasePull();

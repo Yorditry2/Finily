@@ -229,7 +229,7 @@ QImage CanvasWidget::animatedFrameFor(const ImageItem& image) const {
 }
 
 void CanvasWidget::invalidateStaticCache() {
-    m_zooming = false;
+    m_zooming = m_pinching;
     m_staticCacheDirty = true;
     update();
 }
@@ -375,7 +375,7 @@ void CanvasWidget::paintStaticCacheRegion(QPainter& p,
                 }
                 p.save();
                 p.setOpacity(p.opacity() * image.opacity);
-                drawPdfPage(p, image, vp, dpr, cullVisible);
+                drawPdfPage(p, image, vp, dpr, cullVisible, !m_zooming);
                 p.restore();
             }
         }
@@ -423,7 +423,7 @@ void CanvasWidget::paintStaticCacheRegion(QPainter& p,
             p.fillRect(image.rect, Qt::white);
             p.save();
             p.setOpacity(p.opacity() * image.opacity);
-            drawPdfPage(p, image, vp, dpr, cullVisible);
+            drawPdfPage(p, image, vp, dpr, cullVisible, !m_zooming);
             p.restore();
         }
         for (const auto& layer : pageLayers) {
@@ -493,18 +493,18 @@ void CanvasWidget::paintStaticCacheRegion(QPainter& p,
 // se mueven los dedos se estira lo que ya estaba dibujado, y al parar se dibuja nítido.
 bool CanvasWidget::canStretchCache() const {
     constexpr double kFrameBudgetMs = 6.0;
-    if (!m_zooming || (!tabletUi() && !m_streamMode && m_staticRebuildMs < kFrameBudgetMs) || m_staticCacheDirty || m_staticCache.isNull()
+    if (!m_zooming || (!m_pinching && !tabletUi() && !m_streamMode && m_staticRebuildMs < kFrameBudgetMs) || m_staticCacheDirty || m_staticCache.isNull()
         || !m_hlBackground.isNull() || m_cacheViewport.zoom <= 0.0
         || m_staticCache.size() != QSize(qCeil(width() * devicePixelRatioF()), qCeil(height() * devicePixelRatioF())))
         return false;
     const double stretch = m_doc.viewport().zoom / m_cacheViewport.zoom;
-    const double minStretch = m_streamMode ? 0.45 : (tabletUi() ? 0.60 : 0.8);
-    const double maxStretch = m_streamMode ? 2.20 : (tabletUi() ? 1.75 : 1.5);
+    const double minStretch = m_pinching ? 0.25 : (m_streamMode ? 0.45 : (tabletUi() ? 0.60 : 0.8));
+    const double maxStretch = m_pinching ? 4.0 : (m_streamMode ? 2.20 : (tabletUi() ? 1.75 : 1.5));
     if (stretch < minStretch || stretch > maxStretch)
         return false;
     // Si ya falta mucho por los lados, sale a cuenta dibujarlo entero.
     const QRectF seen = stretchedCacheRect().intersected(QRectF(rect()));
-    const double minArea = m_streamMode ? 0.45 : 0.6;
+    const double minArea = m_pinching ? 0.04 : (m_streamMode ? 0.45 : 0.6);
     return seen.width() * seen.height() > minArea * width() * height();
 }
 
@@ -518,17 +518,29 @@ QRectF CanvasWidget::stretchedCacheRect() const {
 
 void CanvasWidget::paintStretchedCache(QPainter& p) {
     const QRectF target = stretchedCacheRect();
-    // Hasta el último píxel entero; lo que asoma alrededor se dibuja de verdad.
+    // Cubrir hasta el último píxel entero, sin dejar huecos en los bordes.
     const QRect covered = QRect(QPoint(qCeil(target.left()), qCeil(target.top())),
                                 QPoint(qFloor(target.right()) - 1, qFloor(target.bottom()) - 1))
                               .intersected(rect());
     p.save();
     p.setClipRect(covered);
     p.setCompositionMode(QPainter::CompositionMode_Source);
-    p.setRenderHint(QPainter::SmoothPixmapTransform);
+    p.setRenderHint(QPainter::SmoothPixmapTransform, !m_pinching);
     p.drawImage(target, m_staticCache, QRectF(m_staticCache.rect()));
     p.restore();
-    for (const QRect& strip : QRegion(rect()) - covered)
+    if (covered == rect())
+        return;
+    const QRegion exposed = QRegion(rect()) - covered;
+    if (m_pinching) {
+        // El coste de recorrer de nuevo todos los trazos por cada franja es prohibitivo.
+        const auto theme = effectiveThemeConfig(m_doc.themeId(), m_doc.customBackground());
+        const bool finite = !activeFiniteSheetRect().isEmpty() || !m_doc.currentPage().notesSheetRect.isEmpty();
+        const QColor desk = m_uiDarkMode || theme.isDark ? QColor("#0b0b0d") : QColor("#f2f2f6");
+        for (const QRect& strip : exposed)
+            p.fillRect(strip, finite ? desk : theme.background);
+        return;
+    }
+    for (const QRect& strip : exposed)
         paintStaticCacheRegion(p, strip, m_doc.viewport(), devicePixelRatioF());
 }
 
@@ -744,7 +756,7 @@ void CanvasWidget::rebuildStaticCache() {
             }
             p.save();
             p.setOpacity(p.opacity() * image.opacity);
-            drawPdfPage(p, image, vp, dpr, visible);
+            drawPdfPage(p, image, vp, dpr, visible, !m_zooming);
             p.restore();
         }
     }
@@ -983,7 +995,7 @@ void CanvasWidget::inkTraceEnd() {
 // entrada pendientes, es decir, ya pinta una vez por lote de eventos con el dato mas reciente.
 // "frame" (FINILY_INK_PACING=frame) limita ademas a ~1 paint por periodo de refresco.
 void CanvasWidget::requestInkUpdate(const QRect& dirty) {
-    if (!m_inkFramePacing && !m_streamMode) {
+    if (!m_inkFramePacing && !m_streamMode && !m_zooming) {
         update(dirty);
         return;
     }
@@ -2145,7 +2157,7 @@ void CanvasWidget::renderWorldRegion(QPainter& p, const QRectF& worldRect, const
         p.save();
         p.setOpacity(p.opacity() * image.opacity);
         if (!pdfPainter || !pdfPainter(p, image))
-            drawPdfPage(p, image, magVp, dpr, cull);
+            drawPdfPage(p, image, magVp, dpr, cull, !m_zooming);
         p.restore();
     }
 

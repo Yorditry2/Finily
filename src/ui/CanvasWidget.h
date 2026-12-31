@@ -233,6 +233,9 @@ public:
     int activeColorIndex(ToolType tool) const;
     void setToolColorIndex(ToolType tool, int idx);
     // Con el dedo: al llegar al final la hoja cede un poco y vuelve sola al soltar.
+    void beginPinch();
+    void pinchViewport(double factor, const QPointF& panDelta, const QPointF& anchor);
+    void endPinch();
     void touchScroll(const QPointF& delta) { scrollBy(delta, true); }
     void panByScreenDelta(const QPointF& delta) { scrollBy(delta, false); }
     bool canFingerManipulateSelectionAt(const QPointF& canvasPos) const;
@@ -1383,6 +1386,8 @@ private:
     quint64 m_staticRebuilds = 0;
     double m_staticRebuildMs = 0.0; // lo que tardó la última vez en este equipo
     bool m_zooming = false;
+    bool m_pinching = false;
+    bool m_pinchBlocked = false;
     bool m_zoomLocked = false;
 };
 

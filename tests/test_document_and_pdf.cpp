@@ -1053,7 +1053,7 @@ private slots:
             const QRectF visible(QPointF(-vp.x / vp.zoom, -vp.y / vp.zoom),
                                  QSizeF(logical.width() / vp.zoom, logical.height() / vp.zoom));
 
-            auto paint = [&] {
+            auto paint = [&](bool requestHd = true) {
                 QImage canvas(pixels, QImage::Format_ARGB32_Premultiplied);
                 canvas.setDevicePixelRatio(c.dpr);
                 canvas.fill(Qt::white);
@@ -1061,11 +1061,13 @@ private slots:
                 p.translate(vp.x, vp.y);
                 p.scale(vp.zoom, vp.zoom);
                 p.setRenderHint(QPainter::SmoothPixmapTransform, true);
-                drawPdfPage(p, page, vp, c.dpr, visible);
+                drawPdfPage(p, page, vp, c.dpr, visible, requestHd);
                 p.end();
                 return canvas;
             };
             QSignalSpy rendered(&PdfPageCache::instance(), &PdfPageCache::pageRendered);
+            QVERIFY(!paint(false).isNull());
+            QVERIFY(!rendered.wait(100));
             const QImage preview = paint();
             QVERIFY(rendered.wait(5000));
             const QImage sharp = paint();

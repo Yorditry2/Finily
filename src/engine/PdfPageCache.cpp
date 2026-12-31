@@ -45,20 +45,20 @@
 namespace finily {
 
 void drawPdfPage(QPainter& p, const ImageItem& page, const Viewport& vp, double dpr,
-                 const QRectF& visibleWorld) {
+                 const QRectF& visibleWorld, bool requestHd) {
     auto drawFallback = [&] {
         const QImage ov = PdfPageCache::instance().cachedOverview(page.pdfSourcePath, page.pdfPageIndex);
         const QImage& fallback = !ov.isNull() ? ov : page.image;
         if (!fallback.isNull()) {
             p.save();
-            p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+            p.setRenderHint(QPainter::SmoothPixmapTransform, requestHd);
             p.drawImage(page.rect, fallback);
             p.restore();
             return true;
         }
         return false;
     };
-    if (page.pdfPageIndex < 0 || page.pdfSourcePath.isEmpty() || page.rect.width() <= 0.0
+    if (!requestHd || page.pdfPageIndex < 0 || page.pdfSourcePath.isEmpty() || page.rect.width() <= 0.0
         || page.rect.height() <= 0.0 || vp.zoom <= 0.0 || dpr <= 0.0) {
         drawFallback();
         return;
@@ -148,7 +148,11 @@ qint64 totalMemoryBytes() {
 // Hasta este tamaño se renderiza la página completa: el render con recorte de QtPdf
 // (setScaledClipRect) desplaza el contenido 1-12 px según la posición del recorte.
 // Solo con zoom extremo se cae a recortes (leve desfase aceptable frente a 100+ MB).
+#ifdef Q_OS_ANDROID
+constexpr qint64 kFullPageMaxPixels = 8LL * 1000 * 1000;
+#else
 constexpr qint64 kFullPageMaxPixels = 16LL * 1000 * 1000;
+#endif
 constexpr size_t kMaxWorkerDocs = 4;
 constexpr size_t kMaxSyncDocs = 2;
 
@@ -387,7 +391,12 @@ PdfPageCache::~PdfPageCache() {
 
 PdfPageCache::Limits PdfPageCache::limitsFor(qint64 totalMemoryBytes) {
     // Un equipo "de 4 GB" anuncia algo menos; 4,5 deja margen. 0 = no se sabe.
+#ifdef Q_OS_ANDROID
+    Q_UNUSED(totalMemoryBytes);
+    constexpr bool modest = true;
+#else
     const bool modest = totalMemoryBytes > 0 && totalMemoryBytes <= 4608LL * 1024 * 1024;
+#endif
     return modest ? Limits{kBudgetBytes / 2} : Limits{kBudgetBytes};
 }
 

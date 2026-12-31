@@ -94,6 +94,6 @@ private:
 // (translate(vp.x, vp.y) + scale(vp.zoom)) sobre un dispositivo de `dpr` dado.
 // Pinta la vista previa y encima, si está listo, el tile nítido sin remuestreo.
 void drawPdfPage(QPainter& p, const ImageItem& page, const Viewport& vp, double dpr,
-                 const QRectF& visibleWorld);
+                 const QRectF& visibleWorld, bool requestHd = true);
 
 } // namespace finily

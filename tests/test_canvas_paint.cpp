@@ -5251,6 +5251,16 @@ private slots:
         const QImage afterSecond = c.grab().toImage();
         QCOMPARE(c.staticCacheRebuilds(), rebuildsAfterFirst);
         QVERIFY2(afterFirst != afterSecond, "El segundo trazo de resaltador debe verse en pantalla");
+
+        // Las capas separadas no deben forzar una reconstrucción al empezar a alejar.
+        c.beginPinch();
+        c.pinchViewport(0.25, {}, {450, 320});
+        frame(c);
+        QCOMPARE(c.staticCacheRebuilds(), rebuildsAfterFirst);
+        c.endPinch();
+        const QImage settled = frame(c);
+        QCOMPARE(c.staticCacheRebuilds(), rebuildsAfterFirst + 1);
+        QCOMPARE_LE(maxDifference(settled, fullFrame(c)), 2);
     }
 
     void phase2UserTemplatesBoundedCacheAndOpenSessionRetention() {

@@ -44,6 +44,7 @@ private:
     void handleTouch(QTouchEvent* event);
     void begin(const QPointF& pos);
     void moveOne(const QPointF& pos);
+    void endPinch();
     void moveTwo(const QPointF& a, const QPointF& b);
     void finish(const QPointF& pos);
     void cancel();
