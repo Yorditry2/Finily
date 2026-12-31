@@ -298,7 +298,16 @@ private slots:
             m_canvas->zoomByFactor(0.5, {350, 350});
             QCOMPARE(m_canvas->viewport().zoom, vp.zoom);
         }
-        m_canvas->zoomByFactor(0.01, {350, 350}); // el PC sigue alejando lo que quiera
+        // En PC, una hoja finita se detiene en el 90% de verse entera (pulido-tienda);
+        // la pizarra infinita sigue alejando hasta el 20%.
+        const QRectF a4 = sheetRectForPageFormat(PageFormat::A4);
+        const auto [pcSide, pcTop, pcBottom] = sheetMargins();
+        const double pcWhole = std::min((m_canvas->width() - pcSide * 2.0) / a4.width(),
+                                        (m_canvas->height() - pcTop - pcBottom) / a4.height());
+        m_canvas->zoomByFactor(0.01, {350, 350});
+        QCOMPARE(m_canvas->viewport().zoom, std::clamp(pcWhole * 0.9, 0.2, 1.0));
+        m_canvas->setPageFormat(PageFormat::Infinite);
+        m_canvas->zoomByFactor(0.01, {350, 350});
         QCOMPARE(m_canvas->viewport().zoom, 0.2);
     }
 
