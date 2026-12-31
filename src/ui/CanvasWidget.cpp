@@ -241,11 +241,15 @@ CanvasWidget::CanvasWidget(QWidget* parent)
                 }
             });
 
-    // Descarga automática de modelos ONNX (LaTeX y escritura) tras 5 min sin usar OCR
+    // Descarga automática de modelos ONNX (LaTeX y escritura) tras un periodo sin usar OCR
     // para liberar RAM en sesiones largas; se recargan solos al volver a usarlos.
     m_ocrIdleUnloadTimer = new QTimer(this);
     m_ocrIdleUnloadTimer->setSingleShot(true);
+#ifdef Q_OS_ANDROID
+    m_ocrIdleUnloadTimer->setInterval(90000);
+#else
     m_ocrIdleUnloadTimer->setInterval(5 * 60 * 1000);
+#endif
     connect(m_ocrIdleUnloadTimer, &QTimer::timeout, this, [this] {
         if (m_mathOcrBusy || m_hwBusy || !m_pendingSmartCalcs.isEmpty()) {
             m_ocrIdleUnloadTimer->start();
