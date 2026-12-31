@@ -29,6 +29,7 @@
 #include <QResizeEvent>
 #include <QShowEvent>
 #include <QTabletEvent>
+#include <QThreadPool>
 #include <QUrl>
 #include <QWheelEvent>
 #ifdef Q_OS_ANDROID
@@ -40,7 +41,6 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
-#include <thread>
 
 namespace finily {
 
@@ -49,7 +49,6 @@ CanvasWidget::CanvasWidget(QWidget* parent)
     , m_stabilizerFilter(std::make_unique<VelocityGaussianStabilizer>()) {
     setAttribute(Qt::WA_OpaquePaintEvent);
     setAttribute(Qt::WA_StaticContents);
-    setAttribute(Qt::WA_OpaquePaintEvent, true);
     setAttribute(Qt::WA_TabletTracking);
     setMouseTracking(true);
     setAcceptDrops(true);
@@ -79,7 +78,9 @@ CanvasWidget::CanvasWidget(QWidget* parent)
             m_ocrIdleUnloadTimer->start();
             return;
         }
-        std::thread([] {
+        ocrWorkerPool().start([] {
+            if (isOcrShuttingDown())
+                return;
             auto& math = MathOcrEngine::instance();
             auto& text = TextOcrEngine::instance();
 #ifdef Q_OS_ANDROID
@@ -95,7 +96,7 @@ CanvasWidget::CanvasWidget(QWidget* parent)
                 qInfo() << "[ocr] Modelos liberados por inactividad";
             }
 #endif
-        }).detach();
+        });
     });
 
     m_hwAutoTimer = new QTimer(this);
@@ -279,10 +280,15 @@ CanvasWidget::CanvasWidget(QWidget* parent)
 }
 
 CanvasWidget::~CanvasWidget() {
+    if (m_ocrIdleUnloadTimer)
+        m_ocrIdleUnloadTimer->stop();
+    if (m_hwAutoTimer)
+        m_hwAutoTimer->stop();
+    if (m_formulaAutoTimer)
+        m_formulaAutoTimer->stop();
     if (m_hwTransitionAnim)
         m_hwTransitionAnim->stop();
     m_hwTransition = {};
-    m_alive->store(false);
     finishTextEditor(false);
     const bool hadPendingAutosave = m_autosaveTimer && m_autosaveTimer->isActive();
     if (m_autosaveTimer)
@@ -1990,20 +1996,23 @@ void CanvasWidget::mouseDoubleClickEvent(QMouseEvent* event) {
         const auto world = screenToWorld(event->position());
         const double tol = 6.0 / std::max(0.05, m_doc.viewport().zoom);
         // Doble clic en un tirador lateral: restaura el ancho automático.
-        for (const auto& item : m_doc.texts()) {
+        const auto& constTexts = std::as_const(m_doc).texts();
+        qsizetype targetIdx = -1;
+        for (qsizetype i = 0; i < constTexts.size(); ++i) {
+            const auto& item = constTexts.at(i);
             if (item.id != m_selectedTextId || item.locked)
                 continue;
             const int handle = hitTestTextHandle(item, world);
-            if (handle != 4 && handle != 5)
-                continue;
-            const DocumentSnapshot before = currentSnapshot();
-            for (auto& text : m_doc.texts()) {
-                if (text.id == item.id) {
-                    text.wrapWidth = 0.0;
-                    text.bounds = computeTextWorldBounds(text);
-                    break;
-                }
+            if (handle == 4 || handle == 5) {
+                targetIdx = i;
+                break;
             }
+        }
+        if (targetIdx >= 0) {
+            const DocumentSnapshot before = currentSnapshot();
+            auto& text = m_doc.texts()[targetIdx];
+            text.wrapWidth = 0.0;
+            text.bounds = computeTextWorldBounds(text);
             pushUndoSnapshot(before);
             invalidateStaticCache();
             saveAutosave();

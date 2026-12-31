@@ -2,6 +2,7 @@
 // Extraído de CanvasSelection.cpp para mantener cada archivo enfocado en una sola responsabilidad.
 
 #include "CanvasWidget.h"
+#include "CanvasWidgetInternal.h"
 #include "core/Utils.h"
 #include "engine/HandwritingRefiner.h"
 #include "engine/InkEngine.h"
@@ -14,18 +15,48 @@
 #include "engine/TextEngine.h"
 #include "engine/TextOcrEngine.h"
 
+#include <QCoreApplication>
 #include <QDateTime>
 #include <QDebug>
 #include <QFontMetricsF>
 #include <QMetaObject>
 #include <QPointer>
+#include <QThreadPool>
 #include <QTimer>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
-#include <thread>
 
 namespace finily {
+namespace {
+std::atomic<bool> s_ocrShuttingDown{false};
+} // namespace
+
+bool isOcrShuttingDown() {
+    return s_ocrShuttingDown.load(std::memory_order_acquire);
+}
+
+QThreadPool& ocrWorkerPool() {
+    static QThreadPool* pool = [] {
+        auto* p = new QThreadPool;
+        p->setMaxThreadCount(2);
+        qAddPostRoutine(waitForOcrTasks);
+        if (QCoreApplication* app = QCoreApplication::instance()) {
+            QObject::connect(app, &QCoreApplication::aboutToQuit, app, [] {
+                waitForOcrTasks();
+            });
+        }
+        return p;
+    }();
+    return *pool;
+}
+
+void waitForOcrTasks() {
+    s_ocrShuttingDown.store(true, std::memory_order_release);
+    ocrWorkerPool().clear();
+    ocrWorkerPool().waitForDone();
+}
 
 void CanvasWidget::clearPendingHandwriting() {
     if (m_hwAutoTimer)
@@ -230,25 +261,31 @@ void CanvasWidget::runHandwritingBeautify(const QSet<QString>& ids, bool isAuto)
         emit toastRequested(QStringLiteral("Embelleciendo escritura…"));
 
     QPointer<CanvasWidget> guard(this);
-    std::thread([guard,
-                 candidateStrokes = std::move(candidateStrokes),
-                 ids,
-                 cfg,
-                 opts,
-                 isAuto,
-                 expectedEpoch,
-                 expectedPage]() mutable {
+    ocrWorkerPool().start([guard,
+                           candidateStrokes = std::move(candidateStrokes),
+                           ids,
+                           cfg,
+                           opts,
+                           isAuto,
+                           expectedEpoch,
+                           expectedPage]() mutable {
+        if (isOcrShuttingDown())
+            return;
         const TextOcrResult res =
             TextOcrEngine::instance().recognizeParagraph(candidateStrokes, ids, cfg, opts);
-        if (!guard)
+        if (isOcrShuttingDown())
+            return;
+        QCoreApplication* app = QCoreApplication::instance();
+        if (!app)
             return;
         QMetaObject::invokeMethod(
-            guard,
+            app,
             [guard, res, isAuto, expectedEpoch, expectedPage]() {
                 if (!guard)
                     return;
                 auto commit = std::make_shared<std::function<void(int)>>();
-                *commit = [guard, res, isAuto, expectedEpoch, expectedPage, commit](int retries) {
+                std::weak_ptr<std::function<void(int)>> weakCommit = commit;
+                *commit = [guard, res, isAuto, expectedEpoch, expectedPage, weakCommit](int retries) {
                     if (!guard)
                         return;
                     if (guard->m_doc.sessionEpoch() != expectedEpoch
@@ -259,7 +296,11 @@ void CanvasWidget::runHandwritingBeautify(const QSet<QString>& ids, bool isAuto)
                     }
                     if (guard->m_mode != InteractionMode::None || (isAuto && guard->m_textEditor)) {
                         if (retries < 25) {
-                            QTimer::singleShot(80, guard, [commit, retries] { (*commit)(retries + 1); });
+                            if (auto strong = weakCommit.lock()) {
+                                QTimer::singleShot(80, guard, [strong = std::move(strong), retries] {
+                                    (*strong)(retries + 1);
+                                });
+                            }
                             return;
                         }
                         guard->m_hwBusy = false;
@@ -363,7 +404,7 @@ void CanvasWidget::runHandwritingBeautify(const QSet<QString>& ids, bool isAuto)
                 (*commit)(0);
             },
             Qt::QueuedConnection);
-    }).detach();
+    });
 }
 
 QStringList CanvasWidget::selectedTextAlternatives() const {
@@ -724,25 +765,31 @@ void CanvasWidget::runFormulaToLatex(const QSet<QString>& ids, bool isAuto) {
         emit toastRequested(QStringLiteral("Reconociendo fórmula…"));
 
     QPointer<CanvasWidget> guard(this);
-    std::thread([guard,
-                 scaledStrokes = std::move(scaledStrokes),
-                 idsToReplace,
-                 bounds,
-                 inkColor,
-                 isAuto,
-                 expectedEpoch,
-                 expectedPage]() mutable {
+    ocrWorkerPool().start([guard,
+                           scaledStrokes = std::move(scaledStrokes),
+                           idsToReplace,
+                           bounds,
+                           inkColor,
+                           isAuto,
+                           expectedEpoch,
+                           expectedPage]() mutable {
+        if (isOcrShuttingDown())
+            return;
         const MathOcrResult res =
             MathOcrEngine::instance().recognizeStrokes(scaledStrokes, idsToReplace);
-        if (!guard)
+        if (isOcrShuttingDown())
+            return;
+        QCoreApplication* app = QCoreApplication::instance();
+        if (!app)
             return;
         QMetaObject::invokeMethod(
-            guard,
+            app,
             [guard, res, idsToReplace, bounds, inkColor, isAuto, expectedEpoch, expectedPage]() {
                 if (!guard)
                     return;
                 auto commit = std::make_shared<std::function<void(int)>>();
-                *commit = [guard, res, idsToReplace, bounds, inkColor, isAuto, expectedEpoch, expectedPage, commit](int retries) {
+                std::weak_ptr<std::function<void(int)>> weakCommit = commit;
+                *commit = [guard, res, idsToReplace, bounds, inkColor, isAuto, expectedEpoch, expectedPage, weakCommit](int retries) {
                     if (!guard)
                         return;
                     if (guard->m_doc.sessionEpoch() != expectedEpoch
@@ -753,7 +800,11 @@ void CanvasWidget::runFormulaToLatex(const QSet<QString>& ids, bool isAuto) {
                     }
                     if (guard->m_mode != InteractionMode::None || (isAuto && guard->m_textEditor)) {
                         if (retries < 25) {
-                            QTimer::singleShot(80, guard, [commit, retries] { (*commit)(retries + 1); });
+                            if (auto strong = weakCommit.lock()) {
+                                QTimer::singleShot(80, guard, [strong = std::move(strong), retries] {
+                                    (*strong)(retries + 1);
+                                });
+                            }
                             return;
                         }
                         guard->m_mathOcrBusy = false;
@@ -866,7 +917,7 @@ void CanvasWidget::runFormulaToLatex(const QSet<QString>& ids, bool isAuto) {
                 (*commit)(0);
             },
             Qt::QueuedConnection);
-    }).detach();
+    });
 }
 
 QStringList CanvasWidget::selectedLatexAlternatives() const {
@@ -1195,7 +1246,9 @@ void CanvasWidget::startNextPendingSmartCalc() {
 
     m_mathOcrBusy = true;
     QPointer<CanvasWidget> guard(this);
-    std::thread([guard, job = std::move(job)]() mutable {
+    ocrWorkerPool().start([guard, job = std::move(job)]() mutable {
+        if (isOcrShuttingDown())
+            return;
         auto& ocr = MathOcrEngine::instance();
         const MathOcrResult res = ocr.recognizeStrokesFast(job.exprStrokes, job.groupIds);
 
@@ -1298,16 +1351,20 @@ void CanvasWidget::startNextPendingSmartCalc() {
             }
         }
 
-        if (!guard)
+        if (isOcrShuttingDown())
+            return;
+        QCoreApplication* app = QCoreApplication::instance();
+        if (!app)
             return;
         QMetaObject::invokeMethod(
-            guard,
+            app,
             [guard, res, altRes, textFallbackLatex, preferTextOverride, job = std::move(job)]() mutable {
                 if (!guard)
                     return;
                 auto commit = std::make_shared<std::function<void(int)>>();
+                std::weak_ptr<std::function<void(int)>> weakCommit = commit;
                 *commit = [guard, res, altRes, textFallbackLatex, preferTextOverride,
-                           job = std::move(job), commit](int retries) {
+                           job = std::move(job), weakCommit](int retries) {
                     if (!guard)
                         return;
                     auto finish = [&]() {
@@ -1322,7 +1379,11 @@ void CanvasWidget::startNextPendingSmartCalc() {
                     }
                     if (guard->m_mode != InteractionMode::None || guard->m_textEditor) {
                         if (retries < 25) {
-                            QTimer::singleShot(80, guard, [commit, retries] { (*commit)(retries + 1); });
+                            if (auto strong = weakCommit.lock()) {
+                                QTimer::singleShot(80, guard, [strong = std::move(strong), retries] {
+                                    (*strong)(retries + 1);
+                                });
+                            }
                             return;
                         }
                         finish();
@@ -1522,7 +1583,7 @@ void CanvasWidget::startNextPendingSmartCalc() {
                 (*commit)(0);
             },
             Qt::QueuedConnection);
-    }).detach();
+    });
 }
 
 } // namespace finily

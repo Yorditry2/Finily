@@ -786,14 +786,6 @@ void FloatingToolbar::openDocsPopover(const QRect& anchorRect) {
     showToolCard(m_docsPopover, anchorRect);
 }
 
-void FloatingToolbar::setPageNavDirection(PageNavDirection dir) {
-    if (m_pageNavDir == dir)
-        return;
-    m_pageNavDir = dir;
-    writeAppSetting(QStringLiteral("pages/navDir"), int(dir));
-    emit pageNavDirectionChanged(dir);
-}
-
 void FloatingToolbar::selectTool(ToolType tool) {
     if (!m_canvas)
         return;

@@ -8,6 +8,8 @@
 #include "platform/AudioSession.h"
 #include "ui/AudienceView.h"
 #include "ui/CanvasWidget.h"
+#include "ui/CanvasWidgetInternal.h"
+#include <QThreadPool>
 #include "ui/FloatingToolbar.h"
 #include "engine/FormulaCatalog.h"
 #include "ui/HomeScreen.h"
@@ -5617,6 +5619,47 @@ private slots:
         QVERIFY(std::abs(layerById(layer2).opacity - 1.0) < 1e-3);
         canvas.redo();
         QVERIFY(std::abs(layerById(layer2).opacity - 0.35) < 1e-3);
+    }
+
+    void undoTextDoubleClickResetWrapWidth() {
+        const ScopedTestPaths paths;
+        CanvasWidget canvas;
+        canvas.resize(600, 400);
+        NotebookSession session;
+        session.pages.append(PageData{});
+        TextItem t;
+        t.id = freshId();
+        t.text = QStringLiteral("Texto de prueba con ancho fijo");
+        t.pos = QPointF(100, 100);
+        t.fontSize = 20.0;
+        t.wrapWidth = 180.0;
+        t.bounds = computeTextWorldBounds(t);
+        session.pages[0].texts.append(t);
+        canvas.importSession(session);
+        canvas.setViewport({0, 0, 1.0});
+        canvas.setTool(ToolType::Select);
+
+        const QRectF b = canvas.pageDataAt(0)->texts.first().bounds;
+        QTest::mouseClick(&canvas, Qt::LeftButton, Qt::NoModifier, b.center().toPoint());
+        QVERIFY(canvas.hasSelectedText());
+
+        const QPoint rightHandle(int(std::lround(b.right())), int(std::lround(b.center().y())));
+        QMouseEvent dbl(QEvent::MouseButtonDblClick, QPointF(rightHandle), QPointF(rightHandle),
+                        Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(&canvas, &dbl);
+
+        QCOMPARE(canvas.pageDataAt(0)->texts.first().wrapWidth, 0.0);
+        canvas.undo();
+        QCOMPARE(canvas.pageDataAt(0)->texts.first().wrapWidth, 180.0);
+        canvas.redo();
+        QCOMPARE(canvas.pageDataAt(0)->texts.first().wrapWidth, 0.0);
+    }
+
+    void ocrWorkerPoolRunsWithoutDetachedThreads() {
+        std::atomic<bool> ran{false};
+        ocrWorkerPool().start([&ran] { ran.store(true, std::memory_order_release); });
+        QVERIFY(ocrWorkerPool().waitForDone(3000));
+        QVERIFY(ran.load(std::memory_order_acquire));
     }
 };
 

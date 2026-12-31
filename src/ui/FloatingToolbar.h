@@ -90,7 +90,6 @@ public:
     void usePen(int index); // en el orden del estuche
     void linkSettings(EditorSettingsModal* modal); // lo que se cambia en Ajustes llega al editor
     PageNavDirection pageNavDirection() const { return m_pageNavDir; }
-    void setPageNavDirection(PageNavDirection dir);
     void openElements(int tab = -1); // EditorElementsPanel::Tab; -1: la última. Si ya está a la vista, la cierra
     void searchElements();
     void closeElements();
@@ -168,7 +167,6 @@ signals:
     void tabDragged(int index, const QPoint& globalPos, bool dropped);
     void openPageInSplitRequested(int pageIndex);
     void padActionsChanged();
-    void pageNavDirectionChanged(finily::FloatingToolbar::PageNavDirection dir);
 
 protected:
     void resizeEvent(QResizeEvent* event) override;

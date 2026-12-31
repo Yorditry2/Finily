@@ -6,6 +6,7 @@
 
 #include <QApplication>
 #include <QCloseEvent>
+#include <QCoreApplication>
 #include <QGuiApplication>
 #include <QMouseEvent>
 #include <QPainter>
@@ -504,14 +505,16 @@ bool AudienceView::drawPdf(QPainter& p, const ImageItem& page) {
         m_pdfWanted = key;
         QThreadPool::globalInstance()->start([key, view = QPointer<AudienceView>(this)] {
             const QImage image = PdfPageCache::renderSync(key.path, key.page, key.pixels);
-            QMetaObject::invokeMethod(qGuiApp, [key, view, image] {
-                if (!view || !(view->m_pdfWanted == key) || image.isNull())
-                    return;
-                view->m_pdf = image;
-                view->m_pdfKey = key;
-                view->m_dirty = true;
-                view->update();
-            }, Qt::QueuedConnection);
+            if (QCoreApplication* app = QCoreApplication::instance()) {
+                QMetaObject::invokeMethod(app, [key, view, image] {
+                    if (!view || !(view->m_pdfWanted == key) || image.isNull())
+                        return;
+                    view->m_pdf = image;
+                    view->m_pdfKey = key;
+                    view->m_dirty = true;
+                    view->update();
+                }, Qt::QueuedConnection);
+            }
         });
     }
     // Mientras llega la nítida, la vista previa.

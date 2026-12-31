@@ -9,6 +9,7 @@
 #include <QImage>
 #include <QPoint>
 #include <QPointF>
+#include <QPointer>
 #include <QRect>
 #include <QSet>
 #include <QStringList>
@@ -268,7 +269,7 @@ private:
 
     // Estado de arrastre interno y recuadro de selección.
     bool m_internalDragging = false;
-    ObjectCard* m_dragSourceCard = nullptr;
+    QPointer<ObjectCard> m_dragSourceCard;
     QStringList m_dragDocPaths;
     QStringList m_dragFolderRels;
     QPixmap m_dragSnap;

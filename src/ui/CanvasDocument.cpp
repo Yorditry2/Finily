@@ -1,5 +1,4 @@
 #include "CanvasWidget.h"
-#include "engine/Watermark.h"
 #include "CanvasWidgetInternal.h"
 #include "core/Utils.h"
 
@@ -708,26 +707,6 @@ int CanvasWidget::notesPageIndexForPage(int sourceIndex) const {
             return i;
     }
     return -1;
-}
-
-QImage CanvasWidget::renderCurrentPageImage(const QSize& targetSize) const {
-    const PageFormat fmt = m_doc.pageFormat();
-    const bool landscape = (fmt == PageFormat::A4Landscape || fmt == PageFormat::Slide16x9
-                            || fmt == PageFormat::A5Landscape || fmt == PageFormat::LetterLandscape
-                            || fmt == PageFormat::LegalLandscape || fmt == PageFormat::Tablet);
-    const QSize sz = targetSize.isEmpty() ? (landscape ? QSize(2260, 1600) : QSize(1600, 2260)) : targetSize;
-    return pageThumbnail(m_doc.currentPageIndex(), sz);
-}
-
-bool CanvasWidget::exportCurrentPageToPng(const QString& filePath, const QSize& targetSize) const {
-    if (filePath.isEmpty())
-        return false;
-    QImage img = renderCurrentPageImage(targetSize);
-    if (!img.isNull()) {
-        QPainter p(&img);
-        drawWatermark(p, QRectF(QPointF(), img.deviceIndependentSize()), isCurrentSheetDark(), watermark());
-    }
-    return !img.isNull() && img.save(filePath, "PNG");
 }
 
 } // namespace finily

@@ -561,8 +561,6 @@ public:
     void openContextMenu(const QPointF& screenPos);
     bool importImageFile(const QString& filePath);
     bool importPdfFile(const QString& filePath, bool newNotebook = false);
-    QImage renderCurrentPageImage(const QSize& targetSize = {}) const;
-    bool exportCurrentPageToPng(const QString& filePath, const QSize& targetSize = {}) const;
 
     // Viewport controls
     void zoomByFactor(double factor, const QPointF& anchorScreenPos);
@@ -910,7 +908,6 @@ private:
     int autosaveDelay() const;
     BackgroundSave m_backgroundSave;
     bool m_saveRequested = false; // Ctrl+S llegó con otro guardado en marcha: va justo después
-    std::shared_ptr<std::atomic_bool> m_alive = std::make_shared<std::atomic_bool>(true);
     void syncAnimatedImagePlayers();
     QImage animatedFrameFor(const ImageItem& image) const;
 

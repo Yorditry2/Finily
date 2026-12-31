@@ -43,7 +43,9 @@ add_library(finily_engine STATIC
     src/engine/NotebookDocument.h
     src/engine/NotebookDocument.cpp
     src/engine/InkEngine.h
+    src/engine/InkInternal.h
     src/engine/InkEngine.cpp
+    src/engine/LiveInkRenderer.cpp
     src/engine/PageTemplates.cpp
     src/engine/PageTemplates.h
     src/engine/UserTemplates.cpp
@@ -305,11 +307,13 @@ set(FINILY_APP_SOURCES
     src/ui/HomeScreen.h
     src/ui/HomeScreen.cpp
     src/ui/HomeScreenActions.cpp
+    src/ui/HomeScreenDragSelect.cpp
     src/ui/SplitReferencePane.h
     src/ui/SplitReferencePane.cpp
     src/ui/MainWindow.h
     src/ui/MainWindow.cpp
     src/ui/MainWindowSplit.cpp
+    src/ui/MainWindowTabs.cpp
     src/ui/WacomPadListener.h
     src/ui/WacomPadListener.cpp
 )

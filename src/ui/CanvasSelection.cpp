@@ -1272,9 +1272,10 @@ bool CanvasWidget::saveSelectionAsSeal() {
     clean(copy.shapes);
     clean(copy.images);
     clean(copy.texts);
-    const LayerSlice slice = pageSlices(copy).first();
-    if (slice.isEmpty())
+    const auto slices = pageSlices(copy);
+    if (slices.isEmpty() || slices.first().isEmpty())
         return false;
+    const LayerSlice& slice = slices.first();
     bool valid = true;
     const auto object = serializePage(copy, valid);
 

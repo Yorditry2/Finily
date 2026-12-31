@@ -28,7 +28,13 @@
 
 #include <functional>
 
+class QThreadPool;
+
 namespace finily {
+
+QThreadPool& ocrWorkerPool();
+bool isOcrShuttingDown();
+void waitForOcrTasks();
 
 inline qint64 nowMs() {
     static const QElapsedTimer timer = [] {

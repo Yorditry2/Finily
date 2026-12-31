@@ -22,6 +22,7 @@
 #include <QPointF>
 #include <QPolygonF>
 #include <QRectF>
+#include <QThreadPool>
 #include <QTimer>
 #include <QtMath>
 
@@ -30,7 +31,6 @@
 #include <cmath>
 #include <numbers>
 #include <optional>
-#include <thread>
 #include <utility>
 
 namespace finily {
@@ -41,24 +41,28 @@ constexpr std::array<double, 3> kMouseSteadinessSigmaPx = {2.4, 4.8, 8.0};
 constexpr double kMouseMinStepPx = 2.2;
 
 void prewarmOcrIfNeeded(bool wantText, bool wantMath) {
+    if (isOcrShuttingDown())
+        return;
     if (wantText) {
         static std::atomic<bool> s_textWarming{false};
         auto& textOcr = TextOcrEngine::instance();
         if (!textOcr.isModelLoaded() && textOcr.isModelReady() && !s_textWarming.exchange(true)) {
-            std::thread([] {
-                TextOcrEngine::instance().loadModel();
+            ocrWorkerPool().start([] {
+                if (!isOcrShuttingDown())
+                    TextOcrEngine::instance().loadModel();
                 s_textWarming.store(false, std::memory_order_release);
-            }).detach();
+            });
         }
     }
     if (wantMath) {
         static std::atomic<bool> s_mathWarming{false};
         auto& mathOcr = MathOcrEngine::instance();
         if (!mathOcr.isModelLoaded() && mathOcr.isModelReady() && !s_mathWarming.exchange(true)) {
-            std::thread([] {
-                MathOcrEngine::instance().loadModel();
+            ocrWorkerPool().start([] {
+                if (!isOcrShuttingDown())
+                    MathOcrEngine::instance().loadModel();
                 s_mathWarming.store(false, std::memory_order_release);
-            }).detach();
+            });
         }
     }
 }
