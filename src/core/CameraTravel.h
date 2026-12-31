@@ -26,7 +26,7 @@ public:
             m_r0 = std::asinh(-(grow + bend) / (2.0 * w0 * kRho * kRho * m_far));
             m_length = (std::asinh(-(grow - bend) / (2.0 * w1 * kRho * kRho * m_far)) - m_r0) / kRho;
         }
-        m_ms = std::clamp(350.0 + 300.0 * m_length, 380.0, 950.0);
+        m_ms = std::clamp(230.0 + 190.0 * m_length, 260.0, 600.0);
     }
 
     void keepInside(const QRectF& sheet) { m_sheet = sheet; } // de paso no se asoma a lo de fuera
@@ -69,7 +69,7 @@ public:
 private:
     static constexpr double kRho = 1.3; // cuánto se aleja: más, más
     QRectF m_from, m_to, m_sheet;
-    double m_far = 0.0, m_r0 = 0.0, m_length = 0.0, m_ms = 380.0;
+    double m_far = 0.0, m_r0 = 0.0, m_length = 0.0, m_ms = 260.0;
 };
 
 } // namespace finily

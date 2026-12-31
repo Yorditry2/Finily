@@ -1714,10 +1714,38 @@ private slots:
         };
         QVERIFY(c.goToScene(1));
         c.showStep(3);
-        QTest::qWait(450);
+        QTest::qWait(300);
         const int moving = figure();
         QTest::qWait(3500);
         QVERIFY2(moving < figure() / 10, qPrintable(QStringLiteral("%1 y %2").arg(moving).arg(figure()))); // solo el puntero
+        c.hideAllSteps();
+
+        // Con prisa: lo anterior queda entero al pedir lo siguiente, y al final está todo donde toca.
+        QTest::qWait(1100);
+        c.goToScene(1);
+        QTest::qWait(1100);
+        const int empty = figure();
+        c.showStep(3);
+        QTest::qWait(1500);
+        const int one = figure() - empty;
+        c.hideAllSteps();
+        c.goToScene(1);
+        QTest::qWait(1100);
+        c.showStep(3);
+        QTest::qWait(30);
+        c.showStep(4);
+        QTest::qWait(30);
+        QVERIFY2(figure() - empty > one * 0.9, qPrintable(QStringLiteral("%1 de %2").arg(figure() - empty).arg(one)));
+        c.hideAllSteps();
+        for (int i = 0; i < 7; ++i) { // sin esperar a que llegue a ninguna
+            QVERIFY(c.showNextStep());
+            QTest::qWait(40);
+            const QImage img = view->grab().toImage();
+            for (const QPoint at : {QPoint(3, 3), QPoint(1276, 3), QPoint(3, 716), QPoint(1276, 716)})
+                QVERIFY(qAbs(qGray(img.pixel(at)) - qGray(c.paperColor().rgb())) < 60);
+        }
+        QCOMPARE(at(), QPair(-1, 5));
+        QVERIFY(arrives());
         c.hideAllSteps();
 
         // Por el camino nunca se ve nada negro.
@@ -2046,7 +2074,7 @@ private slots:
                 return -1;
             };
             bool early = true, late = false;
-            const QImage half = at(latex ? 290 : 450, &early), whole = at(20000, &late);
+            const QImage half = at(latex ? 160 : 250, &early), whole = at(20000, &late);
             QVERIFY(!early && late);
             QVERIFY2(right(half) > 60 && right(half) < right(whole) * 0.8,
                      qPrintable(QStringLiteral("%1 de %2").arg(right(half)).arg(right(whole))));
@@ -2110,7 +2138,7 @@ private slots:
             };
             const QRect figure(0, 0, 480, 400), words(490, 0, 200, 400);
             bool early = true, late = false;
-            const QImage half = at(250, &early), whole = at(20000, &late);
+            const QImage half = at(150, &early), whole = at(20000, &late);
             QVERIFY(!early && late);
             QVERIFY2(ink(half, figure) > 50 && ink(half, figure) < ink(whole, figure) * 0.8, it.name);
             QCOMPARE(ink(half, words), 0);

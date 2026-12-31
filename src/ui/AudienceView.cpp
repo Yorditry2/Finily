@@ -523,11 +523,9 @@ bool AudienceView::drawPdf(QPainter& p, const ImageItem& page) {
 void AudienceView::startWriting(int step) {
     if (isFrozen())
         return;
-    if (m_writingPage != m_canvas->currentPageIndex())
-        m_writing.clear();
+    m_writing.clear(); // lo que estuviera a medias queda ya entero; si se repite, empieza otra vez
     m_writingPage = m_canvas->currentPageIndex();
-    m_writing.removeIf([step](const Writing& w) { return w.step == step; }); // repetido a medio escribir: empieza otra vez
-    m_dirty = true; // si se repite, hay que quitarlo del fondo
+    m_dirty = true; // el fondo gana lo terminado y pierde lo que se repite
     Writing w{step, {}, m_zoom ? std::max<qint64>(0, qint64(m_zoom->path.ms()) - m_zoom->since.elapsed()) : 0};
     w.since.start();
     m_writing.append(w);
