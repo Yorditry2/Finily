@@ -114,12 +114,12 @@ void drawPdfPage(QPainter& p, const ImageItem& page, const Viewport& vp, double 
         // Escala exacta: blit 1:1 alineado a la grilla de píxeles. Sin remuestreo = nítido.
         const double devX = std::round((vp.x + tx * vp.zoom) * dpr);
         const double devY = std::round((vp.y + ty * vp.zoom) * dpr);
-        QImage img = tile.image;
-        img.setDevicePixelRatio(dpr);
         p.save();
         p.resetTransform();
+        // Ajustar el pintor evita separar y copiar el tile compartido al cambiarle el DPR.
+        p.scale(1.0 / dpr, 1.0 / dpr);
         p.setRenderHint(QPainter::SmoothPixmapTransform, false);
-        p.drawImage(QPointF(devX / dpr, devY / dpr), img);
+        p.drawImage(QPointF(devX, devY), tile.image);
         p.restore();
     } else {
         drawFallback();
@@ -171,11 +171,13 @@ QImage renderOnWhite(QPdfDocument& doc, int page, QSize size, QRect clip = {}) {
     if (rendered.isNull())
         return {};
     // Fondo blanco opaco: PDFs con transparencia no deben verse oscuros en temas oscuros.
-    QImage out(rendered.size(), QImage::Format_ARGB32_Premultiplied);
-    out.fill(Qt::white);
-    QPainter p(&out);
-    p.drawImage(0, 0, rendered);
-    return out;
+    // Aprovechar los píxeles de QtPdf en lugar de reservar otra página completa.
+    rendered.convertTo(QImage::Format_ARGB32_Premultiplied);
+    QPainter p(&rendered);
+    p.setCompositionMode(QPainter::CompositionMode_DestinationOver);
+    p.fillRect(rendered.rect(), Qt::white);
+    p.end();
+    return rendered;
 }
 
 struct Job {
@@ -345,6 +347,14 @@ PdfPageCache::PdfPageCache() : d(new Impl) {
             }
             const QImage image = doc ? renderOnWhite(*doc, job.page, job.scaled, job.clip) : QImage();
             const QString k = tileKey(job.path, job.page);
+            // El hilo de interfaz consulta la caché mientras se calcula esta miniatura.
+            // No bloquearlo durante el remuestreo de toda la página.
+            QImage overview;
+            if (!image.isNull() && job.clip == QRect(QPoint(0, 0), job.scaled)) {
+                overview = std::max(image.width(), image.height()) > 1600
+                    ? image.scaled(1600, 1600, Qt::KeepAspectRatio, Qt::SmoothTransformation)
+                    : image;
+            }
             {
                 QMutexLocker lock(&d->mutex);
                 const auto pend = d->pending.constFind(k);
@@ -354,16 +364,8 @@ PdfPageCache::PdfPageCache() : d(new Impl) {
                     auto& e = d->entries[k];
                     const qint64 oldB = Impl::entryBytes(e);
                     e.tile = {image, job.clip, job.scaled};
-                    if (job.clip == QRect(QPoint(0, 0), job.scaled)) {
-                        const int maxDim = std::max(image.width(), image.height());
-                        const QImage nextOv = (maxDim > 1600)
-                            ? image.scaled(1600, 1600, Qt::KeepAspectRatio, Qt::SmoothTransformation)
-                            : image;
-                        if (!nextOv.isNull()
-                            && (e.overview.isNull() || nextOv.width() > e.overview.width())) {
-                            e.overview = nextOv;
-                        }
-                    }
+                    if (!overview.isNull() && (e.overview.isNull() || overview.width() > e.overview.width()))
+                        e.overview = overview;
                     d->bytes = std::max<qint64>(0, d->bytes + Impl::entryBytes(e) - oldB);
                     e.used = ++d->tick;
                     d->evict();
