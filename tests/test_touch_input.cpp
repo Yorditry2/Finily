@@ -163,8 +163,17 @@ private slots:
         m_canvas->grab();
         const auto before = m_canvas->staticCacheRebuilds();
         QSignalSpy changed(m_canvas, &CanvasWidget::viewportChanged);
-        QTest::touchEvent(w, m_touch).press(0, {550, 350}, w).press(1, {750, 350}, w);
-        QTest::touchEvent(w, m_touch).move(0, {455, 370}, w).move(1, {905, 370}, w);
+        // Coordenadas de escena explícitas: el marco de la ventana offscreen añade
+        // dos píxeles a las coordenadas globales que genera QTest::touchEvent.
+        auto send = [&](QEvent::Type type, QEventPoint::State state, QPointF a, QPointF b) {
+            QTouchEvent event(type, m_touch, Qt::NoModifier,
+                              {QEventPoint(0, state, a, w->mapToGlobal(a)),
+                               QEventPoint(1, state, b, w->mapToGlobal(b))});
+            event.setTimestamp(m_time += 20);
+            QCoreApplication::sendEvent(w, &event);
+        };
+        send(QEvent::TouchBegin, QEventPoint::Pressed, {550, 350}, {750, 350});
+        send(QEvent::TouchUpdate, QEventPoint::Updated, {455, 370}, {905, 370});
         const auto vp = m_canvas->viewport();
         QCOMPARE(vp.zoom, 2.25);
         QCOMPARE(vp.x + 350 * vp.zoom, 380.0);
@@ -173,7 +182,7 @@ private slots:
         m_canvas->grab();
         QCOMPARE(m_canvas->staticCacheRebuilds(), before);
         QCOMPARE(changed.count(), 0);
-        QTest::touchEvent(w, m_touch).release(0, {455, 370}, w).release(1, {905, 370}, w);
+        send(QEvent::TouchEnd, QEventPoint::Released, {455, 370}, {905, 370});
         m_canvas->grab();
         QCOMPARE(m_canvas->staticCacheRebuilds(), before + 1);
         QCOMPARE(changed.count(), 1);
