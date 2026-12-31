@@ -1924,6 +1924,42 @@ void CanvasWidget::toggleSelectedImageRounded() {
     }
 }
 
+double CanvasWidget::selectedImageOpacity() const {
+    const QString id = m_selectedImageId.isEmpty() && m_selectedImageIds.size() == 1 ? *m_selectedImageIds.cbegin() : m_selectedImageId;
+    for (const ImageItem& img : m_doc.images()) {
+        if (img.id == id && !img.isPdfPage)
+            return std::clamp(img.opacity, 0.10, 1.0);
+    }
+    return 1.0;
+}
+
+void CanvasWidget::setSelectedImageOpacity(double opacity, bool live) {
+    const QString id = m_selectedImageId.isEmpty() && m_selectedImageIds.size() == 1 ? *m_selectedImageIds.cbegin() : m_selectedImageId;
+    const double clamped = std::clamp(opacity, 0.10, 1.0);
+    qsizetype hit = -1;
+    const auto& list = m_doc.images();
+    for (qsizetype i = 0; i < list.size(); ++i) {
+        if (list.at(i).id == id && !list.at(i).isPdfPage && !list.at(i).locked) {
+            hit = i;
+            break;
+        }
+    }
+    if (hit < 0)
+        return;
+    if (!live)
+        pushUndoSnapshot(currentSnapshot());
+    // Indexar después de pushUndoSnapshot para que Qt separe la copia COW antes de mutar.
+    m_doc.images()[hit].opacity = clamped;
+    invalidateStaticCache();
+    if (!live)
+        saveAutosave();
+    update();
+    if (!live)
+        emit stateChanged();
+    else
+        emit styleSliding();
+}
+
 void CanvasWidget::toggleSelectedImageFavoriteSticker() {
     const QString targetId = !m_selectedImageId.isEmpty()
         ? m_selectedImageId

@@ -396,7 +396,9 @@ EditorBar::Item EditorOptionsBar::slider(const QString& key, const QString& tip,
         p.setBrush(m_pal.fill2);
         p.drawRoundedRect(pill, 5.0, 5.0);
         QLinearGradient fade(track.topLeft(), track.topRight());
-        QColor ink = m_tool == ToolType::Fill ? m_canvas->toolColor(ToolType::Fill) : m_pal.text2;
+        QColor ink = (m_tool == ToolType::Fill || m_tool == ToolType::Highlighter)
+                         ? m_canvas->toolColor(m_tool)
+                         : m_pal.text2;
         ink.setAlphaF(0.22f);
         fade.setColorAt(0.0, ink);
         ink.setAlphaF(1.0f);
@@ -592,6 +594,13 @@ EditorOptionsBar::Items EditorOptionsBar::toolItems(bool roomy) {
         addGroup(items, penItems(roomy));
         addGroup(items, widthDots());
         addGroup(items, toolColors());
+        if (m_tool == ToolType::Highlighter) {
+            const double hlPos = std::clamp((m_canvas->highlighterOpacity() - 0.15) / 0.75, 0.0, 1.0);
+            addGroup(items, {slider(QStringLiteral("hlOpacity"), tr("Opacidad"), roomy, false, hlPos,
+                                    [this](double v, bool) {
+                                        m_canvas->setHighlighterOpacity(0.15 + v * 0.75);
+                                    })});
+        }
         if (m_tool == ToolType::Pen) {
             const bool hwOn = m_canvas->handwritingConfig().autoEnabled;
             const QString hwTip = shortcuts::kKeyboard

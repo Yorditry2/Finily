@@ -216,7 +216,7 @@ int bluestInBar(const QVector<QColor>& palette) {
 }
 
 int sanitizeUiPenTip(int tip) {
-    if (tip == int(PenTip::Ballpoint) || tip == int(PenTip::Fountain) || tip == int(PenTip::Calligraphy))
+    if (tip >= 0 && tip < int(PenTip::Count))
         return tip;
     return int(PenTip::Fountain);
 }
@@ -1007,7 +1007,8 @@ void CanvasWidget::restoreInkOwner() {
 void CanvasWidget::seedInkOwners() {
     auto settings = appSettings();
     const auto& w = m_penBank.widths;
-    for (const int owner : {int(PenTip::Fountain), int(PenTip::Ballpoint), int(PenTip::Calligraphy), kShapeInk, kFillInk}) {
+    for (const int owner : {int(PenTip::Fountain), int(PenTip::Ballpoint), int(PenTip::Pencil),
+                            int(PenTip::Chalk), int(PenTip::Calligraphy), kShapeInk, kFillInk}) {
         QVariantList saved = settings->value(inkOwnerKey(owner)).toList();
         if (saved.size() >= 5) {
             bool index = false; // antes se guardaba el sitio en la barra, y cambiaba si otro lápiz tocaba ese color

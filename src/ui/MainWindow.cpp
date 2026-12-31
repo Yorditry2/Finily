@@ -1107,20 +1107,44 @@ void MainWindow::importNotebook(const QString& source) {
         else
             m_toolbar->showToast(text);
     };
-    // Algunas apps le añaden otra extensión: «Clase.finily.bin».
+    // Algunas apps (WhatsApp, Android SAF) entregan URIs content:// con %2F/%3A o sin extensión.
+    auto extractBase = [](const QString& src) {
+        QString raw = src;
+        if (raw.startsWith(QLatin1String("content:"), Qt::CaseInsensitive)) {
+            const QString decoded = QUrl::fromPercentEncoding(raw.toUtf8());
+            raw = decoded.section(QLatin1Char('/'), -1);
+            if (raw.contains(QLatin1Char(':')))
+                raw = raw.section(QLatin1Char(':'), -1);
+            static const QRegularExpression digitsOnly(QStringLiteral("^\\d+$"));
+            if (digitsOnly.match(raw).hasMatch())
+                return QString();
+        } else {
+            raw = QFileInfo(src).fileName();
+        }
+        return raw;
+    };
+    auto copyStream = [](const QString& from, const QString& to) {
+        QFile in(from), out(to);
+        if (!in.open(QIODevice::ReadOnly) || !out.open(QIODevice::WriteOnly))
+            return false;
+        while (!in.atEnd()) {
+            const QByteArray chunk = in.read(1 << 20);
+            if (chunk.isEmpty())
+                break;
+            if (out.write(chunk) != chunk.size())
+                return false;
+        }
+        return in.error() == QFile::NoError && out.flush();
+    };
     const QLatin1String ext(".finily");
-    QString base = QFileInfo(source).fileName();
+    QString base = extractBase(source);
     const qsizetype cut = base.lastIndexOf(ext, -1, Qt::CaseInsensitive);
-    if (cut >= 0) {
+    const bool hadExt = cut >= 0;
+    if (hadExt) {
         base.truncate(cut);
-    } else { // WhatsApp y otras lo entregan sin su extensión («Documento de Ana»): decide lo que lleva dentro
+    } else {
         static const QRegularExpression other(QStringLiteral("\\.(json|bin|txt)$"), QRegularExpression::CaseInsensitiveOption);
         base.remove(other);
-        const QJsonObject inside = loadDocumentFromFile(source, nullptr);
-        if (!inside.contains(QLatin1String("pages")) && !inside.contains(QLatin1String("strokes"))) {
-            fail(tr("Ese archivo no es un cuaderno de Finily"));
-            return;
-        }
     }
     base = LibraryStore::sanitizeBaseName(base);
     if (base.isEmpty())
@@ -1130,8 +1154,19 @@ void MainWindow::importNotebook(const QString& source) {
     const QString arrived = library.filePath(QStringLiteral(".importando.part"));
     const auto cleanup = qScopeGuard([&] { QFile::remove(arrived); });
     QFile::remove(arrived);
+    if (!copyStream(source, arrived)) {
+        fail(tr("No se pudo leer el cuaderno"));
+        return;
+    }
+    if (!hadExt) {
+        const QJsonObject inside = loadDocumentFromFile(arrived, nullptr);
+        if (!inside.contains(QLatin1String("pages")) && !inside.contains(QLatin1String("strokes"))) {
+            fail(tr("Ese archivo no es un cuaderno de Finily"));
+            return;
+        }
+    }
     QString error;
-    if (!QFile::copy(source, arrived) || !NotebookDocument().loadFromFile(arrived, nullptr, false, &error)) {
+    if (!NotebookDocument().loadFromFile(arrived, nullptr, false, &error)) {
         fail(error.isEmpty() ? tr("No se pudo leer el cuaderno") : error);
         return;
     }

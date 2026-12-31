@@ -1476,8 +1476,11 @@ void HomeScreen::configureEmptyState(int totalVisible) {
     if (!m_emptyState)
         return;
     const bool firstRun = totalVisible == 0 && m_libraryEmpty && m_viewMode == ViewMode::Todos && !isSearching();
-    if (m_firstRunHint)
+    if (m_firstRunHint) {
         m_firstRunHint->setVisible(firstRun);
+        if (firstRun)
+            QTimer::singleShot(0, this, &HomeScreen::placeFirstRunHint);
+    }
     m_emptyState->setHidden(totalVisible != 0);
     if (totalVisible != 0)
         return;
@@ -1765,7 +1768,7 @@ void HomeScreen::relayoutGrid() {
 
 // La flecha sigue al botón «Nuevo», que se coloca después que la lista.
 void HomeScreen::placeFirstRunHint() {
-    if (!m_firstRunHint || (tabletUi() ? m_firstRunHint->isHidden() : !m_firstRunHint->isVisible()))
+    if (!m_firstRunHint || m_firstRunHint->isHidden())
         return;
     const QRect a = newButtonRect();
     m_firstRunHint->move(a.center().x() - m_firstRunHint->width() + 4, a.bottom() + 6);
@@ -2135,7 +2138,7 @@ bool HomeScreen::eventFilter(QObject* watched, QEvent* event) {
         }
     }
 
-    if (tabletUi() && watched == m_header->newButton() && (event->type() == QEvent::Move || event->type() == QEvent::Resize))
+    if (watched == m_header->newButton() && (event->type() == QEvent::Move || event->type() == QEvent::Resize))
         placeFirstRunHint();
     if (watched == m_scroll && event->type() == QEvent::Resize)
         relayoutGrid(); // enseguida: si no, el primer dibujo sale con el ancho anterior

@@ -5528,6 +5528,43 @@ private slots:
         QVERIFY2(fixedDarkAfter > stepDarkAfter + 80,
                  qPrintable(QStringLiteral("fixed=%1 step=%2").arg(fixedDarkAfter).arg(stepDarkAfter)));
     }
+
+    void pencilAndChalkTipsAndImageOpacity() {
+        CanvasWidget canvas;
+        canvas.resize(600, 400);
+        canvas.newDocument();
+
+        canvas.setPenTip(int(PenTip::Pencil));
+        QCOMPARE(canvas.penTip(), int(PenTip::Pencil));
+        canvas.setPenTip(int(PenTip::Chalk));
+        QCOMPARE(canvas.penTip(), int(PenTip::Chalk));
+
+        NotebookSession session;
+        session.pageFormat = PageFormat::Infinite;
+        PageData page;
+        page.id = QStringLiteral("page-img-op");
+        ImageItem img;
+        img.id = QStringLiteral("img-op-1");
+        img.rect = QRectF(50, 50, 120, 80);
+        img.image = QImage(40, 30, QImage::Format_ARGB32_Premultiplied);
+        img.image.fill(Qt::red);
+        img.opacity = 1.0;
+        page.images.append(img);
+        session.pages.append(page);
+
+        canvas.importSession(session);
+        canvas.setViewport({0, 0, 1.0});
+        canvas.setTool(ToolType::Select);
+        QTest::mouseClick(&canvas, Qt::LeftButton, Qt::NoModifier, QPoint(110, 90));
+        QVERIFY(canvas.hasSelectedImage());
+        QCOMPARE(canvas.selectedImageOpacity(), 1.0);
+        canvas.setSelectedImageOpacity(0.45, false);
+        QVERIFY(qAbs(canvas.selectedImageOpacity() - 0.45) < 0.001);
+        canvas.undo();
+        QVERIFY(qAbs(canvas.pageDataAt(0)->images.first().opacity - 1.0) < 0.001);
+        canvas.redo();
+        QVERIFY(qAbs(canvas.pageDataAt(0)->images.first().opacity - 0.45) < 0.001);
+    }
 };
 
 QTEST_MAIN(TestCanvasPaint)

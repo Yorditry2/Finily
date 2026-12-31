@@ -78,7 +78,7 @@ private:
     // Según lo elegido
     Items selectionItems(bool roomy);
     Items shapeSelection(bool roomy, const SelectionStyle& style);
-    Items imageSelection();
+    Items imageSelection(bool roomy);
     Items formulaSelection(bool roomy);
     Items noteItems();
     Item typed(EditorLineEdit* field, qreal length, const QString& text);

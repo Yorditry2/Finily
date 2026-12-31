@@ -60,7 +60,7 @@ EditorOptionsBar::Items EditorOptionsBar::selectionItems(bool roomy) {
         addGroup(items, {label(QStringLiteral("f(x) ="), 56.0, false), typed(m_function, 150.0, c->selectedAxesFunction())});
         addGroup(items, selectionColors(style.color.value_or(c->inkColor())));
     } else if (image) {
-        addGroup(items, imageSelection());
+        addGroup(items, imageSelection(roomy));
     } else if (shape) {
         addGroup(items, shapeSelection(roomy, style));
     } else if (text) {
@@ -368,9 +368,16 @@ EditorOptionsBar::Items EditorOptionsBar::shapeSelection(bool roomy, const Selec
     return items;
 }
 
-EditorOptionsBar::Items EditorOptionsBar::imageSelection() {
+EditorOptionsBar::Items EditorOptionsBar::imageSelection(bool roomy) {
     CanvasWidget* const c = m_canvas;
     Items items;
+    const double opPos = std::clamp((c->selectedImageOpacity() - 0.10) / 0.90, 0.0, 1.0);
+    auto addOpacity = [&] {
+        items.append(slider(QStringLiteral("imgOpacity"), tr("Opacidad"), roomy, false, opPos,
+                            [c](double v, bool finished) {
+                                c->setSelectedImageOpacity(0.10 + v * 0.90, !finished);
+                            }));
+    };
     if (c->selectedImageIsSticker()) {
         if (c->selectedImageIsAnimated()) {
             const bool paused = c->selectedImageAnimatedPaused();
@@ -392,12 +399,14 @@ EditorOptionsBar::Items EditorOptionsBar::imageSelection() {
             c->toggleSelectedImageFavoriteSticker();
             emit elementSaved();
         }));
+        addOpacity();
         return items;
     }
     items.append(chip(QStringLiteral("crop"), QStringLiteral("crop"), tr("Recortar"), false,
                       [c] { c->startImageCrop(); }, QStringLiteral("editor")));
     items.append(icon(QStringLiteral("round"), QStringLiteral("corner-round"), tr("Esquinas redondas"), c->selectedImageRounded(),
                       [c] { c->toggleSelectedImageRounded(); }, QStringLiteral("editor")));
+    addOpacity();
     return items;
 }
 

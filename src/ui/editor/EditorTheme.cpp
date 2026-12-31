@@ -45,7 +45,7 @@ EditorPalette editorPaletteFor(bool dark) {
     pal.accentText = t.accentText;
     pal.danger = t.danger;
     pal.unsavedAmber = QColor("#F59E0B");
-    pal.selectionBlue = kMarkBlue;
+    pal.selectionBlue = t.accent;
     pal.veil = t.scrim;
     return pal;
 }

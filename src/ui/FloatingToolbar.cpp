@@ -1786,7 +1786,6 @@ void FloatingToolbar::setTopHidden(bool hidden) {
 void FloatingToolbar::openMoreMenu(const QRect& anchor) {
     enum { Photo, Audio, Present, Audience, Steps, Stream, Magnifier, Paper, Export, Fit, OneSide, Settings };
     QVector<EditorDropdownItem> items;
-    const bool streamOn = m_canvas && m_canvas->streamMode();
     if (tabletUi()) {
 #ifdef Q_OS_ANDROID
         items.append({Photo, tr("Tomar foto"), {}, QStringLiteral("camera")});
@@ -1804,7 +1803,7 @@ void FloatingToolbar::openMoreMenu(const QRect& anchor) {
                       {}, QStringLiteral("board")});
         items.append({Steps, tr("Orden de la clase"), {}, QStringLiteral("sort")});
         items.append({Audio, tr("Grabar clase"), {}, QStringLiteral("mic")});
-        items.append({Fit, tr("Centrar la hoja"), {}, QStringLiteral("expand"), QStringLiteral("ui"), true});
+        items.append({Fit, tr("Centrar la hoja"), {}, QStringLiteral("view-part"), QStringLiteral("ui"), true});
     }
     openMenuAt(anchor, items, [this, anchor](int id) {
         switch (id) {

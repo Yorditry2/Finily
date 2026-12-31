@@ -81,6 +81,10 @@ QScrollBar:vertical { background: transparent; width: 9px; margin: 4px 2px 4px 0
 QScrollBar::handle:vertical { background: %4; border-radius: 4px; min-height: 28px; }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }
 QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
+QScrollBar:horizontal { background: transparent; height: 8px; margin: 0px 4px 2px 4px; }
+QScrollBar::handle:horizontal { background: %4; border-radius: 4px; min-width: 28px; }
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0px; }
+QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal { background: transparent; }
 )")
         .arg(pal.muted.name(QColor::HexArgb), pal.text.name(QColor::HexArgb), pal.accent.name(QColor::HexArgb),
              pal.border.name(QColor::HexArgb), pal.accentHover.name(QColor::HexArgb), selBg);

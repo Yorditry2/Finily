@@ -37,8 +37,8 @@ private:
     enum class Zone {
         None,
         AutoToggle,
-        StyleBase, // StyleBase + [0..4]
-        FollowToggle = StyleBase + 8,
+        StyleBase, // StyleBase + [0..11] (todas las fuentes disponibles)
+        FollowToggle = StyleBase + 16,
         SizeMinus,
         SizePlus,
         LineMinus,

@@ -90,6 +90,21 @@ void paintSlimPen(QPainter& p, const InkPreset& preset, const QColor& ink) {
                                       {QPointF(28, 44), QPointF(16, 44), QPointF(5, 44)}, {QPointF(6, 34), QPointF(12, 26), QPointF(16, 17)}}), barrel);
         poly({{16, 17}, {20, 17}, {13, 44}, {5, 44}}, QColor(255, 255, 255, 30));
         top = 41.0;
+    } else if (preset.tip == int(PenTip::Pencil)) {
+        const QBrush wood = across({QColor("#C89B6E"), QColor("#E9C99F"), QColor("#D6AD7E"), QColor("#B1845A")});
+        poly({{22, 2}, {26.5, 13}, {17.5, 13}}, ink);
+        poly({{17.5, 13}, {26.5, 13}, {35, 42}, {9, 42}}, wood);
+        poly({{17.5, 13}, {21, 13}, {16, 42}, {9, 42}}, QColor(255, 255, 255, 38));
+        poly({{8, 41}, {36, 41}, {37, 46}, {7, 46}}, neck);
+        top = 45.0;
+    } else if (preset.tip == int(PenTip::Chalk)) {
+        poly({{13, 8}, {31, 8}, {33, 44}, {11, 44}}, ink);
+        poly({{13, 8}, {18.5, 8}, {17.5, 44}, {11, 44}}, QColor(255, 255, 255, 70));
+        p.fillRect(QRectF(15, 16, 3, 3), QColor(255, 255, 255, 110));
+        p.fillRect(QRectF(25, 25, 2.5, 2.5), QColor(255, 255, 255, 95));
+        p.fillRect(QRectF(20, 34, 3, 2), QColor(255, 255, 255, 85));
+        poly({{10, 42}, {34, 42}, {35, 47}, {9, 47}}, neck);
+        top = 46.0;
     } else if (preset.tip == int(PenTip::Calligraphy)) {
         const auto nib = [](QPointF tip, QPointF heel) {
             return outline({16.5, 1}, {{QPointF(17, 1), tip, tip}, {tip, tip, tip}, {QPointF(tip.x(), 12), QPointF(31.5, 16), QPointF(37, 22.5)},
@@ -142,6 +157,16 @@ void paintInkPreset(QPainter& p, const InkPreset& preset, const QColor& ink, boo
     } else if (preset.tip == int(PenTip::Ballpoint)) {
         shape({{15, 3}, {20.5, 24}, {20.5, 31}, {9.5, 31}, {9.5, 24}}, body, edge);
         shape({{15, 2.5}, {16.9, 9.5}, {13.1, 9.5}}, ink);
+    } else if (preset.tip == int(PenTip::Pencil)) {
+        shape({{15, 2.5}, {18.2, 11.5}, {11.8, 11.5}}, ink);
+        shape({{11.8, 11.5}, {18.2, 11.5}, {22, 31}, {8, 31}}, QColor("#E3C092"), edge);
+    } else if (preset.tip == int(PenTip::Chalk)) {
+        shape({{9.5, 6}, {20.5, 6}, {21.5, 26}, {8.5, 26}}, ink, edge);
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(255, 255, 255, 105));
+        p.drawEllipse(QPointF(12.5, 12.0), 1.2, 1.2);
+        p.drawEllipse(QPointF(17.5, 18.0), 1.1, 1.1);
+        shape({{7.5, 26}, {22.5, 26}, {23, 31}, {7, 31}}, body, edge);
     } else if (preset.tip == int(PenTip::Calligraphy)) {
         shape({{12, 12}, {18, 12}, {20.8, 24}, {20.8, 31}, {9.2, 31}, {9.2, 24}}, body, edge);
         shape({{12.2, 2.5}, {17.8, 5.5}, {17.8, 12}, {12.2, 12}}, ink);
