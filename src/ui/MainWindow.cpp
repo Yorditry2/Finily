@@ -375,6 +375,10 @@ void MainWindow::setupToolbarConnections() {
                 if (!renamed)
                     break;
                 moveCoverThumbnail(oldPath, target);
+                LibraryStore::migrateCoverSettings(oldPath, target);
+                LibraryStore::migrateMetadataForDocument(oldPath, target);
+                LibraryStore::invalidateCache(oldPath);
+                LibraryStore::invalidateCache(target);
                 m_canvas->setCurrentFilePath(target);
                 m_canvas->saveAutosave();
             }
@@ -1591,8 +1595,22 @@ void MainWindow::installShortcuts() {
     });
 
     // Pasos de la clase; es también lo que mandan los controles de diapositivas.
-    addShortcut(QKeySequence(Qt::Key_PageDown), [this] { m_toolbar->stepAudience(true); });
-    addShortcut(QKeySequence(Qt::Key_PageUp), [this] { m_toolbar->stepAudience(false); });
+    addShortcut(QKeySequence(Qt::Key_PageDown), [this] {
+        if (m_toolbar && m_toolbar->isAudienceVisible()) {
+            m_toolbar->stepAudience(true);
+        } else {
+            m_canvas->nextPage();
+            m_toolbar->refreshFromCanvas();
+        }
+    });
+    addShortcut(QKeySequence(Qt::Key_PageUp), [this] {
+        if (m_toolbar && m_toolbar->isAudienceVisible()) {
+            m_toolbar->stepAudience(false);
+        } else {
+            m_canvas->prevPage();
+            m_toolbar->refreshFromCanvas();
+        }
+    });
 
     // 1 a 7: los lápices del estuche, en su orden.
     for (int i = 0; i < 7; ++i) {
@@ -1671,7 +1689,7 @@ void MainWindow::installShortcuts() {
     addShortcut(QKeySequence("Ctrl+O"), [this] { m_toolbar->importPdfDialog(); });
     addShortcut(QKeySequence("Ctrl+E"), [this] { m_toolbar->exportPdfDialog(); });
     addShortcut(QKeySequence("Ctrl+K"), [this] { m_toolbar->searchElements(); });
-    addShortcut(QKeySequence("Ctrl+Shift+L"), [this] { m_canvas->insertLatexFormulaAtCenter(); });
+    addShortcut(QKeySequence("Ctrl+Shift+M"), [this] { m_canvas->insertLatexFormulaAtCenter(); });
 
     // Cuaderno .finily y pestañas (Ctrl+T / Ctrl+W / Ctrl+Tab)
     addShortcut(QKeySequence("Ctrl+N"), [this] { m_toolbar->newDocumentAction(); });
@@ -1692,15 +1710,7 @@ void MainWindow::installShortcuts() {
     addShortcut(QKeySequence("Ctrl+S"), [this] { m_toolbar->saveNotebookAction(); });
     addShortcut(QKeySequence("Ctrl+Shift+S"), [this] { m_toolbar->saveNotebookAsDialog(); });
 
-    // Páginas del cuaderno
-    addShortcut(QKeySequence("PgUp"), [this] {
-        m_canvas->prevPage();
-        m_toolbar->refreshFromCanvas();
-    });
-    addShortcut(QKeySequence("PgDown"), [this] {
-        m_canvas->nextPage();
-        m_toolbar->refreshFromCanvas();
-    });
+    // Páginas del cuaderno (Atajos Alt+Flecha configurables; PageUp/PageDown unificados arriba)
     auto syncPageNavShortcuts = [this](FloatingToolbar::PageNavDirection dir) {
         const bool vert = (dir == FloatingToolbar::PageNavDirection::Vertical);
         if (m_pagePrevAltShortcut) {

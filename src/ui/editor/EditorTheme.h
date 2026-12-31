@@ -338,11 +338,13 @@ public:
     void setRange(double minVal, double maxVal, double step = 1.0);
     void setValue(double value);
     double value() const { return m_value; }
+    bool isDragging() const { return m_dragging; }
     void setFillColor(const QColor& color); // sin color: acento
     void applyEditorTheme(bool dark);
 
 signals:
     void valueChanged(double value);
+    void released(double value);
 
 protected:
     void paintEvent(QPaintEvent*) override;

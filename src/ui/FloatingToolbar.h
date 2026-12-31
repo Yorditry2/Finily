@@ -107,6 +107,7 @@ public:
     bool presentationMode() const { return m_presentMode; }
     // La hoja limpia en otra ventana o pantalla, mientras aquí siguen las barras.
     void setAudienceVisible(bool visible);
+    bool isAudienceVisible() const { return !m_audience.isNull(); }
     // En la biblioteca los alumnos siguen viendo la última hoja, sin cerrar su ventana. Respeta una pausa del profesor.
     void setAudienceAway(bool away);
     // Muestra u oculta un paso; cuando no quedan, cambia de página. Nada si no hay alumnos mirando.

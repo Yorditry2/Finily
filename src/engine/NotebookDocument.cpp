@@ -225,7 +225,8 @@ void NotebookDocument::setTemplateScale(double scale) {
 }
 
 void NotebookDocument::setCoverStyle(CoverStyle cover) {
-    if (m_cover.colorIndex == cover.colorIndex && m_cover.iconIndex == cover.iconIndex)
+    if (m_cover.colorIndex == cover.colorIndex && m_cover.iconIndex == cover.iconIndex
+        && m_cover.designId == cover.designId)
         return;
     m_cover = cover;
     ++m_revision;
@@ -381,6 +382,18 @@ bool NotebookDocument::deletePages(QVector<int> indices, const Viewport& blankFa
         PageData blank;
         blank.viewport = blankFallbackViewport;
         m_pages.append(blank);
+    }
+    QSet<QString> aliveIds;
+    for (const auto& pg : std::as_const(m_pages)) {
+        if (!pg.id.isEmpty())
+            aliveIds.insert(pg.id);
+    }
+    for (auto& pg : m_pages) {
+        if (!pg.notesSourcePageId.isEmpty() && !aliveIds.contains(pg.notesSourcePageId))
+            pg.notesSourcePageId.clear();
+        pg.noteAnchors.removeIf([&](const NoteAnchor& na) {
+            return !na.targetPageId.isEmpty() && !aliveIds.contains(na.targetPageId);
+        });
     }
     m_currentPageIndex = std::clamp(current - removedBefore, 0, int(m_pages.size()) - 1);
     return true;
@@ -804,6 +817,9 @@ NotebookDocument::AutosaveJob NotebookDocument::prepareAutosave(
         active.images = currentPageOverride->images;
         active.texts = currentPageOverride->texts;
         active.noteAnchors = currentPageOverride->noteAnchors;
+        active.layers = currentPageOverride->layers;
+        active.activeLayerId = currentPageOverride->activeLayerId;
+        active.scenes = currentPageOverride->scenes;
     }
     job.writeNotebook = !job.notebookFile.isEmpty() && (isDirty() || forceNotebook);
     job.coverStillValid = !m_coverThumbDirty;

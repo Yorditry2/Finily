@@ -111,6 +111,10 @@ void CanvasWidget::afterPageLoaded(bool structureChanged) {
     m_lastLaserRect = {};
     m_mode = InteractionMode::None;
     m_tabletActive = false;
+    m_tabletTipDown = false;
+    m_tabletLiftRun = 0;
+    m_tabletPendingPress = false;
+    m_tabletPendingSamples.clear();
     m_hasActiveStroke = false;
     m_activeStroke = {};
     m_activePdfHighlightRects.clear();

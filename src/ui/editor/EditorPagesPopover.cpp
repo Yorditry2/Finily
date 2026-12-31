@@ -94,6 +94,13 @@ public:
 
     qreal pagesHeight() const { return (m_src.count + cols() - 1) / cols() * lineH() + 12.0; }
 
+    QString pageTitle(int page) const {
+        if (!m_src.page || page < 0 || page >= m_src.count)
+            return {};
+        const PageData* pg = m_src.page(page);
+        return pg ? pg->title : QString();
+    }
+
     void showIndex(bool index, bool keep = false) {
         cancelDrag();
         m_index = index;
@@ -758,7 +765,7 @@ void EditorPagesPopover::editTag(int page) {
     if (page < 0 || page >= m_count)
         return;
     m_taggingPage = page;
-    m_tagEdit->clear();
+    m_tagEdit->setText(m_list->pageTitle(page));
     showFoot(Foot::Tag);
     m_tagEdit->setFocus();
     m_tagEdit->selectAll();

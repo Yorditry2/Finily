@@ -62,10 +62,24 @@ void CanvasWidget::eraseMedia(const QPointF& world, bool area) {
         return pointDistance(local, nearest) <= radius;
     };
     bool changed = false;
-    if (m_eraserTargets.images)
-        changed = m_doc.images().removeIf([&](const ImageItem& i) {
-            return !i.locked && !i.baseLayer && !i.isPdfPage && isLayerEditable(i.layerId) && hit(i.rect, i.rotationDeg);
+    if (m_eraserTargets.images) {
+        QSet<QString> removedImageIds;
+        const bool removedImages = m_doc.images().removeIf([&](const ImageItem& i) {
+            const bool drop = !i.locked && !i.baseLayer && !i.isPdfPage && isLayerEditable(i.layerId) && hit(i.rect, i.rotationDeg);
+            if (drop)
+                removedImageIds.insert(i.id);
+            return drop;
         }) > 0;
+        if (removedImages) {
+            const bool hadLasso = hasLassoSelection();
+            m_selectedImageIds.subtract(removedImageIds);
+            if (removedImageIds.contains(m_selectedImageId))
+                m_selectedImageId.clear();
+            if (hadLasso)
+                m_lassoBounds = hasLassoSelection() ? lassoSelectionBounds() : QRectF();
+            changed = true;
+        }
+    }
     if (m_eraserTargets.ink) {
         if (area) {
             changed |= m_doc.texts().removeIf([&](const TextItem& t) {
@@ -152,9 +166,16 @@ void CanvasWidget::eraseArea() {
     }) > 0;
     if (removeCalcResultsForStrokes(removedStrokeIds))
         m_erasedAnything = true;
-    if (m_doc.shapes().removeIf([&](const ShapeItem& s) {
+    QVector<ShapeItem> removedShapes;
+    for (const ShapeItem& s : std::as_const(m_doc.shapes())) {
+        if (!s.locked && !s.baseLayer && isLayerEditable(s.layerId) && shapes.contains(s.id))
+            removedShapes.append(s);
+    }
+    if (!removedShapes.isEmpty()) {
+        m_doc.shapes().removeIf([&](const ShapeItem& s) {
             return !s.locked && !s.baseLayer && isLayerEditable(s.layerId) && shapes.contains(s.id);
-        })) {
+        });
+        removeOrphanAngles(m_doc.shapes(), removedShapes, m_doc.viewport().zoom);
         updateShapeLinks(m_doc.shapes(), m_snapshotBeforeErase.shapes, {});
         m_erasedAnything = true;
     }
@@ -244,6 +265,7 @@ void CanvasWidget::trimHighlights(const QPointF& from, const QPointF& to) {
     const double radius = m_eraserSize / 2.0;
     QVector<Stroke> next;
     QSet<QString> removed;
+    double maxStrokeSize = 0.0;
     const auto& strokes = std::as_const(m_doc).strokes();
     for (qsizetype i = 0; i < strokes.size(); ++i) {
         const Stroke& stroke = strokes[i];
@@ -252,6 +274,7 @@ void CanvasWidget::trimHighlights(const QPointF& from, const QPointF& to) {
             if (removed.isEmpty())
                 next = strokes.mid(0, i);
             removed.insert(stroke.id);
+            maxStrokeSize = std::max(maxStrokeSize, stroke.size);
             next += *pieces;
         } else if (!removed.isEmpty()) {
             next.append(stroke);
@@ -263,7 +286,7 @@ void CanvasWidget::trimHighlights(const QPointF& from, const QPointF& to) {
         clearSelection();
     m_doc.strokes() = std::move(next);
     m_erasedAnything = true;
-    const double margin = radius + 2.0 / std::max(0.05, m_doc.viewport().zoom);
+    const double margin = radius + std::max(radius, maxStrokeSize) + 2.0 / std::max(0.05, m_doc.viewport().zoom);
     invalidateStaticRegion(QRectF(from, to).normalized().adjusted(-margin, -margin, margin, margin));
 }
 
@@ -437,7 +460,7 @@ void CanvasWidget::applyEraseAt(const QPointF& worldPos, bool trimToIntersection
 
     const bool hadSelection = hasSelection();
     if (changed) {
-        if (!removedShapeIds.isEmpty() && m_eraserMode == EraserMode::Stroke) {
+        if (!removedShapeIds.isEmpty()) {
             QVector<ShapeItem> removed;
             for (const ShapeItem& s : std::as_const(m_doc.shapes()))
                 if (removedShapeIds.contains(s.id))

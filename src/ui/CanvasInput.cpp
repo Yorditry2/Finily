@@ -104,6 +104,7 @@ void CanvasWidget::dropInteractionSnapshots() {
     m_snapshotBeforeImageEdit = {};
     m_snapshotBeforeTextEdit = {};
     m_snapshotBeforeLassoTransform = {};
+    m_snapshotBeforeErase = {};
     m_styleBefore.reset();
 }
 
@@ -168,6 +169,8 @@ void CanvasWidget::cancelInteraction() {
     m_pdfHighlightLatched = false;
     m_activePdfHighlightRects.clear();
     m_lassoPreviewDelta = QPointF();
+    m_lassoCommittedDelta = QPointF();
+    m_lassoHasPartialLinks = false;
     m_mode = InteractionMode::None;
     dropInteractionSnapshots();
     m_erasedAnything = false;
@@ -553,6 +556,53 @@ void CanvasWidget::moveInput(const QPointF& screenPos,
         return;
     case InteractionMode::LassoMove: {
         const QPointF rawDelta = world - m_lassoDragStartWorld;
+        if (m_lassoHasPartialLinks) {
+            auto& strokes = m_doc.strokes();
+            auto& shapes = m_doc.shapes();
+            auto& texts = m_doc.texts();
+            auto& images = m_doc.images();
+            strokes = m_snapshotBeforeLassoTransform.strokes;
+            shapes = m_snapshotBeforeLassoTransform.shapes;
+            texts = m_snapshotBeforeLassoTransform.texts;
+            images = m_snapshotBeforeLassoTransform.images;
+            const QRectF origBounds = computeSelectionBounds(strokes, shapes, m_selectedStrokeIds, m_selectedShapeIds);
+            QRectF snapBounds = origBounds;
+            auto addSnapRect = [&](const QRectF& r) {
+                if (!r.isEmpty())
+                    snapBounds = snapBounds.isNull() ? r : snapBounds.united(r);
+            };
+            for (const auto& t : texts) {
+                if (!t.locked && m_selectedTextIds.contains(t.id))
+                    addSnapRect(t.bounds.isValid() ? t.bounds : computeTextWorldBounds(t));
+            }
+            for (const auto& img : images) {
+                if (!img.locked && !img.isPdfPage && m_selectedImageIds.contains(img.id))
+                    addSnapRect(img.rect);
+            }
+            const auto snap = snapMovingBoxWithGuides(
+                snapBounds.translated(rawDelta),
+                buildBoxSnapContext(m_selectedShapeIds, m_selectedTextIds, m_selectedImageIds,
+                                    mods.testFlag(Qt::AltModifier)));
+            const QPointF delta = rawDelta + snap.delta;
+            translateSelection(strokes, shapes, m_selectedStrokeIds, m_selectedShapeIds, delta);
+            for (auto& text : texts) {
+                if (!text.locked && m_selectedTextIds.contains(text.id)) {
+                    text.pos += delta;
+                    text.bounds.translate(delta);
+                }
+            }
+            for (auto& image : images) {
+                if (!image.locked && !image.isPdfPage && m_selectedImageIds.contains(image.id))
+                    image.rect.translate(delta);
+            }
+            updateLinkedPreview(m_snapshotBeforeLassoTransform.shapes, m_selectedShapeIds);
+            m_lassoBounds = lassoSelectionBounds();
+            m_lassoCommittedDelta = delta;
+            m_lassoPreviewDelta = QPointF();
+            m_activeGuides = snap.guides;
+            invalidateStaticCache();
+            return;
+        }
         const auto snap = snapMovingBoxWithGuides(
             m_lassoBounds.translated(rawDelta),
             buildBoxSnapContext(m_selectedShapeIds, m_selectedTextIds, m_selectedImageIds,
@@ -689,7 +739,7 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
         }
         moveText(world, mods);
         if (pointDistance(world, m_textDragStartWorld) * zoom > 0.01) {
-            if (m_textHandleIndex >= 0)
+            if (m_textHandleIndex >= 0 && m_textHandleIndex < 4)
                 writeAppSetting(QStringLiteral("text/fontSize"), m_lastTextFontSize);
             pushUndoSnapshot(m_snapshotBeforeTextEdit);
             documentChanged = true;
@@ -698,7 +748,7 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
         invalidateStaticCache();
         break;
     case InteractionMode::LassoDraw: {
-        if (m_tool == ToolType::Select || m_touchSelectionActive) {
+        if (m_tool == ToolType::Select || m_touchSelectionActive || m_lassoRectMode) {
             const QRectF selR = QRectF(m_lassoRectOrigin, world).normalized();
             m_lassoPolygon = QPolygonF({selR.topLeft(), selR.topRight(), selR.bottomRight(), selR.bottomLeft()});
         } else if (m_lassoPolygon.isEmpty() || pointDistance(world, m_lassoPolygon.back()) > 0.001) {
@@ -730,7 +780,7 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
                 m_selectedShapeIds.remove(shape.id);
         }
         if (filter.ink && m_lassoPolygon.size() >= 3) {
-            const bool isRectSelect = (m_tool == ToolType::Select || m_touchSelectionActive);
+            const bool isRectSelect = (m_tool == ToolType::Select || m_touchSelectionActive || m_lassoRectMode);
             const QRectF selR = m_lassoPolygon.boundingRect();
             for (const auto& text : texts) {
                 if (text.baseLayer || !isLayerEditable(text.layerId))
@@ -861,23 +911,28 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
         break;
     }
     case InteractionMode::LassoMove: {
-        const QPointF delta = m_lassoPreviewDelta;
+        const bool hadPartialLinks = std::exchange(m_lassoHasPartialLinks, false);
+        const QPointF delta = hadPartialLinks ? std::exchange(m_lassoCommittedDelta, QPointF())
+                                              : m_lassoPreviewDelta;
         m_lassoPreviewDelta = QPointF();
+        m_lassoCommittedDelta = QPointF();
         if (std::hypot(delta.x(), delta.y()) * zoom > 0.01) {
             auto& strokes = m_doc.strokes();
             auto& shapes = m_doc.shapes();
             auto& texts = m_doc.texts();
             auto& images = m_doc.images();
-            translateSelection(strokes, shapes, m_selectedStrokeIds, m_selectedShapeIds, delta);
-            for (auto& text : texts) {
-                if (!text.locked && m_selectedTextIds.contains(text.id)) {
-                    text.pos += delta;
-                    text.bounds.translate(delta);
+            if (!hadPartialLinks) {
+                translateSelection(strokes, shapes, m_selectedStrokeIds, m_selectedShapeIds, delta);
+                for (auto& text : texts) {
+                    if (!text.locked && m_selectedTextIds.contains(text.id)) {
+                        text.pos += delta;
+                        text.bounds.translate(delta);
+                    }
                 }
-            }
-            for (auto& image : images) {
-                if (!image.locked && m_selectedImageIds.contains(image.id)) {
-                    image.rect.translate(delta);
+                for (auto& image : images) {
+                    if (!image.locked && !image.isPdfPage && m_selectedImageIds.contains(image.id)) {
+                        image.rect.translate(delta);
+                    }
                 }
             }
             if (!m_selectedShapeIds.isEmpty())
@@ -885,6 +940,12 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
             m_lassoBounds = lassoSelectionBounds();
             pushUndoSnapshot(m_snapshotBeforeLassoTransform);
             documentChanged = true;
+        } else if (hadPartialLinks) {
+            m_doc.strokes() = m_snapshotBeforeLassoTransform.strokes;
+            m_doc.shapes() = m_snapshotBeforeLassoTransform.shapes;
+            m_doc.texts() = m_snapshotBeforeLassoTransform.texts;
+            m_doc.images() = m_snapshotBeforeLassoTransform.images;
+            m_lassoBounds = lassoSelectionBounds();
         }
         invalidateStaticCache();
         break;

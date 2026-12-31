@@ -71,6 +71,7 @@ void CanvasWidget::startShapeEdit(const ShapeItem& shape, InteractionMode mode, 
     m_shapeDragOriginalVertices = shape.vertices;
     m_shapeDragOriginalKind = shape.kind;
     m_shapeDragOriginalDimensionGap = shape.dimensionGap;
+    m_lastShapeDirtyRect = shapeScreenDirtyRect(shape);
     m_mode = mode;
     invalidateStaticCache();
     emit stateChanged();
@@ -96,8 +97,89 @@ void CanvasWidget::startImageEdit(const ImageItem& image, int handle) {
 }
 
 void CanvasWidget::startSelectionTransform(int handle, const QPointF& world) {
+    bool hasUnlocked = !m_selectedStrokeIds.isEmpty();
+    if (!hasUnlocked) {
+        for (const auto& s : m_doc.shapes()) {
+            if (m_selectedShapeIds.contains(s.id) && !s.locked) {
+                hasUnlocked = true;
+                break;
+            }
+        }
+    }
+    if (!hasUnlocked) {
+        for (const auto& im : m_doc.images()) {
+            if (m_selectedImageIds.contains(im.id) && !im.isPdfPage && !im.locked) {
+                hasUnlocked = true;
+                break;
+            }
+        }
+    }
+    if (!hasUnlocked) {
+        for (const auto& t : m_doc.texts()) {
+            if (m_selectedTextIds.contains(t.id) && !t.locked) {
+                hasUnlocked = true;
+                break;
+            }
+        }
+    }
+    if (!hasUnlocked) {
+        m_mode = InteractionMode::None;
+        return;
+    }
+
     m_lassoHandleIndex = handle;
     m_lassoPreviewDelta = QPointF();
+    m_lassoCommittedDelta = QPointF();
+    m_lassoHasPartialLinks = false;
+    if (!m_selectedShapeIds.isEmpty()) {
+        const auto& shapes = m_doc.shapes();
+        auto isBoundaryLocked = [&](const QString& bid) {
+            for (const auto& cand : shapes) {
+                if (cand.id == bid)
+                    return cand.locked;
+            }
+            return false;
+        };
+        for (const auto& s : shapes) {
+            if (m_selectedShapeIds.contains(s.id))
+                continue;
+            if (s.kind == ShapeKind::ShadedRegion && !s.shadeBoundary.isEmpty()) {
+                bool touchesSel = false;
+                bool rigid = !s.locked;
+                for (auto it = s.shadeBoundary.keyBegin(); it != s.shadeBoundary.keyEnd(); ++it) {
+                    if (m_selectedShapeIds.contains(*it))
+                        touchesSel = true;
+                    else
+                        rigid = false;
+                    if (isBoundaryLocked(*it))
+                        rigid = false;
+                }
+                if (touchesSel && !rigid) {
+                    m_lassoHasPartialLinks = true;
+                    break;
+                }
+            } else if (!s.attachments.isEmpty()) {
+                bool touchesSel = false;
+                const bool attachableKind = (s.kind == ShapeKind::AngleMarker
+                                             || s.kind == ShapeKind::RightAngle
+                                             || isEdgeMark(s)
+                                             || isHighlightOverlay(s));
+                bool rigid = attachableKind && !s.locked;
+                for (const auto& att : s.attachments) {
+                    if (att.targetId.isEmpty())
+                        continue;
+                    if (m_selectedShapeIds.contains(att.targetId))
+                        touchesSel = true;
+                    else
+                        rigid = false;
+                }
+                if (touchesSel && !rigid) {
+                    m_lassoHasPartialLinks = true;
+                    break;
+                }
+            }
+        }
+    }
     m_moveLayer = {};
     m_snapshotBeforeLassoTransform = currentSnapshot();
     m_lassoDragStartWorld = world;

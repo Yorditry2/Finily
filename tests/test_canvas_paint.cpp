@@ -4909,6 +4909,281 @@ private slots:
         c.setDesktopPointerVisible(true);
         QVERIFY(c.desktopPointerVisible());
     }
+
+    void phase1UndoThemeAndLayers() {
+        const ScopedTestPaths paths;
+        CanvasWidget c;
+        c.resize(640, 480);
+        c.newDocument();
+        c.setPageFormat(PageFormat::Infinite);
+        c.setViewport({0.0, 0.0, 1.0});
+        c.setThemeId(ThemeId::PaperLight);
+        c.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&c));
+
+        // Dibujar un trazo y comprobar que setCustomBackground y setThemeId conservan Undo.
+        c.setTool(ToolType::Pen);
+        mouse(c, QEvent::MouseButtonPress, {100, 100});
+        mouse(c, QEvent::MouseMove, {220, 100});
+        mouse(c, QEvent::MouseButtonRelease, {220, 100});
+        QVERIFY(c.canUndo());
+        QCOMPARE(c.pageDataAt(0)->strokes.size(), 1);
+
+        c.setCustomBackground(QColor("#FEF3C7"));
+        QVERIFY(c.canUndo());
+        c.setThemeId(ThemeId::DarkBoard);
+        QVERIFY(c.canUndo());
+        c.undo();
+        QCOMPARE(c.pageDataAt(0)->strokes.size(), 0);
+        c.redo();
+        QCOMPARE(c.pageDataAt(0)->strokes.size(), 1);
+
+        // setLayerOpacity marca sucio y soporta Undo.
+        const QString baseLayer = c.activeLayerId();
+        c.setThemeId(ThemeId::PaperLight);
+        QVERIFY(c.setLayerOpacity(baseLayer, 0.45, false));
+        QVERIFY(c.hasUnsavedChanges());
+        QVERIFY(c.canUndo());
+        QVERIFY(std::abs(c.currentLayers().first().opacity - 0.45) < 1e-3);
+        c.undo();
+        QVERIFY(std::abs(c.currentLayers().first().opacity - 1.0) < 1e-3);
+
+        // setLayerLocked invalida caché estática y mantiene visible el objeto antes seleccionado.
+        c.setTool(ToolType::Shape);
+        c.setShapeKind(ShapeKind::Rectangle);
+        c.setInkColor(QColor("#DC2626"));
+        c.setStrokeSize(6.0);
+        const QImage blank = frame(c);
+        mouse(c, QEvent::MouseButtonPress, {180, 180});
+        mouse(c, QEvent::MouseMove, {340, 280});
+        mouse(c, QEvent::MouseButtonRelease, {340, 280});
+        QCOMPARE(c.pageDataAt(0)->shapes.size(), 1);
+        QVERIFY(c.hasSelectedShape());
+        const QString lId = c.activeLayerId();
+        QVERIFY(c.setLayerLocked(lId, true));
+        QVERIFY(!c.hasSelection());
+        const QImage afterLock = frame(c);
+        int diffPx = 0;
+        for (int y = 170; y <= 290; ++y)
+            for (int x = 170; x <= 350; ++x)
+                if (afterLock.pixel(x, y) != blank.pixel(x, y))
+                    ++diffPx;
+        QVERIFY2(diffPx > 200, "Selected shape vanished after locking layer");
+    }
+
+    void phase1DragGhostPartialLinksAndFlip() {
+        const ScopedTestPaths paths;
+        CanvasWidget c;
+        c.resize(700, 500);
+        c.newDocument();
+        c.setPageFormat(PageFormat::Infinite);
+        c.setViewport({0.0, 0.0, 1.0});
+        c.setThemeId(ThemeId::PaperLight);
+        c.setBackgroundTemplate(BackgroundTemplate::Blank);
+        c.setSmartGuidesEnabled(false);
+        c.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&c));
+
+        const QImage blank = frame(c);
+
+        // Crear un rectángulo y arrastrarlo en un solo paso: no debe quedar fantasma en el borde inicial.
+        c.setTool(ToolType::Shape);
+        c.setShapeKind(ShapeKind::Rectangle);
+        c.setInkColor(QColor("#2563EB"));
+        c.setStrokeSize(5.0);
+        mouse(c, QEvent::MouseButtonPress, {80, 80});
+        mouse(c, QEvent::MouseMove, {180, 160});
+        mouse(c, QEvent::MouseButtonRelease, {180, 160});
+        QCOMPARE(c.pageDataAt(0)->shapes.size(), 1);
+
+        c.setTool(ToolType::Select);
+        mouse(c, QEvent::MouseButtonPress, {130, 80});
+        mouse(c, QEvent::MouseMove, {330, 200});
+        const QImage midDrag = frame(c);
+        int ghostPx = 0;
+        for (int y = 74; y <= 86; ++y)
+            for (int x = 90; x <= 170; ++x)
+                if (midDrag.pixel(x, y) != blank.pixel(x, y))
+                    ++ghostPx;
+        mouse(c, QEvent::MouseButtonRelease, {330, 200});
+        QCOMPARE(ghostPx, 0);
+
+        // Relleno de triángulo sobrevive a voltear horizontalmente (winding invertido).
+        c.newDocument();
+        c.setPageFormat(PageFormat::Infinite);
+        c.setViewport({0.0, 0.0, 1.0});
+        c.setThemeId(ThemeId::PaperLight);
+        c.setBackgroundTemplate(BackgroundTemplate::Blank);
+        ShapeItem tri;
+        tri.id = QStringLiteral("tri_1");
+        tri.kind = ShapeKind::Triangle;
+        tri.closed = true;
+        tri.size = 4.0;
+        tri.color = QColor("#111827");
+        tri.vertices = {{200, 100}, {320, 260}, {140, 260}};
+        tri.bounds = computeShapeBounds(tri);
+        auto shade = shadedRegionForShape(tri, QColor("#22C55E"), ShadePattern::Solid);
+        QVERIFY(shade.has_value());
+        PageData items;
+        items.shapes = {tri, *shade};
+        QVERIFY(c.placeItems(items, {230, 180}));
+        c.selectAll();
+        c.flipSelectionHorizontal();
+        bool foundShade = false;
+        for (const ShapeItem& s : c.pageDataAt(0)->shapes) {
+            if (s.kind == ShapeKind::ShadedRegion) {
+                foundShade = true;
+                QVERIFY(s.shadeVisible);
+                QVERIFY(!s.vertices.isEmpty());
+            }
+        }
+        QVERIFY(foundShade);
+
+        // Subcaso A: marca de congruencia rígida se dibuja en vivo durante LassoMove y sin doble traslación.
+        c.newDocument();
+        c.setPageFormat(PageFormat::Infinite);
+        c.setViewport({0.0, 0.0, 1.0});
+        c.setThemeId(ThemeId::PaperLight);
+        c.setBackgroundTemplate(BackgroundTemplate::Blank);
+        c.setSmartGuidesEnabled(false);
+        ShapeItem ln;
+        ln.id = QStringLiteral("ln_a");
+        ln.kind = ShapeKind::Line;
+        ln.size = 4.0;
+        ln.color = QColor("#111827");
+        ln.vertices = {{120, 150}, {280, 150}};
+        ln.bounds = computeShapeBounds(ln);
+        PageData rigidItems;
+        rigidItems.shapes = {ln};
+        QVERIFY(c.placeItems(rigidItems, {200, 150}));
+        c.setInkColor(QColor("#DC2626"));
+        c.stampCongruenceMarkAt(QPointF(200, 150), edgeMarkLabel(EdgeMarkKind::Tick1));
+        QPointF markBefore;
+        QString placedLnId;
+        for (const ShapeItem& s : c.pageDataAt(0)->shapes) {
+            if (isEdgeMark(s))
+                markBefore = s.bounds.center();
+            else if (s.kind == ShapeKind::Line)
+                placedLnId = s.id;
+        }
+        QVERIFY(!markBefore.isNull());
+        QVERIFY(!placedLnId.isEmpty());
+        // Seleccionar solo la recta (sin la marca) usando lazo que cruza su extremo izquierdo.
+        c.setTool(ToolType::Lasso);
+        c.setLassoRectMode(true);
+        mouse(c, QEvent::MouseButtonPress, {110, 130});
+        mouse(c, QEvent::MouseMove, {160, 170});
+        mouse(c, QEvent::MouseButtonRelease, {160, 170});
+        QVERIFY(c.hasLassoSelection());
+        const QPointF startA(140, 150);
+        const QImage beforeDragA = frame(c);
+        mouse(c, QEvent::MouseButtonPress, startA);
+        mouse(c, QEvent::MouseMove, startA + QPointF(80, 0));
+        const QImage midDragA = frame(c);
+        auto redBounds = [](const QImage& img) {
+            QRect r;
+            for (int y = 0; y < img.height(); ++y)
+                for (int x = 0; x < img.width(); ++x) {
+                    const QColor col = img.pixelColor(x, y);
+                    if (col.red() > 160 && col.green() < 100 && col.blue() < 100)
+                        r |= QRect(x, y, 1, 1);
+                }
+            return r;
+        };
+        const QRect redBeforeRect = redBounds(beforeDragA);
+        const QRect redMidRect = redBounds(midDragA);
+        QVERIFY(!redBeforeRect.isEmpty());
+        QVERIFY(!redMidRect.isEmpty());
+        QCOMPARE(redMidRect.left(), redBeforeRect.left() + 80);
+        QCOMPARE(redMidRect.right(), redBeforeRect.right() + 80);
+        mouse(c, QEvent::MouseButtonRelease, startA + QPointF(80, 0));
+        QPointF markAfter;
+        for (const ShapeItem& s : c.pageDataAt(0)->shapes)
+            if (isEdgeMark(s))
+                markAfter = s.bounds.center();
+        QVERIFY2(QLineF(markAfter - markBefore, QPointF(80, 0)).length() < 2.0,
+                 qPrintable(QStringLiteral("mark jumped: %1,%2 -> %3,%4")
+                                .arg(markBefore.x()).arg(markBefore.y())
+                                .arg(markAfter.x()).arg(markAfter.y())));
+
+        // Subcaso B: LassoMove con enlace parcial (ShadedRegion entre rectángulo y recta) se actualiza en vivo.
+        c.newDocument();
+        c.setPageFormat(PageFormat::Infinite);
+        c.setViewport({0.0, 0.0, 1.0});
+        c.setThemeId(ThemeId::PaperLight);
+        c.setBackgroundTemplate(BackgroundTemplate::Blank);
+        c.setSmartGuidesEnabled(false);
+        ShapeItem box;
+        box.id = QStringLiteral("box_1");
+        box.kind = ShapeKind::Rectangle;
+        box.closed = true;
+        box.size = 4.0;
+        box.vertices = {{100, 100}, {240, 220}};
+        box.bounds = computeShapeBounds(box);
+        ShapeItem divider;
+        divider.id = QStringLiteral("div_1");
+        divider.kind = ShapeKind::Line;
+        divider.size = 4.0;
+        divider.vertices = {{180, 80}, {180, 240}};
+        divider.bounds = computeShapeBounds(divider);
+        const auto partialShade = shadedRegionAt(QPointF(140, 160), {box, divider}, QColor("#F59E0B"), ShadePattern::Solid);
+        QVERIFY(partialShade.has_value());
+        QVERIFY(partialShade->shadeBoundary.size() >= 2);
+        PageData pItems;
+        pItems.shapes = {box, divider, *partialShade};
+        QVERIFY(c.placeItems(pItems, {170, 160}));
+        const auto boxNow = [&]() -> const ShapeItem* {
+            for (const auto& s : c.pageDataAt(0)->shapes)
+                if (s.kind == ShapeKind::Rectangle)
+                    return &s;
+            return nullptr;
+        };
+        const auto shadeNow = [&]() -> const ShapeItem* {
+            for (const auto& s : c.pageDataAt(0)->shapes)
+                if (s.kind == ShapeKind::ShadedRegion)
+                    return &s;
+            return nullptr;
+        };
+        QVERIFY(boxNow() && shadeNow());
+        const QRectF boxBefore = boxNow()->bounds;
+        const QRectF shadeBefore = shadeNow()->bounds;
+        // Lazo solo sobre la esquina superior izquierda del rectángulo, sin tocar la recta divisoria (x=180) ni el centro del relleno.
+        c.setTool(ToolType::Lasso);
+        c.setLassoRectMode(true);
+        mouse(c, QEvent::MouseButtonPress, {boxBefore.left() - 15.0, boxBefore.top() - 15.0});
+        mouse(c, QEvent::MouseMove, {boxBefore.left() + 25.0, boxBefore.top() + 25.0});
+        mouse(c, QEvent::MouseButtonRelease, {boxBefore.left() + 25.0, boxBefore.top() + 25.0});
+        QVERIFY(c.hasLassoSelection());
+        const QPointF startB(boxBefore.left() + 5.0, boxBefore.center().y());
+        mouse(c, QEvent::MouseButtonPress, startB);
+        mouse(c, QEvent::MouseMove, startB + QPointF(20, 0));
+        const QRectF shadeDuring = shadeNow()->bounds;
+        mouse(c, QEvent::MouseButtonRelease, startB + QPointF(20, 0));
+        const QRectF boxAfter = boxNow()->bounds;
+        QVERIFY2(std::abs(shadeDuring.left() - (shadeBefore.left() + 20.0)) < 2.0,
+                 qPrintable(QStringLiteral("partial shade did not update live: %1 -> %2")
+                                .arg(shadeBefore.left()).arg(shadeDuring.left())));
+        QVERIFY2(std::abs(boxAfter.left() - (boxBefore.left() + 20.0)) < 1.0,
+                 qPrintable(QStringLiteral("box double-translated: %1 -> %2")
+                                .arg(boxBefore.left()).arg(boxAfter.left())));
+    }
+
+    void phase1PagesPopoverEditTagPrefillsTitle() {
+        EditorPagesPopover pop;
+        PageData p0;
+        p0.title = QStringLiteral("Introducción");
+        EditorPagesPopover::Source src;
+        src.count = 1;
+        src.current = 0;
+        src.page = [&](int i) -> const PageData* { return i == 0 ? &p0 : nullptr; };
+        pop.load(src, 420);
+        pop.editTag(0);
+        const auto edits = pop.findChildren<QLineEdit*>();
+        const bool foundPrefilled = std::any_of(edits.cbegin(), edits.cend(), [](QLineEdit* e) {
+            return e && e->text() == QStringLiteral("Introducción");
+        });
+        QVERIFY2(foundPrefilled, "editTag did not prefill existing page title");
+    }
 };
 
 QTEST_MAIN(TestCanvasPaint)

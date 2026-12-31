@@ -62,6 +62,12 @@ public:
     bool origItalic = false;
     QColor origColor;
     double origWrapWidth = 0.0;
+    TextAlign origAlign = TextAlign::Left;
+    TextListKind origListKind = TextListKind::None;
+    TextEffect origEffect = TextEffect::None;
+    QColor origEffectColor;
+    double origLineHeight = 1.22;
+    double origLetterSpacing = 0.0;
     QString origText;
     QString editingId; // id del TextItem existente que se edita (vacío si es nuevo)
     int minEditorWidth = 180;

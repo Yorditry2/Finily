@@ -142,8 +142,8 @@ bool CanvasWidget::tryBeginLassoTool(const QPointF& world) {
 }
 
 void CanvasWidget::moveLassoDraw(const QPointF& world) {
-    if (m_tool == ToolType::Select || m_touchSelectionActive) {
-        const QRectF r(m_lassoRectOrigin, world);
+    if (m_tool == ToolType::Select || m_touchSelectionActive || m_lassoRectMode) {
+        const QRectF r = QRectF(m_lassoRectOrigin, world).normalized();
         m_lassoPolygon = QPolygonF{r.topLeft(), r.topRight(), r.bottomRight(), r.bottomLeft()};
     } else if (m_lassoPolygon.isEmpty()
                || pointDistance(world, m_lassoPolygon.back()) * m_doc.viewport().zoom > 1.0) {
@@ -257,8 +257,12 @@ void CanvasWidget::moveLassoTransform(const QPointF& world) {
                     const QPointF oldCenter = text.bounds.center();
                     const QPointF newCenter =
                         m_lassoTransformCenter + (oldCenter - m_lassoTransformCenter) * scale;
+                    const double origFontSize = text.fontSize;
                     text.fontSize = std::clamp(text.fontSize * scale, 6.0, 240.0);
-                    text.pos = m_lassoTransformCenter + (text.pos - m_lassoTransformCenter) * scale;
+                    const double appliedScale = origFontSize > 1e-6 ? text.fontSize / origFontSize : scale;
+                    if (text.wrapWidth > 0.0)
+                        text.wrapWidth = std::clamp(text.wrapWidth * appliedScale, 40.0, 20000.0);
+                    text.pos = m_lassoTransformCenter + (text.pos - m_lassoTransformCenter) * appliedScale;
                     text.bounds = textBounds(text);
                     const QPointF drift = newCenter - text.bounds.center();
                     text.pos += drift;

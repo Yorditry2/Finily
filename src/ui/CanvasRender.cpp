@@ -2,6 +2,7 @@
 #include "CanvasWidgetInternal.h"
 #include "GpuCanvasSurface.h"
 #include "PointerLibrary.h"
+#include "core/ShapeProtocols.h"
 #include "editor/EditorTheme.h"
 #include "engine/GeometryEngine.h"
 #include "engine/InkEngine.h"
@@ -53,11 +54,43 @@ bool hasSelectedHighlightStroke(const QVector<Stroke>& strokes, const QSet<QStri
     });
 }
 
-// Un relleno viaja con lo elegido si todo su contorno lo está (no se elige: está bloqueado).
-bool shadeFollows(const ShapeItem& s, const QSet<QString>& selectedIds) {
-    return s.kind == ShapeKind::ShadedRegion && !s.shadeBoundary.isEmpty()
-        && std::all_of(s.shadeBoundary.keyBegin(), s.shadeBoundary.keyEnd(),
-                       [&](const QString& id) { return selectedIds.contains(id); });
+// Un relleno viaja con lo elegido si no está bloqueado y todo su contorno (también desbloqueado) lo está.
+bool shadeFollows(const ShapeItem& s, const QSet<QString>& selectedIds,
+                  const QVector<ShapeItem>& shapes) {
+    if (s.kind != ShapeKind::ShadedRegion || s.locked || s.shadeBoundary.isEmpty()
+        || selectedIds.isEmpty())
+        return false;
+    for (auto it = s.shadeBoundary.keyBegin(); it != s.shadeBoundary.keyEnd(); ++it) {
+        if (!selectedIds.contains(*it))
+            return false;
+        for (const auto& candidate : shapes) {
+            if (candidate.id == *it && candidate.locked)
+                return false;
+        }
+    }
+    return true;
+}
+
+bool isRigidlyAttachedToSelected(const ShapeItem& sh, const QSet<QString>& selectedIds) {
+    if (sh.locked || selectedIds.isEmpty() || sh.attachments.isEmpty())
+        return false;
+    const bool attachableKind = (sh.kind == ShapeKind::AngleMarker
+                                 || sh.kind == ShapeKind::RightAngle
+                                 || isEdgeMark(sh)
+                                 || isHighlightOverlay(sh));
+    if (!attachableKind)
+        return false;
+    return std::all_of(sh.attachments.cbegin(), sh.attachments.cend(),
+                       [&](const ShapeAttachment& att) {
+                           return !att.targetId.isEmpty() && selectedIds.contains(att.targetId);
+                       });
+}
+
+QSet<QString> effectiveSelectedShapes(const QSet<QString>& multiIds, const QString& singleId) {
+    QSet<QString> out = multiIds;
+    if (!singleId.isEmpty())
+        out.insert(singleId);
+    return out;
 }
 
 bool hasSelectedShadedRegion(const QVector<ShapeItem>& shapes,
@@ -65,10 +98,10 @@ bool hasSelectedShadedRegion(const QVector<ShapeItem>& shapes,
                              const QString& selectedShapeId) {
     if (selectedIds.isEmpty() && selectedShapeId.isEmpty())
         return false;
+    const QSet<QString> effective = effectiveSelectedShapes(selectedIds, selectedShapeId);
     return std::any_of(shapes.cbegin(), shapes.cend(), [&](const ShapeItem& shape) {
-        return shadeFollows(shape, selectedIds)
-            || ((selectedIds.contains(shape.id) || shape.id == selectedShapeId)
-                && shape.kind == ShapeKind::ShadedRegion);
+        return shadeFollows(shape, effective, shapes)
+            || (effective.contains(shape.id) && shape.kind == ShapeKind::ShadedRegion);
     });
 }
 
@@ -321,14 +354,10 @@ void CanvasWidget::paintStaticCacheRegion(QPainter& p,
         && m_doc.currentPage().backdrop->isValid()
         && m_doc.currentPage().backdrop->solidColor.lightness() > 140;
     const bool lightHlBg = !theme.isDark || hasPdfPage || lightBackdrop;
-    auto isAttachedAngleToSelected = [&](const ShapeItem& sh) {
-        if (shadeFollows(sh, m_selectedShapeIds))
-            return true;
-        if ((sh.kind != ShapeKind::AngleMarker && sh.kind != ShapeKind::RightAngle)
-            || m_selectedShapeIds.isEmpty() || sh.attachments.isEmpty())
-            return false;
-        return std::any_of(sh.attachments.cbegin(), sh.attachments.cend(),
-                           [&](const ShapeAttachment& att) { return m_selectedShapeIds.contains(att.targetId); });
+    const QSet<QString> effectiveShapeIds = effectiveSelectedShapes(m_selectedShapeIds, m_selectedShapeId);
+    auto isAttachedToSelected = [&](const ShapeItem& sh) {
+        return shadeFollows(sh, effectiveShapeIds, shapes)
+            || isRigidlyAttachedToSelected(sh, effectiveShapeIds);
     };
     if (singlePlainLayer) {
         for (int pass = 0; pass < 2; ++pass) {
@@ -364,7 +393,7 @@ void CanvasWidget::paintStaticCacheRegion(QPainter& p,
         auto drawShapes = [&](QPainter& target, bool shading) {
             for (const auto& shape : shapes) {
                 if ((shape.kind == ShapeKind::ShadedRegion) == shading && shape.id != m_selectedShapeId
-                    && !m_selectedShapeIds.contains(shape.id) && !isAttachedAngleToSelected(shape)
+                    && !m_selectedShapeIds.contains(shape.id) && !isAttachedToSelected(shape)
                     && (shape.bounds.isEmpty() || shape.bounds.intersects(cullVisible)))
                     drawByStep(target, shape.step, [&] { drawShape(target, shape); });
             }
@@ -426,7 +455,7 @@ void CanvasWidget::paintStaticCacheRegion(QPainter& p,
                     if (itemLayerKey(shape.layerId) != layer.id
                         || (shape.kind == ShapeKind::ShadedRegion) != shading
                         || shape.id == m_selectedShapeId || m_selectedShapeIds.contains(shape.id)
-                        || isAttachedAngleToSelected(shape)
+                        || isAttachedToSelected(shape)
                         || !(shape.bounds.isEmpty() || shape.bounds.intersects(cullVisible)))
                         continue;
                     drawByStep(p, shape.step, [&] { drawShape(p, shape); });
@@ -736,19 +765,15 @@ void CanvasWidget::rebuildStaticCache() {
             }
         }
     };
-    auto isAttachedAngleToSelected = [&](const ShapeItem& sh) {
-        if (shadeFollows(sh, m_selectedShapeIds))
-            return true;
-        if ((sh.kind != ShapeKind::AngleMarker && sh.kind != ShapeKind::RightAngle)
-            || m_selectedShapeIds.isEmpty() || sh.attachments.isEmpty())
-            return false;
-        return std::any_of(sh.attachments.cbegin(), sh.attachments.cend(),
-                           [&](const ShapeAttachment& att) { return m_selectedShapeIds.contains(att.targetId); });
+    const QSet<QString> effectiveShapeIds = effectiveSelectedShapes(m_selectedShapeIds, m_selectedShapeId);
+    auto isAttachedToSelected = [&](const ShapeItem& sh) {
+        return shadeFollows(sh, effectiveShapeIds, shapes)
+            || isRigidlyAttachedToSelected(sh, effectiveShapeIds);
     };
     auto drawShapes = [&](QPainter& target, bool shading) {
         for (const auto& shape : shapes) {
             if ((shape.kind == ShapeKind::ShadedRegion) == shading && shape.id != m_selectedShapeId
-                && !m_selectedShapeIds.contains(shape.id) && !isAttachedAngleToSelected(shape)
+                && !m_selectedShapeIds.contains(shape.id) && !isAttachedToSelected(shape)
                 && isLayerVisible(shape.layerId)
                 && (shape.bounds.isEmpty() || shape.bounds.intersects(visible))) {
                 target.save();
@@ -1097,9 +1122,9 @@ QRect CanvasWidget::movingSelectionRect(const QPointF& delta) const {
         .intersected(rect());
 }
 
-// Con algo bloqueado o animado en la selección se sigue dibujando en vivo.
+// Con algo bloqueado, animado o con enlaces parciales se sigue dibujando en vivo.
 bool CanvasWidget::canUseMoveLayer() const {
-    if (m_mode != InteractionMode::LassoMove || m_lassoPreviewDelta.isNull()
+    if (m_mode != InteractionMode::LassoMove || m_lassoHasPartialLinks || m_lassoPreviewDelta.isNull()
         || !m_selectedShapeId.isEmpty() || !m_selectedImageId.isEmpty() || !m_selectedTextId.isEmpty())
         return false;
     const auto& images = m_doc.images();
@@ -1108,15 +1133,18 @@ bool CanvasWidget::canUseMoveLayer() const {
                return m_selectedImageIds.contains(i.id) && (i.locked || !i.animatedBytes.isEmpty());
            })
         && std::none_of(shapes.cbegin(), shapes.cend(), [&](const ShapeItem& s) {
-               return s.locked && (m_selectedShapeIds.contains(s.id) || isAngleAttachedTo(s, m_selectedShapeIds));
+               return s.locked && (m_selectedShapeIds.contains(s.id)
+                                   || isRigidlyAttachedToSelected(s, m_selectedShapeIds));
            });
 }
 
 void CanvasWidget::ensureMoveLayer(const QPoint& shift, const QSize& pixels, double dpr) {
     const Viewport& vp = m_doc.viewport();
+    const QSet<QString> effectiveShapeIds = effectiveSelectedShapes(m_selectedShapeIds, m_selectedShapeId);
     const auto movesShape = [&](const ShapeItem& s) {
         return s.kind != ShapeKind::ShadedRegion
-            && (m_selectedShapeIds.contains(s.id) || isAngleAttachedTo(s, m_selectedShapeIds));
+            && (m_selectedShapeIds.contains(s.id)
+                || isRigidlyAttachedToSelected(s, effectiveShapeIds));
     };
     const auto movesStroke = [&](const Stroke& s) {
         return s.tool != ToolType::Highlighter && m_selectedStrokeIds.contains(s.id);
@@ -1130,9 +1158,12 @@ void CanvasWidget::ensureMoveLayer(const QPoint& shift, const QSize& pixels, dou
         return;
 
     ++m_moveLayerBuilds;
+    const bool anyMovingShape = std::any_of(m_doc.shapes().cbegin(), m_doc.shapes().cend(), movesShape);
+    const bool anyMovingStroke = std::any_of(m_doc.strokes().cbegin(), m_doc.strokes().cend(), movesStroke);
+    const bool anyMovingInk = anyMovingShape || anyMovingStroke;
     // Las figuras pueden tener rótulos fuera de su marco: con ellas no se acota la capa.
     QRectF contentWorld;
-    if (std::none_of(m_doc.shapes().cbegin(), m_doc.shapes().cend(), movesShape)) {
+    if (!anyMovingShape) {
         for (const auto& stroke : m_doc.strokes()) {
             const double margin = std::max(16.0, stroke.size * 5.0);
             if (movesStroke(stroke))
@@ -1164,7 +1195,11 @@ void CanvasWidget::ensureMoveLayer(const QPoint& shift, const QSize& pixels, dou
         m_moveLayer = std::move(layer);
         return;
     }
-    if (!m_selectedShapeIds.isEmpty() || !m_selectedStrokeIds.isEmpty()) {
+    const bool hasPdfPage = hasPdfBackground(m_doc.images());
+    const QRectF& pageSheet = m_doc.currentPage().notesSheetRect;
+    const QRectF sheet = hasPdfPage ? QRectF()
+        : (!pageSheet.isEmpty() ? pageSheet : sheetRectForPageFormat(m_doc.pageFormat()));
+    if (anyMovingInk) {
         layer.ink = QImage(wanted.size(), QImage::Format_ARGB32_Premultiplied);
         layer.ink.setDevicePixelRatio(dpr);
         layer.ink.fill(Qt::transparent);
@@ -1172,17 +1207,26 @@ void CanvasWidget::ensureMoveLayer(const QPoint& shift, const QSize& pixels, dou
         lp.translate(-wanted.left() / dpr, -wanted.top() / dpr);
         lp.translate(vp.x, vp.y);
         lp.scale(vp.zoom, vp.zoom);
-        for (const auto& shape : m_doc.shapes())
-            if (movesShape(shape))
-                drawShape(lp, shape);
+        for (const auto& shape : m_doc.shapes()) {
+            if (movesShape(shape) && isLayerVisible(shape.layerId)) {
+                lp.save();
+                lp.setOpacity(lp.opacity() * layerOpacity(shape.layerId));
+                drawByStep(lp, shape.step, [&] { drawShape(lp, shape); });
+                lp.restore();
+            }
+        }
         for (const auto& stroke : m_doc.strokes()) {
             const double margin = std::max(16.0, stroke.size * 5.0);
-            if (movesStroke(stroke)
-                && stroke.bounds.adjusted(-margin, -margin, margin, margin).intersects(world))
-                drawStroke(lp, stroke);
+            if (movesStroke(stroke) && isLayerVisible(stroke.layerId)
+                && stroke.bounds.adjusted(-margin, -margin, margin, margin).intersects(world)) {
+                lp.save();
+                lp.setOpacity(lp.opacity() * layerOpacity(stroke.layerId));
+                drawByStep(lp, stroke.step, [&] { drawStroke(lp, stroke); });
+                lp.restore();
+            }
         }
-        // Los textos seleccionados se dibujan en vivo y van debajo del marco.
-        layer.hasBox = m_selectedTextIds.isEmpty();
+        // Los textos seleccionados se dibujan en vivo y van debajo del marco; en hojas finitas no recortar el marco.
+        layer.hasBox = m_selectedTextIds.isEmpty() && sheet.isEmpty();
         if (layer.hasBox)
             drawLassoSelectionBox(lp, m_lassoBounds, vp.zoom);
     }
@@ -1283,6 +1327,9 @@ void CanvasWidget::composeFrame(QPainter& p, const QRect& dirty) {
     const bool anyShapeSel = !m_selectedShapeIds.isEmpty() || !m_selectedShapeId.isEmpty();
     const bool anyStrokeSel = !m_selectedStrokeIds.isEmpty();
     const bool anyTextSel = !m_selectedTextIds.isEmpty() || !m_selectedTextId.isEmpty();
+    const QSet<QString> effectiveShapeIds = anyShapeSel
+        ? effectiveSelectedShapes(m_selectedShapeIds, m_selectedShapeId)
+        : QSet<QString>();
 
     syncAnimatedImagePlayers();
     for (const auto& image : images) {
@@ -1309,17 +1356,35 @@ void CanvasWidget::composeFrame(QPainter& p, const QRect& dirty) {
     for (const auto& shape : shapes) {
         if (!anyShapeSel)
             break;
-        if (shadeFollows(shape, m_selectedShapeIds))
-            drawWithDelta(false, [&] { drawShape(p, shape); }); // bloqueado, pero sigue a su contorno
-        else if (shape.kind == ShapeKind::ShadedRegion
-            && (m_selectedShapeIds.contains(shape.id) || shape.id == m_selectedShapeId))
-            drawWithDelta(shape.locked, [&] { drawShape(p, shape); });
+        if (!isLayerVisible(shape.layerId))
+            continue;
+        if (shadeFollows(shape, effectiveShapeIds, shapes)) {
+            drawWithDelta(false, [&] {
+                p.save();
+                p.setOpacity(p.opacity() * layerOpacity(shape.layerId));
+                drawByStep(p, shape.step, [&] { drawShape(p, shape); });
+                p.restore();
+            });
+        } else if (shape.kind == ShapeKind::ShadedRegion && effectiveShapeIds.contains(shape.id)) {
+            drawWithDelta(shape.locked, [&] {
+                p.save();
+                p.setOpacity(p.opacity() * layerOpacity(shape.layerId));
+                drawByStep(p, shape.step, [&] { drawShape(p, shape); });
+                p.restore();
+            });
+        }
     }
     for (const auto& stroke : strokes) {
         if (!anyStrokeSel)
             break;
-        if (m_selectedStrokeIds.contains(stroke.id) && stroke.tool == ToolType::Highlighter)
-            drawWithDelta(false, [&] { drawStroke(p, stroke, lightHlBg); });
+        if (m_selectedStrokeIds.contains(stroke.id) && stroke.tool == ToolType::Highlighter
+            && isLayerVisible(stroke.layerId))
+            drawWithDelta(false, [&] {
+                p.save();
+                p.setOpacity(p.opacity() * layerOpacity(stroke.layerId));
+                drawByStep(p, stroke.step, [&] { drawStroke(p, stroke, lightHlBg); });
+                p.restore();
+            });
     }
 
     if (m_hasActiveStroke) {
@@ -1373,22 +1438,41 @@ void CanvasWidget::composeFrame(QPainter& p, const QRect& dirty) {
         for (const auto& shape : shapes) {
             if (!anyShapeSel)
                 break;
-            if (shape.kind != ShapeKind::ShadedRegion
-                && (m_selectedShapeIds.contains(shape.id) || isAngleAttachedTo(shape, m_selectedShapeIds)))
-                drawWithDelta(shape.locked, [&] { drawShape(p, shape); });
+            if (shape.kind != ShapeKind::ShadedRegion && shape.id != m_selectedShapeId
+                && isLayerVisible(shape.layerId)
+                && (m_selectedShapeIds.contains(shape.id)
+                    || isRigidlyAttachedToSelected(shape, effectiveShapeIds)))
+                drawWithDelta(shape.locked, [&] {
+                    p.save();
+                    p.setOpacity(p.opacity() * layerOpacity(shape.layerId));
+                    drawByStep(p, shape.step, [&] { drawShape(p, shape); });
+                    p.restore();
+                });
         }
         for (const auto& stroke : strokes) {
             if (!anyStrokeSel)
                 break;
-            if (m_selectedStrokeIds.contains(stroke.id) && stroke.tool != ToolType::Highlighter)
-                drawWithDelta(false, [&] { drawStroke(p, stroke); });
+            if (m_selectedStrokeIds.contains(stroke.id) && stroke.tool != ToolType::Highlighter
+                && isLayerVisible(stroke.layerId))
+                drawWithDelta(false, [&] {
+                    p.save();
+                    p.setOpacity(p.opacity() * layerOpacity(stroke.layerId));
+                    drawByStep(p, stroke.step, [&] { drawStroke(p, stroke); });
+                    p.restore();
+                });
         }
     }
     for (const auto& item : texts) {
         if (!anyTextSel)
             break;
-        if (m_selectedTextIds.contains(item.id) && item.id != m_selectedTextId)
-            drawWithDelta(item.locked, [&] { drawRichTextItem(p, item, theme.isDark); });
+        if (m_selectedTextIds.contains(item.id) && item.id != m_selectedTextId
+            && isLayerVisible(item.layerId))
+            drawWithDelta(item.locked, [&] {
+                p.save();
+                p.setOpacity(p.opacity() * layerOpacity(item.layerId));
+                drawByStep(p, item.step, [&] { drawRichTextItem(p, item, theme.isDark); });
+                p.restore();
+            });
     }
 
     // Lazo y láser se ven también fuera de la hoja: sus trazos no llevan el recorte de la hoja.
@@ -2028,71 +2112,173 @@ void CanvasWidget::renderWorldRegion(QPainter& p, const QRectF& worldRect, const
     }
 
     const bool lightHlBg = !pageTheme.isDark || hasPdfPage;
+    const QPointF moveDelta = (m_mode == InteractionMode::LassoMove) ? m_lassoPreviewDelta : QPointF();
+    const QSet<QString> effectiveShapeIds = !moveDelta.isNull()
+        ? effectiveSelectedShapes(m_selectedShapeIds, m_selectedShapeId)
+        : QSet<QString>();
     const auto draw = [&](int step, const auto& item) {
         if (!hidden)
             drawByStep(p, step, item);
         else if (!hidden(step))
             item();
     };
+    const auto drawMoved = [&](bool moves, const auto& item) {
+        if (moves && !moveDelta.isNull()) {
+            p.save();
+            p.translate(moveDelta);
+            item();
+            p.restore();
+        } else {
+            item();
+        }
+    };
+    const auto imageMoves = [&](const ImageItem& img) {
+        return !moveDelta.isNull() && !img.locked && !img.isPdfPage
+            && (img.id == m_selectedImageId || m_selectedImageIds.contains(img.id));
+    };
+    const auto strokeMoves = [&](const Stroke& st) {
+        return !moveDelta.isNull() && m_selectedStrokeIds.contains(st.id);
+    };
+    const auto shapeMoves = [&](const ShapeItem& sh) {
+        if (moveDelta.isNull() || sh.locked)
+            return false;
+        return effectiveShapeIds.contains(sh.id)
+            || shadeFollows(sh, effectiveShapeIds, m_doc.shapes())
+            || isRigidlyAttachedToSelected(sh, effectiveShapeIds);
+    };
+    const auto textMoves = [&](const TextItem& t) {
+        return !moveDelta.isNull() && !t.locked
+            && (t.id == m_selectedTextId || m_selectedTextIds.contains(t.id));
+    };
+    const auto frameFor = [&](const ImageItem& img) -> QImage {
+        return !img.animatedBytes.isEmpty() ? animatedFrameFor(img) : img.image;
+    };
+    const auto worldBoundsFor = [&](const QRectF& b, bool moves) {
+        return moves ? b.translated(moveDelta) : b;
+    };
     const auto& pageLayers = m_doc.currentPage().layers;
     const bool singlePlainLayer = pageLayers.isEmpty()
         || (pageLayers.size() == 1 && pageLayers.first().visible && pageLayers.first().opacity >= 0.999);
     if (singlePlainLayer) {
-        for (const auto& image : images)
-            if (!image.isPdfPage && !image.image.isNull() && image.rect.intersects(cull))
-                draw(image.step, [&] { drawImageItem(p, image, image.image); });
-        for (const auto& shape : m_doc.shapes())
-            if (shape.kind == ShapeKind::ShadedRegion && shape.bounds.intersects(cull))
-                draw(shape.step, [&] { drawShape(p, shape); });
-        for (const auto& stroke : m_doc.strokes())
-            if (stroke.tool == ToolType::Highlighter && stroke.bounds.intersects(cull))
-                draw(stroke.step, [&] { drawStroke(p, stroke, lightHlBg); });
-        for (const auto& shape : m_doc.shapes())
-            if (shape.kind != ShapeKind::ShadedRegion && shape.bounds.intersects(cull))
-                draw(shape.step, [&] { drawShape(p, shape); });
-        for (const auto& stroke : m_doc.strokes())
-            if (stroke.tool != ToolType::Highlighter && stroke.bounds.intersects(cull))
-                draw(stroke.step, [&] { drawStroke(p, stroke, lightHlBg); });
+        for (const auto& image : images) {
+            if (image.isPdfPage)
+                continue;
+            const QImage frame = frameFor(image);
+            const bool mv = imageMoves(image);
+            if (!frame.isNull() && worldBoundsFor(image.rect, mv).intersects(cull))
+                draw(image.step, [&] { drawMoved(mv, [&] { drawImageItem(p, image, frame); }); });
+        }
+        for (const auto& shape : m_doc.shapes()) {
+            const bool mv = shapeMoves(shape);
+            if (shape.kind == ShapeKind::ShadedRegion && worldBoundsFor(shape.bounds, mv).intersects(cull))
+                draw(shape.step, [&] { drawMoved(mv, [&] { drawShape(p, shape); }); });
+        }
+        auto drawHl = [&] {
+            for (const auto& stroke : m_doc.strokes()) {
+                const bool mv = strokeMoves(stroke);
+                if (stroke.tool == ToolType::Highlighter && worldBoundsFor(stroke.bounds, mv).intersects(cull))
+                    draw(stroke.step, [&] { drawMoved(mv, [&] { drawStroke(p, stroke, lightHlBg); }); });
+            }
+        };
+        auto drawShapesFg = [&] {
+            for (const auto& shape : m_doc.shapes()) {
+                const bool mv = shapeMoves(shape);
+                if (shape.kind != ShapeKind::ShadedRegion && worldBoundsFor(shape.bounds, mv).intersects(cull))
+                    draw(shape.step, [&] { drawMoved(mv, [&] { drawShape(p, shape); }); });
+            }
+        };
+        auto drawInk = [&] {
+            for (const auto& stroke : m_doc.strokes()) {
+                const bool mv = strokeMoves(stroke);
+                if (stroke.tool != ToolType::Highlighter && worldBoundsFor(stroke.bounds, mv).intersects(cull))
+                    draw(stroke.step, [&] { drawMoved(mv, [&] { drawStroke(p, stroke, lightHlBg); }); });
+            }
+        };
+        if (m_hlDrawBehindInk) {
+            drawHl();
+            drawShapesFg();
+            drawInk();
+        } else {
+            drawShapesFg();
+            drawInk();
+            drawHl();
+        }
         if (includeActive) {
             if (m_hasActiveStroke && !m_activeStroke.points.isEmpty())
                 drawStroke(p, m_activeStroke, lightHlBg);
             if (m_hasActiveShape)
                 drawShape(p, m_activeShape);
         }
-        for (const auto& item : m_doc.texts())
-            if (item.bounds.isEmpty() || item.bounds.intersects(cull))
-                draw(item.step, [&] { drawTextItem(p, item); });
+        for (const auto& item : m_doc.texts()) {
+            const bool mv = textMoves(item);
+            if (item.bounds.isEmpty() || worldBoundsFor(item.bounds, mv).intersects(cull))
+                draw(item.step, [&] { drawMoved(mv, [&] { drawRichTextItem(p, item, pageTheme.isDark); }); });
+        }
     } else {
         for (const auto& layer : pageLayers) {
             if (!layer.visible)
                 continue;
             p.save();
             p.setOpacity(p.opacity() * std::clamp(layer.opacity, 0.05, 1.0));
-            for (const auto& image : images)
-                if (!image.isPdfPage && !image.image.isNull()
-                    && itemLayerKey(image.layerId) == layer.id && image.rect.intersects(cull))
-                    draw(image.step, [&] { drawImageItem(p, image, image.image); });
-            for (const auto& shape : m_doc.shapes())
-                if (shape.kind == ShapeKind::ShadedRegion && itemLayerKey(shape.layerId) == layer.id && shape.bounds.intersects(cull))
-                    draw(shape.step, [&] { drawShape(p, shape); });
-            for (const auto& stroke : m_doc.strokes())
-                if (stroke.tool == ToolType::Highlighter && itemLayerKey(stroke.layerId) == layer.id && stroke.bounds.intersects(cull))
-                    draw(stroke.step, [&] { drawStroke(p, stroke, lightHlBg); });
-            for (const auto& shape : m_doc.shapes())
-                if (shape.kind != ShapeKind::ShadedRegion && itemLayerKey(shape.layerId) == layer.id && shape.bounds.intersects(cull))
-                    draw(shape.step, [&] { drawShape(p, shape); });
-            for (const auto& stroke : m_doc.strokes())
-                if (stroke.tool != ToolType::Highlighter && itemLayerKey(stroke.layerId) == layer.id && stroke.bounds.intersects(cull))
-                    draw(stroke.step, [&] { drawStroke(p, stroke, lightHlBg); });
+            for (const auto& image : images) {
+                if (image.isPdfPage || itemLayerKey(image.layerId) != layer.id)
+                    continue;
+                const QImage frame = frameFor(image);
+                const bool mv = imageMoves(image);
+                if (!frame.isNull() && worldBoundsFor(image.rect, mv).intersects(cull))
+                    draw(image.step, [&] { drawMoved(mv, [&] { drawImageItem(p, image, frame); }); });
+            }
+            for (const auto& shape : m_doc.shapes()) {
+                const bool mv = shapeMoves(shape);
+                if (shape.kind == ShapeKind::ShadedRegion && itemLayerKey(shape.layerId) == layer.id
+                    && worldBoundsFor(shape.bounds, mv).intersects(cull))
+                    draw(shape.step, [&] { drawMoved(mv, [&] { drawShape(p, shape); }); });
+            }
+            auto drawHl = [&] {
+                for (const auto& stroke : m_doc.strokes()) {
+                    const bool mv = strokeMoves(stroke);
+                    if (stroke.tool == ToolType::Highlighter && itemLayerKey(stroke.layerId) == layer.id
+                        && worldBoundsFor(stroke.bounds, mv).intersects(cull))
+                        draw(stroke.step, [&] { drawMoved(mv, [&] { drawStroke(p, stroke, lightHlBg); }); });
+                }
+            };
+            auto drawShapesFg = [&] {
+                for (const auto& shape : m_doc.shapes()) {
+                    const bool mv = shapeMoves(shape);
+                    if (shape.kind != ShapeKind::ShadedRegion && itemLayerKey(shape.layerId) == layer.id
+                        && worldBoundsFor(shape.bounds, mv).intersects(cull))
+                        draw(shape.step, [&] { drawMoved(mv, [&] { drawShape(p, shape); }); });
+                }
+            };
+            auto drawInk = [&] {
+                for (const auto& stroke : m_doc.strokes()) {
+                    const bool mv = strokeMoves(stroke);
+                    if (stroke.tool != ToolType::Highlighter && itemLayerKey(stroke.layerId) == layer.id
+                        && worldBoundsFor(stroke.bounds, mv).intersects(cull))
+                        draw(stroke.step, [&] { drawMoved(mv, [&] { drawStroke(p, stroke, lightHlBg); }); });
+                }
+            };
+            if (m_hlDrawBehindInk) {
+                drawHl();
+                drawShapesFg();
+                drawInk();
+            } else {
+                drawShapesFg();
+                drawInk();
+                drawHl();
+            }
             if (includeActive) {
                 if (m_hasActiveStroke && !m_activeStroke.points.isEmpty() && itemLayerKey(m_activeStroke.layerId) == layer.id)
                     drawStroke(p, m_activeStroke, lightHlBg);
                 if (m_hasActiveShape && itemLayerKey(m_activeShape.layerId) == layer.id)
                     drawShape(p, m_activeShape);
             }
-            for (const auto& item : m_doc.texts())
-                if (itemLayerKey(item.layerId) == layer.id && (item.bounds.isEmpty() || item.bounds.intersects(cull)))
-                    draw(item.step, [&] { drawTextItem(p, item); });
+            for (const auto& item : m_doc.texts()) {
+                const bool mv = textMoves(item);
+                if (itemLayerKey(item.layerId) == layer.id
+                    && (item.bounds.isEmpty() || worldBoundsFor(item.bounds, mv).intersects(cull)))
+                    draw(item.step, [&] { drawMoved(mv, [&] { drawRichTextItem(p, item, pageTheme.isDark); }); });
+            }
             p.restore();
         }
     }

@@ -2,6 +2,7 @@
 
 #include "core/Types.h"
 #include "core/Utils.h"
+#include "engine/AudioNotesStore.h"
 #include "engine/DocumentSerializer.h"
 #include "engine/GeometryEngine.h"
 #include "engine/InkEngine.h"
@@ -1924,6 +1925,69 @@ private slots:
         const PageData legacyLoaded = deserializePage(legacyJson);
         QVERIFY(legacyLoaded.layers.isEmpty());
         QVERIFY(legacyLoaded.activeLayerId.isEmpty());
+    }
+
+    void deletePagesPrunesNoteAnchorsAndSourceId() {
+        NotebookDocument doc;
+        doc.configureBlank(ThemeId::PaperLight, BackgroundTemplate::Blank, PageFormat::A4,
+                           1.0, CoverStyle{});
+        doc.mutablePage(0).id = QStringLiteral("p0");
+        QVERIFY(doc.insertPages(1, {PageData{}}));
+        doc.mutablePage(1).id = QStringLiteral("p1");
+        doc.mutablePage(1).notesSourcePageId = QStringLiteral("p0");
+        NoteAnchor toP1;
+        toP1.id = QStringLiteral("a0");
+        toP1.targetPageId = QStringLiteral("p1");
+        doc.mutablePage(0).noteAnchors.append(toP1);
+
+        NoteAnchor toP0;
+        toP0.id = QStringLiteral("a1");
+        toP0.targetPageId = QStringLiteral("p0");
+        doc.mutablePage(1).noteAnchors.append(toP0);
+
+        // Borrar p1: el anchor de p0 hacia p1 debe desaparecer.
+        QVERIFY(doc.deletePages({1}, Viewport{}));
+        QCOMPARE(doc.pageCount(), 1);
+        QVERIFY(doc.page(0).noteAnchors.isEmpty());
+
+        // Volver a crear p2 con notesSourcePageId = p0 y borrar p0: notesSourcePageId debe limpiarse.
+        QVERIFY(doc.insertPages(1, {PageData{}}));
+        doc.mutablePage(1).id = QStringLiteral("p2");
+        doc.mutablePage(1).notesSourcePageId = QStringLiteral("p0");
+        QVERIFY(doc.deletePages({0}, Viewport{}));
+        QCOMPARE(doc.pageCount(), 1);
+        QVERIFY(doc.page(0).notesSourcePageId.isEmpty());
+    }
+
+    void audioNotesStoreRejectsPathTraversal() {
+        const ScopedTestPaths paths;
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString outside = dir.filePath(QStringLiteral("escape.finily"));
+        const QString nb = dir.filePath(QStringLiteral("sub/demo.finily"));
+        QVERIFY(QDir().mkpath(QFileInfo(nb).path()));
+        QFile f(outside);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        QVERIFY(f.write("secret") == 6);
+        f.close();
+
+        AudioRecording bad;
+        bad.id = QStringLiteral("bad1");
+        bad.fileName = QStringLiteral("../escape.finily");
+        QVERIFY(AudioNotesStore::audioFilePath(nb, bad).isEmpty());
+        QVERIFY(!AudioNotesStore::add(nb, bad));
+
+        // También sembrar un manifest malicioso directamente y comprobar que list() y remove() lo ignoran.
+        const QString audioDir = AudioNotesStore::directoryForNotebook(nb);
+        QVERIFY(QDir().mkpath(audioDir));
+        QFile manifest(QDir(audioDir).filePath(QStringLiteral("recordings.json")));
+        QVERIFY(manifest.open(QIODevice::WriteOnly));
+        manifest.write(R"([{"id":"bad1","fileName":"../../escape.finily","title":"x"}])");
+        manifest.close();
+
+        QVERIFY(AudioNotesStore::list(nb).isEmpty());
+        QVERIFY(!AudioNotesStore::remove(nb, QStringLiteral("bad1")));
+        QVERIFY(QFileInfo::exists(outside));
     }
 };
 

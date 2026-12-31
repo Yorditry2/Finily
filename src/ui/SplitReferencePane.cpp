@@ -4,6 +4,7 @@
 #include "engine/GeometryEngine.h"
 #include "engine/InkEngine.h"
 #include "engine/PageBackdrop.h"
+#include "engine/PageLayers.h"
 #include "engine/PdfEngine.h"
 #include "engine/PdfPageCache.h"
 #include "engine/TextEngine.h"
@@ -930,42 +931,61 @@ void SplitReferencePane::rebuildCache(const QVector<QRectF>& strips) {
         }
 
         p.setRenderHint(QPainter::SmoothPixmapTransform, true);
-        for (int pass = 0; pass < 2; ++pass) {
-            for (const auto& img : pg->images) {
-                if (img.isPdfPage != (pass == 0) || !img.rect.intersects(visible))
-                    continue;
-                if (img.isPdfPage) {
-                    p.fillRect(img.rect, Qt::white);
-                    drawPdfPage(p, img, vp, dpr, visible);
-                } else if (!img.image.isNull()) {
-                    drawImageItem(p, img, img.image);
-                }
+        for (const auto& img : pg->images) {
+            if (img.isPdfPage && img.rect.intersects(visible)) {
+                p.fillRect(img.rect, Qt::white);
+                drawPdfPage(p, img, vp, dpr, visible);
             }
         }
 
         const bool lightBackdrop = pg->backdrop && pg->backdrop->isValid()
             && pg->backdrop->solidColor.lightness() > 140;
         const bool lightHlBg = !theme.isDark || hasPdf || lightBackdrop;
+        const bool hlBehindInk = m_canvas ? m_canvas->highlighterDrawBehindInk() : true;
 
-        for (const auto& sh : pg->shapes) {
-            if (sh.kind == ShapeKind::ShadedRegion && sh.bounds.intersects(visible))
-                drawShape(p, sh);
-        }
-        for (const auto& st : pg->strokes) {
-            if (st.tool == ToolType::Highlighter && st.bounds.intersects(visible))
-                drawStroke(p, st, lightHlBg);
-        }
-        for (const auto& sh : pg->shapes) {
-            if (sh.kind != ShapeKind::ShadedRegion && sh.bounds.intersects(visible))
-                drawShape(p, sh);
-        }
-        for (const auto& st : pg->strokes) {
-            if (st.tool != ToolType::Highlighter && st.bounds.intersects(visible))
-                drawStroke(p, st, lightHlBg);
-        }
-        for (const auto& tx : pg->texts) {
-            if (tx.bounds.isEmpty() || tx.bounds.intersects(visible))
-                drawRichTextItem(p, tx, theme.isDark);
+        for (const LayerSlice& slice : pageSlices(*pg)) {
+            p.save();
+            p.setOpacity(p.opacity() * slice.opacity);
+            for (const auto& img : slice.images) {
+                if (!img.image.isNull() && img.rect.intersects(visible))
+                    drawImageItem(p, img, img.image);
+            }
+            for (const auto& sh : slice.shapes) {
+                if (sh.kind == ShapeKind::ShadedRegion && sh.bounds.intersects(visible))
+                    drawShape(p, sh);
+            }
+            auto drawHl = [&] {
+                for (const auto& st : slice.strokes) {
+                    if (st.tool == ToolType::Highlighter && st.bounds.intersects(visible))
+                        drawStroke(p, st, lightHlBg);
+                }
+            };
+            auto drawShapesFg = [&] {
+                for (const auto& sh : slice.shapes) {
+                    if (sh.kind != ShapeKind::ShadedRegion && sh.bounds.intersects(visible))
+                        drawShape(p, sh);
+                }
+            };
+            auto drawInk = [&] {
+                for (const auto& st : slice.strokes) {
+                    if (st.tool != ToolType::Highlighter && st.bounds.intersects(visible))
+                        drawStroke(p, st, lightHlBg);
+                }
+            };
+            if (hlBehindInk) {
+                drawHl();
+                drawShapesFg();
+                drawInk();
+            } else {
+                drawShapesFg();
+                drawInk();
+                drawHl();
+            }
+            for (const auto& tx : slice.texts) {
+                if (tx.bounds.isEmpty() || tx.bounds.intersects(visible))
+                    drawRichTextItem(p, tx, pageTheme.isDark);
+            }
+            p.restore();
         }
         for (const auto& na : pg->noteAnchors) {
             drawNoteAnchor(p, na, false);
@@ -1052,7 +1072,8 @@ bool SplitReferencePane::tryActivateLinkAt(const QPointF& world) {
                 }
                 return true;
             }
-            if (lnk.url.isValid() && !lnk.url.isEmpty()) {
+            const QString scheme = lnk.url.scheme().toLower();
+            if (lnk.url.isValid() && (scheme == QLatin1String("http") || scheme == QLatin1String("https"))) {
                 QDesktopServices::openUrl(lnk.url);
                 return true;
             }

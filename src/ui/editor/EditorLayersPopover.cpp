@@ -302,7 +302,21 @@ EditorLayersPopover::EditorLayersPopover(CanvasWidget* canvas, QWidget* parent)
     connect(m_opacitySlider, &EditorSlider::valueChanged, this, [this](double v) {
         if (!m_canvas)
             return;
-        m_canvas->setLayerOpacity(m_activeId, v / 100.0);
+        const bool live = m_opacitySlider->isDragging();
+        m_canvas->setLayerOpacity(m_activeId, v / 100.0, live);
+        if (live) {
+            const int idx = activeLayerIndex();
+            if (idx >= 0 && idx < m_layers.size())
+                m_layers[idx].opacity = std::clamp(v / 100.0, 0.05, 1.0);
+            update();
+        } else {
+            syncFromCanvas();
+        }
+    });
+    connect(m_opacitySlider, &EditorSlider::released, this, [this](double v) {
+        if (!m_canvas)
+            return;
+        m_canvas->setLayerOpacity(m_activeId, v / 100.0, false);
         syncFromCanvas();
     });
 

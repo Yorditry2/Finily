@@ -174,6 +174,8 @@ void CanvasWidget::resetSelectionState() {
     m_lastPdfLassoRegion = {};
     m_lassoBounds = {};
     m_lassoPreviewDelta = QPointF();
+    m_lassoCommittedDelta = QPointF();
+    m_lassoHasPartialLinks = false;
     m_lassoHandleIndex = -1;
     m_imageHandleIndex = -1;
     m_cropImageId.clear();
@@ -219,6 +221,8 @@ void CanvasWidget::expandLassoSelection(const QString& seed) {
                     if (item.baseLayer)
                         continue;
                 }
+                if (!isLayerEditable(item.layerId))
+                    continue;
                 if (ids.contains(item.id) && !item.groupId.isEmpty())
                     groups.insert(item.groupId);
             }
@@ -233,7 +237,9 @@ void CanvasWidget::expandLassoSelection(const QString& seed) {
                     if (item.baseLayer)
                         continue;
                 }
-                if (ids.contains(item.id) || groups.contains(item.groupId)) {
+                if (!isLayerEditable(item.layerId))
+                    continue;
+                if (ids.contains(item.id) || (!item.groupId.isEmpty() && groups.contains(item.groupId))) {
                     selected.insert(item.id);
                     ids.insert(item.id);
                 }
@@ -244,11 +250,17 @@ void CanvasWidget::expandLassoSelection(const QString& seed) {
         add(m_doc.texts(), m_selectedTextIds);
         add(m_doc.images(), m_selectedImageIds);
         for (const auto& shape : std::as_const(m_doc.shapes())) {
-            if (!m_selectedShapeIds.contains(shape.id))
+            if (!isLayerEditable(shape.layerId) || shape.shadeBoundary.isEmpty())
                 continue;
-            for (auto it = shape.shadeBoundary.keyBegin(); it != shape.shadeBoundary.keyEnd(); ++it) {
-                if (std::as_const(*this).findShapeById(*it))
-                    ids.insert(*it);
+            if (m_selectedShapeIds.contains(shape.id)) {
+                for (auto it = shape.shadeBoundary.keyBegin(); it != shape.shadeBoundary.keyEnd(); ++it) {
+                    if (const auto* b = std::as_const(*this).findShapeById(*it); b && isLayerEditable(b->layerId))
+                        ids.insert(*it);
+                }
+            } else if (std::all_of(shape.shadeBoundary.keyBegin(), shape.shadeBoundary.keyEnd(),
+                                   [&](const QString& bid) { return m_selectedShapeIds.contains(bid); })) {
+                m_selectedShapeIds.insert(shape.id);
+                ids.insert(shape.id);
             }
         }
     } while (ids.size() != previous);
@@ -431,10 +443,15 @@ void CanvasWidget::toggleLockSelection() {
     const bool nextLocked = !isSelectionLocked();
     pushUndoSnapshot(currentSnapshot());
     for (auto& s : m_doc.shapes()) {
-        // Los ángulos de una figura se bloquean con ella: sueltos, dejaban deformarla.
-        const bool angleOfSelected = isAutoVertexAngle(s) && !s.attachments.isEmpty()
-            && ids.contains(s.attachments.first().targetId);
-        if (ids.contains(s.id) || angleOfSelected)
+        // Los ángulos, marcas, resaltados y rellenos propios de una figura se bloquean con ella.
+        const bool attachedToSelected = (isAutoVertexAngle(s) || isEdgeMark(s) || isHighlightOverlay(s))
+            && !s.attachments.isEmpty()
+            && std::any_of(s.attachments.cbegin(), s.attachments.cend(),
+                           [&](const ShapeAttachment& att) { return ids.contains(att.targetId); });
+        const bool boundedBySelected = s.kind == ShapeKind::ShadedRegion && !s.shadeBoundary.isEmpty()
+            && std::all_of(s.shadeBoundary.keyBegin(), s.shadeBoundary.keyEnd(),
+                           [&](const QString& bid) { return ids.contains(bid); });
+        if (ids.contains(s.id) || attachedToSelected || boundedBySelected)
             s.locked = nextLocked;
     }
     for (auto& im : m_doc.images()) {
@@ -608,6 +625,14 @@ void CanvasWidget::setSelectionStyle(const SelectionStyle& style, bool live) {
             if (!isAutoVertexAngle(marker) || marker.locked || marker.vertices.isEmpty())
                 continue;
             for (const ShapeItem* owner : owners) {
+                if (!marker.attachments.isEmpty()) {
+                    if (std::any_of(marker.attachments.cbegin(), marker.attachments.cend(),
+                                    [&](const ShapeAttachment& att) { return att.targetId == owner->id; })) {
+                        targets.append({m, owner});
+                        break;
+                    }
+                    continue;
+                }
                 QVector<QPointF> poly = owner->vertices;
                 if (owner->kind == ShapeKind::Rectangle && poly.size() == 2) {
                     const QRectF r = QRectF(poly[0], poly[1]).normalized();
@@ -669,16 +694,30 @@ void CanvasWidget::cloneObjects(const DocumentSnapshot& base,
     QHash<QString, QString> groups;
     for (const auto& id : selection)
         copies.insert(id, freshId());
-    for (const auto& shape : base.shapes) {
-        if (!shape.shadeBoundary.isEmpty()
-            && std::all_of(shape.shadeBoundary.keyBegin(), shape.shadeBoundary.keyEnd(),
-                           [&](const auto& id) { return copies.contains(id); })) {
-            if (!copies.contains(shape.id))
+    bool addedDependent = true;
+    while (addedDependent) {
+        addedDependent = false;
+        for (const auto& shape : base.shapes) {
+            if (copies.contains(shape.id))
+                continue;
+            const bool copyShade = !shape.shadeBoundary.isEmpty()
+                && std::all_of(shape.shadeBoundary.keyBegin(), shape.shadeBoundary.keyEnd(),
+                               [&](const auto& id) { return copies.contains(id); });
+            const bool copyAttached = (isAutoVertexAngle(shape) || isEdgeMark(shape) || isHighlightOverlay(shape))
+                && !shape.attachments.isEmpty()
+                && std::all_of(shape.attachments.cbegin(), shape.attachments.cend(),
+                               [&](const ShapeAttachment& att) { return !att.targetId.isEmpty() && copies.contains(att.targetId); });
+            if (copyShade || copyAttached) {
                 copies.insert(shape.id, freshId());
+                addedDependent = true;
+            }
         }
     }
     auto identifyCopy = [&](auto& item) {
         item.id = copies.value(item.id);
+        item.step = 0;
+        if constexpr (requires { item.locked; })
+            item.locked = false;
         if (toActiveLayer)
             item.layerId = activeLayerId();
         if (!item.groupId.isEmpty()) {
@@ -740,6 +779,14 @@ void CanvasWidget::cloneObjects(const DocumentSnapshot& base,
         if (!copies.contains(item.id))
             continue;
         identifyCopy(item);
+        if (!item.calcSourceStrokeIds.isEmpty()) {
+            QStringList remapped;
+            for (const QString& sid : item.calcSourceStrokeIds) {
+                if (copies.contains(sid))
+                    remapped.append(copies.value(sid));
+            }
+            item.calcSourceStrokeIds = std::move(remapped);
+        }
         item.pos += offset;
         item.bounds = textBounds(item);
         newTexts.insert(item.id);
@@ -801,6 +848,36 @@ void CanvasWidget::flipSelectionAxis(bool horizontal) {
     if (bounds.isEmpty())
         return;
 
+    bool hasUnlocked = !m_selectedStrokeIds.isEmpty();
+    if (!hasUnlocked) {
+        for (const auto& s : m_doc.shapes()) {
+            if (shapeIds.contains(s.id) && !s.locked) {
+                hasUnlocked = true;
+                break;
+            }
+        }
+    }
+    if (!hasUnlocked) {
+        for (const auto& img : m_doc.images()) {
+            if (imageIds.contains(img.id) && !img.isPdfPage && !img.locked) {
+                hasUnlocked = true;
+                break;
+            }
+        }
+    }
+    if (!hasUnlocked) {
+        for (const auto& t : m_doc.texts()) {
+            if (textIds.contains(t.id) && !t.locked) {
+                hasUnlocked = true;
+                break;
+            }
+        }
+    }
+    if (!hasUnlocked) {
+        emit toastRequested(QStringLiteral("Objeto bloqueado · desbloquéalo con el candado"));
+        return;
+    }
+
     const QPointF c = bounds.center();
     const auto originalShapes = m_doc.shapes();
     pushUndoSnapshot(currentSnapshot());
@@ -814,11 +891,18 @@ void CanvasWidget::flipSelectionAxis(bool horizontal) {
             ? QPointF(2.0 * c.x() - oldCenter.x(), oldCenter.y())
             : QPointF(oldCenter.x(), 2.0 * c.y() - oldCenter.y());
         img.rect.moveCenter(newCenter);
-        if (horizontal)
+        if (horizontal) {
             img.flippedH = !img.flippedH;
-        else if (std::abs(img.rotationDeg) > 1e-6)
-            img.rotationDeg = -img.rotationDeg;
-        if (horizontal && std::abs(img.rotationDeg) > 1e-6)
+        } else if (!img.image.isNull()) {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
+            img.image = img.image.flipped(Qt::Vertical);
+#else
+            img.image = img.image.mirrored(false, true);
+#endif
+            img.pngBytes.clear();
+            img.pngKey = 0;
+        }
+        if (std::abs(img.rotationDeg) > 1e-6)
             img.rotationDeg = -img.rotationDeg;
     }
 
@@ -830,6 +914,8 @@ void CanvasWidget::flipSelectionAxis(bool horizontal) {
         const QPointF newCenter = horizontal
             ? QPointF(2.0 * c.x() - oldCenter.x(), oldCenter.y())
             : QPointF(oldCenter.x(), 2.0 * c.y() - oldCenter.y());
+        if (std::abs(t.rotationDeg) > 1e-6)
+            t.rotationDeg = -t.rotationDeg;
         t.pos += (newCenter - oldCenter);
         t.bounds = computeTextWorldBounds(t);
     }
@@ -1440,13 +1526,10 @@ void CanvasWidget::syncAutoAnglesAfterShapeChange(const ShapeItem& oldShape, con
         if (!isAutoVertexAngle(s) || s.vertices.isEmpty())
             continue;
         bool match = false;
-        for (const auto& att : s.attachments) {
-            if (att.targetId == oldShape.id) {
-                match = true;
-                break;
-            }
-        }
-        if (!match) {
+        if (!s.attachments.isEmpty()) {
+            match = std::any_of(s.attachments.cbegin(), s.attachments.cend(),
+                                [&](const ShapeAttachment& att) { return att.targetId == oldShape.id; });
+        } else {
             for (const QPointF& v : oldPoly) {
                 if (pointDistance(s.vertices.front(), v) <= tol) {
                     match = true;
@@ -1485,6 +1568,7 @@ void CanvasWidget::syncAutoAnglesAfterShapeChange(const ShapeItem& oldShape, con
         const double arm = std::min({savedArm, l1 * 0.45, l2 * 0.45});
         ShapeItem marker;
         marker.id = freshId();
+        marker.layerId = newShape.layerId.isEmpty() ? activeLayerId() : newShape.layerId;
         marker.kind = ShapeKind::AngleMarker;
         marker.label = autoVertexAngleLabel();
         marker.closed = false;
@@ -1660,9 +1744,11 @@ bool CanvasWidget::toggleSelectedShapeAngles() {
     for (const ShapeItem& s : m_doc.shapes()) {
         if (!isAutoVertexAngle(s) || s.vertices.isEmpty())
             continue;
-        bool match = std::any_of(s.attachments.cbegin(), s.attachments.cend(),
-                                 [&](const ShapeAttachment& att) { return att.targetId == base->id; });
-        if (!match) {
+        bool match = false;
+        if (!s.attachments.isEmpty()) {
+            match = std::any_of(s.attachments.cbegin(), s.attachments.cend(),
+                                [&](const ShapeAttachment& att) { return att.targetId == base->id; });
+        } else {
             for (const QPointF& v : poly) {
                 if (pointDistance(s.vertices.front(), v) <= tol) {
                     match = true;
@@ -1697,6 +1783,7 @@ bool CanvasWidget::toggleSelectedShapeAngles() {
         const double arm = std::min({70.0 / std::max(0.25, m_doc.viewport().zoom), l1 * 0.45, l2 * 0.45});
         ShapeItem marker;
         marker.id = freshId();
+        marker.layerId = base->layerId.isEmpty() ? activeLayerId() : base->layerId;
         marker.kind = ShapeKind::AngleMarker;
         marker.label = autoVertexAngleLabel();
         marker.closed = false;
@@ -2053,6 +2140,7 @@ void CanvasWidget::insertLatexFormulaAtCenter() {
     const QPointF centerWorld = screenToWorld(centerScreen);
     TextItem draft;
     draft.id = freshId();
+    draft.layerId = activeLayerId();
     draft.pos = centerWorld;
     draft.color = m_color;
     draft.fontSize = 32.0;
@@ -2325,93 +2413,120 @@ void CanvasWidget::runHandwritingBeautify(const QSet<QString>& ids, bool isAuto)
             [guard, res, isAuto, expectedEpoch, expectedPage]() {
                 if (!guard)
                     return;
-                guard->m_hwBusy = false;
-                guard->touchOcrIdleTimer();
-                if (guard->m_doc.sessionEpoch() != expectedEpoch
-                    || guard->m_doc.currentPageIndex() != expectedPage) {
-                    return;
-                }
-                if (!res.ok || res.blocks.isEmpty()) {
-                    if (!isAuto && !res.error.isEmpty())
-                        emit guard->toastRequested(res.error);
-                    else if (!isAuto)
-                        emit guard->toastRequested(QStringLiteral("No se reconoció texto en la selección"));
-                    return;
-                }
+                auto commit = std::make_shared<std::function<void(int)>>();
+                *commit = [guard, res, isAuto, expectedEpoch, expectedPage, commit](int retries) {
+                    if (!guard)
+                        return;
+                    if (guard->m_doc.sessionEpoch() != expectedEpoch
+                        || guard->m_doc.currentPageIndex() != expectedPage) {
+                        guard->m_hwBusy = false;
+                        guard->touchOcrIdleTimer();
+                        return;
+                    }
+                    if (guard->m_mode != InteractionMode::None || (isAuto && guard->m_textEditor)) {
+                        if (retries < 25) {
+                            QTimer::singleShot(80, guard, [commit, retries] { (*commit)(retries + 1); });
+                            return;
+                        }
+                        guard->m_hwBusy = false;
+                        guard->touchOcrIdleTimer();
+                        return;
+                    }
+                    guard->m_hwBusy = false;
+                    guard->touchOcrIdleTimer();
+                    if (!res.ok || res.blocks.isEmpty()) {
+                        if (!isAuto && !res.error.isEmpty())
+                            emit guard->toastRequested(res.error);
+                        else if (!isAuto)
+                            emit guard->toastRequested(QStringLiteral("No se reconoció texto en la selección"));
+                        return;
+                    }
 
-                QSet<QString> currentStrokeIds;
-                currentStrokeIds.reserve(guard->m_doc.strokes().size());
-                for (const Stroke& s : guard->m_doc.strokes())
-                    currentStrokeIds.insert(s.id);
+                    QHash<QString, QString> strokeLayerById;
+                    strokeLayerById.reserve(guard->m_doc.strokes().size());
+                    for (const Stroke& s : guard->m_doc.strokes())
+                        strokeLayerById.insert(s.id, s.layerId);
 
-                QVector<TextOcrBlock> validBlocks;
-                QSet<QString> consumedAll;
-                for (const TextOcrBlock& block : res.blocks) {
-                    bool anyAlive = false;
-                    for (const QString& sid : block.consumedStrokeIds) {
-                        if (currentStrokeIds.contains(sid)) {
-                            anyAlive = true;
-                            break;
+                    QVector<TextOcrBlock> validBlocks;
+                    QSet<QString> consumedAll;
+                    for (const TextOcrBlock& block : res.blocks) {
+                        if (block.consumedStrokeIds.isEmpty())
+                            continue;
+                        const bool allAlive = std::all_of(
+                            block.consumedStrokeIds.cbegin(), block.consumedStrokeIds.cend(),
+                            [&](const QString& sid) { return strokeLayerById.contains(sid); });
+                        if (allAlive) {
+                            validBlocks.append(block);
+                            consumedAll.unite(block.consumedStrokeIds);
                         }
                     }
-                    if (anyAlive) {
-                        validBlocks.append(block);
-                        consumedAll.unite(block.consumedStrokeIds);
-                    }
-                }
-                if (validBlocks.isEmpty())
-                    return;
+                    if (validBlocks.isEmpty())
+                        return;
 
-                QVector<Stroke> outgoingStrokes;
-                QRectF worldBounds;
-                for (const Stroke& s : guard->m_doc.strokes()) {
-                    if (consumedAll.contains(s.id)) {
-                        outgoingStrokes.append(s);
-                        worldBounds = worldBounds.isEmpty() ? s.bounds : worldBounds.united(s.bounds);
+                    QVector<Stroke> outgoingStrokes;
+                    QRectF worldBounds;
+                    for (const Stroke& s : guard->m_doc.strokes()) {
+                        if (consumedAll.contains(s.id)) {
+                            outgoingStrokes.append(s);
+                            worldBounds = worldBounds.isEmpty() ? s.bounds : worldBounds.united(s.bounds);
+                        }
                     }
-                }
-                QSet<QString> newTextIds;
-                for (const TextOcrBlock& block : validBlocks) {
-                    newTextIds.insert(block.item.id);
-                    worldBounds = worldBounds.isEmpty() ? block.item.bounds : worldBounds.united(block.item.bounds);
-                }
+                    QSet<QString> newTextIds;
+                    for (const TextOcrBlock& block : validBlocks) {
+                        newTextIds.insert(block.item.id);
+                        worldBounds = worldBounds.isEmpty() ? block.item.bounds : worldBounds.united(block.item.bounds);
+                    }
 
-                guard->finishTextEditor(true);
-                guard->pushUndoSnapshot(guard->currentSnapshot());
-                guard->m_doc.strokes().removeIf([&](const Stroke& s) {
-                    return consumedAll.contains(s.id);
-                });
-                if (guard->m_hwOcrAltEpoch != guard->m_doc.sessionEpoch()) {
-                    guard->m_hwOcrAlternatives.clear();
-                    guard->m_hwOcrAltOrder.clear();
-                    guard->m_hwOcrAltEpoch = guard->m_doc.sessionEpoch();
-                }
-                for (TextOcrBlock block : validBlocks) {
-                    block.item.layerId = guard->activeLayerId();
-                    guard->m_doc.texts().append(block.item);
-                    QStringList alts = block.alternatives;
-                    if (alts.isEmpty())
-                        alts.append(block.item.text);
-                    else if (alts.first() != block.item.text) {
-                        alts.removeAll(block.item.text);
-                        alts.prepend(block.item.text);
+                    if (!isAuto)
+                        guard->finishTextEditor(true);
+                    guard->pushUndoSnapshot(guard->currentSnapshot());
+                    guard->m_doc.strokes().removeIf([&](const Stroke& s) {
+                        return consumedAll.contains(s.id);
+                    });
+                    if (guard->m_hwOcrAltEpoch != guard->m_doc.sessionEpoch()) {
+                        guard->m_hwOcrAlternatives.clear();
+                        guard->m_hwOcrAltOrder.clear();
+                        guard->m_hwOcrAltEpoch = guard->m_doc.sessionEpoch();
                     }
-                    guard->m_hwOcrAlternatives.insert(block.item.id, alts);
-                    guard->m_hwOcrAltOrder.removeAll(block.item.id);
-                    guard->m_hwOcrAltOrder.append(block.item.id);
-                    while (guard->m_hwOcrAltOrder.size() > 48) {
-                        const QString evicted = guard->m_hwOcrAltOrder.takeFirst();
-                        guard->m_hwOcrAlternatives.remove(evicted);
+                    for (TextOcrBlock block : validBlocks) {
+                        QString sourceLayerId = guard->activeLayerId();
+                        if (!block.consumedStrokeIds.isEmpty()) {
+                            const auto lit = strokeLayerById.constFind(*block.consumedStrokeIds.cbegin());
+                            if (lit != strokeLayerById.cend())
+                                sourceLayerId = lit.value();
+                        }
+                        block.item.layerId = sourceLayerId;
+                        guard->m_doc.texts().append(block.item);
+                        QStringList alts = block.alternatives;
+                        if (alts.isEmpty())
+                            alts.append(block.item.text);
+                        else if (alts.first() != block.item.text) {
+                            alts.removeAll(block.item.text);
+                            alts.prepend(block.item.text);
+                        }
+                        guard->m_hwOcrAlternatives.insert(block.item.id, alts);
+                        guard->m_hwOcrAltOrder.removeAll(block.item.id);
+                        guard->m_hwOcrAltOrder.append(block.item.id);
+                        while (guard->m_hwOcrAltOrder.size() > 48) {
+                            const QString evicted = guard->m_hwOcrAltOrder.takeFirst();
+                            guard->m_hwOcrAlternatives.remove(evicted);
+                        }
                     }
-                }
-                if (!isAuto) {
-                    guard->clearSelection();
-                    if (validBlocks.size() == 1)
-                        guard->m_selectedTextId = validBlocks.first().item.id;
-                }
-                guard->saveAutosave();
-                emit guard->stateChanged();
-                guard->startHandwritingFontTransition(std::move(outgoingStrokes), newTextIds, worldBounds);
+                    if (!isAuto) {
+                        guard->clearSelection();
+                        if (validBlocks.size() == 1)
+                            guard->m_selectedTextId = validBlocks.first().item.id;
+                    } else if (!guard->m_selectedStrokeIds.isEmpty()) {
+                        guard->m_selectedStrokeIds.subtract(consumedAll);
+                        guard->m_lassoBounds = guard->hasLassoSelection()
+                            ? guard->lassoSelectionBounds()
+                            : QRectF();
+                    }
+                    guard->saveAutosave();
+                    emit guard->stateChanged();
+                    guard->startHandwritingFontTransition(std::move(outgoingStrokes), newTextIds, worldBounds);
+                };
+                (*commit)(0);
             },
             Qt::QueuedConnection);
     }).detach();
@@ -2792,105 +2907,129 @@ void CanvasWidget::runFormulaToLatex(const QSet<QString>& ids, bool isAuto) {
             [guard, res, idsToReplace, bounds, inkColor, isAuto, expectedEpoch, expectedPage]() {
                 if (!guard)
                     return;
-                guard->m_mathOcrBusy = false;
-                guard->touchOcrIdleTimer();
-                if (guard->m_doc.sessionEpoch() != expectedEpoch
-                    || guard->m_doc.currentPageIndex() != expectedPage) {
-                    return;
-                }
-                if (!res.ok || res.latex.trimmed().isEmpty()) {
-                    if (!isAuto) {
-                        emit guard->toastRequested(
-                            res.error.isEmpty()
-                                ? QStringLiteral("No se pudo reconocer la fórmula")
-                                : res.error);
-                    }
-                    return;
-                }
-                // Confirmar que los trazos siguen presentes en la página antes de reemplazar.
-                QVector<Stroke> outgoingStrokes;
-                QRectF worldBounds;
-                for (const Stroke& s : guard->m_doc.strokes()) {
-                    if (idsToReplace.contains(s.id)) {
-                        outgoingStrokes.append(s);
-                        worldBounds = worldBounds.isEmpty() ? s.bounds : worldBounds.united(s.bounds);
-                    }
-                }
-                if (outgoingStrokes.isEmpty())
-                    return;
-
-                guard->finishTextEditor(true);
-                const QString latex = res.latex.trimmed();
-                const QSizeF refSz = measureLatexFormula(latex, 32.0, true);
-                double fittedFontSize = 32.0;
-                if (refSz.isValid() && refSz.height() > 4.0) {
-                    const double byH = 32.0 * (bounds.height() / refSz.height());
-                    const double byW = (refSz.width() > 4.0)
-                        ? 32.0 * (bounds.width() / refSz.width())
-                        : byH;
-                    fittedFontSize = std::clamp(std::min(byH, byW * 1.35), 4.0, 140.0);
-                }
-
-                TextItem formula;
-                formula.id = freshId();
-                formula.text = latex;
-                formula.color = inkColor;
-                formula.fontSize = fittedFontSize;
-                formula.isLatex = true;
-                const QSizeF finalSz = measureLatexFormula(latex, fittedFontSize, true);
-                if (finalSz.isValid() && finalSz.width() > 0.0 && finalSz.height() > 0.0) {
-                    formula.pos = QPointF(bounds.center().x() - finalSz.width() * 0.5,
-                                          bounds.center().y() - finalSz.height() * 0.5);
-                } else {
-                    formula.pos = bounds.topLeft();
-                }
-                formula.bounds = computeTextWorldBounds(formula);
-                worldBounds = worldBounds.isEmpty() ? formula.bounds : worldBounds.united(formula.bounds);
-
-                guard->pushUndoSnapshot(guard->currentSnapshot());
-                guard->m_doc.strokes().removeIf([&](const Stroke& s) {
-                    return idsToReplace.contains(s.id);
-                });
-                formula.layerId = guard->activeLayerId();
-                guard->m_doc.texts().append(formula);
-
-                // Guardar alternativas OCR normalizadas (únicas, máximo 4) ligadas al id de la fórmula.
-                QStringList alts;
-                auto appendUnique = [&alts](const QString& raw) {
-                    const QString cleaned = raw.trimmed();
-                    if (cleaned.isEmpty() || alts.size() >= 4)
+                auto commit = std::make_shared<std::function<void(int)>>();
+                *commit = [guard, res, idsToReplace, bounds, inkColor, isAuto, expectedEpoch, expectedPage, commit](int retries) {
+                    if (!guard)
                         return;
-                    if (!alts.contains(cleaned))
-                        alts.append(cleaned);
-                };
-                appendUnique(latex);
-                for (const QString& cand : res.candidates)
-                    appendUnique(cand);
-
-                if (guard->m_latexOcrAltEpoch != guard->m_doc.sessionEpoch()) {
-                    guard->m_latexOcrAlternatives.clear();
-                    guard->m_latexOcrAltOrder.clear();
-                    guard->m_latexOcrAltEpoch = guard->m_doc.sessionEpoch();
-                }
-                if (alts.size() > 1) {
-                    guard->m_latexOcrAlternatives.insert(formula.id, alts);
-                    guard->m_latexOcrAltOrder.removeAll(formula.id);
-                    guard->m_latexOcrAltOrder.append(formula.id);
-                    while (guard->m_latexOcrAltOrder.size() > 24) {
-                        const QString evicted = guard->m_latexOcrAltOrder.takeFirst();
-                        guard->m_latexOcrAlternatives.remove(evicted);
+                    if (guard->m_doc.sessionEpoch() != expectedEpoch
+                        || guard->m_doc.currentPageIndex() != expectedPage) {
+                        guard->m_mathOcrBusy = false;
+                        guard->touchOcrIdleTimer();
+                        return;
                     }
-                }
+                    if (guard->m_mode != InteractionMode::None || (isAuto && guard->m_textEditor)) {
+                        if (retries < 25) {
+                            QTimer::singleShot(80, guard, [commit, retries] { (*commit)(retries + 1); });
+                            return;
+                        }
+                        guard->m_mathOcrBusy = false;
+                        guard->touchOcrIdleTimer();
+                        return;
+                    }
+                    guard->m_mathOcrBusy = false;
+                    guard->touchOcrIdleTimer();
+                    if (!res.ok || res.latex.trimmed().isEmpty()) {
+                        if (!isAuto) {
+                            emit guard->toastRequested(
+                                res.error.isEmpty()
+                                    ? QStringLiteral("No se pudo reconocer la fórmula")
+                                    : res.error);
+                        }
+                        return;
+                    }
+                    // Confirmar que TODOS los trazos siguen presentes en la página antes de reemplazar.
+                    QVector<Stroke> outgoingStrokes;
+                    QRectF worldBounds;
+                    for (const Stroke& s : guard->m_doc.strokes()) {
+                        if (idsToReplace.contains(s.id)) {
+                            outgoingStrokes.append(s);
+                            worldBounds = worldBounds.isEmpty() ? s.bounds : worldBounds.united(s.bounds);
+                        }
+                    }
+                    if (outgoingStrokes.isEmpty() || outgoingStrokes.size() != idsToReplace.size())
+                        return;
 
-                if (!isAuto) {
-                    guard->clearSelection();
-                    guard->m_selectedTextId = formula.id;
-                    emit guard->toastRequested(
-                        QStringLiteral("Fórmula LaTeX lista (%1 ms) ✓").arg(res.elapsedMs));
-                }
-                guard->saveAutosave();
-                emit guard->stateChanged();
-                guard->startHandwritingFontTransition(std::move(outgoingStrokes), {formula.id}, worldBounds);
+                    if (!isAuto)
+                        guard->finishTextEditor(true);
+                    const QString sourceLayerId = outgoingStrokes.first().layerId;
+                    const QString latex = res.latex.trimmed();
+                    const QSizeF refSz = measureLatexFormula(latex, 32.0, true);
+                    double fittedFontSize = 32.0;
+                    if (refSz.isValid() && refSz.height() > 4.0) {
+                        const double byH = 32.0 * (bounds.height() / refSz.height());
+                        const double byW = (refSz.width() > 4.0)
+                            ? 32.0 * (bounds.width() / refSz.width())
+                            : byH;
+                        fittedFontSize = std::clamp(std::min(byH, byW * 1.35), 4.0, 140.0);
+                    }
+
+                    TextItem formula;
+                    formula.id = freshId();
+                    formula.text = latex;
+                    formula.color = inkColor;
+                    formula.fontSize = fittedFontSize;
+                    formula.isLatex = true;
+                    const QSizeF finalSz = measureLatexFormula(latex, fittedFontSize, true);
+                    if (finalSz.isValid() && finalSz.width() > 0.0 && finalSz.height() > 0.0) {
+                        formula.pos = QPointF(bounds.center().x() - finalSz.width() * 0.5,
+                                              bounds.center().y() - finalSz.height() * 0.5);
+                    } else {
+                        formula.pos = bounds.topLeft();
+                    }
+                    formula.bounds = computeTextWorldBounds(formula);
+                    worldBounds = worldBounds.isEmpty() ? formula.bounds : worldBounds.united(formula.bounds);
+
+                    guard->pushUndoSnapshot(guard->currentSnapshot());
+                    guard->m_doc.strokes().removeIf([&](const Stroke& s) {
+                        return idsToReplace.contains(s.id);
+                    });
+                    formula.layerId = sourceLayerId;
+                    guard->m_doc.texts().append(formula);
+
+                    // Guardar alternativas OCR normalizadas (únicas, máximo 4) ligadas al id de la fórmula.
+                    QStringList alts;
+                    auto appendUnique = [&alts](const QString& raw) {
+                        const QString cleaned = raw.trimmed();
+                        if (cleaned.isEmpty() || alts.size() >= 4)
+                            return;
+                        if (!alts.contains(cleaned))
+                            alts.append(cleaned);
+                    };
+                    appendUnique(latex);
+                    for (const QString& cand : res.candidates)
+                        appendUnique(cand);
+
+                    if (guard->m_latexOcrAltEpoch != guard->m_doc.sessionEpoch()) {
+                        guard->m_latexOcrAlternatives.clear();
+                        guard->m_latexOcrAltOrder.clear();
+                        guard->m_latexOcrAltEpoch = guard->m_doc.sessionEpoch();
+                    }
+                    if (alts.size() > 1) {
+                        guard->m_latexOcrAlternatives.insert(formula.id, alts);
+                        guard->m_latexOcrAltOrder.removeAll(formula.id);
+                        guard->m_latexOcrAltOrder.append(formula.id);
+                        while (guard->m_latexOcrAltOrder.size() > 24) {
+                            const QString evicted = guard->m_latexOcrAltOrder.takeFirst();
+                            guard->m_latexOcrAlternatives.remove(evicted);
+                        }
+                    }
+
+                    if (!isAuto) {
+                        guard->clearSelection();
+                        guard->m_selectedTextId = formula.id;
+                        emit guard->toastRequested(
+                            QStringLiteral("Fórmula LaTeX lista (%1 ms) ✓").arg(res.elapsedMs));
+                    } else if (!guard->m_selectedStrokeIds.isEmpty()) {
+                        guard->m_selectedStrokeIds.subtract(idsToReplace);
+                        guard->m_lassoBounds = guard->hasLassoSelection()
+                            ? guard->lassoSelectionBounds()
+                            : QRectF();
+                    }
+                    guard->saveAutosave();
+                    emit guard->stateChanged();
+                    guard->startHandwritingFontTransition(std::move(outgoingStrokes), {formula.id}, worldBounds);
+                };
+                (*commit)(0);
             },
             Qt::QueuedConnection);
     }).detach();
@@ -3324,41 +3463,69 @@ void CanvasWidget::startNextPendingSmartCalc() {
             return;
         QMetaObject::invokeMethod(
             guard,
-            [guard, res, altRes, textFallbackLatex, preferTextOverride, job = std::move(job)]() {
+            [guard, res, altRes, textFallbackLatex, preferTextOverride, job = std::move(job)]() mutable {
                 if (!guard)
                     return;
-                guard->m_mathOcrBusy = false;
-                guard->touchOcrIdleTimer();
-                auto finish = [&]() {
-                    guard->startNextPendingSmartCalc();
-                };
-                if (guard->m_doc.sessionEpoch() != job.expectedEpoch
-                    || guard->m_doc.currentPageIndex() != job.expectedPage) {
-                    finish();
-                    return;
-                }
-
-                QString chosenLatex;
-                MathEvalResult eval;
-                auto tryCandidate = [&](const QString& cand) -> bool {
-                    if (cand.trimmed().isEmpty())
-                        return false;
-                    const MathEvalResult r = evaluateLatex(cand);
-                    if (r.ok) {
-                        chosenLatex = cand;
-                        eval = r;
-                        return true;
+                auto commit = std::make_shared<std::function<void(int)>>();
+                *commit = [guard, res, altRes, textFallbackLatex, preferTextOverride,
+                           job = std::move(job), commit](int retries) {
+                    if (!guard)
+                        return;
+                    auto finish = [&]() {
+                        guard->m_mathOcrBusy = false;
+                        guard->touchOcrIdleTimer();
+                        guard->startNextPendingSmartCalc();
+                    };
+                    if (guard->m_doc.sessionEpoch() != job.expectedEpoch
+                        || guard->m_doc.currentPageIndex() != job.expectedPage) {
+                        finish();
+                        return;
                     }
-                    return false;
-                };
+                    if (guard->m_mode != InteractionMode::None || guard->m_textEditor) {
+                        if (retries < 25) {
+                            QTimer::singleShot(80, guard, [commit, retries] { (*commit)(retries + 1); });
+                            return;
+                        }
+                        finish();
+                        return;
+                    }
 
-                if (preferTextOverride && tryCandidate(textFallbackLatex)) {
-                    qInfo() << "SmartCalc: TextOcr corrigió '\\sec' ->" << textFallbackLatex;
-                } else {
-                    // 1) Primer candidato de la pasada estándar
-                    if (res.ok && !tryCandidate(res.latex)) {
-                        // 2) Candidatos de la pasada 2 (trazo lleno 1:1 + beam search)
-                        if (altRes.ok) {
+                    QString chosenLatex;
+                    MathEvalResult eval;
+                    auto tryCandidate = [&](const QString& cand) -> bool {
+                        if (cand.trimmed().isEmpty())
+                            return false;
+                        const MathEvalResult r = evaluateLatex(cand);
+                        if (r.ok) {
+                            chosenLatex = cand;
+                            eval = r;
+                            return true;
+                        }
+                        return false;
+                    };
+
+                    if (preferTextOverride && tryCandidate(textFallbackLatex)) {
+                        qInfo() << "SmartCalc: TextOcr corrigió '\\sec' ->" << textFallbackLatex;
+                    } else {
+                        // 1) Primer candidato de la pasada estándar
+                        if (res.ok && !tryCandidate(res.latex)) {
+                            // 2) Candidatos de la pasada 2 (trazo lleno 1:1 + beam search)
+                            if (altRes.ok) {
+                                if (!tryCandidate(altRes.latex)) {
+                                    for (const QString& cand : altRes.candidates) {
+                                        if (cand != altRes.latex && tryCandidate(cand))
+                                            break;
+                                    }
+                                }
+                            }
+                            // 3) Resto de candidatos del beam search de la pasada estándar
+                            if (!eval.ok) {
+                                for (const QString& cand : res.candidates) {
+                                    if (cand != res.latex && tryCandidate(cand))
+                                        break;
+                                }
+                            }
+                        } else if (!res.ok && altRes.ok) {
                             if (!tryCandidate(altRes.latex)) {
                                 for (const QString& cand : altRes.candidates) {
                                     if (cand != altRes.latex && tryCandidate(cand))
@@ -3366,160 +3533,154 @@ void CanvasWidget::startNextPendingSmartCalc() {
                                 }
                             }
                         }
-                        // 3) Resto de candidatos del beam search de la pasada estándar
-                        if (!eval.ok) {
-                            for (const QString& cand : res.candidates) {
-                                if (cand != res.latex && tryCandidate(cand))
-                                    break;
-                            }
+                        // 4) Respaldo de una línea con TextOcrEngine
+                        if (!eval.ok && !textFallbackLatex.isEmpty())
+                            tryCandidate(textFallbackLatex);
+                    }
+
+                    if (!eval.ok) {
+                        qInfo() << "SmartCalc: no evaluable. pass1:" << res.latex
+                                << "pass2:" << altRes.latex
+                                << "textFallback:" << textFallbackLatex
+                                << "err:" << eval.error;
+                        finish();
+                        return; // silencio para el usuario
+                    }
+                    qInfo() << "SmartCalc: evaluación" << chosenLatex << "->" << eval.value;
+
+                    // El "=" y TODOS los trazos de la expresión deben seguir ahí.
+                    bool topPresent = false, bottomPresent = false;
+                    int foundGroupStrokes = 0;
+                    QString sourceLayerId;
+                    for (const Stroke& s : guard->m_doc.strokes()) {
+                        if (s.id == job.topId) {
+                            topPresent = true;
+                            if (sourceLayerId.isEmpty())
+                                sourceLayerId = s.layerId;
                         }
-                    } else if (!res.ok && altRes.ok) {
-                        if (!tryCandidate(altRes.latex)) {
-                            for (const QString& cand : altRes.candidates) {
-                                if (cand != altRes.latex && tryCandidate(cand))
-                                    break;
-                            }
+                        if (s.id == job.bottomId)
+                            bottomPresent = true;
+                        if (job.groupIds.contains(s.id)) {
+                            ++foundGroupStrokes;
+                            if (sourceLayerId.isEmpty())
+                                sourceLayerId = s.layerId;
                         }
                     }
-                    // 4) Respaldo de una línea con TextOcrEngine
-                    if (!eval.ok && !textFallbackLatex.isEmpty())
-                        tryCandidate(textFallbackLatex);
-                }
-
-                if (!eval.ok) {
-                    qInfo() << "SmartCalc: no evaluable. pass1:" << res.latex
-                            << "pass2:" << altRes.latex
-                            << "textFallback:" << textFallbackLatex
-                            << "err:" << eval.error;
-                    finish();
-                    return; // silencio para el usuario
-                }
-                qInfo() << "SmartCalc: evaluación" << chosenLatex << "->" << eval.value;
-
-                // El "=" y TODOS los trazos de la expresión deben seguir ahí.
-                bool topPresent = false, bottomPresent = false;
-                int foundGroupStrokes = 0;
-                for (const Stroke& s : guard->m_doc.strokes()) {
-                    if (s.id == job.topId)
-                        topPresent = true;
-                    if (s.id == job.bottomId)
-                        bottomPresent = true;
-                    if (job.groupIds.contains(s.id))
-                        ++foundGroupStrokes;
-                }
-                if (!topPresent || !bottomPresent || foundGroupStrokes != job.groupIds.size()) {
-                    finish();
-                    return;
-                }
-
-                // Si ya hay trazos a la derecha del "=" en la misma línea, se trata de una ecuación
-                // (p. ej. "α + β = ω" o "2 + 3 = x"), no de una operación esperando resultado.
-                const double rhsMinX = job.eqBounds.center().x();
-                const double rhsMaxX = job.eqBounds.right()
-                    + std::max(2.5 * job.lineHeight, 36.0 * job.worldPerPx);
-                const double rhsMinY = job.eqBounds.top() - 1.5 * job.lineHeight;
-                const double rhsMaxY = job.eqBounds.bottom() + 1.5 * job.lineHeight;
-                for (const Stroke& s : guard->m_doc.strokes()) {
-                    if (s.tool != ToolType::Pen && s.tool != ToolType::Ballpoint)
-                        continue;
-                    if (s.id == job.topId || s.id == job.bottomId || job.groupIds.contains(s.id))
-                        continue;
-                    if (!s.bounds.isEmpty()
-                        && s.bounds.left() >= rhsMinX && s.bounds.left() <= rhsMaxX
-                        && s.bounds.bottom() >= rhsMinY && s.bounds.top() <= rhsMaxY) {
+                    if (!topPresent || !bottomPresent || foundGroupStrokes != job.groupIds.size()) {
                         finish();
                         return;
                     }
-                }
 
-                const ThemeConfig theme =
-                    effectiveThemeConfig(guard->m_doc.themeId(), guard->m_doc.customBackground());
-                QColor canvasBg = theme.background;
-                if (const auto& backdrop = guard->m_doc.currentPage().backdrop;
-                    backdrop && backdrop->isValid()) {
-                    canvasBg = backdrop->solidColor;
-                }
-
-                TextItem result;
-                result.id = freshId();
-                result.text = readAppSetting(QStringLiteral("ink/smartCalcFraction"), false).toBool()
-                    ? formatMathResultAsFraction(eval.value)
-                    : formatMathResult(eval.value);
-                result.color = smartCalcResultColor(job.inkColor, canvasBg);
-                result.fontFamilyIndex = 8; // Kalam (Plumón de pizarra, legible y de grosor equilibrado)
-                result.isLatex = false;
-                result.isCalcResult = true;
-                result.calcSourceStrokeIds.reserve(job.groupIds.size() + 2);
-                result.calcSourceStrokeIds.append(job.topId);
-                result.calcSourceStrokeIds.append(job.bottomId);
-                for (const QString& sid : job.groupIds)
-                    result.calcSourceStrokeIds.append(sid);
-
-                // Calibrar el fontSize midiendo la altura real de tinta de dígitos ("08")
-                // para que la respuesta tenga el mismo tamaño visual que la escritura a mano.
-                constexpr double kRefPx = 100.0;
-                QFont refFont = makeCatalogFont(result.fontFamilyIndex, kRefPx, result.bold, result.italic);
-                refFont.setHintingPreference(QFont::PreferNoHinting);
-                const QFontMetricsF refMetrics(refFont);
-                const double refAscent = refMetrics.ascent();
-
-                QPainterPath digitRefPath;
-                digitRefPath.addText(QPointF(0.0, refAscent), refFont, QStringLiteral("08"));
-                const double refDigitH = std::max(20.0, digitRefPath.boundingRect().height());
-
-                const double targetVisualH =
-                    std::clamp(job.lineHeight * 1.0, 12.0 * job.worldPerPx, 140.0 * job.worldPerPx);
-                result.fontSize = std::clamp(targetVisualH * (kRefPx / refDigitH),
-                                             6.0 * job.worldPerPx, 260.0 * job.worldPerPx);
-
-                QPainterPath textRefPath;
-                textRefPath.addText(QPointF(0.0, refAscent), refFont, result.text);
-                const QRectF refInk = textRefPath.boundingRect();
-                const double s = result.fontSize / kRefPx;
-                const double localInkLeft = refInk.isEmpty() ? 0.0 : refInk.left() * s;
-                const double localInkCenterY = refInk.isEmpty()
-                    ? computeTextWorldBounds(result).center().y()
-                    : refInk.center().y() * s;
-                result.pos = QPointF(job.eqBounds.right() + 0.35 * job.lineHeight - localInkLeft,
-                                     job.eqBounds.center().y() - localInkCenterY);
-                result.bounds = computeTextWorldBounds(result);
-
-                guard->pushUndoSnapshot(guard->currentSnapshot());
-                guard->m_doc.texts().removeIf([&](const TextItem& existing) {
-                    return existing.isCalcResult
-                        && (existing.calcSourceStrokeIds.contains(job.topId)
-                            || existing.calcSourceStrokeIds.contains(job.bottomId));
-                });
-                result.layerId = guard->activeLayerId();
-                guard->m_doc.texts().append(result);
-                if (!guard->m_formulaPendingStrokeIds.isEmpty()
-                    && guard->m_formulaPendingEpoch == job.expectedEpoch
-                    && guard->m_formulaPendingPage == job.expectedPage) {
-                    QSet<QString> solved = job.groupIds;
-                    solved.insert(job.topId);
-                    solved.insert(job.bottomId);
-                    guard->m_formulaPendingStrokeIds.removeIf([&](const QString& id) {
-                        return solved.contains(id);
-                    });
-                    if (guard->m_formulaPendingStrokeIds.isEmpty()) {
-                        guard->clearPendingFormula();
-                    } else {
-                        QRectF nextBounds;
-                        for (const Stroke& s : guard->m_doc.strokes()) {
-                            if (guard->m_formulaPendingStrokeIds.contains(s.id)) {
-                                nextBounds = nextBounds.isEmpty()
-                                    ? s.bounds
-                                    : nextBounds.united(s.bounds);
-                            }
+                    // Si ya hay trazos a la derecha del "=" en la misma línea, se trata de una ecuación
+                    // (p. ej. "α + β = ω" o "2 + 3 = x"), no de una operación esperando resultado.
+                    const double rhsMinX = job.eqBounds.center().x();
+                    const double rhsMaxX = job.eqBounds.right()
+                        + std::max(2.5 * job.lineHeight, 36.0 * job.worldPerPx);
+                    const double rhsMinY = job.eqBounds.top() - 1.5 * job.lineHeight;
+                    const double rhsMaxY = job.eqBounds.bottom() + 1.5 * job.lineHeight;
+                    for (const Stroke& s : guard->m_doc.strokes()) {
+                        if (s.tool != ToolType::Pen && s.tool != ToolType::Ballpoint)
+                            continue;
+                        if (s.id == job.topId || s.id == job.bottomId || job.groupIds.contains(s.id))
+                            continue;
+                        if (!s.bounds.isEmpty()
+                            && s.bounds.left() >= rhsMinX && s.bounds.left() <= rhsMaxX
+                            && s.bounds.bottom() >= rhsMinY && s.bounds.top() <= rhsMaxY) {
+                            finish();
+                            return;
                         }
-                        guard->m_formulaPendingBounds = nextBounds;
                     }
-                }
-                guard->invalidateStaticCache();
-                guard->saveAutosave();
-                guard->update();
-                emit guard->stateChanged();
-                finish();
+
+                    const ThemeConfig theme =
+                        effectiveThemeConfig(guard->m_doc.themeId(), guard->m_doc.customBackground());
+                    QColor canvasBg = theme.background;
+                    if (const auto& backdrop = guard->m_doc.currentPage().backdrop;
+                        backdrop && backdrop->isValid()) {
+                        canvasBg = backdrop->solidColor;
+                    }
+
+                    TextItem result;
+                    result.id = freshId();
+                    result.text = readAppSetting(QStringLiteral("ink/smartCalcFraction"), false).toBool()
+                        ? formatMathResultAsFraction(eval.value)
+                        : formatMathResult(eval.value);
+                    result.color = smartCalcResultColor(job.inkColor, canvasBg);
+                    result.fontFamilyIndex = 8; // Kalam (Plumón de pizarra, legible y de grosor equilibrado)
+                    result.isLatex = false;
+                    result.isCalcResult = true;
+                    result.calcSourceStrokeIds.reserve(job.groupIds.size() + 2);
+                    result.calcSourceStrokeIds.append(job.topId);
+                    result.calcSourceStrokeIds.append(job.bottomId);
+                    for (const QString& sid : job.groupIds)
+                        result.calcSourceStrokeIds.append(sid);
+
+                    // Calibrar el fontSize midiendo la altura real de tinta de dígitos ("08")
+                    // para que la respuesta tenga el mismo tamaño visual que la escritura a mano.
+                    constexpr double kRefPx = 100.0;
+                    QFont refFont = makeCatalogFont(result.fontFamilyIndex, kRefPx, result.bold, result.italic);
+                    refFont.setHintingPreference(QFont::PreferNoHinting);
+                    const QFontMetricsF refMetrics(refFont);
+                    const double refAscent = refMetrics.ascent();
+
+                    QPainterPath digitRefPath;
+                    digitRefPath.addText(QPointF(0.0, refAscent), refFont, QStringLiteral("08"));
+                    const double refDigitH = std::max(20.0, digitRefPath.boundingRect().height());
+
+                    const double targetVisualH =
+                        std::clamp(job.lineHeight * 1.0, 12.0 * job.worldPerPx, 140.0 * job.worldPerPx);
+                    result.fontSize = std::clamp(targetVisualH * (kRefPx / refDigitH),
+                                                 6.0 * job.worldPerPx, 260.0 * job.worldPerPx);
+
+                    QPainterPath textRefPath;
+                    textRefPath.addText(QPointF(0.0, refAscent), refFont, result.text);
+                    const QRectF refInk = textRefPath.boundingRect();
+                    const double s = result.fontSize / kRefPx;
+                    const double localInkLeft = refInk.isEmpty() ? 0.0 : refInk.left() * s;
+                    const double localInkCenterY = refInk.isEmpty()
+                        ? computeTextWorldBounds(result).center().y()
+                        : refInk.center().y() * s;
+                    result.pos = QPointF(job.eqBounds.right() + 0.35 * job.lineHeight - localInkLeft,
+                                         job.eqBounds.center().y() - localInkCenterY);
+                    result.bounds = computeTextWorldBounds(result);
+
+                    guard->pushUndoSnapshot(guard->currentSnapshot());
+                    guard->m_doc.texts().removeIf([&](const TextItem& existing) {
+                        return existing.isCalcResult
+                            && (existing.calcSourceStrokeIds.contains(job.topId)
+                                || existing.calcSourceStrokeIds.contains(job.bottomId));
+                    });
+                    result.layerId = sourceLayerId;
+                    guard->m_doc.texts().append(result);
+                    if (!guard->m_formulaPendingStrokeIds.isEmpty()
+                        && guard->m_formulaPendingEpoch == job.expectedEpoch
+                        && guard->m_formulaPendingPage == job.expectedPage) {
+                        QSet<QString> solved = job.groupIds;
+                        solved.insert(job.topId);
+                        solved.insert(job.bottomId);
+                        guard->m_formulaPendingStrokeIds.removeIf([&](const QString& id) {
+                            return solved.contains(id);
+                        });
+                        if (guard->m_formulaPendingStrokeIds.isEmpty()) {
+                            guard->clearPendingFormula();
+                        } else {
+                            QRectF nextBounds;
+                            for (const Stroke& s : guard->m_doc.strokes()) {
+                                if (guard->m_formulaPendingStrokeIds.contains(s.id)) {
+                                    nextBounds = nextBounds.isEmpty()
+                                        ? s.bounds
+                                        : nextBounds.united(s.bounds);
+                                }
+                            }
+                            guard->m_formulaPendingBounds = nextBounds;
+                        }
+                    }
+                    guard->invalidateStaticCache();
+                    guard->saveAutosave();
+                    guard->update();
+                    emit guard->stateChanged();
+                    finish();
+                };
+                (*commit)(0);
             },
             Qt::QueuedConnection);
     }).detach();

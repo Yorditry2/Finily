@@ -133,8 +133,10 @@ int CanvasWidget::noteAnchorIndexAtWorld(const QPointF& world) const {
 
 bool CanvasWidget::activateNoteAnchor(const NoteAnchor& anchor) {
     const int dstIdx = m_doc.pageIndexById(anchor.targetPageId);
-    if (dstIdx < 0)
+    if (dstIdx < 0) {
+        emit toastRequested(tr("La página de destino ya no existe"));
         return false;
+    }
     if (m_notesPageInSplit && m_notesPageInSplit(dstIdx))
         return true; // en dos lados se ve al costado, sin perder esta página
     jumpToPageFromLink(dstIdx);
@@ -296,6 +298,8 @@ void CanvasWidget::setNotePlacement(NotePlacement placement) {
 }
 
 void CanvasWidget::createNoteFromPdfRegion() {
+    if (!preparePageChange())
+        return;
     const QRectF region = !m_pdfRegionSelection.isEmpty()
         ? m_pdfRegionSelection
         : (!m_lastPdfLassoRegion.isEmpty() ? m_lastPdfLassoRegion : m_lassoBounds);
@@ -445,9 +449,12 @@ void CanvasWidget::createNoteFromPdfRegion() {
         jumpToPageFromLink(notesIdx);
         // Encuadrar la hoja de apuntes igual que una página del PDF
         m_doc.viewport() = fittedPdfViewport(sheetRect, availableViewportSize());
+        rememberFit();
+        emit viewportChanged(m_doc.viewport().zoom);
     }
     invalidateStaticCache();
     saveAutosave();
+    emit pageStructureChanged();
     emit stateChanged();
     emit toastRequested(QStringLiteral("Apunte #%1 creado").arg(nextNum));
     update();

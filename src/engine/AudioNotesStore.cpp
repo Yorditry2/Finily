@@ -17,6 +17,15 @@
 namespace finily {
 
 namespace {
+bool isSafeFileName(const QString& name) {
+    if (name.isEmpty() || name == QLatin1String(".") || name == QLatin1String(".."))
+        return false;
+    if (name.contains(QLatin1Char('/')) || name.contains(QLatin1Char('\\'))
+        || name.contains(QLatin1Char('\0')))
+        return false;
+    return QFileInfo(name).fileName() == name;
+}
+
 QString manifestPath(const QString& dir) {
     return QDir(dir).filePath(QStringLiteral("recordings.json"));
 }
@@ -51,14 +60,15 @@ QVector<AudioRecording> readManifest(const QString& dir) {
                 mo.value(QStringLiteral("strokeId")).toString()
             });
         }
-        if (!r.id.isEmpty() && !r.fileName.isEmpty())
+        if (!r.id.isEmpty() && isSafeFileName(r.fileName))
             out.append(r);
     }
     return out;
 }
 
 bool writeManifest(const QString& dir, const QVector<AudioRecording>& items) {
-    QDir().mkpath(dir);
+    if (!QDir().mkpath(dir))
+        return false;
     QJsonArray arr;
     for (const AudioRecording& r : items) {
         QJsonObject o;
@@ -91,7 +101,9 @@ bool writeManifest(const QString& dir, const QVector<AudioRecording>& items) {
     QSaveFile out(manifestPath(dir));
     if (!out.open(QIODevice::WriteOnly))
         return false;
-    out.write(QJsonDocument(arr).toJson(QJsonDocument::Indented));
+    const QByteArray payload = QJsonDocument(arr).toJson(QJsonDocument::Indented);
+    if (out.write(payload) != payload.size())
+        return false;
     return out.commit();
 }
 } // namespace
@@ -103,6 +115,8 @@ QString AudioNotesStore::directoryForNotebook(const QString& notebookPath) {
 }
 
 QString AudioNotesStore::audioFilePath(const QString& notebookPath, const AudioRecording& rec) {
+    if (!isSafeFileName(rec.fileName))
+        return {};
     return QDir(directoryForNotebook(notebookPath)).filePath(rec.fileName);
 }
 
@@ -135,7 +149,7 @@ QVector<AudioRecording> AudioNotesStore::list(const QString& notebookPath) {
 }
 
 bool AudioNotesStore::add(const QString& notebookPath, const AudioRecording& rec) {
-    if (rec.id.isEmpty() || rec.fileName.isEmpty())
+    if (rec.id.isEmpty() || !isSafeFileName(rec.fileName))
         return false;
     const QString dir = directoryForNotebook(notebookPath);
     QVector<AudioRecording> items = readManifest(dir);
@@ -174,7 +188,7 @@ bool AudioNotesStore::remove(const QString& notebookPath, const QString& id) {
     });
     if (items.size() == before)
         return false;
-    if (!fileName.isEmpty())
+    if (isSafeFileName(fileName))
         QFile::remove(QDir(dir).filePath(fileName));
     return writeManifest(dir, items);
 }

@@ -222,11 +222,18 @@ void CanvasWidget::updateLinkedPreview(const QVector<ShapeItem>& original, const
 }
 
 void CanvasWidget::beginFillAt(const QPointF& world) {
-    auto region = shadedRegionAt(world, m_doc.shapes(), m_color, m_shadePattern);
+    QVector<ShapeItem> visibleShapes;
+    visibleShapes.reserve(m_doc.shapes().size());
+    for (const auto& shape : m_doc.shapes()) {
+        if (isLayerVisible(shape.layerId))
+            visibleShapes.append(shape);
+    }
+    auto region = shadedRegionAt(world, visibleShapes, m_color, m_shadePattern);
     if (!region) {
         emit toastRequested(tr("No hay una región cerrada en ese punto"));
         return;
     }
+    region->layerId = activeLayerId();
     auto& shapes = m_doc.shapes();
     int sameRegionCount = 0;
     qsizetype lastSameRegionIdx = -1;
@@ -338,7 +345,8 @@ void CanvasWidget::beginShapeInput(const QPointF& world) {
             m_doc.shapes() = std::move(candidate);
             clearSelection();
             if (!markId.isEmpty()) {
-                if (const auto* placed = findShapeById(markId)) {
+                if (auto* placed = findShapeById(markId)) {
+                    placed->layerId = activeLayerId();
                     m_shapePulseAnimation->stop();
                     m_shapePulseShape = *placed;
                     m_shapePulseAlpha = 1.0;
@@ -415,7 +423,7 @@ void CanvasWidget::moveShapeEdit(const QPointF& world, Qt::KeyboardModifiers mod
         m_activeGuides.clear();
         if (std::hypot(world.x() - m_shapeDragStartWorld.x(), world.y() - m_shapeDragStartWorld.y()) * zoom > 0.5)
             resizeAutoAngles(ShapeItem(*angle), world);
-        update();
+        invalidateStaticCache();
         return;
     }
     if (auto* shape = findShapeById(m_selectedShapeId)) {
@@ -706,7 +714,8 @@ void CanvasWidget::stampCongruenceMarkAt(const QPointF& worldPos, const QString&
     m_doc.shapes() = std::move(candidate);
     clearSelection();
     if (!markId.isEmpty()) {
-        if (const auto* placed = findShapeById(markId)) {
+        if (auto* placed = findShapeById(markId)) {
+            placed->layerId = activeLayerId();
             m_shapePulseAnimation->stop();
             m_shapePulseShape = *placed;
             m_shapePulseAlpha = 1.0;
@@ -749,6 +758,7 @@ void CanvasWidget::highlightSegmentAt(const QPointF& worldPos, const QColor& col
         } else {
             ShapeItem updated = *hl;
             updated.id = existing.id;
+            updated.layerId = activeLayerId();
             shapes[existingIdx] = updated;
             m_shapePulseAnimation->stop();
             m_shapePulseShape = updated;
@@ -757,9 +767,11 @@ void CanvasWidget::highlightSegmentAt(const QPointF& worldPos, const QColor& col
             emit toastRequested(QStringLiteral("Tramo resaltado ✓"));
         }
     } else {
-        shapes.append(*hl);
+        ShapeItem added = *hl;
+        added.layerId = activeLayerId();
+        shapes.append(added);
         m_shapePulseAnimation->stop();
-        m_shapePulseShape = *hl;
+        m_shapePulseShape = added;
         m_shapePulseAlpha = 1.0;
         m_shapePulseAnimation->start();
         emit toastRequested(QStringLiteral("Tramo resaltado ✓"));
@@ -854,6 +866,7 @@ void CanvasWidget::triggerHoldToShape() {
     m_liveInk.reset(m_liveInkLayer);
     m_lastLiveDirtyRect = {};
     m_activeShape = *recognized;
+    m_activeShape.layerId = activeLayerId();
     m_hasActiveShape = true;
     m_hasActiveStroke = false;
     m_holdSnappedToShape = true;

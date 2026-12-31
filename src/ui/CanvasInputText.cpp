@@ -113,6 +113,12 @@ void CanvasWidget::openInlineTextEditor(const TextItem& draft,
     editor->origItalic = draft.italic;
     editor->origColor = draft.color;
     editor->origWrapWidth = draft.wrapWidth;
+    editor->origAlign = draft.align;
+    editor->origListKind = draft.listKind;
+    editor->origEffect = draft.effect;
+    editor->origEffectColor = draft.effectColor;
+    editor->origLineHeight = draft.lineHeight;
+    editor->origLetterSpacing = draft.letterSpacing;
     editor->setText(draft.text);
     const double zoom = m_doc.viewport().zoom;
     editor->zoomFactor = std::max(0.1, zoom);
@@ -197,7 +203,13 @@ void CanvasWidget::openInlineTextEditor(const TextItem& draft,
             && draft.bold == editor->origBold
             && draft.italic == editor->origItalic
             && draft.color == editor->origColor
-            && std::abs(draft.wrapWidth - editor->origWrapWidth) < 1e-4);
+            && std::abs(draft.wrapWidth - editor->origWrapWidth) < 1e-4
+            && draft.align == editor->origAlign
+            && draft.listKind == editor->origListKind
+            && draft.effect == editor->origEffect
+            && draft.effectColor == editor->origEffectColor
+            && std::abs(draft.lineHeight - editor->origLineHeight) < 1e-4
+            && std::abs(draft.letterSpacing - editor->origLetterSpacing) < 1e-4);
         if (text.trimmed().isEmpty() || unchanged) {
             return;
         }
@@ -317,7 +329,8 @@ void CanvasWidget::beginTextEditAt(const QPointF& screen, const QPointF& world) 
     qsizetype hitIdx = -1;
     const double tol = 6.0 / std::max(0.05, m_doc.viewport().zoom);
     for (qsizetype i = texts.size(); i-- > 0;) {
-        if (hitTextBody(texts.at(i), world, tol)) {
+        if (isLayerEditable(texts.at(i).layerId) && isLayerVisible(texts.at(i).layerId)
+            && hitTextBody(texts.at(i), world, tol)) {
             hitIdx = i;
             break;
         }
@@ -460,9 +473,12 @@ void CanvasWidget::moveText(const QPointF& world, Qt::KeyboardModifiers mods) {
                 denom > 1e-8 ? (diagonal.x() * target.x() + diagonal.y() * target.y()) / denom : 1.0,
                 0.35, 5.0);
             item.fontSize = std::clamp(m_textOriginalFontSize * scale, 10.0, 180.0);
+            const double appliedScale = m_textOriginalFontSize > 1e-6
+                ? item.fontSize / m_textOriginalFontSize
+                : scale;
             if (m_textOriginalWrapWidth > 0.0)
-                item.wrapWidth = std::max(20.0, m_textOriginalWrapWidth * scale);
-            item.pos = anchor + (m_textOriginalPos - anchor) * scale;
+                item.wrapWidth = std::max(20.0, m_textOriginalWrapWidth * appliedScale);
+            item.pos = anchor + (m_textOriginalPos - anchor) * appliedScale;
             m_lastTextFontSize = item.fontSize;
         } else if (handle == 4 || handle == 5) {
             // Tiradores laterales: cambian wrapWidth en vivo sin tocar fontSize.
@@ -470,11 +486,12 @@ void CanvasWidget::moveText(const QPointF& world, Qt::KeyboardModifiers mods) {
             const double len = vecLength(edge);
             const QPointF axis = len > 1e-6 ? edge / len : QPointF(1.0, 0.0);
             const QPointF deltaVec = world - m_textDragStartWorld;
-            const double delta = deltaVec.x() * axis.x() + deltaVec.y() * axis.y();
+            const double rawDelta = deltaVec.x() * axis.x() + deltaVec.y() * axis.y();
             const double baseWidth = m_textOriginalWrapWidth > 0.0 ? m_textOriginalWrapWidth : len;
-            item.wrapWidth = std::clamp(baseWidth + (handle == 5 ? delta : -delta), 40.0, 20000.0);
+            const double clampedWidth = std::clamp(baseWidth + (handle == 5 ? rawDelta : -rawDelta), 40.0, 20000.0);
+            item.wrapWidth = clampedWidth;
             if (handle == 4)
-                item.pos = m_textOriginalPos + axis * delta;
+                item.pos = m_textOriginalPos + axis * (baseWidth - clampedWidth);
         } else if (handle == 6) {
             // Tirador de rotación con imantado suave a 15°/45° (±3°).
             const QPointF center = m_textOriginalQuad.boundingRect().center();

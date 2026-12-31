@@ -256,7 +256,7 @@ public:
     bool renameLayer(const QString& layerId, const QString& name);
     bool setLayerVisible(const QString& layerId, bool visible);
     bool setLayerLocked(const QString& layerId, bool locked);
-    bool setLayerOpacity(const QString& layerId, double opacity);
+    bool setLayerOpacity(const QString& layerId, double opacity, bool live = false);
     bool moveLayer(int fromIndex, int toIndex);
     bool mergeLayerDown(const QString& layerId);
     int layerItemCount(const QString& layerId) const;
@@ -1178,6 +1178,8 @@ private:
     QRectF m_lassoBounds;
     QPointF m_lassoDragStartWorld;
     QPointF m_lassoPreviewDelta;
+    QPointF m_lassoCommittedDelta;
+    bool m_lassoHasPartialLinks = false;
     QPointF m_lassoTransformCenter;
     double m_lassoStartAngle = 0.0;
     int m_lassoHandleIndex = -1;

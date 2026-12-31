@@ -2136,7 +2136,7 @@ bool updateShapeLinks(QVector<ShapeItem>& shapes, const QVector<ShapeItem>& orig
         }
     }
     for (auto& shape : shapes) {
-        if (shape.shadeBoundary.isEmpty()) continue;
+        if (shape.shadeBoundary.isEmpty() || shape.locked) continue;
         const auto* old = before.value(shape.id);
         if (!old || !std::any_of(shape.shadeBoundary.keyBegin(), shape.shadeBoundary.keyEnd(),
                                   [&](const auto& id) { return changed.contains(id); })) continue;
@@ -2147,8 +2147,27 @@ bool updateShapeLinks(QVector<ShapeItem>& shapes, const QVector<ShapeItem>& orig
             if (boundaryBefore && index >= 0)
                 translation += shapes[index].bounds.center() - boundaryBefore->bounds.center();
         }
-        const auto probe = old->shadeProbe + translation / shape.shadeBoundary.size();
-        const auto face = regionAt(probe, shapes, shape.shadeBoundary);
+        const QPointF probe = edited.contains(shape.id)
+            ? shape.shadeProbe
+            : old->shadeProbe + translation / shape.shadeBoundary.size();
+        auto face = regionAt(probe, shapes, shape.shadeBoundary);
+        if (face.path.isEmpty()) {
+            QHash<QString, int> flipped = shape.shadeBoundary;
+            bool anyFlipped = false;
+            for (auto it = flipped.begin(); it != flipped.end(); ++it) {
+                if (edited.contains(it.key())) {
+                    it.value() = ((it.value() & 1) << 1) | ((it.value() & 2) >> 1);
+                    anyFlipped = true;
+                }
+            }
+            if (anyFlipped) {
+                auto retry = regionAt(probe, shapes, flipped);
+                if (!retry.path.isEmpty()) {
+                    shape.shadeBoundary = std::move(flipped);
+                    face = std::move(retry);
+                }
+            }
+        }
         shape.shadeVisible = !face.path.isEmpty();
         if (shape.shadeVisible) {
             setRegionPath(shape, face.path);
@@ -2158,7 +2177,7 @@ bool updateShapeLinks(QVector<ShapeItem>& shapes, const QVector<ShapeItem>& orig
     }
     const qsizetype beforeCount = shapes.size();
     shapes.erase(std::remove_if(shapes.begin(), shapes.end(), [&](const ShapeItem& shape) {
-        if (!isVertexAngleShape(shape) || shape.attachments.isEmpty())
+        if ((!isVertexAngleShape(shape) && !isEdgeMark(shape)) || shape.attachments.isEmpty())
             return false;
         return std::any_of(shape.attachments.cbegin(), shape.attachments.cend(),
                            [&](const ShapeAttachment& link) {

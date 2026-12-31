@@ -617,6 +617,11 @@ void EditorTopBar::rebuildHits() {
             reg += smoothRoundedMask(island, tall / 2);
         if (winCtrls)
             reg += QRect(W - 110, 0, 110, height());
+#ifdef Q_OS_WIN
+        const int dragLeft = historyX + kHistoryW;
+        if (actionsX > dragLeft)
+            reg += QRect(dragLeft, 0, actionsX - dragLeft, std::min(height(), 24));
+#endif
         if (EditorBar::isFixed())
             clearMask(); // una sola franja; las islas solo dicen dónde hay hueco
         else

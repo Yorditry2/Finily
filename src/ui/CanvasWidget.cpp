@@ -36,6 +36,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <thread>
 
 namespace finily {
@@ -439,9 +440,12 @@ CanvasWidget::~CanvasWidget() {
     m_hwTransition = {};
     m_alive->store(false);
     finishTextEditor(false);
-    m_autosaveTimer->stop();
+    const bool hadPendingAutosave = m_autosaveTimer && m_autosaveTimer->isActive();
+    if (m_autosaveTimer)
+        m_autosaveTimer->stop();
     waitForAutosave();
-    writeAutosaveNow(false);
+    if (hadPendingAutosave)
+        writeAutosaveNow(false);
     waitForCoverThumbnails();
 }
 
@@ -1787,10 +1791,20 @@ bool CanvasWidget::removeLayer(const QString& layerId) {
         if (itemLayerKey(t.layerId) != layerId)
             t.layerId = itemLayerKey(t.layerId);
 
+    QVector<ShapeItem> removedShapes;
+    const QVector<ShapeItem> shapesBefore = page.shapes;
+    for (const auto& sh : shapesBefore) {
+        if (itemLayerKey(sh.layerId) == layerId)
+            removedShapes.append(sh);
+    }
     page.strokes.removeIf([&](const Stroke& st) { return itemLayerKey(st.layerId) == layerId; });
     page.shapes.removeIf([&](const ShapeItem& sh) { return itemLayerKey(sh.layerId) == layerId; });
     page.images.removeIf([&](const ImageItem& img) { return !img.isPdfPage && itemLayerKey(img.layerId) == layerId; });
     page.texts.removeIf([&](const TextItem& t) { return itemLayerKey(t.layerId) == layerId; });
+    if (!removedShapes.isEmpty()) {
+        removeOrphanAngles(page.shapes, removedShapes, m_doc.viewport().zoom);
+        updateShapeLinks(page.shapes, shapesBefore, {});
+    }
     page.layers.removeAt(idx);
     if (page.activeLayerId == layerId)
         page.activeLayerId = (idx > 0 && idx - 1 < page.layers.size()) ? page.layers.at(idx - 1).id : fallbackId;
@@ -1872,6 +1886,7 @@ bool CanvasWidget::setLayerLocked(const QString& layerId, bool locked) {
         ensureLayersMaterialized();
         page.layers[0].locked = true;
         pruneSelectionForHiddenOrLockedLayers();
+        invalidateStaticCache();
         saveAutosave();
         emit stateChanged();
         update();
@@ -1884,6 +1899,7 @@ bool CanvasWidget::setLayerLocked(const QString& layerId, bool locked) {
             pushUndoSnapshot(currentSnapshot());
             l.locked = locked;
             pruneSelectionForHiddenOrLockedLayers();
+            invalidateStaticCache();
             saveAutosave();
             emit stateChanged();
             update();
@@ -1893,28 +1909,38 @@ bool CanvasWidget::setLayerLocked(const QString& layerId, bool locked) {
     return false;
 }
 
-bool CanvasWidget::setLayerOpacity(const QString& layerId, double opacity) {
+bool CanvasWidget::setLayerOpacity(const QString& layerId, double opacity, bool live) {
     const double clamped = std::clamp(opacity, 0.05, 1.0);
     auto& page = m_doc.currentPage();
     if (page.layers.isEmpty()) {
-        if (!layerId.isEmpty() || std::abs(clamped - 1.0) < 1e-3)
+        if (!layerId.isEmpty())
             return false;
+        if (std::abs(clamped - 1.0) < 1e-3 && (live || !m_styleBefore))
+            return false;
+        recordStyleStep(live);
         ensureLayersMaterialized();
         page.layers[0].opacity = clamped;
         invalidateStaticCache();
-        saveAutosave();
-        emit stateChanged();
+        if (!live) {
+            m_doc.markDirty();
+            saveAutosave();
+        }
+        announceStyle(live);
         update();
         return true;
     }
     for (auto& l : page.layers) {
         if (l.id == layerId) {
-            if (std::abs(l.opacity - clamped) < 1e-3)
+            if (std::abs(l.opacity - clamped) < 1e-3 && (live || !m_styleBefore))
                 return false;
+            recordStyleStep(live);
             l.opacity = clamped;
             invalidateStaticCache();
-            saveAutosave();
-            emit stateChanged();
+            if (!live) {
+                m_doc.markDirty();
+                saveAutosave();
+            }
+            announceStyle(live);
             update();
             return true;
         }
@@ -2080,17 +2106,12 @@ void CanvasWidget::setUiDarkMode(bool dark) {
 
 void CanvasWidget::setThemeId(ThemeId id) {
     clearPenCursor();
-    if (m_doc.customBackground().isValid()) {
-        NotebookSession session = m_doc.exportSession();
-        session.themeId = id;
-        session.customBackground = QColor();
-        session.dirty = true;
-        m_doc.importSession(session);
-    } else {
-        m_doc.setThemeId(id);
-    }
+    const bool hadBackdrop = m_doc.currentPage().backdrop.has_value();
+    if (hadBackdrop)
+        pushPageHistory();
+    m_doc.setThemeId(id);
     // Si la página actual tenía un fondo fijo (p. ej. hoja de apuntes blanca), limpiar para aplicar el nuevo color.
-    if (m_doc.currentPage().backdrop.has_value())
+    if (hadBackdrop)
         m_doc.currentPage().backdrop.reset();
     refreshActiveColorFromTheme();
     invalidateStaticCache();
@@ -2101,14 +2122,14 @@ void CanvasWidget::setThemeId(ThemeId id) {
 
 void CanvasWidget::setCustomBackground(const QColor& color) {
     const QColor normalized = color.isValid() ? color : QColor();
-    if (m_doc.customBackground() == normalized && !m_doc.currentPage().backdrop.has_value())
+    const bool hadBackdrop = m_doc.currentPage().backdrop.has_value();
+    if (m_doc.customBackground() == normalized && !hadBackdrop)
         return;
     clearPenCursor();
-    NotebookSession session = m_doc.exportSession();
-    session.customBackground = normalized;
-    session.dirty = true;
-    m_doc.importSession(session);
-    if (m_doc.currentPage().backdrop.has_value())
+    if (hadBackdrop)
+        pushPageHistory();
+    m_doc.setCustomBackground(normalized);
+    if (hadBackdrop)
         m_doc.currentPage().backdrop.reset();
     refreshActiveColorFromTheme();
     invalidateStaticCache();
@@ -2504,9 +2525,15 @@ bool CanvasWidget::eventFilter(QObject* watched, QEvent* event) {
             m_inTabletProximity = true;
         } else if (event->type() == QEvent::TabletLeaveProximity
                    || event->type() == QEvent::ApplicationDeactivate) {
-            if (event->type() == QEvent::TabletLeaveProximity)
+            const bool isLeaveProximity = (event->type() == QEvent::TabletLeaveProximity);
+            if (isLeaveProximity)
                 m_inTabletProximity = false;
-            if ((m_tabletTipDown || m_mode != InteractionMode::None) && m_mode != InteractionMode::None) {
+            m_tabletPendingPress = false;
+            m_tabletPendingSamples.clear();
+            const bool shouldEnd = isLeaveProximity
+                ? ((m_tabletActive || m_tabletTipDown) && m_mode != InteractionMode::None)
+                : (m_mode != InteractionMode::None);
+            if (shouldEnd) {
                 endInput(m_hasHoverScreenPos ? m_lastHoverScreenPos : QPointF(rect().center()),
                          Qt::NoModifier);
             }
@@ -2647,10 +2674,9 @@ void CanvasWidget::tabletEvent(QTabletEvent* event) {
                 && effectiveBtns.testFlag(Qt::LeftButton) && !m_tabletPendingSamples.isEmpty()) {
                 const auto& first = m_tabletPendingSamples.front();
                 const double travel = pointDistance(first.screenPos, event->position());
-                const qint64 elapsed = (event->timestamp() >= first.timestamp)
-                    ? qint64(event->timestamp() - first.timestamp)
-                    : 0;
-                if (travel <= 14.0 && m_tabletPendingSamples.size() < 8 && elapsed <= 65) {
+                const bool timestampWentBack = (event->timestamp() < first.timestamp);
+                const qint64 elapsed = timestampWentBack ? 0 : qint64(event->timestamp() - first.timestamp);
+                if (!timestampWentBack && travel <= 20.0 && m_tabletPendingSamples.size() < 12 && elapsed <= 80) {
                     m_tabletPendingSamples.append({event->position(), event->pressure(),
                                                    event->xTilt(), event->yTilt(),
                                                    event->timestamp(), event->modifiers()});
@@ -2664,27 +2690,32 @@ void CanvasWidget::tabletEvent(QTabletEvent* event) {
                 m_tabletPendingPress = false;
                 m_tabletPendingSamples.clear();
                 if (!buffered.isEmpty()) {
-                    const QPointF p0 = buffered.front().screenPos;
+                    const auto& first = buffered.front();
+                    const QPointF p0 = first.screenPos;
                     double maxTravel = pointDistance(p0, event->position());
-                    qsizetype bestIdx = 0;
-                    double maxP = buffered[0].pressure;
-                    for (qsizetype i = 0; i < buffered.size(); ++i) {
-                        maxTravel = std::max(maxTravel, pointDistance(p0, buffered[i].screenPos));
-                        if (buffered[i].pressure > maxP) {
-                            maxP = buffered[i].pressure;
-                            bestIdx = i;
-                        }
+                    double maxP = first.pressure;
+                    for (const auto& s : buffered) {
+                        maxTravel = std::max(maxTravel, pointDistance(p0, s.screenPos));
+                        maxP = std::max(maxP, s.pressure);
                     }
-                    if (maxTravel <= 6.0 && maxP >= kTipLift) {
-                        const auto& best = buffered[bestIdx];
+                    const qint64 duration = (event->timestamp() >= first.timestamp)
+                        ? qint64(event->timestamp() - first.timestamp)
+                        : (std::numeric_limits<qint64>::max() / 2);
+                    if (maxTravel <= 18.0 && maxP >= kTipLift && duration <= 90) {
                         const bool eraser = pendEraser || eraserTip || m_holdEraseUpper || m_holdEraseLower;
                         m_tabletTipDown = true;
                         m_tabletActive = true;
-                        m_inputEventTs = best.timestamp;
-                        beginInput(best.screenPos, best.pressure, best.tiltX, best.tiltY,
-                                   true, eraser, Qt::LeftButton, best.mods);
+                        m_inputEventTs = first.timestamp;
+                        beginInput(first.screenPos, first.pressure, first.tiltX, first.tiltY,
+                                   true, eraser, Qt::LeftButton, first.mods);
+                        for (qsizetype i = 1; i < buffered.size(); ++i) {
+                            const auto& s = buffered[i];
+                            m_inputEventTs = s.timestamp;
+                            moveInput(s.screenPos, s.pressure, s.tiltX, s.tiltY,
+                                      true, eraser, s.mods);
+                        }
                         m_inputEventTs = event->timestamp();
-                        endInput(best.screenPos, event->modifiers());
+                        endInput(event->position(), event->modifiers());
                         m_tabletTipDown = false;
                         m_tabletActive = false;
                         updateHoverCursors(screenToWorld(event->position()), eraser);
@@ -2749,7 +2780,8 @@ void CanvasWidget::tabletEvent(QTabletEvent* event) {
             && (m_tool == ToolType::Text || m_tool == ToolType::Select
                 || (m_tool == ToolType::Lasso && m_lassoFilter.ink))
             && std::any_of(m_doc.texts().cbegin(), m_doc.texts().cend(), [&](const TextItem& item) {
-                   return item.bounds.adjusted(-4.0, -4.0, 4.0, 4.0).contains(world);
+                   return isLayerEditable(item.layerId) && isLayerVisible(item.layerId)
+                       && item.bounds.adjusted(-4.0, -4.0, 4.0, 4.0).contains(world);
                })) {
             m_mode = InteractionMode::None;
             m_tabletTipDown = true;
@@ -2921,7 +2953,8 @@ bool CanvasWidget::activatePdfLink(const HoveredPdfLink& link) {
         jumpToPageFromLink(link.notebookPageIndex, link.targetLocationNorm);
         return true;
     }
-    if (link.url.isValid() && (link.url.scheme() == QLatin1String("http") || link.url.scheme() == QLatin1String("https"))) {
+    const QString scheme = link.url.scheme().toLower();
+    if (link.url.isValid() && (scheme == QLatin1String("http") || scheme == QLatin1String("https"))) {
         QDesktopServices::openUrl(link.url);
         return true;
     }
@@ -2996,7 +3029,8 @@ void CanvasWidget::mouseDoubleClickEvent(QMouseEvent* event) {
         if (std::any_of(m_doc.texts().cbegin(), m_doc.texts().cend(), [&](const TextItem& item) {
                 // Un doble clic directo abre el editor incluso en texto de la
                 // capa base: permite corregir erratas sin desarmar la diapo.
-                return hitTestTextBody(item, world, tol);
+                return isLayerEditable(item.layerId) && isLayerVisible(item.layerId)
+                    && hitTestTextBody(item, world, tol);
             })) {
             m_mode = InteractionMode::None;
             beginTextEditAt(event->position(), world);

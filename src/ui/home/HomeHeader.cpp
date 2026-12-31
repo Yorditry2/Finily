@@ -385,6 +385,7 @@ HomeHeader::HomeHeader(QWidget* parent)
     row->addWidget(m_crumbBox);
 
     m_smallTitle = new HeaderTitle(this);
+    m_smallTitle->setAttribute(Qt::WA_TransparentForMouseEvents, true);
     m_smallTitle->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     row->addWidget(m_smallTitle, 1);
     m_top->setMinimumWidth(196);
