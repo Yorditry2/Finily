@@ -142,6 +142,10 @@ void CanvasWidget::cancelInteraction() {
     case InteractionMode::ImageResize:
         snapshot = &m_snapshotBeforeImageEdit;
         break;
+    case InteractionMode::ZoomDrag:
+        if (const int scene = focusedScene(); scene >= 0)
+            m_doc.currentPage().scenes[scene] = m_zoomBefore;
+        break;
     default:
         break;
     }
@@ -189,6 +193,8 @@ void CanvasWidget::beginInput(const QPointF& screenPos,
         m_pullBack->setCurrentTime(m_pullBack->duration()); // la hoja no se mueve bajo el lápiz
     if (m_zoomAnimation->state() == QAbstractAnimation::Running) {
         m_zoomAnimation->stop();
+        if (m_travel)
+            showTravel(1.0); // escribir antes de llegar no deja la vista a medio camino
         invalidateStaticCache();
     }
     const QPointF world = screenToWorld(screenPos);
@@ -248,7 +254,7 @@ void CanvasWidget::beginInput(const QPointF& screenPos,
     if (button == Qt::LeftButton && !m_spaceHeld && (m_zoomGrip = zoomGripAt(screenPos)) != ZoomGrip::None) {
         m_mode = InteractionMode::ZoomDrag;
         m_zoomGripFrom = world;
-        m_zoomBefore = audienceZoom();
+        m_zoomBefore = gripFrame();
         updateCursorShape();
         return;
     }
@@ -276,8 +282,10 @@ void CanvasWidget::beginInput(const QPointF& screenPos,
         m_eraserWorldPos = world;
         if (m_eraserMode == EraserMode::Area)
             m_lassoPolygon = QPolygonF{world};
-        else
+        else if (m_eraseAngleFrom.reset(); !eraseAngleAt(world, true)) {
             applyEraseAt(world, false);
+            trimHighlights(world, world);
+        }
         updateEraserCursor(world, true);
         updateCursorShape();
         return;
@@ -308,14 +316,15 @@ void CanvasWidget::beginInput(const QPointF& screenPos,
     if (button != Qt::LeftButton) {
         return;
     }
-    if (m_audienceWatching && !m_audienceFrozen && !m_polylineActive && !isCroppingImage()
-        && m_tapStep == 0
-        && (m_tapStep = itemUnder(world, [this](int step) { return isStepPending(step); }).step) > 0) {
-        m_mode = InteractionMode::RevealTap;
-        m_tapScreen = screenPos;
+    if (m_tool == ToolType::Show) {
+        showStep(pendingStepAt(world));
         return;
     }
-    m_tapStep = 0;
+    if (isPickingScenes() && (m_tool == ToolType::Select || m_tool == ToolType::Lasso)) {
+        m_mode = InteractionMode::ZoomMark;
+        m_pickFrom = m_pickTo = world;
+        return;
+    }
     if (isPickingSteps() && (m_tool == ToolType::Select || m_tool == ToolType::Lasso)) {
         m_mode = InteractionMode::StepPick;
         m_pickFrom = m_pickTo = world;
@@ -346,6 +355,7 @@ void CanvasWidget::beginInput(const QPointF& screenPos,
     }
 
     if (m_tool == ToolType::Select && tryBeginSelectTool(world)) {
+        tellOtherLayer(world);
         return;
     }
     if (m_tool == ToolType::Lasso && tryBeginLassoTool(world)) {
@@ -357,6 +367,7 @@ void CanvasWidget::beginInput(const QPointF& screenPos,
         return;
     }
     if (m_tool == ToolType::Select || m_tool == ToolType::Lasso || m_tool == ToolType::Text) {
+        tellOtherLayer(world);
         return;
     }
     if (!isActiveLayerEditable()) {
@@ -510,12 +521,6 @@ void CanvasWidget::moveInput(const QPointF& screenPos,
                              bool isHardwarePen,
                              bool isEraserTip,
                              Qt::KeyboardModifiers mods) {
-    if (m_mode == InteractionMode::RevealTap) {
-        if (pointDistance(screenPos, m_tapScreen) < 6.0)
-            return;
-        m_mode = InteractionMode::None; // no era un toque: se escribe desde donde empezó
-        beginInput(m_tapScreen, pressure, tiltX, tiltY, isHardwarePen, isEraserTip, Qt::LeftButton, mods);
-    }
     const QPointF world = screenToWorld(screenPos);
     if (m_mode == InteractionMode::StepPick || m_mode == InteractionMode::ZoomMark) {
         m_pickTo = world;
@@ -590,7 +595,6 @@ void CanvasWidget::moveInput(const QPointF& screenPos,
         dragAudienceZoom(world);
         return;
     case InteractionMode::None:
-    case InteractionMode::RevealTap:
     case InteractionMode::StepPick:
     case InteractionMode::ZoomMark:
         updateHoverCursors(world, isEraserTip, mods);
@@ -603,11 +607,6 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
     if (m_mode == InteractionMode::None) {
         return;
     }
-    if (m_mode == InteractionMode::RevealTap) {
-        m_mode = InteractionMode::None;
-        showStep(std::exchange(m_tapStep, 0));
-        return;
-    }
     if (m_mode == InteractionMode::StepPick) {
         m_mode = InteractionMode::None;
         finishStepPick(screenToWorld(screenPos));
@@ -615,13 +614,20 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
     }
     if (m_mode == InteractionMode::ZoomMark) {
         m_mode = InteractionMode::None;
-        finishZoomMark(screenToWorld(screenPos));
+        if (m_markingZoom)
+            finishZoomMark(screenToWorld(screenPos));
+        else
+            finishSceneMark(screenToWorld(screenPos));
         return;
     }
     if (m_mode == InteractionMode::ZoomDrag) {
         m_mode = InteractionMode::None;
-        m_lastZoomWidth = m_audienceZoom.width();
         updateCursorShape();
+        if (const int scene = focusedScene(); scene >= 0) {
+            finishSceneDrag(scene);
+            return;
+        }
+        m_lastZoomWidth = m_audienceZoom.width();
         emit audienceZoomChanged();
         return;
     }
@@ -642,7 +648,6 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
 
     switch (m_mode) {
     case InteractionMode::None:
-    case InteractionMode::RevealTap:
     case InteractionMode::StepPick:
     case InteractionMode::ZoomMark:
     case InteractionMode::ZoomDrag:
@@ -676,13 +681,13 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
     case InteractionMode::TextMove:
         if (std::exchange(m_textTapEdits, false) && pointDistance(world, m_textDragStartWorld) * zoom < 5.0) {
             m_mode = InteractionMode::None;
-            moveText(m_textDragStartWorld);
+            moveText(m_textDragStartWorld, mods);
             dropInteractionSnapshots();
             updateCursorShape();
             beginTextEditAt(screenPos, m_textDragStartWorld);
             return;
         }
-        moveText(world);
+        moveText(world, mods);
         if (pointDistance(world, m_textDragStartWorld) * zoom > 0.01) {
             if (m_textHandleIndex >= 0)
                 writeAppSetting(QStringLiteral("text/fontSize"), m_lastTextFontSize);
@@ -897,7 +902,7 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
         break;
     case InteractionMode::ImageMove:
     case InteractionMode::ImageResize:
-        moveImageTransform(world);
+        moveImageTransform(world, mods);
         if (pointDistance(world, m_imageDragStartWorld) * zoom > 0.01) {
             pushUndoSnapshot(m_snapshotBeforeImageEdit);
             documentChanged = true;
@@ -908,7 +913,7 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
     case InteractionMode::ShapeDragHandle:
     case InteractionMode::ShapeScale:
     case InteractionMode::ShapeTurn:
-        moveShapeEdit(world);
+        moveShapeEdit(world, mods);
         if (const auto* shape = findShapeById(m_selectedShapeId);
             shape
             && (shape->vertices != m_shapeDragOriginalVertices
@@ -970,6 +975,8 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
         } else if (m_tool != ToolType::Eraser) {
             reconcilePendingAutoInk(nullptr, /*restartTimers=*/true);
         }
+        if (!m_erasedAnything)
+            tellOtherLayer(world);
         m_snapshotBeforeErase = {};
         m_erasedAnything = false;
         clearEraserCursor();

@@ -1,6 +1,7 @@
 #include "MathOcrEngine.h"
 
 #include "MathRenderEngine.h"
+#include "CachedFormulaDecoder.h"
 #include "OnnxRuntimeLoader.h"
 #include "core/Utils.h"
 
@@ -37,6 +38,9 @@ constexpr int kMaxGeneratedTokens = 256;
 constexpr int kFastMaxGeneratedTokens = 64;
 constexpr int kBeamWidth = 2;
 constexpr int kMaxCandidates = 4;
+constexpr int kModelAlternatives = 2;
+constexpr int kLineImageSize = 448;   // lado de la imagen de TexTeller
+constexpr double kMaxGapRatio = 0.8;  // hueco máximo entre símbolos, en altos de letra
 constexpr double kLengthPenaltyAlpha = 0.6;
 constexpr int kMaxExtraStepsAfterFirstEos = 2;
 constexpr float kAdaptiveBeamSplitMargin = 1.8f;
@@ -722,6 +726,8 @@ struct MathOcrEngine::Impl {
     QByteArray decoderEncHiddenName = QByteArrayLiteral("encoder_hidden_states");
     QByteArray decoderLogitsName = QByteArrayLiteral("logits");
 
+    CachedFormulaDecoder cachedDecoder; // activo solo con TexTeller
+    std::atomic<bool> readsWholeLines{false};
     MathOcrTokenizer tokenizer;
     QString loadedModelDir;
     std::atomic<bool> modelsLoadedAtomic{false};
@@ -729,6 +735,7 @@ struct MathOcrEngine::Impl {
 
     int inputWidth = kDefaultImageSize;
     int inputHeight = kDefaultImageSize;
+    int inputChannels = 3;
     float rescaleFactor = 1.0f / 255.0f;
     std::array<float, 3> imageMean = {0.5f, 0.5f, 0.5f};
     std::array<float, 3> imageStd = {0.5f, 0.5f, 0.5f};
@@ -751,6 +758,7 @@ struct MathOcrEngine::Impl {
     void resetSessions() {
         decoderSession.reset();
         encoderSession.reset();
+        cachedDecoder.clear();
         tokenizer.clear();
         loadedModelDir.clear();
         modelsLoaded = false;
@@ -831,6 +839,7 @@ struct MathOcrEngine::Impl {
         // Valores por defecto de pix2text-mfr-1.5
         inputWidth = kDefaultImageSize;
         inputHeight = kDefaultImageSize;
+        inputChannels = 3;
         rescaleFactor = 1.0f / 255.0f;
         imageMean = {0.5f, 0.5f, 0.5f};
         imageStd = {0.5f, 0.5f, 0.5f};
@@ -847,6 +856,8 @@ struct MathOcrEngine::Impl {
         eosTokenId = tokenizer.eosTokenId();
         padTokenId = tokenizer.padTokenId();
 
+        int64_t decoderHeads = 0;
+        int64_t decoderHeadSize = 0;
         QJsonObject cfgObj;
         if (readJsonFile(configPath, cfgObj)) {
             if (cfgObj.contains(QStringLiteral("decoder_start_token_id")))
@@ -855,6 +866,10 @@ struct MathOcrEngine::Impl {
                 eosTokenId = cfgObj.value(QStringLiteral("eos_token_id")).toInteger(eosTokenId);
             if (cfgObj.contains(QStringLiteral("pad_token_id")))
                 padTokenId = cfgObj.value(QStringLiteral("pad_token_id")).toInteger(padTokenId);
+            const QJsonObject decoderCfg = cfgObj.value(QStringLiteral("decoder")).toObject();
+            decoderHeads = decoderCfg.value(QStringLiteral("decoder_attention_heads")).toInteger(0);
+            if (decoderHeads > 0)
+                decoderHeadSize = decoderCfg.value(QStringLiteral("d_model")).toInteger(0) / decoderHeads;
             const int encSize = cfgObj.value(QStringLiteral("encoder")).toObject().value(QStringLiteral("image_size")).toInt(0);
             if (encSize >= 32 && encSize <= 2048) {
                 inputWidth = encSize;
@@ -871,6 +886,7 @@ struct MathOcrEngine::Impl {
                 inputWidth = w;
                 inputHeight = h;
             }
+            inputChannels = prepObj.value(QStringLiteral("num_channels")).toInt(3) == 1 ? 1 : 3;
             const bool doRescale = prepObj.value(QStringLiteral("do_rescale")).toBool(true);
             rescaleFactor = doRescale
                                 ? float(prepObj.value(QStringLiteral("rescale_factor")).toDouble(1.0 / 255.0))
@@ -879,12 +895,12 @@ struct MathOcrEngine::Impl {
             if (doNorm) {
                 const QJsonArray meanArr = prepObj.value(QStringLiteral("image_mean")).toArray();
                 const QJsonArray stdArr = prepObj.value(QStringLiteral("image_std")).toArray();
-                if (meanArr.size() == 3) {
-                    for (int i = 0; i < 3; ++i)
+                if (meanArr.size() == inputChannels) {
+                    for (int i = 0; i < inputChannels; ++i)
                         imageMean[size_t(i)] = float(meanArr[i].toDouble(0.5));
                 }
-                if (stdArr.size() == 3) {
-                    for (int i = 0; i < 3; ++i) {
+                if (stdArr.size() == inputChannels) {
+                    for (int i = 0; i < inputChannels; ++i) {
                         const float v = float(stdArr[i].toDouble(0.5));
                         imageStd[size_t(i)] = (std::abs(v) > 1e-6f) ? v : 1.0f;
                     }
@@ -986,6 +1002,8 @@ struct MathOcrEngine::Impl {
                                 ? QByteArrayLiteral("logits")
                                 : decOuts[0];
 
+        readsWholeLines = cachedDecoder.configure(decIns, decOuts, decoderHeads, decoderHeadSize);
+
         const float invStdR = 1.0f / imageStd[0];
         const float invStdG = 1.0f / imageStd[1];
         const float invStdB = 1.0f / imageStd[2];
@@ -1028,7 +1046,7 @@ QString MathOcrEngine::defaultModelDir() {
     QString genericData = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
     if (genericData.isEmpty())
         genericData = QDir::homePath() + QStringLiteral("/.local/share");
-    return genericData + QStringLiteral("/Finily/models/pix2text-mfr-1.5");
+    return genericData + QStringLiteral("/Finily/models/texteller-3-int8");
 #endif
 }
 
@@ -1229,6 +1247,96 @@ QImage rasterizeStrokesImpl(const QVector<Stroke>& strokes,
 
 } // namespace
 
+QImage MathOcrEngine::rasterizeStrokesForLines(const QVector<Stroke>& strokes,
+                                               const QSet<QString>& selectedIds) {
+    struct Ink {
+        QVector<QPointF> points;
+        QRectF box;
+    };
+    std::vector<Ink> inks;
+    double tallest = 0.0;
+    for (const Stroke& stroke : strokes) {
+        if (!selectedIds.contains(stroke.id) || !isRecognizableInkTool(stroke.tool))
+            continue;
+        Ink ink;
+        for (const StrokePoint& p : stroke.points) {
+            if (isFinite(p.x) && isFinite(p.y))
+                ink.points.append(QPointF(p.x, p.y));
+        }
+        if (ink.points.isEmpty())
+            continue;
+        ink.box = QPolygonF(ink.points).boundingRect();
+        tallest = std::max(tallest, ink.box.height());
+        inks.push_back(std::move(ink));
+    }
+    if (inks.empty())
+        return {};
+
+    const auto middle = [](QVector<double>& values, double fallback) {
+        if (values.isEmpty())
+            return fallback;
+        std::sort(values.begin(), values.end());
+        return values[values.size() / 2];
+    };
+    // Altura de letra y proporción ancho/alto, sin contar rayas, signos ni puntos.
+    QVector<double> heights;
+    QVector<double> proportions;
+    for (const Ink& ink : inks) {
+        const double w = ink.box.width();
+        const double h = ink.box.height();
+        if (h <= tallest * 0.3)
+            continue;
+        heights.append(h);
+        if (w > h * 0.35 && w < h * 4.0)
+            proportions.append(w / h);
+    }
+    double widest = 0.0;
+    for (const Ink& ink : inks)
+        widest = std::max(widest, ink.box.width());
+    const double letter = std::max(middle(heights, std::max(tallest, widest)), 1.0);
+    // Una letra muy apaisada deja de parecerse a sí misma (la "c" se vuelve "⊂"): se estrecha.
+    const double squeeze = std::min(1.0, 0.8 / middle(proportions, 0.8));
+
+    // El aire de más entre símbolos no significa nada y solo encoge la fórmula.
+    std::sort(inks.begin(), inks.end(), [](const Ink& a, const Ink& b) { return a.box.left() < b.box.left(); });
+    double removed = 0.0;
+    double reached = inks.front().box.left() * squeeze;
+    QRectF all;
+    for (Ink& ink : inks) {
+        removed += std::max(0.0, ink.box.left() * squeeze - reached - letter * kMaxGapRatio);
+        reached = std::max(reached, ink.box.right() * squeeze);
+        for (QPointF& p : ink.points)
+            p.setX(p.x() * squeeze - removed);
+        const QRectF box = QPolygonF(ink.points).boundingRect();
+        const QRectF padded = box.adjusted(-letter * 0.2, -letter * 0.2, letter * 0.2, letter * 0.2);
+        all = all.isNull() ? padded : all.united(padded);
+    }
+
+    // TexTeller se entrenó con la fórmula arriba a la izquierda y sin deformar.
+    const double scale = std::min({kLineImageSize / all.width(), kLineImageSize / all.height(), 110.0 / letter});
+    const double pen = std::max(letter * scale * 0.055, 1.6);
+    QImage image(kLineImageSize, kLineImageSize, QImage::Format_RGB888);
+    image.fill(Qt::white);
+    QPainter painter(&image);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setPen(QPen(Qt::black, pen, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    for (Ink& ink : inks) {
+        for (QPointF& p : ink.points)
+            p = (p - all.topLeft()) * scale;
+        if (ink.points.size() == 1)
+            painter.drawPoint(ink.points.front());
+        else
+            painter.drawPolyline(ink.points.constData(), int(ink.points.size()));
+    }
+    painter.end();
+    return image;
+}
+
+QImage MathOcrEngine::imageForModel(const QVector<Stroke>& strokes, const QSet<QString>& ids) {
+    loadModel(); // el encuadre depende del modelo; si ya está cargado no hace nada
+    return m_impl->readsWholeLines ? rasterizeStrokesForLines(strokes, ids) : rasterizeStrokesForOcr(strokes, ids);
+}
+
 QImage MathOcrEngine::rasterizeStrokesForOcr(const QVector<Stroke>& strokes,
                                              const QSet<QString>& selectedIds) {
     return rasterizeStrokesImpl(strokes, selectedIds, 0.048, false);
@@ -1285,12 +1393,12 @@ MathOcrResult MathOcrEngine::recognizeImageInternal(const QImage& image, bool fa
 
     // Convertir RGB888 HWC -> tensor NCHW float32 [1, 3, H, W] reutilizando el buffer y LUTs.
     const size_t planeSize = size_t(targetW) * size_t(targetH);
-    const size_t inputElems = 3 * planeSize;
+    const size_t inputElems = size_t(m_impl->inputChannels) * planeSize;
     if (m_impl->inputDataBuf.size() != inputElems)
         m_impl->inputDataBuf.resize(inputElems);
     float* chR = m_impl->inputDataBuf.data();
-    float* chG = m_impl->inputDataBuf.data() + planeSize;
-    float* chB = m_impl->inputDataBuf.data() + 2 * planeSize;
+    float* chG = m_impl->inputChannels == 3 ? chR + planeSize : nullptr;
+    float* chB = m_impl->inputChannels == 3 ? chR + 2 * planeSize : nullptr;
     const auto& lutR = m_impl->lutR;
     const auto& lutG = m_impl->lutG;
     const auto& lutB = m_impl->lutB;
@@ -1301,6 +1409,8 @@ MathOcrResult MathOcrEngine::recognizeImageInternal(const QImage& image, bool fa
         for (int x = 0; x < targetW; ++x) {
             const size_t idx = rowOffset + size_t(x);
             chR[idx] = lutR[row[3 * x + 0]];
+            if (m_impl->inputChannels == 1)
+                continue; // la tinta se dibuja en negro: los tres canales son iguales
             chG[idx] = lutG[row[3 * x + 1]];
             chB[idx] = lutB[row[3 * x + 2]];
         }
@@ -1312,7 +1422,7 @@ MathOcrResult MathOcrEngine::recognizeImageInternal(const QImage& image, bool fa
     if (!api || !memInfo)
         return {false, {}, QStringLiteral("ONNX Runtime no disponible."), int(timer.elapsed()), {}};
 
-    const std::array<int64_t, 4> encShape = {1, 3, int64_t(targetH), int64_t(targetW)};
+    const std::array<int64_t, 4> encShape = {1, int64_t(m_impl->inputChannels), int64_t(targetH), int64_t(targetW)};
     OrtValue* rawPixelTensor = nullptr;
     if (!ortCheck(api,
                   api->CreateTensorWithDataAsOrtValue(memInfo,
@@ -1347,6 +1457,45 @@ MathOcrResult MathOcrEngine::recognizeImageInternal(const QImage& image, bool fa
         return {false, {}, err, int(timer.elapsed()), {}};
     }
     OrtHandle<OrtValue> encoderHidden(api->ReleaseValue, rawEncHidden);
+
+    if (m_impl->cachedDecoder.isActive()) {
+        CachedFormulaDecoder::Request request;
+        request.api = api;
+        request.memory = memInfo;
+        request.session = m_impl->decoderSession.get();
+        request.encoded = encoderHidden.get();
+        request.startToken = m_impl->decoderStartTokenId;
+        request.endToken = m_impl->eosTokenId;
+        request.maxTokens = m_impl->maxNewTokens;
+        request.alternatives = fastMode ? 0 : kModelAlternatives;
+        QVector<QVector<int64_t>> readings;
+        if (!m_impl->cachedDecoder.read(request, readings, &err))
+            return {false, {}, err, int(timer.elapsed()), {}};
+        QStringList valid;
+        QString invalid;
+        for (const QVector<int64_t>& tokens : std::as_const(readings)) {
+            const QString latex = cleanRecognizedLatex(m_impl->tokenizer.decode(tokens, true));
+            if (latex.isEmpty())
+                continue;
+            if (validateLatexFormula(latex))
+                valid.append(latex);
+            else if (invalid.isEmpty())
+                invalid = latex;
+        }
+        if (valid.isEmpty() && !invalid.isEmpty())
+            valid.append(invalid);
+        if (valid.isEmpty())
+            return {false, {}, QStringLiteral("No se pudo extraer ninguna fórmula válida."), int(timer.elapsed()), {}};
+        const QString best = valid.front();
+        QStringList candidates = {best};
+        if (!fastMode) {
+            for (const QString& other : buildConfusableAlternatives(best, valid)) {
+                if (!candidates.contains(other) && candidates.size() < kMaxCandidates && validateLatexFormula(other))
+                    candidates.append(other);
+            }
+        }
+        return {true, best, {}, int(timer.elapsed()), candidates};
+    }
 
     // Inspeccionar forma y buffer de encoder_hidden_states para replicarlo en batch durante Beam Search
     OrtTensorTypeAndShapeInfo* rawEncInfo = nullptr;
@@ -2197,7 +2346,7 @@ QVector<QVector<QSet<QString>>> MathOcrEngine::segmentStrokesForLargeMath(
 
 MathOcrResult MathOcrEngine::recognizeStrokesFast(const QVector<Stroke>& strokes,
                                                   const QSet<QString>& selectedIds) {
-    const QImage img = rasterizeStrokesForOcr(strokes, selectedIds);
+    const QImage img = imageForModel(strokes, selectedIds);
     if (img.isNull())
         return {false, {}, QStringLiteral("No hay trazos de tinta seleccionados para reconocer."), 0, {}};
     return recognizeImageInternal(img, true);
@@ -2208,13 +2357,24 @@ MathOcrResult MathOcrEngine::recognizeStrokes(const QVector<Stroke>& strokes,
     QElapsedTimer totalTimer;
     totalTimer.start();
 
-    const QVector<QVector<QSet<QString>>> segmented = segmentStrokesForLargeMath(strokes, selectedIds);
+    QVector<QVector<QSet<QString>>> segmented = segmentStrokesForLargeMath(strokes, selectedIds);
     if (segmented.isEmpty())
         return {false, {}, QStringLiteral("No hay trazos de tinta seleccionados para reconocer."), 0, {}};
 
+    // Con el renglón entero hay contexto: partirlo solo conviene al modelo antiguo.
+    loadModel();
+    if (m_impl->readsWholeLines) {
+        for (QVector<QSet<QString>>& line : segmented) {
+            QSet<QString> whole;
+            for (const QSet<QString>& chunk : std::as_const(line))
+                whole.unite(chunk);
+            line = {whole};
+        }
+    }
+
     // Caso normal (1 renglón, 1 bloque): camino directo sin sobrecosto
     if (segmented.size() == 1 && segmented[0].size() == 1) {
-        const QImage img = rasterizeStrokesForOcr(strokes, selectedIds);
+        const QImage img = imageForModel(strokes, selectedIds);
         if (img.isNull())
             return {false, {}, QStringLiteral("No hay trazos de tinta seleccionados para reconocer."), 0, {}};
         return recognizeImageInternal(img, false);
@@ -2227,7 +2387,7 @@ MathOcrResult MathOcrEngine::recognizeStrokes(const QVector<Stroke>& strokes,
     for (const QVector<QSet<QString>>& lineChunks : segmented) {
         QStringList chunkParts;
         for (const QSet<QString>& chunkIds : lineChunks) {
-            const QImage chunkImg = rasterizeStrokesForOcr(strokes, chunkIds);
+            const QImage chunkImg = imageForModel(strokes, chunkIds);
             if (chunkImg.isNull())
                 continue;
             const MathOcrResult chunkRes = recognizeImageInternal(chunkImg, true);
@@ -2243,7 +2403,7 @@ MathOcrResult MathOcrEngine::recognizeStrokes(const QVector<Stroke>& strokes,
 
     if (recognizedLines.isEmpty()) {
         // Fallback al reconocimiento de imagen completa si falló el segmentado
-        const QImage img = rasterizeStrokesForOcr(strokes, selectedIds);
+        const QImage img = imageForModel(strokes, selectedIds);
         if (!img.isNull())
             return recognizeImageInternal(img, false);
         return {false, {}, lastErr.isEmpty() ? QStringLiteral("No se pudo extraer ninguna fórmula válida.") : lastErr,
@@ -2261,7 +2421,7 @@ MathOcrResult MathOcrEngine::recognizeStrokes(const QVector<Stroke>& strokes,
 
     if (!validateLatexFormula(combined)) {
         // Si el ensamblado multi-bloque no valida en MicroTeX, intentar la imagen completa.
-        const QImage img = rasterizeStrokesForOcr(strokes, selectedIds);
+        const QImage img = imageForModel(strokes, selectedIds);
         if (!img.isNull()) {
             const MathOcrResult fullRes = recognizeImageInternal(img, false);
             if (fullRes.ok)

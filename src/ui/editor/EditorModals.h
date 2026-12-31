@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/Watermark.h"
 #include "core/Types.h"
 #include "ui/editor/EditorSheet.h"
 #include "ui/editor/EditorTheme.h"
@@ -56,6 +57,7 @@ private:
     void onTapped(const QString& id);
     void onToggled(const QString& id, bool on);
     void onPicked(const QString& id, int index);
+    void changeWatermark(const Watermark& mark);
     void setQuickPaper(const QColor& color);
     void pickQuickPaper(); // abre el selector de color sobre la hoja
 

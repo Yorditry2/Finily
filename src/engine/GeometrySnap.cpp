@@ -206,7 +206,10 @@ std::optional<ShapeRest> restOnShapes(const ShapeItem& shape, const QVector<Shap
             continue;
         // El lado propio que mira hacia ese apoyo y menos obliga a girar.
         double turn = 0.0;
-        if (!own.isEmpty() && canTurnShape(shape)) {
+        // Al apoyarse solo giran las figuras cerradas y los arcos: una línea suelta no se tuerce sola.
+        const bool openLine = shape.kind == ShapeKind::Line || shape.kind == ShapeKind::Curve
+            || shape.kind == ShapeKind::Brace || (shape.kind == ShapeKind::Polyline && !shape.closed);
+        if (!own.isEmpty() && !openLine && canTurnShape(shape)) {
             double least = std::numbers::pi;
             for (const auto& side : own) {
                 QPointF out((side.b - side.a).y(), -(side.b - side.a).x());

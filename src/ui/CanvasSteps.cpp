@@ -31,6 +31,8 @@ double inkLength(const Stroke& s) {
 
 // El trazo hasta donde habría llegado la mano tras recorrer `length`.
 Stroke inkUpTo(const Stroke& s, double length) {
+    if (!s.contours.isEmpty())
+        return s; // un resaltado recortado ya no guarda el recorrido de la mano
     Stroke part = s;
     part.cachedPath = {};
     part.cachedShapeHash = 0;
@@ -50,6 +52,11 @@ Stroke inkUpTo(const Stroke& s, double length) {
     }
     part.bounds = computeBounds(part.points, strokeBoundsPadding(part));
     return part;
+}
+
+// Lo que cuesta escribirlo, en letras. Una fórmula se mide por su ancho: su código es más largo que ella.
+double letterCount(const TextItem& t) {
+    return t.isLatex ? std::max(1.0, t.bounds.width() / (std::max(1.0, t.fontSize) * 0.45)) : double(t.text.size());
 }
 
 bool insideAngle(const ShapeItem& s, const QPointF& at) {
@@ -102,6 +109,8 @@ void CanvasWidget::setAudienceWatching(bool on) {
     m_audienceWatching = on;
     m_audienceFrozen = false;
     m_audienceZoom = {};
+    m_scene = -1;
+    m_sceneNext = 0;
     m_markingZoom = false;
     m_focusStep = 0; // lo señalado al preparar no se les enciende al empezar
     m_lastZoomWidth = 0.0;
@@ -111,7 +120,12 @@ void CanvasWidget::setAudienceWatching(bool on) {
     if (on)
         m_audienceRun = ++runs; // cada clase empieza con todo por mostrar
     invalidateStaticCache();
+    if (on && !scenes().isEmpty())
+        travelTo(wholeViewport()); // la clase empieza con la hoja entera, también para el profesor
+    if (!on && m_tool == ToolType::Show)
+        setTool(m_lastWriteTool);
     emit stepsChanged();
+    emit stateChanged(); // la barra pone o quita Mostrar
 }
 
 void CanvasWidget::setAudienceFrozen(bool on) {
@@ -123,6 +137,10 @@ void CanvasWidget::setAudienceFrozen(bool on) {
 void CanvasWidget::toggleAudienceZoom() {
     if (!m_audienceWatching || m_mode != InteractionMode::None)
         return;
+    if (m_scene >= 0) {
+        goToScene(-1);
+        return;
+    }
     m_markingZoom = !isAudienceZoomOn();
     m_audienceZoom = {};
     m_zoomGrip = ZoomGrip::None;
@@ -134,7 +152,7 @@ void CanvasWidget::toggleAudienceZoom() {
 }
 
 // Con un toque sin arrastrar, el marco sale ahí, a la mitad de lo que se ve o como quedó la última vez.
-void CanvasWidget::finishZoomMark(const QPointF& world) {
+QRectF CanvasWidget::markedArea(const QPointF& world) const {
     QRectF area = QRectF(m_pickFrom, world).normalized();
     const QPointF center = area.center();
     double wide = std::max({area.width(), area.height() * m_audienceAspect, currentSheetWorldRect().width() / 8.0});
@@ -142,9 +160,12 @@ void CanvasWidget::finishZoomMark(const QPointF& world) {
         wide = m_lastZoomWidth > 0.0 ? m_lastZoomWidth : std::min(width() / m_doc.viewport().zoom, currentSheetWorldRect().width()) / 2.0;
     area.setSize({wide, wide / m_audienceAspect});
     area.moveCenter(center);
+    return area;
+}
+
+void CanvasWidget::finishZoomMark(const QPointF& world) {
+    m_audienceZoom = framed(markedArea(world));
     m_markingZoom = false;
-    m_audienceZoom = area;
-    m_audienceZoom = audienceZoom(); // sin salirse de la hoja
     m_lastZoomWidth = m_audienceZoom.width();
     updateCursorShape();
     update();
@@ -154,7 +175,7 @@ void CanvasWidget::finishZoomMark(const QPointF& world) {
 
 // El asa de mover va en el borde de arriba; si queda bajo las barras, en el de abajo.
 QPointF CanvasWidget::zoomGripSpot(ZoomGrip grip) const {
-    const QRectF zoom = audienceZoom();
+    const QRectF zoom = gripFrame();
     const QRectF r(worldToScreen(zoom.topLeft()), worldToScreen(zoom.bottomRight()));
     switch (grip) {
     case ZoomGrip::TopLeft: return r.topLeft();
@@ -169,7 +190,7 @@ QPointF CanvasWidget::zoomGripSpot(ZoomGrip grip) const {
 }
 
 CanvasWidget::ZoomGrip CanvasWidget::zoomGripAt(const QPointF& screen) const {
-    if (m_audienceZoom.isEmpty())
+    if (gripFrame().isEmpty() || (m_scene >= 0 && focusedScene() < 0)) // en una escena se escribe: sin asas en medio
         return ZoomGrip::None;
     const QPointF move = screen - zoomGripSpot(ZoomGrip::Move);
     if (std::abs(move.x()) <= 32.0 && std::abs(move.y()) <= 18.0)
@@ -194,15 +215,23 @@ void CanvasWidget::dragAudienceZoom(const QPointF& world) {
         const QSizeF size(wide, wide / m_audienceAspect);
         area = QRectF(QPointF(left ? area.right() - size.width() : area.left(), top ? area.bottom() - size.height() : area.top()), size);
     }
-    m_audienceZoom = area;
-    m_audienceZoom = audienceZoom(); // sin salirse de la hoja
+    if (const int scene = focusedScene(); scene >= 0)
+        m_doc.currentPage().scenes[scene] = framed(area);
+    else
+        m_audienceZoom = framed(area);
     update();
 }
 
 QRectF CanvasWidget::audienceZoom() const {
-    if (m_audienceZoom.isEmpty())
-        return {};
-    QRectF area = m_audienceZoom;
+    return m_audienceZoom.isEmpty() ? QRectF() : framed(m_audienceZoom);
+}
+
+QRectF CanvasWidget::gripFrame() const {
+    const int scene = focusedScene();
+    return scene >= 0 ? framed(scenes().at(scene)) : audienceZoom();
+}
+
+QRectF CanvasWidget::framed(QRectF area) const {
     const QPointF center = area.center();
     area.setSize({std::max(area.width(), area.height() * m_audienceAspect), std::max(area.height(), area.width() / m_audienceAspect)});
     area.moveCenter(center);
@@ -418,6 +447,8 @@ void CanvasWidget::removeStep(int step) {
 void CanvasWidget::setPreparingSteps(bool on) {
     if (m_preparingSteps == on)
         return;
+    if (on)
+        setPreparingScenes(false);
     m_preparingSteps = on;
     m_focusStep = 0;
     clearSelection();
@@ -481,6 +512,22 @@ void CanvasWidget::finishStepPick(const QPointF& world) {
     });
 }
 
+// Lo que falta por mostrar bajo ese punto; si no se atinó a su línea, lo más pequeño que lo rodee.
+int CanvasWidget::pendingStepAt(const QPointF& world) const {
+    int step = itemUnder(world, [this](int s) { return isStepPending(s); }).step;
+    if (step > 0)
+        return step;
+    double smallest = std::numeric_limits<double>::max();
+    forEachItem([&](const auto& item, const QRectF& bounds) {
+        const double area = bounds.width() * bounds.height();
+        if (area < smallest && bounds.contains(world) && isStepPending(item.step) && isLayerVisible(item.layerId)) {
+            smallest = area;
+            step = item.step;
+        }
+    });
+    return step;
+}
+
 void CanvasWidget::showStep(int step) {
     if (!isStepPending(step))
         return;
@@ -490,8 +537,58 @@ void CanvasWidget::showStep(int step) {
     page.shownRun = m_audienceRun;
     page.shownSteps.append(step);
     m_focusStep = 0; // lo nuevo ya llama la atención
-    invalidateStaticCache();
+    startAppearing(step);
     emit stepShown(step);
+}
+
+void CanvasWidget::startAppearing(int step) {
+    if (m_appearingPage != currentPageIndex())
+        m_appearing.clear();
+    m_appearingPage = currentPageIndex();
+    m_appearing.removeIf([step](const Appearing& a) { return a.step == step; });
+    Appearing now{step, {}};
+    now.since.start();
+    m_appearing.append(now);
+    if (m_appearFrames.interval() != 16) {
+        m_appearFrames.setInterval(16);
+        connect(&m_appearFrames, &QTimer::timeout, this, &CanvasWidget::tickAppearing);
+    }
+    m_appearFrames.start();
+    invalidateStaticCache();
+    update();
+}
+
+void CanvasWidget::tickAppearing() {
+    const bool gone = !m_audienceWatching || m_appearingPage != currentPageIndex();
+    const auto over = m_appearing.removeIf([&](const Appearing& a) {
+        return gone || a.done || isStepPending(a.step) || a.since.elapsed() > 12000;
+    });
+    if (over > 0) {
+        invalidateStaticCache();
+        update();
+    }
+    if (m_appearing.isEmpty()) {
+        m_appearFrames.stop();
+        return;
+    }
+    const auto steps = pageSteps();
+    for (const Appearing& a : std::as_const(m_appearing)) {
+        const QRectF b = steps.value(a.step);
+        update(QRectF(worldToScreen(b.topLeft()), worldToScreen(b.bottomRight())).toAlignedRect().adjusted(-60, -60, 60, 60));
+    }
+}
+
+void CanvasWidget::drawAppearing(QPainter& p) {
+    if (m_appearing.isEmpty() || !m_audienceWatching || m_appearingPage != currentPageIndex())
+        return;
+    p.save();
+    p.resetTransform();
+    p.setRenderHint(QPainter::Antialiasing);
+    const QRectF screen(rect()), world(screenToWorld(screen.topLeft()), screenToWorld(screen.bottomRight()));
+    for (Appearing& a : m_appearing)
+        if (!isStepPending(a.step))
+            a.done = renderStep(p, world, screen, a.step, a.since.elapsed());
+    p.restore();
 }
 
 bool CanvasWidget::canRepeatStep(int step) const {
@@ -502,11 +599,13 @@ void CanvasWidget::repeatStep(int step) {
     if (!canRepeatStep(step))
         return;
     m_focusStep = 0;
-    update();
+    startAppearing(step);
     emit stepShown(step);
 }
 
 bool CanvasWidget::showNextStep() {
+    if (m_audienceWatching && !scenes().isEmpty())
+        return nextInScenes();
     const auto steps = pageSteps();
     for (auto it = steps.cbegin(); it != steps.cend(); ++it) {
         if (isStepPending(it.key())) {
@@ -518,6 +617,10 @@ bool CanvasWidget::showNextStep() {
 }
 
 bool CanvasWidget::hideLastStep() {
+    return m_audienceWatching && !scenes().isEmpty() ? previousInScenes() : hideLastShown();
+}
+
+bool CanvasWidget::hideLastShown() {
     PageData& page = m_doc.currentPage();
     if (!m_audienceWatching || page.shownRun != m_audienceRun || page.shownSteps.isEmpty())
         return false;
@@ -531,6 +634,9 @@ void CanvasWidget::hideAllSteps() {
     m_doc.currentPage().shownSteps.clear();
     invalidateStaticCache();
     emit stepsChanged();
+    if (m_scene >= 0)
+        goToScene(-1);
+    m_sceneNext = 0;
 }
 
 // Lo más pequeño bajo ese punto; antes lo que aún no tiene paso, y los fondos (sombreados, imágenes) al final.
@@ -566,17 +672,35 @@ CanvasWidget::Picked CanvasWidget::itemUnder(const QPointF& world,
     return best;
 }
 
-// Un paso apareciendo: la tinta se vuelve a escribir en su orden y lo demás asoma suave.
+// Un paso apareciendo: primero se trazan las figuras, una tras otra; luego se escriben la tinta y los textos.
+// Imágenes y sombreados asoman suave.
 bool CanvasWidget::renderStep(QPainter& p, const QRectF& worldRect, const QRectF& targetRect, int step,
-                              qint64 elapsedMs) const {
-    constexpr double kFadeMs = 280.0, kInkPerMs = 0.7;
+                              qint64 sinceMs) const {
+    constexpr double kFadeMs = 280.0, kInkPerMs = 0.7, kLetterMs = 45.0, kCurveMs = 1400.0;
+    double outline = 0.0, restMs = kFadeMs;
+    for (const auto& s : m_doc.shapes()) {
+        if (s.step != step)
+            continue;
+        outline += shapeInkLength(s);
+        if (s.kind == ShapeKind::Axes && !s.label.trimmed().isEmpty())
+            restMs = kCurveMs; // la función va recorriendo la gráfica
+    }
+    const double figuresMs = outline > 0.0 ? std::clamp(outline / 0.5, 600.0, 2600.0) : 0.0;
+    double trace = figuresMs > 0.0 ? outline * double(sinceMs) / figuresMs : 0.0;
+    const double elapsedMs = std::max(0.0, double(sinceMs) - figuresMs);
     double total = 0.0;
     for (const auto& s : m_doc.strokes())
         if (s.step == step)
             total += inkLength(s);
     const double inkMs = total > 0.0 ? std::clamp(total / kInkPerMs, 300.0, 2600.0) : 0.0;
-    const double fade = std::clamp(double(elapsedMs) / kFadeMs, 0.0, 1.0);
-    double left = inkMs > 0.0 ? total * std::min(1.0, double(elapsedMs) / inkMs) : 0.0;
+    double letters = 0.0;
+    for (const auto& t : m_doc.texts())
+        if (t.step == step)
+            letters += letterCount(t);
+    const double textMs = letters > 0.0 ? std::clamp(letters * kLetterMs, 300.0, 4000.0) : 0.0;
+    double written = textMs > 0.0 ? letters * std::min(1.0, elapsedMs / textMs) : 0.0;
+    const double fade = std::clamp(elapsedMs / kFadeMs, 0.0, 1.0);
+    double left = inkMs > 0.0 ? total * std::min(1.0, elapsedMs / inkMs) : 0.0;
 
     const auto layerOpacity = [&](const QString& layerId) {
         const QString key = itemLayerKey(layerId);
@@ -602,8 +726,22 @@ bool CanvasWidget::renderStep(QPainter& p, const QRectF& worldRect, const QRectF
     for (const auto& image : m_doc.images())
         if (!image.isPdfPage && !image.image.isNull())
             appear(image, [&] { drawImageItem(p, image, image.image); });
-    for (const auto& shape : m_doc.shapes())
-        appear(shape, [&] { drawShape(p, shape); });
+    for (const auto& shape : m_doc.shapes()) {
+        if (shape.step != step)
+            continue;
+        const double length = shapeInkLength(shape);
+        if (length <= 0.0) {
+            appear(shape, [&] { drawShape(p, shape); });
+            continue;
+        }
+        const double doneMs = (trace - length) * figuresMs / outline; // desde que se cerró su contorno
+        const bool curve = shape.kind == ShapeKind::Axes && !shape.label.trimmed().isEmpty();
+        p.save();
+        p.setOpacity(layerOpacity(shape.layerId));
+        drawShapeTraced(p, shape, trace, std::clamp(doneMs / (curve ? kCurveMs : kFadeMs), 0.0, 1.0));
+        p.restore();
+        trace -= length;
+    }
     for (const auto& stroke : m_doc.strokes()) {
         if (stroke.step != step)
             continue;
@@ -617,9 +755,14 @@ bool CanvasWidget::renderStep(QPainter& p, const QRectF& worldRect, const QRectF
             break;
     }
     for (const auto& text : m_doc.texts())
-        appear(text, [&] { drawRichTextItem(p, text, dark); });
+        appear(text, [&] {
+            const double count = letterCount(text);
+            if (written > 0.0)
+                drawRichTextItem(p, text, dark, count > 0.0 ? std::min(1.0, written / count) : 1.0);
+            written -= count;
+        });
     p.restore();
-    return double(elapsedMs) >= std::max(kFadeMs, inkMs);
+    return elapsedMs >= std::max({restMs, inkMs, textMs});
 }
 
 // Resalta la forma de lo señalado, no su recuadro: el de un triángulo taparía todo lo que lleva dentro.
@@ -712,7 +855,7 @@ void CanvasWidget::drawMarquee(QPainter& p) const {
 // El marco de lo que ven los alumnos, con un asa para moverlo y las esquinas para agrandarlo.
 void CanvasWidget::drawAudienceZoom(QPainter& p) const {
     const bool marking = m_mode == InteractionMode::ZoomMark;
-    if (!marking && m_audienceZoom.isEmpty())
+    if (!marking && gripFrame().isEmpty())
         return;
     p.save();
     p.resetTransform();
@@ -726,6 +869,10 @@ void CanvasWidget::drawAudienceZoom(QPainter& p) const {
     p.setPen(QPen(kMarkBlue, 2.0));
     p.setBrush(Qt::NoBrush);
     p.drawRect(QRectF(zoomGripSpot(ZoomGrip::TopLeft), zoomGripSpot(ZoomGrip::BottomRight)));
+    if (m_scene >= 0 && focusedScene() < 0) {
+        p.restore();
+        return;
+    }
     for (const ZoomGrip corner : {ZoomGrip::TopLeft, ZoomGrip::TopRight, ZoomGrip::BottomRight, ZoomGrip::BottomLeft})
         drawSelectionHandle(p, zoomGripSpot(corner), 0.8);
     const QPointF grip = zoomGripSpot(ZoomGrip::Move);

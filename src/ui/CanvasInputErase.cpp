@@ -47,6 +47,7 @@ void CanvasWidget::moveErase(const QPointF& world, Qt::KeyboardModifiers mods) {
     for (int i = 1; i <= steps; ++i) {
         applyEraseAt(previous + (world - previous) * (double(i) / steps), false);
     }
+    trimHighlights(previous, world);
     updateEraserCursor(world, true);
 }
 
@@ -197,8 +198,79 @@ bool CanvasWidget::removeCalcResultsForStrokes(const QSet<QString>& removedStrok
     return true;
 }
 
+// Un ángulo está pegado a sus rectas: el borrador las tocaba a la vez y se llevaba la figura entera.
+// Si el gesto empieza en un ángulo, borra ángulos hasta alejarse de él.
+bool CanvasWidget::eraseAngleAt(const QPointF& worldPos, bool starting) {
+    if (!m_eraserTargets.shapes)
+        return false;
+    const double zoom = std::max(0.05, m_doc.viewport().zoom);
+    if (!starting && !m_eraseAngleFrom)
+        return false;
+    if (m_eraseAngleFrom && pointDistance(worldPos, *m_eraseAngleFrom) > m_eraserSize / 2.0 + 30.0 / zoom) {
+        m_eraseAngleFrom.reset();
+        return false;
+    }
+    // Al empezar vale el borde del borrador; luego solo su centro, para no llevarse el ángulo de al lado.
+    double nearest = starting ? m_eraserSize / 2.0 : 0.0;
+    qsizetype hit = -1;
+    auto& shapes = m_doc.shapes();
+    for (qsizetype i = 0; i < shapes.size(); ++i) {
+        const ShapeItem& s = std::as_const(shapes)[i];
+        if (s.locked || s.baseLayer || !isLayerEditable(s.layerId))
+            continue;
+        if (const double d = autoAngleDistance(s, worldPos); d <= nearest) {
+            nearest = d;
+            hit = i;
+        }
+    }
+    if (hit >= 0) {
+        const QVector<ShapeItem> before = shapes;
+        if (m_selectedShapeId == before[hit].id || m_selectedShapeIds.contains(before[hit].id))
+            clearSelection();
+        shapes.removeAt(hit);
+        updateShapeLinks(shapes, before, {});
+        m_eraseAngleFrom = worldPos;
+        m_erasedAnything = true;
+        invalidateStaticCache();
+    }
+    return m_eraseAngleFrom.has_value();
+}
+
+// En modo parcial el resaltado se recorta con la franja completa que barre el borrador: el borde queda
+// liso, sin los festones de borrar círculo a círculo.
+void CanvasWidget::trimHighlights(const QPointF& from, const QPointF& to) {
+    if (m_eraserMode != EraserMode::Partial || !m_eraserTargets.highlighter || m_eraseAngleFrom)
+        return;
+    const double radius = m_eraserSize / 2.0;
+    QVector<Stroke> next;
+    QSet<QString> removed;
+    const auto& strokes = std::as_const(m_doc).strokes();
+    for (qsizetype i = 0; i < strokes.size(); ++i) {
+        const Stroke& stroke = strokes[i];
+        const auto pieces = isLayerEditable(stroke.layerId) ? trimHighlight(stroke, from, to, radius) : std::nullopt;
+        if (pieces) {
+            if (removed.isEmpty())
+                next = strokes.mid(0, i);
+            removed.insert(stroke.id);
+            next += *pieces;
+        } else if (!removed.isEmpty()) {
+            next.append(stroke);
+        }
+    }
+    if (removed.isEmpty())
+        return;
+    if (m_selectedStrokeIds.intersects(removed))
+        clearSelection();
+    m_doc.strokes() = std::move(next);
+    m_erasedAnything = true;
+    const double margin = radius + 2.0 / std::max(0.05, m_doc.viewport().zoom);
+    invalidateStaticRegion(QRectF(from, to).normalized().adjusted(-margin, -margin, margin, margin));
+}
+
 void CanvasWidget::applyEraseAt(const QPointF& worldPos, bool trimToIntersections) {
     const double radius = m_eraserSize / 2.0;
+    if (eraseAngleAt(worldPos, false))
+        return;
 
     eraseMedia(worldPos, false);
     bool anyStrokeNear = false;
@@ -255,6 +327,7 @@ void CanvasWidget::applyEraseAt(const QPointF& worldPos, bool trimToIntersection
             const auto& stroke = strokes.at(i);
             const bool isHighlight = (stroke.tool == ToolType::Highlighter);
             const bool canEraseStroke = isLayerEditable(stroke.layerId)
+                && !(m_eraserMode == EraserMode::Partial && canTrimHighlight(stroke)) // lo hace trimHighlights
                 && (isHighlight ? m_eraserTargets.highlighter : m_eraserTargets.ink);
             if (!canEraseStroke) {
                 if (strokesChanged)
@@ -365,33 +438,11 @@ void CanvasWidget::applyEraseAt(const QPointF& worldPos, bool trimToIntersection
     const bool hadSelection = hasSelection();
     if (changed) {
         if (!removedShapeIds.isEmpty() && m_eraserMode == EraserMode::Stroke) {
-            QVector<QPointF> erasedVertices;
-            for (const ShapeItem& orig : m_doc.shapes()) {
-                if (removedShapeIds.contains(orig.id) && !isAutoVertexAngle(orig)) {
-                    if (orig.kind == ShapeKind::Rectangle && orig.vertices.size() == 2) {
-                        const QRectF r = QRectF(orig.vertices[0], orig.vertices[1]).normalized();
-                        erasedVertices << r.topLeft() << r.topRight() << r.bottomRight() << r.bottomLeft();
-                    } else {
-                        erasedVertices.append(orig.vertices);
-                    }
-                }
-            }
-            const double angleTol = 6.0 / std::max(0.25, m_doc.viewport().zoom);
-            shapes.removeIf([&](const ShapeItem& s) {
-                if (s.locked || s.baseLayer || !isAutoVertexAngle(s))
-                    return false;
-                for (const auto& att : s.attachments) {
-                    if (removedShapeIds.contains(att.targetId))
-                        return true;
-                }
-                if (!s.vertices.isEmpty()) {
-                    for (const QPointF& v : erasedVertices) {
-                        if (pointDistance(s.vertices.front(), v) <= angleTol)
-                            return true;
-                    }
-                }
-                return false;
-            });
+            QVector<ShapeItem> removed;
+            for (const ShapeItem& s : std::as_const(m_doc.shapes()))
+                if (removedShapeIds.contains(s.id))
+                    removed.append(s);
+            removeOrphanAngles(shapes, removed, m_doc.viewport().zoom);
         }
         if (shapesChanged && (shapes.size() != m_doc.shapes().size() || !removedShapeIds.isEmpty())) {
             updateShapeLinks(shapes, m_doc.shapes(), {});

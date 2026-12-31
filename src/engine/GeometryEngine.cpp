@@ -1047,6 +1047,8 @@ QPointF shapeTurnHandle(const ShapeItem& shape, double zoom, const QRectF& sheet
 }
 
 int hitTestResizeHandle(const ShapeItem& shape, QPointF point, double zoom) {
+    if (isAutoVertexAngle(shape))
+        return -1;
     const auto bounds = shapeGeometryBounds(shape);
     const auto handles = resizeHandles(resizeFrame(bounds, zoom));
     for (int i = 0; i < handles.size(); ++i)
@@ -1076,6 +1078,8 @@ QVector<QPointF> getShapeHandles(const ShapeItem& shape) {
         }
     }
     if((shape.kind==ShapeKind::Rectangle||shape.kind==ShapeKind::Axes||shape.kind==ShapeKind::Solid3D)&&v.size()>=2){const QRectF r=QRectF(v[0],v[1]).normalized();return {r.topLeft(),r.topRight(),r.bottomRight(),r.bottomLeft()};}
+    if(isAutoVertexAngle(shape)&&shape.attachments.size()>=3) // un solo tirador, en el arco que se ve
+        if(const auto arc=arcGeometry(shape))return {arc->midpoint()};
     return v;
 }
 void applyHandleDrag(ShapeItem& shape,int index,const QPointF& point) {
@@ -1191,6 +1195,23 @@ bool hitTestShape(const ShapeItem& shape, const QPointF& point, double tolerance
         }
     }
     return stroker.createStroke(path).contains(point)||arrowPath(shape).contains(point);
+}
+double autoAngleDistance(const ShapeItem& shape, const QPointF& point) {
+    const auto arc = isAutoVertexAngle(shape) ? arcGeometry(shape) : std::nullopt;
+    if (!arc)
+        return std::numeric_limits<double>::infinity();
+    QPainterPath wedge(arc->center);
+    wedge.arcTo(arc->circle(), arc->startDegrees, arc->sweepDegrees);
+    wedge.closeSubpath();
+    if (wedge.contains(point))
+        return 0.0;
+    double nearest = std::numeric_limits<double>::infinity();
+    constexpr int kSteps = 24;
+    for (int i = 0; i <= kSteps; ++i) {
+        const double a = (arc->startDegrees + arc->sweepDegrees * i / kSteps) * std::numbers::pi / 180;
+        nearest = std::min(nearest, length(point - arc->center - arc->radius * QPointF(std::cos(a), -std::sin(a))));
+    }
+    return nearest;
 }
 int hitTestHandle(const ShapeItem& shape,const QPointF& point,double radius) {
     const auto handles=getShapeHandles(shape);int result=-1;double best=std::max(0.0,radius);
@@ -1434,6 +1455,81 @@ void drawShape(QPainter& painter,const ShapeItem& shape) {
         drawMeasurement(painter, shape, measurement(shape));
     painter.setPen(Qt::NoPen);painter.setBrush(shape.color);painter.drawPath(arrowPath(shape));painter.restore();
 }
+namespace {
+QList<QPolygonF> tracedLines(const ShapeItem& shape) {
+    if (shape.vertices.isEmpty() || shape.kind == ShapeKind::ShadedRegion)
+        return {};
+    if (isEdgeMark(shape) && shape.vertices.size() >= 2) {
+        bool filled = false;
+        const QPainterPath mark = buildCongruenceMarkPath(shape, &filled);
+        return filled ? QList<QPolygonF>{} : mark.toSubpathPolygons();
+    }
+    if (shape.kind == ShapeKind::Solid3D && shape.vertices.size() >= 2) {
+        const auto solid = buildSolid3D(shape);
+        return solid.vis.toSubpathPolygons() + solid.hid.toSubpathPolygons();
+    }
+    return shapePath(shape).toSubpathPolygons();
+}
+} // namespace
+
+double shapeInkLength(const ShapeItem& shape) {
+    double total = 0.0;
+    for (const auto& line : tracedLines(shape))
+        for (qsizetype i = 1; i < line.size(); ++i)
+            total += length(line[i] - line[i - 1]);
+    return total;
+}
+
+// Se pinta la figura de verdad dejando ver solo por donde ya pasó el lápiz: así guiones y grosores salen como quedarán.
+void drawShapeTraced(QPainter& painter, const ShapeItem& shape, double inkLength, double rest) {
+    if (rest >= 1.0) {
+        drawShape(painter, shape);
+        return;
+    }
+    QPainterPath passed, seen;
+    for (const auto& line : tracedLines(shape)) {
+        if (line.isEmpty() || inkLength <= 0.0)
+            break;
+        passed.moveTo(line.first());
+        for (qsizetype i = 1; i < line.size() && inkLength > 0.0; ++i) {
+            const QPointF step = line[i] - line[i - 1];
+            const double size = length(step);
+            passed.lineTo(size <= inkLength ? line[i] : line[i - 1] + step * (inkLength / size));
+            inkLength -= size;
+        }
+    }
+    if (!passed.isEmpty()) {
+        QPainterPathStroker pen;
+        pen.setWidth(highlightStyle(shape) == HighlightStyle::Glow ? std::max(10.0, shape.size * 1.75) + 2.0 : shape.size + 2.0);
+        pen.setCapStyle(Qt::RoundCap);
+        pen.setJoinStyle(Qt::RoundJoin);
+        seen = pen.createStroke(passed);
+        seen.setFillRule(Qt::WindingFill);
+        painter.save();
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setClipPath(seen, Qt::IntersectClip);
+        drawShape(painter, shape);
+        painter.restore();
+    }
+    if (rest <= 0.0)
+        return;
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing);
+    if (!seen.isEmpty()) { // solo lo que falta: pintado dos veces, el trazo engordaría hasta terminar
+        QPainterPath missing;
+        missing.addRect(computeShapeBounds(shape).adjusted(-60.0, -60.0, 60.0, 60.0));
+        painter.setClipPath(missing.subtracted(seen), Qt::IntersectClip);
+    }
+    if (shape.kind == ShapeKind::Axes) {
+        const QRectF all = computeShapeBounds(shape).adjusted(-40.0, -40.0, 40.0, 40.0);
+        painter.setClipRect(QRectF(all.topLeft(), QSizeF(all.width() * rest, all.height())), Qt::IntersectClip);
+    } else {
+        painter.setOpacity(painter.opacity() * rest);
+    }
+    drawShape(painter, shape);
+    painter.restore();
+}
+
 void drawImageItem(QPainter& painter, const ImageItem& image, const QImage& pixels) {
     painter.save();
     painter.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
@@ -1482,6 +1578,7 @@ void drawSelectionHandle(QPainter& painter, const QPointF& center, double zoom, 
 
 void drawSelectionOverlay(QPainter& painter, const ShapeItem& shape, double zoom, bool showResizeHandles, const QRectF& sheet) {
     zoom = std::max(.01, zoom);
+    showResizeHandles = showResizeHandles && !isAutoVertexAngle(shape); // le basta el punto del arco
     painter.save();
     painter.setRenderHint(QPainter::Antialiasing);
     const auto bounds = showResizeHandles ? shapeGeometryBounds(shape) : computeShapeBounds(shape);
@@ -1565,6 +1662,7 @@ bool hasAttachableEnds(const ShapeItem& shape) {
         || (shape.kind == ShapeKind::Polyline && !shape.closed) || isVertexAngleShape(shape);
 }
 
+constexpr double kAngleRoom = 0.98; // un ángulo puede llegar casi hasta la punta de su lado más corto
 constexpr int centerAnchor = -1;
 constexpr int ovalAnchor = -2;
 constexpr int curveAnchor = -3;
@@ -1788,6 +1886,65 @@ void initializeShapeLinks(QVector<ShapeItem>& shapes) {
     }
 }
 
+void removeOrphanAngles(QVector<ShapeItem>& shapes, const QVector<ShapeItem>& removed, double zoom) {
+    QSet<QString> gone;
+    QVector<QPointF> corners;
+    for (const ShapeItem& s : removed) {
+        if (isAutoVertexAngle(s) || s.kind == ShapeKind::ShadedRegion)
+            continue;
+        gone.insert(s.id);
+        corners += s.kind == ShapeKind::Rectangle ? getShapeHandles(s) : s.vertices;
+    }
+    const double reach = 6.0 / std::max(0.25, zoom);
+    shapes.removeIf([&](const ShapeItem& s) {
+        if (s.locked || s.baseLayer || !isAutoVertexAngle(s) || s.vertices.isEmpty())
+            return false;
+        if (std::any_of(s.attachments.cbegin(), s.attachments.cend(), [&](const auto& link) { return gone.contains(link.targetId); }))
+            return true;
+        // Los de pizarras antiguas no guardan sus lados: se reconocen por estar en la esquina.
+        return s.attachments.size() < 3
+            && std::any_of(corners.cbegin(), corners.cend(), [&](const QPointF& c) { return length(s.vertices.front() - c) <= reach; });
+    });
+}
+
+bool setAutoAngleArm(ShapeItem& angle, const QVector<ShapeItem>& shapes, double arm) {
+    if (!isAutoVertexAngle(angle) || angle.vertices.size() < 3)
+        return false;
+    const QPointF apex = angle.vertices[0];
+    struct Side {
+        ShapeAttachment* link;
+        QPointF from, along; // extremos del lado en el sentido en que lo recorre el enlace
+        QPointF direction;
+    };
+    QVector<Side> sides;
+    double room = std::numeric_limits<double>::infinity();
+    for (ShapeAttachment& link : angle.attachments) {
+        if ((link.vertex != 1 && link.vertex != 2) || link.edge < 0)
+            continue;
+        const auto target = std::find_if(shapes.cbegin(), shapes.cend(), [&](const ShapeItem& s) { return s.id == link.targetId; });
+        const QPointF arrow = angle.vertices[link.vertex] - apex;
+        if (target == shapes.cend() || length(arrow) < 1e-6)
+            return false;
+        const auto a = attachmentPoint(*target, {link.vertex, link.targetId, link.edge, 0.0});
+        const auto b = attachmentPoint(*target, {link.vertex, link.targetId, link.edge, 1.0});
+        if (!a || !b)
+            return false;
+        const QPointF direction = arrow / length(arrow);
+        room = std::min(room, std::max(dot(*a - apex, direction), dot(*b - apex, direction)));
+        sides.append({&link, *a, *b - *a, direction});
+    }
+    if (sides.size() != 2 || room < 1e-3)
+        return false;
+    arm = std::min(arm, kAngleRoom * room);
+    for (const Side& side : sides) {
+        const QPointF end = apex + side.direction * arm;
+        angle.vertices[side.link->vertex] = end;
+        side.link->position = std::clamp(dot(end - side.from, side.along) / dot(side.along, side.along), 0.0, 1.0);
+    }
+    angle.bounds = computeShapeBounds(angle);
+    return true;
+}
+
 bool updateShapeLinks(QVector<ShapeItem>& shapes, const QVector<ShapeItem>& original,
                       const QSet<QString>& edited) {
     QHash<QString, qsizetype> indices;
@@ -1889,8 +2046,17 @@ bool updateShapeLinks(QVector<ShapeItem>& shapes, const QVector<ShapeItem>& orig
                             const auto p1 = attachmentPoint(shapes[target], ShapeAttachment{link.vertex, link.targetId, link.edge, 1.0});
                             if (p0 && p1) {
                                 const double eLen = length(*p1 - *p0);
+                                double ratio = edgeRatioLimit;
+                                // Agrandado a mano: al mover la figura conserva lo que ocupaba de su lado.
+                                if (const auto* was = before.value(link.targetId); was && isAutoVertexAngle(shape)) {
+                                    const auto w0 = attachmentPoint(*was, {link.vertex, link.targetId, link.edge, 0.0});
+                                    const auto w1 = attachmentPoint(*was, {link.vertex, link.targetId, link.edge, 1.0});
+                                    if (oldShape && oldShape->vertices.size() == 3 && w0 && w1 && length(*w1 - *w0) > 1e-3)
+                                        ratio = std::clamp(length(oldShape->vertices[link.vertex] - oldShape->vertices[apexIdx])
+                                                               / length(*w1 - *w0), ratio, kAngleRoom);
+                                }
                                 if (eLen > 1e-3)
-                                    edgeLenLimit = std::min(edgeLenLimit, eLen * edgeRatioLimit);
+                                    edgeLenLimit = std::min(edgeLenLimit, eLen * ratio);
                             }
                         }
                     }

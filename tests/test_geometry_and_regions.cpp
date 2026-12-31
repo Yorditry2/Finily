@@ -1278,6 +1278,8 @@ private slots:
         applyHandleDrag(t, 1, {140, 20});
         QCOMPARE(t.vertices, (QVector<QPointF>{{0, 0}, {140, 20}, {30, 80}}));
         QVERIFY(canTurnShape(t));
+        for (const ShapeKind open : {ShapeKind::Line, ShapeKind::Curve, ShapeKind::Polyline})
+            QVERIFY(canTurnShape(finily::test::makeShape(open, {{0, 0}, {50, 40}, {100, 0}})));
     }
 
     void freehandTrianglesStayScaleneWithFreeVertices() {

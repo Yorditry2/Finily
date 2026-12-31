@@ -1,4 +1,5 @@
 #include "ui/AudienceView.h"
+#include "engine/Watermark.h"
 
 #include "engine/PdfPageCache.h"
 #include "ui/CanvasWidget.h"
@@ -153,7 +154,7 @@ void AudienceView::resizeEvent(QResizeEvent* event) {
 QRectF AudienceView::worldRect() const {
     if (const QRectF zoom = m_canvas->audienceZoom(); !zoom.isEmpty())
         return zoom;
-    QRectF world = m_canvas->currentSheetWorldRect();
+    QRectF world = m_canvas->settledSheetWorldRect();
     if (world.isEmpty() || m_canvas->hasFiniteSheet() || height() <= 0)
         return world;
     const double aspect = double(width()) / height();
@@ -173,26 +174,31 @@ QRectF AudienceView::targetRect(const QRectF& world) const {
 }
 
 double AudienceView::zoomProgress() const {
-    constexpr double kZoomMs = 380.0;
-    const double t = m_zoom ? std::min(1.0, double(m_zoom->since.elapsed()) / kZoomMs) : 1.0;
-    return t * t * (3.0 - 2.0 * t);
+    return m_zoom ? std::min(1.0, double(m_zoom->since.elapsed()) / m_zoom->path.ms()) : 1.0;
 }
 
 QRectF AudienceView::shownWorld() const {
-    const QRectF& to = m_key.world;
-    if (!m_zoom)
-        return to;
-    const QRectF& from = m_zoom->start;
-    const double t = zoomProgress();
-    return {from.topLeft() + (to.topLeft() - from.topLeft()) * t, from.size() + (to.size() - from.size()) * t};
+    return m_zoom ? m_zoom->path.at(zoomProgress()) : m_key.world;
 }
 
 void AudienceView::startZoom() {
     m_dirty = true; // al soltar el marco se pide la página de PDF a su tamaño
     if (isFrozen() || m_backdrop.isNull() || m_key.page != m_canvas->currentPageIndex())
         return;
-    Zoom zoom{m_backdrop, m_key.world, shownWorld(), {}};
-    zoom.since.start();
+    Zoom zoom{m_backdrop, m_key.world, CameraTravel(shownWorld(), worldRect()), {}, {}, {}};
+    if (m_canvas->hasFiniteSheet())
+        zoom.path.keepInside(m_canvas->currentSheetWorldRect());
+    const double nearest = std::min(shownWorld().width(), worldRect().width());
+    m_zoom.reset();
+    rebuildBackdrop();
+    const QRectF covered = zoom.path.covered();
+    const double slack = covered.width() * 0.002;
+    const auto holds = [&](const QRectF& r) { return r.adjusted(-slack, -slack, slack, slack).contains(covered); };
+    if (!holds(zoom.fromWorld) && !holds(m_key.world)) {
+        zoom.wideWorld = covered;
+        zoom.wide = renderWide(covered, nearest);
+    }
+    zoom.since.start(); // con todo ya dibujado: el arranque no se salta cuadros
     m_zoom = zoom;
     m_frames.start();
     update();
@@ -206,7 +212,7 @@ void AudienceView::drawBackdrop(QPainter& p) {
         return;
     }
     const QRectF world = shownWorld(), target = targetRect(world);
-    const double scale = target.width() / world.width(), dpr = devicePixelRatioF(), t = zoomProgress();
+    const double scale = target.width() / world.width(), dpr = devicePixelRatioF(), t = CameraTravel::eased(zoomProgress());
     p.fillRect(rect(), Qt::black);
     p.save();
     p.setClipRect(target);
@@ -217,6 +223,11 @@ void AudienceView::drawBackdrop(QPainter& p) {
         p.drawPixmap(QRectF(target.topLeft() + (covers.topLeft() - world.topLeft()) * scale, covers.size() * scale), image,
                      QRectF(source.topLeft() * dpr, source.size() * dpr));
     };
+    if (const QPixmap& wide = m_zoom->wide; !wide.isNull()) {
+        const QRectF& covers = m_zoom->wideWorld;
+        p.drawPixmap(QRectF(target.topLeft() + (covers.topLeft() - world.topLeft()) * scale, covers.size() * scale), wide,
+                     QRectF(wide.rect()));
+    }
     if (m_key.world.width() < m_zoom->fromWorld.width()) { // debajo la que abarca más
         draw(m_zoom->from, m_zoom->fromWorld, 1.0);
         draw(m_backdrop, m_key.world, t);
@@ -365,11 +376,31 @@ void AudienceView::rebuildBackdrop() {
     m_backdrop.fill(Qt::black);
     QPainter p(&m_backdrop);
     p.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
-    m_canvas->renderWorldRegion(p, m_key.world, targetRect(m_key.world), false,
-                                [this](QPainter& painter, const ImageItem& page) { return drawPdf(painter, page); },
-                                [this](int step) { return m_canvas->isStepPending(step) || isWriting(step); });
+    renderWorld(p, m_key.world, targetRect(m_key.world));
     m_buildMs = cost.elapsed();
     m_sinceBuild.start();
+}
+
+void AudienceView::renderWorld(QPainter& p, const QRectF& world, const QRectF& target) {
+    m_canvas->renderWorldRegion(p, world, target, false,
+                                [this](QPainter& painter, const ImageItem& page) { return drawPdf(painter, page); },
+                                [this](int step) { return m_canvas->isStepPending(step) || isWriting(step); });
+}
+
+// Lo que se ve de paso entre dos partes lejanas. Se dibuja una vez, tan nítido como lo más acercado (`nearest`) o, si
+// saldría enorme, el doble de la pantalla: en movimiento no se nota.
+QPixmap AudienceView::renderWide(const QRectF& world, double nearest) {
+    const QSizeF screen = QSizeF(size()) * devicePixelRatioF();
+    const double most = 2.0 * std::min(screen.width() / world.width(), screen.height() / world.height());
+    const QSize pixels = (world.size() * std::min(screen.width() / nearest, most)).toSize().expandedTo({1, 1});
+    QPixmap wide(pixels);
+    wide.fill(Qt::black);
+    QPainter p(&wide);
+    p.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
+    m_passing = true;
+    renderWorld(p, world, QRectF(QPointF(), QSizeF(pixels)));
+    m_passing = false;
+    return wide;
 }
 
 // La caché de PDF guarda un solo tamaño por página: si esta pantalla pidiera el suyo, las dos se
@@ -387,11 +418,11 @@ bool AudienceView::drawPdf(QPainter& p, const ImageItem& page) {
         p.drawImage(page.rect, m_pdf);
         return true;
     }
-    if (m_canvas->isDraggingAudienceZoom() && !m_pdf.isNull() && m_pdfKey.path == key.path && m_pdfKey.page == key.page) {
+    if ((m_passing || m_canvas->isDraggingAudienceZoom()) && !m_pdf.isNull() && m_pdfKey.path == key.path && m_pdfKey.page == key.page) {
         p.drawImage(page.rect, m_pdf); // a medio agrandar no se pide una nueva en cada cuadro
         return true;
     }
-    if (!(m_pdfWanted == key)) {
+    if (!m_passing && !(m_pdfWanted == key)) {
         m_pdfWanted = key;
         QThreadPool::globalInstance()->start([key, view = QPointer<AudienceView>(this)] {
             const QImage image = PdfPageCache::renderSync(key.path, key.page, key.pixels);
@@ -432,7 +463,8 @@ bool AudienceView::isWriting(int step) const {
 
 void AudienceView::stepsChanged() {
     m_writing.clear();
-    m_frames.stop();
+    if (!m_zoom)
+        m_frames.stop();
     m_dirty = true;
     refresh();
 }
@@ -483,6 +515,7 @@ void AudienceView::paintEvent(QPaintEvent*) {
     if (!m_canvas->isStepPending(m_canvas->focusedStep()))
         m_canvas->renderFocusedStep(p, world, target);
     m_canvas->renderWorldActiveOverlay(p, world, target);
+    drawWatermark(p, target, m_canvas->isCurrentSheetDark(), watermark());
     m_canvas->renderWorldLaser(p, world, target);
     drawPointer(p);
 }

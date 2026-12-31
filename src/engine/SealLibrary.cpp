@@ -3,8 +3,12 @@
 #include "core/Utils.h"
 #include "engine/GeometryEngine.h"
 
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QFontMetricsF>
 #include <QPainter>
+#include <QStandardPaths>
 #include <algorithm>
 #include <cmath>
 
@@ -54,6 +58,30 @@ QVector<SealPreset> sealPresets() {
         {QStringLiteral("Clave"), ambar, examen},
         {QStringLiteral("Nivel difícil"), rojo, examen},
     };
+}
+
+QString savedSealsDir() {
+    return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/sellos");
+}
+
+QString savedSealData(const QString& preview) {
+    return preview.chopped(4) + QStringLiteral(".json");
+}
+
+QStringList savedSeals() {
+    QStringList out;
+    const QDir dir(savedSealsDir());
+    for (const QString& name : dir.entryList({QStringLiteral("*.png")}, QDir::Files, QDir::Name | QDir::Reversed))
+        if (const QString file = dir.filePath(name); QFileInfo::exists(savedSealData(file)))
+            out.append(file);
+    return out;
+}
+
+void removeSavedSeal(const QString& preview) {
+    if (QFileInfo(preview).absolutePath() != QDir(savedSealsDir()).absolutePath())
+        return;
+    QFile::remove(savedSealData(preview));
+    QFile::remove(preview);
 }
 
 InstantiatedSticker instantiateSeal(const QString& text, const QColor& color,

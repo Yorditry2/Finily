@@ -53,14 +53,22 @@ bool hasSelectedHighlightStroke(const QVector<Stroke>& strokes, const QSet<QStri
     });
 }
 
+// Un relleno viaja con lo elegido si todo su contorno lo está (no se elige: está bloqueado).
+bool shadeFollows(const ShapeItem& s, const QSet<QString>& selectedIds) {
+    return s.kind == ShapeKind::ShadedRegion && !s.shadeBoundary.isEmpty()
+        && std::all_of(s.shadeBoundary.keyBegin(), s.shadeBoundary.keyEnd(),
+                       [&](const QString& id) { return selectedIds.contains(id); });
+}
+
 bool hasSelectedShadedRegion(const QVector<ShapeItem>& shapes,
                              const QSet<QString>& selectedIds,
                              const QString& selectedShapeId) {
     if (selectedIds.isEmpty() && selectedShapeId.isEmpty())
         return false;
     return std::any_of(shapes.cbegin(), shapes.cend(), [&](const ShapeItem& shape) {
-        return (selectedIds.contains(shape.id) || shape.id == selectedShapeId)
-            && shape.kind == ShapeKind::ShadedRegion;
+        return shadeFollows(shape, selectedIds)
+            || ((selectedIds.contains(shape.id) || shape.id == selectedShapeId)
+                && shape.kind == ShapeKind::ShadedRegion);
     });
 }
 
@@ -314,6 +322,8 @@ void CanvasWidget::paintStaticCacheRegion(QPainter& p,
         && m_doc.currentPage().backdrop->solidColor.lightness() > 140;
     const bool lightHlBg = !theme.isDark || hasPdfPage || lightBackdrop;
     auto isAttachedAngleToSelected = [&](const ShapeItem& sh) {
+        if (shadeFollows(sh, m_selectedShapeIds))
+            return true;
         if ((sh.kind != ShapeKind::AngleMarker && sh.kind != ShapeKind::RightAngle)
             || m_selectedShapeIds.isEmpty() || sh.attachments.isEmpty())
             return false;
@@ -727,6 +737,8 @@ void CanvasWidget::rebuildStaticCache() {
         }
     };
     auto isAttachedAngleToSelected = [&](const ShapeItem& sh) {
+        if (shadeFollows(sh, m_selectedShapeIds))
+            return true;
         if ((sh.kind != ShapeKind::AngleMarker && sh.kind != ShapeKind::RightAngle)
             || m_selectedShapeIds.isEmpty() || sh.attachments.isEmpty())
             return false;
@@ -1297,7 +1309,9 @@ void CanvasWidget::composeFrame(QPainter& p, const QRect& dirty) {
     for (const auto& shape : shapes) {
         if (!anyShapeSel)
             break;
-        if (shape.kind == ShapeKind::ShadedRegion
+        if (shadeFollows(shape, m_selectedShapeIds))
+            drawWithDelta(false, [&] { drawShape(p, shape); }); // bloqueado, pero sigue a su contorno
+        else if (shape.kind == ShapeKind::ShadedRegion
             && (m_selectedShapeIds.contains(shape.id) || shape.id == m_selectedShapeId))
             drawWithDelta(shape.locked, [&] { drawShape(p, shape); });
     }
@@ -1573,7 +1587,9 @@ void CanvasWidget::composeFrame(QPainter& p, const QRect& dirty) {
     drawLaser(p, vp.zoom);
 
     drawSmartGuides(p, m_activeGuides, vp.zoom);
+    drawAppearing(p);
     drawStepBadges(p);
+    drawScenes(p);
     drawAudienceZoom(p);
     p.restore();
 

@@ -259,6 +259,13 @@ EditorSettingsModal::EditorSettingsModal(QWidget* parent)
     connect(m_form, &EditorForm::tapped, this, &EditorSettingsModal::onTapped);
     connect(m_form, &EditorForm::toggled, this, &EditorSettingsModal::onToggled);
     connect(m_form, &EditorForm::segmentPicked, this, &EditorSettingsModal::onPicked);
+    connect(m_form, &EditorForm::edited, this, [this](const QString& id, const QString& text) {
+        if (id != QLatin1String("markText"))
+            return;
+        Watermark mark = watermark();
+        mark.text = text.left(60);
+        changeWatermark(mark);
+    });
     m_colors = new EditorColorPopover(m_card);
     m_colors->setDropperVisible(false); // aquí no hay hoja de donde copiar
     connect(m_colors, &EditorColorPopover::colorPicked, this, &EditorSettingsModal::setQuickPaper);
@@ -308,6 +315,10 @@ void EditorSettingsModal::onPicked(const QString& id, int index) {
             goBack();
             return;
         }
+    } else if (id == QLatin1String("markPlace") || id == QLatin1String("markStrength")) {
+        Watermark mark = watermark();
+        (id == QLatin1String("markPlace") ? mark.place : mark.strength) = index;
+        changeWatermark(mark);
     } else if (id == QLatin1String("calcFormat")) {
         writeAppSetting(QStringLiteral("ink/smartCalcFraction"), index == 0);
     } else if (id == QLatin1String("theme")) {
@@ -700,6 +711,31 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
         note(shortcuts::kKeyboard ? QStringLiteral("Con «Solo el actual», toca el nombre para cambiar de documento. Con doble clic le pones otro nombre.")
                                   : QStringLiteral("Con «Solo el actual», toca el nombre para cambiar de documento. Con dos toques le pones otro nombre."));
         rows.append({Row::Action, QStringLiteral("welcome"), QStringLiteral("Ver bienvenida")});
+    } else if (m_section == QLatin1String("marca")) {
+        const Watermark mark = watermark();
+        title(QStringLiteral("Marca de agua"));
+        toggle(QStringLiteral("markOn"), QStringLiteral("Poner mi marca"), mark.on);
+        if (mark.on) {
+            Row text{Row::Field, QStringLiteral("markText"), QStringLiteral("Texto")};
+            text.value = mark.text;
+            text.hint = QStringLiteral("Tu nombre o el de tu academia");
+            rows.append(text);
+            segments(QStringLiteral("markPlace"), QStringLiteral("Dónde"), {QStringLiteral("Esquina"), QStringLiteral("Toda la hoja")}, mark.place);
+            segments(QStringLiteral("markStrength"), QStringLiteral("Se nota"),
+                     {QStringLiteral("Poco"), QStringLiteral("Normal"), QStringLiteral("Mucho")}, mark.strength);
+            Row look{Row::Picture, QStringLiteral("markLook")};
+            look.tile = [](QPainter& p, const QRectF& r, int, const EditorPalette& pal) {
+                QRectF sheet(QPointF(), QSizeF(16.0, 9.0).scaled(r.size() - QSizeF(28.0, 28.0), Qt::KeepAspectRatio));
+                sheet.moveCenter(r.center());
+                p.fillRect(sheet, QColor("#f8f4e8"));
+                drawWatermark(p, sheet, false, watermark());
+                p.setPen(pal.sep);
+                p.setBrush(Qt::NoBrush);
+                p.drawRect(sheet);
+            };
+            rows.append(look);
+        }
+        note(QStringLiteral("La ven tus alumnos en clase y sale en los PDF e imágenes que exportes. En tu hoja no estorba."));
     } else if (m_section == QLatin1String("atajos")) {
         title(QStringLiteral("Herramientas"));
         for (int i = 0; i < shortcuts::kToolCount; ++i) {
@@ -750,6 +786,7 @@ void EditorSettingsModal::rebuild(bool keepScroll) {
     if (calculatorInstalled() || (m_canvas && m_canvas->smartCalcEnabled()))
         entries.append({QStringLiteral("calculadora"), QStringLiteral("Calculadora"), QStringLiteral("calc"), QStringLiteral("folder")});
     entries.append({QStringLiteral("apariencia"), QStringLiteral("Apariencia"), QStringLiteral("palette"), QStringLiteral("ui")});
+    entries.append({QStringLiteral("marca"), QStringLiteral("Marca de agua"), QStringLiteral("sello"), QStringLiteral("ui")});
     if (shortcuts::kKeyboard)
         entries.append({QStringLiteral("atajos"), QStringLiteral("Atajos"), QStringLiteral("bolt"), QStringLiteral("folder")});
     entries.append({QStringLiteral("avanzado"), QStringLiteral("Avanzado"), QStringLiteral("gear"), QStringLiteral("ui")});
@@ -812,7 +849,21 @@ void EditorSettingsModal::onTapped(const QString& id) {
     }
 }
 
+void EditorSettingsModal::changeWatermark(const Watermark& mark) {
+    setWatermark(mark);
+    m_form->update(); // la muestra
+    if (m_canvas)
+        m_canvas->update(); // y con ella, la ventana de los alumnos
+}
+
 void EditorSettingsModal::onToggled(const QString& id, bool on) {
+    if (id == QLatin1String("markOn")) {
+        Watermark mark = watermark();
+        mark.on = on;
+        changeWatermark(mark);
+        rebuild();
+        return;
+    }
     if (id == QLatin1String("quickLast")) {
         const NewDocumentSpec now = LibraryStore::quickNoteSpec();
         if (!on) // se parte de lo que ya se veía

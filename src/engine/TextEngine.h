@@ -38,7 +38,8 @@ TextLayoutResult layoutTextItem(const TextItem& item);
 QColor effectiveTextEffectColor(const TextItem& item, bool isDarkCanvas);
 
 // Render 100 % vectorial (compatible con PDF) de los 5 efectos y la rotación.
-void drawRichTextItem(QPainter& painter, const TextItem& item, bool isDarkCanvas = false);
+// `written` menor que 1 es a medio escribir: las primeras letras, ya en su sitio definitivo.
+void drawRichTextItem(QPainter& painter, const TextItem& item, bool isDarkCanvas = false, double written = 1.0);
 
 // AABB en coordenadas de mundo, incluyendo rotación, sombra/contorno/pastilla.
 QRectF computeTextWorldBounds(const TextItem& item);

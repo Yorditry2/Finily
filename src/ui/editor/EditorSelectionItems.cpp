@@ -152,7 +152,14 @@ EditorOptionsBar::Items EditorOptionsBar::selectionItems(bool roomy) {
                                           [c] { c->convertSelectionToLatex(); }));
             addGroup(items, strokeActions);
         }
-        if (style.width) {
+        if (style.opacity) {
+            addGroup(items, {slider(QStringLiteral("opacity"), tr("Opacidad"), roomy, false, (*style.opacity - 0.15) / 0.75,
+                                    [this](double v, bool finished) {
+                SelectionStyle s;
+                s.opacity = 0.15 + 0.75 * v;
+                setSelection(s, !finished);
+            })});
+        } else if (style.width) {
             Items line{widthSlider(roomy, c->hasSelectedHighlighter(), *style.width, [this](double w, bool finished) {
                 SelectionStyle s;
                 s.width = w;
@@ -171,7 +178,7 @@ EditorOptionsBar::Items EditorOptionsBar::selectionItems(bool roomy) {
 
     Item more = icon(QStringLiteral("selMore"), QStringLiteral("more"), tr("Más acciones"), false, {});
     more.tap = [this, c](const QRect& anchor) {
-        enum { Dup = 1, Group, Ungroup, Lock, Front, Back, FlipH, FlipV, Cut, Copy };
+        enum { Dup = 1, Group, Ungroup, Lock, Front, Back, FlipH, FlipV, Cut, Copy, Seal };
         QVector<EditorDropdownItem> menu;
         const auto addItem = [&](int id, const QString& label, const QString& ic,
                                  const QString& pack, bool sep = false) {
@@ -201,9 +208,14 @@ EditorOptionsBar::Items EditorOptionsBar::selectionItems(bool roomy) {
 
         addItem(Cut, tr("Cortar"), QStringLiteral("cut"), QStringLiteral("editor"), true);
         addItem(Copy, tr("Copiar"), QStringLiteral("copy"), QStringLiteral("ui"));
+        addItem(Seal, tr("Guardar como sello"), QStringLiteral("sello"), QStringLiteral("ui"), true);
 
-        emit menuRequested(anchor, menu, [c](int id) {
+        emit menuRequested(anchor, menu, [this, c](int id) {
             switch (id) {
+            case Seal:
+                if (c->saveSelectionAsSeal())
+                    emit elementSaved();
+                break;
             case Dup: c->duplicateSelection(); break;
             case Group: c->groupSelection(); break;
             case Ungroup: c->ungroupSelection(); break;

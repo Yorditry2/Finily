@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace finily {
 
@@ -65,7 +66,18 @@ public:
     std::function<void(int layerIndex)> onSelect;
     std::function<void(int layerIndex)> onToggleVisible;
     std::function<void(int layerIndex)> onToggleLocked;
+    std::function<void(int layerIndex, const QRectF& button)> onMore; // el botón, en coordenadas de la lista
     std::function<void(int fromIndex, int toIndex)> onMove;
+
+    static constexpr QSize kThumb{58, 42};
+    static constexpr qreal kRowH = 60.0;
+
+    QRectF nameRect(int layerIndex) const {
+        const QRectF r = rowRect(int(m_layers.size()) - 1 - layerIndex);
+        return QRectF(kTextX - 8.0, r.top() + 6.0 - offset(), width() - kTextX + 2.0, 32.0);
+    }
+
+    void setThumbs(const QVector<QPixmap>& thumbs) { m_thumbs = thumbs; }
 
     void setData(const QVector<PageLayer>& layers, const QString& activeId, const QVector<int>& counts) {
         m_layers = layers;
@@ -76,32 +88,35 @@ public:
     }
 
 protected:
-    static constexpr qreal kRowH = 54.0;
+    static constexpr qreal kTextX = 76.0;
+    static constexpr int kParts = 4; // la fila, el ojo, el candado y ⋯
 
     int rowToLayerIndex(int row) const { return int(m_layers.size()) - 1 - row; }
-    QRectF eyeRect(int row) const { return QRectF(width() - 68.0, row * kRowH + 11.0, 30.0, 30.0); }
-    QRectF lockRect(int row) const { return QRectF(width() - 34.0, row * kRowH + 11.0, 30.0, 30.0); }
+    QRectF rowRect(int row) const { return QRectF(0.0, row * kRowH + 2.0, width(), kRowH - 4.0); }
+    QRectF buttonRect(int row, int part) const { return QRectF(width() - 4.0 - (kParts - part) * 34.0, row * kRowH + 13.0, 34.0, 34.0); }
 
     int itemAt(const QPointF& pos) const override {
         const int row = int(std::floor(pos.y() / kRowH));
         if (row < 0 || row >= m_layers.size())
             return -1;
-        if (lockRect(row).contains(pos))
-            return row * 3 + 2;
-        if (eyeRect(row).contains(pos))
-            return row * 3 + 1;
-        return row * 3;
+        for (int part = 1; part < kParts; ++part)
+            if (buttonRect(row, part).contains(pos))
+                return row * kParts + part;
+        return row * kParts;
     }
 
     void itemTapped(int code) override {
-        const int row = code / 3;
+        const int row = code / kParts;
         if (row < 0 || row >= m_layers.size())
             return;
         const int idx = rowToLayerIndex(row);
-        if (code % 3 == 2) {
+        if (code % kParts == 3) {
+            if (onMore)
+                onMore(idx, buttonRect(row, 3).translated(0.0, -offset()));
+        } else if (code % kParts == 2) {
             if (onToggleLocked)
                 onToggleLocked(idx);
-        } else if (code % 3 == 1) {
+        } else if (code % kParts == 1) {
             if (onToggleVisible)
                 onToggleVisible(idx);
         } else if (onSelect) {
@@ -120,8 +135,8 @@ protected:
     void mousePressEvent(QMouseEvent* event) override {
         const QPointF contentPos = event->position() + QPointF(0.0, offset());
         const int code = itemAt(contentPos);
-        if (event->button() == Qt::LeftButton && code >= 0 && code % 3 == 0 && m_layers.size() > 1) {
-            m_pressRow = code / 3;
+        if (event->button() == Qt::LeftButton && code >= 0 && code % kParts == 0 && m_layers.size() > 1) {
+            m_pressRow = code / kParts;
             m_pressPos = event->position();
             m_liftTimer.start();
         } else {
@@ -164,7 +179,7 @@ protected:
 
     void paintContent(QPainter& p, const QRectF& visible) override {
         for (int row = 0; row < m_layers.size(); ++row) {
-            const QRectF r(0.0, row * kRowH + 2.0, width(), kRowH - 6.0);
+            const QRectF r = rowRect(row);
             if (!r.intersects(visible))
                 continue;
             const int idx = rowToLayerIndex(row);
@@ -182,47 +197,51 @@ protected:
                 p.drawLine(QPointF(8.0, lineY), QPointF(width() - 8.0, lineY));
             }
 
-            // Indicador sutil de agarre para reordenar
-            if (m_layers.size() > 1) {
-                p.setPen(QPen(m_pal.text2, 1.4, Qt::SolidLine, Qt::RoundCap));
-                const qreal gx = 12.0;
-                const qreal gy = r.center().y();
-                p.drawLine(QPointF(gx, gy - 3.5), QPointF(gx + 8.0, gy - 3.5));
-                p.drawLine(QPointF(gx, gy + 3.5), QPointF(gx + 8.0, gy + 3.5));
-            }
+            const QRectF thumb(QPointF(8.0, r.center().y() - kThumb.height() / 2.0), QSizeF(kThumb));
+            QPainterPath frame;
+            frame.addRoundedRect(thumb, 7.0, 7.0);
+            p.save();
+            p.setClipPath(frame, Qt::IntersectClip);
+            p.setOpacity(layer.visible ? 1.0 : 0.35);
+            if (idx < m_thumbs.size())
+                p.drawPixmap(thumb, m_thumbs.at(idx), QRectF(m_thumbs.at(idx).rect()));
+            p.restore();
+            p.setPen(m_pal.sep);
+            p.setBrush(Qt::NoBrush);
+            p.drawPath(frame);
 
-            const qreal textX = m_layers.size() > 1 ? 28.0 : 12.0;
-            const qreal textW = std::max(40.0, width() - textX - 74.0);
+            const qreal textW = std::max(40.0, buttonRect(row, 1).left() - kTextX - 4.0);
             p.setFont(editorFont(14.0, active ? QFont::DemiBold : QFont::Medium));
             QColor hiddenCol = m_pal.text2;
             hiddenCol.setAlphaF(0.55f);
             p.setPen(layer.visible ? m_pal.text : hiddenCol);
-            p.drawText(QRectF(textX, r.top() + 7.0, textW, 20.0), Qt::AlignLeft | Qt::AlignVCenter,
+            p.drawText(QRectF(kTextX, r.top() + 9.0, textW, 20.0), Qt::AlignLeft | Qt::AlignVCenter,
                        p.fontMetrics().elidedText(layer.name, Qt::ElideRight, int(textW)));
 
             const int cnt = idx < m_counts.size() ? m_counts.at(idx) : 0;
             const int pct = int(std::lround(std::clamp(layer.opacity, 0.05, 1.0) * 100.0));
-            const QString meta = cnt == 1
-                ? QStringLiteral("1 elemento · %1%").arg(pct)
-                : QStringLiteral("%1 elementos · %2%").arg(cnt).arg(pct);
+            QString meta = cnt == 0 ? tr("Vacía") : cnt == 1 ? tr("1 elemento") : tr("%1 elementos").arg(cnt);
+            if (pct < 100)
+                meta += QStringLiteral(" · %1%").arg(pct);
             p.setFont(editorTabularFont(11.5, QFont::Medium));
             p.setPen(m_pal.text2);
-            p.drawText(QRectF(textX, r.top() + 26.0, textW, 16.0), Qt::AlignLeft | Qt::AlignVCenter, meta);
+            p.drawText(QRectF(kTextX, r.top() + 29.0, textW, 16.0), Qt::AlignLeft | Qt::AlignVCenter,
+                       p.fontMetrics().elidedText(meta, Qt::ElideRight, int(textW)));
 
-            const QRectF er = eyeRect(row);
-            drawEyeIcon(p, er.adjusted(5.0, 5.0, -5.0, -5.0), layer.visible,
+            drawEyeIcon(p, buttonRect(row, 1).adjusted(7.0, 7.0, -7.0, -7.0), layer.visible,
                         layer.visible ? m_pal.text2 : hiddenCol);
-
-            const QRectF lr = lockRect(row);
-            paintUiIcon(&p, lr.adjusted(7.0, 7.0, -7.0, -7.0),
+            paintUiIcon(&p, buttonRect(row, 2).adjusted(9.0, 9.0, -9.0, -9.0),
                         layer.locked ? QStringLiteral("lock") : QStringLiteral("unlock"),
                         layer.locked ? m_pal.selectionBlue : hiddenCol, QStringLiteral("editor"));
+            paintUiIcon(&p, buttonRect(row, 3).adjusted(8.0, 8.0, -8.0, -8.0), QStringLiteral("more"), m_pal.text2,
+                        QStringLiteral("ui"));
         }
     }
 
 private:
     QVector<PageLayer> m_layers;
     QVector<int> m_counts;
+    QVector<QPixmap> m_thumbs;
     QString m_activeId;
     QTimer m_liftTimer;
     QPointF m_pressPos;
@@ -237,13 +256,13 @@ private:
 EditorLayersPopover::EditorLayersPopover(CanvasWidget* canvas, QWidget* parent)
     : EditorGlassCard(parent), m_canvas(canvas) {
     setCornerRadius(18.0);
-    setFixedSize(316, 260);
+    setFixedSize(kWidth, 260);
 
     m_addBtn = new EditorPillButton(tr("+ Nueva"), true, this);
     connect(m_addBtn, &EditorPillButton::clicked, this, [this] {
         if (!m_canvas)
             return;
-        finishRename(false);
+        finishRename(true);
         m_canvas->addLayer();
         syncFromCanvas();
     });
@@ -252,7 +271,7 @@ EditorLayersPopover::EditorLayersPopover(CanvasWidget* canvas, QWidget* parent)
     m_list->onSelect = [this](int idx) {
         if (!m_canvas || idx < 0 || idx >= m_layers.size())
             return;
-        finishRename(false);
+        finishRename(true);
         m_canvas->setActiveLayer(m_layers.at(idx).id);
         syncFromCanvas();
     };
@@ -275,6 +294,8 @@ EditorLayersPopover::EditorLayersPopover(CanvasWidget* canvas, QWidget* parent)
         syncFromCanvas();
     };
 
+    m_list->onMore = [this](int idx, const QRectF& button) { openLayerMenu(idx, button); };
+
     m_opacitySlider = new EditorSlider(this);
     m_opacitySlider->setRange(10.0, 100.0, 1.0);
     m_opacitySlider->setFixedHeight(26);
@@ -289,33 +310,6 @@ EditorLayersPopover::EditorLayersPopover(CanvasWidget* canvas, QWidget* parent)
     m_renameEdit->setPlaceholderText(tr("Nombre de la capa"));
     m_renameEdit->hide();
     connect(m_renameEdit, &QLineEdit::returnPressed, this, [this] { finishRename(true); });
-
-    m_renameBtn = new EditorPillButton(tr("Renombrar"), false, this);
-    connect(m_renameBtn, &EditorPillButton::clicked, this, [this] {
-        if (m_renaming)
-            finishRename(true);
-        else
-            startRename();
-    });
-
-    m_mergeBtn = new EditorPillButton(tr("Combinar"), false, this);
-    connect(m_mergeBtn, &EditorPillButton::clicked, this, [this] {
-        if (!m_canvas)
-            return;
-        finishRename(false);
-        m_canvas->mergeLayerDown(m_activeId);
-        syncFromCanvas();
-    });
-
-    m_deleteBtn = new EditorPillButton(tr("Eliminar"), false, this);
-    m_deleteBtn->setDanger(true);
-    connect(m_deleteBtn, &EditorPillButton::clicked, this, [this] {
-        if (!m_canvas || m_layers.size() <= 1)
-            return;
-        finishRename(false);
-        m_canvas->removeLayer(m_activeId);
-        syncFromCanvas();
-    });
 
     hide();
 }
@@ -334,9 +328,9 @@ void EditorLayersPopover::applyEditorTheme(bool dark) {
     m_list->applyEditorTheme(dark);
     m_opacitySlider->applyEditorTheme(dark);
     m_renameEdit->applyEditorTheme(dark);
-    m_renameBtn->applyEditorTheme(dark);
-    m_mergeBtn->applyEditorTheme(dark);
-    m_deleteBtn->applyEditorTheme(dark);
+    m_thumbKey.clear(); // el papel cambia con el tema
+    if (isVisible())
+        syncFromCanvas();
 }
 
 void EditorLayersPopover::syncFromCanvas() {
@@ -348,6 +342,16 @@ void EditorLayersPopover::syncFromCanvas() {
     counts.reserve(m_layers.size());
     for (const auto& l : std::as_const(m_layers))
         counts.append(m_canvas->layerItemCount(l.id));
+    QStringList key{QString::number(m_canvas->contentRevision()), QString::number(m_canvas->currentPageIndex())};
+    for (const auto& l : std::as_const(m_layers))
+        key.append(l.id);
+    if (key != m_thumbKey) {
+        m_thumbKey = key;
+        QVector<QPixmap> thumbs;
+        for (const auto& l : std::as_const(m_layers))
+            thumbs.append(m_canvas->layerThumb(l.id, LayerList::kThumb, devicePixelRatioF()));
+        m_list->setThumbs(thumbs);
+    }
     m_list->setData(m_layers, m_activeId, counts);
 
     const int idx = activeLayerIndex();
@@ -360,34 +364,55 @@ void EditorLayersPopover::syncFromCanvas() {
     update();
 }
 
-void EditorLayersPopover::startRename() {
-    const int idx = activeLayerIndex();
-    if (idx < 0 || idx >= m_layers.size())
+void EditorLayersPopover::openLayerMenu(int idx, const QRectF& button) {
+    if (!openMenu || idx < 0 || idx >= m_layers.size())
         return;
-    m_renaming = true;
-    m_renamingId = m_layers.at(idx).id;
-    m_renameEdit->setText(m_layers.at(idx).name);
-    m_renameBtn->setText(tr("Guardar"));
-    layoutControls();
-    m_renameEdit->show();
-    m_renameEdit->setFocus();
-    m_renameEdit->selectAll();
-    update();
+    finishRename(true);
+    const QString id = m_layers.at(idx).id;
+    enum { Rename = 1, Merge, Remove };
+    QVector<EditorDropdownItem> items;
+    items.append({Rename, tr("Cambiar nombre"), {}, QStringLiteral("pen"), QStringLiteral("ui")});
+    if (idx > 0)
+        items.append({Merge, tr("Unir con «%1»").arg(m_layers.at(idx - 1).name), {}, QStringLiteral("layers"), QStringLiteral("ui")});
+    if (m_layers.size() > 1)
+        items.append({Remove, tr("Eliminar capa"), {}, QStringLiteral("trash"), QStringLiteral("ui"), true, true});
+    const QRect anchor(m_list->mapTo(parentWidget(), button.topLeft().toPoint()), button.size().toSize());
+    openMenu(anchor, items, [this, id](int action) {
+        if (!m_canvas)
+            return;
+        if (action == Rename)
+            startRename(id);
+        else if (action == Merge)
+            m_canvas->mergeLayerDown(id);
+        else if (action == Remove)
+            m_canvas->removeLayer(id);
+        syncFromCanvas();
+    });
+}
+
+void EditorLayersPopover::startRename(const QString& id) {
+    for (int i = 0; i < m_layers.size(); ++i) {
+        if (m_layers.at(i).id != id)
+            continue;
+        m_renamingId = id;
+        m_renameEdit->setText(m_layers.at(i).name);
+        layoutControls();
+        m_renameEdit->show();
+        m_renameEdit->raise();
+        m_renameEdit->setFocus();
+        m_renameEdit->selectAll();
+    }
 }
 
 void EditorLayersPopover::finishRename(bool commit) {
-    if (!m_renaming)
+    if (m_renamingId.isEmpty())
         return;
+    const QString id = std::exchange(m_renamingId, {});
     const QString text = m_renameEdit->text().trimmed();
-    const QString targetId = m_renamingId;
-    m_renaming = false;
-    m_renamingId.clear();
     m_renameEdit->hide();
-    m_renameBtn->setText(tr("Renombrar"));
     if (commit && m_canvas && !text.isEmpty())
-        m_canvas->renameLayer(targetId, text);
-    layoutControls();
-    update();
+        m_canvas->renameLayer(id, text);
+    syncFromCanvas();
 }
 
 void EditorLayersPopover::hideEvent(QHideEvent* event) {
@@ -396,41 +421,18 @@ void EditorLayersPopover::hideEvent(QHideEvent* event) {
 }
 
 void EditorLayersPopover::layoutControls() {
-    const int listH = std::clamp(int(m_layers.size()) * 54, 62, 232);
-    const int renameH = m_renaming ? 40 : 0;
-    const int totalH = 48 + listH + 46 + renameH + 46 + 10;
-    setFixedSize(316, totalH);
-
+    const int listH = listHeight();
+    setFixedSize(kWidth, 48 + listH + 78);
     m_addBtn->setGeometry(width() - 96, 10, 82, 30);
     m_list->setGeometry(12, 48, width() - 24, listH);
+    m_opacitySlider->setGeometry(84, 48 + listH + 12, width() - 138, 26);
+    for (int i = 0; i < m_layers.size(); ++i)
+        if (m_layers.at(i).id == m_renamingId)
+            m_renameEdit->setGeometry(m_list->nameRect(i).toRect().translated(m_list->pos()));
+}
 
-    int y = 48 + listH + 10;
-    m_opacitySlider->setGeometry(84, y + 6, width() - 138, 26);
-    y += 42;
-
-    if (m_renaming) {
-        m_renameEdit->setGeometry(14, y, width() - 28, 32);
-        m_renameEdit->show();
-        y += 40;
-    } else {
-        m_renameEdit->hide();
-    }
-
-    const int idx = activeLayerIndex();
-    const bool canMerge = m_layers.size() > 1 && idx > 0;
-    const bool canDelete = m_layers.size() > 1;
-    m_mergeBtn->setVisible(canMerge);
-    m_deleteBtn->setVisible(canDelete);
-    if (canMerge && canDelete) {
-        m_renameBtn->setGeometry(14, y, 94, 34);
-        m_mergeBtn->setGeometry(114, y, 96, 34);
-        m_deleteBtn->setGeometry(216, y, 86, 34);
-    } else if (canDelete) {
-        m_renameBtn->setGeometry(14, y, 140, 34);
-        m_deleteBtn->setGeometry(162, y, 140, 34);
-    } else {
-        m_renameBtn->setGeometry(14, y, width() - 28, 34);
-    }
+int EditorLayersPopover::listHeight() const {
+    return int(LayerList::kRowH * std::clamp(double(m_layers.size()), 1.0, 4.5));
 }
 
 void EditorLayersPopover::paintEvent(QPaintEvent* event) {
@@ -446,7 +448,7 @@ void EditorLayersPopover::paintEvent(QPaintEvent* event) {
     const int pct = (idx >= 0 && idx < m_layers.size())
         ? int(std::lround(std::clamp(m_layers.at(idx).opacity, 0.05, 1.0) * 100.0))
         : 100;
-    const qreal oy = 48.0 + std::clamp(int(m_layers.size()) * 54, 62, 232) + 12.0;
+    const qreal oy = 48.0 + listHeight() + 12.0;
     p.setFont(editorFont(12.5, QFont::Medium));
     p.setPen(m_pal.text2);
     p.drawText(QRectF(16.0, oy, 64.0, 26.0), Qt::AlignLeft | Qt::AlignVCenter, tr("Opacidad"));
@@ -454,6 +456,10 @@ void EditorLayersPopover::paintEvent(QPaintEvent* event) {
     p.setPen(m_pal.text);
     p.drawText(QRectF(width() - 50.0, oy, 36.0, 26.0), Qt::AlignRight | Qt::AlignVCenter,
                QStringLiteral("%1%").arg(pct));
+    p.setFont(editorFont(12.0, QFont::Medium));
+    p.setPen(m_pal.text2);
+    p.drawText(QRectF(16.0, oy + 32.0, width() - 32.0, 20.0), Qt::AlignLeft | Qt::AlignVCenter,
+               m_layers.size() > 1 ? tr("Solo se toca la elegida. Mantén una para moverla.") : tr("Lo de una capa no estorba a lo de otra."));
 }
 
 } // namespace finily

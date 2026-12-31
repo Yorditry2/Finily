@@ -62,6 +62,12 @@ QJsonObject strokeJson(const Stroke& s) {
         o.insert(QStringLiteral("pressureCurve"), pressureCurveToJson(s.pressureCurve));
     if (s.downstrokeContrast)
         o.insert(QStringLiteral("downstrokeContrast"), true);
+    if (!s.contours.isEmpty()) {
+        QJsonArray contours;
+        for (const int start : s.contours)
+            contours.append(start);
+        o.insert(QStringLiteral("contours"), contours);
+    }
     if (s.step > 0)
         o.insert(QStringLiteral("step"), s.step);
     if (!s.layerId.isEmpty())
@@ -437,6 +443,12 @@ QJsonObject serializePage(const PageData& document, bool& valid) {
         page.insert("notesSheetRect", QJsonArray{document.notesSheetRect.x(), document.notesSheetRect.y(),
                                                  document.notesSheetRect.width(), document.notesSheetRect.height()});
     }
+    QJsonArray scenes;
+    for (const QRectF& r : document.scenes)
+        if (isFinite(r.x()) && isFinite(r.y()) && isFinite(r.width()) && isFinite(r.height()))
+            scenes.append(QJsonArray{r.x(), r.y(), r.width(), r.height()});
+    if (!scenes.isEmpty())
+        page.insert("scenes", scenes);
     if (!document.noteAnchors.isEmpty()) {
         QJsonArray anchors;
         for (const auto& na : document.noteAnchors) {
@@ -746,6 +758,15 @@ PageData deserializePage(const QJsonObject& root,
             s.points.append({p[0].toDouble(), p[1].toDouble(), std::clamp(p[2].toDouble(), 0.0, 1.0),
                              qint64(stamp), p.size() == 6 ? std::clamp(p[4].toDouble(), -60.0, 60.0) : 0.0,
                              p.size() == 6 ? std::clamp(p[5].toDouble(), -60.0, 60.0) : 0.0});
+        }
+        if (s.tool == ToolType::Highlighter) {
+            for (const auto& start : o.value("contours").toArray())
+                s.contours.append(start.toInt(-1));
+            for (qsizetype i = 0; i < s.contours.size(); ++i) {
+                const qsizetype end = i + 1 < s.contours.size() ? s.contours[i + 1] : s.points.size();
+                if (s.contours[0] != 0 || end - s.contours[i] < 3)
+                    valid = false;
+            }
         }
         if (valid && !s.points.isEmpty()) {
             s.bounds = computeBounds(s.points, strokeBoundsPadding(s));
@@ -1088,6 +1109,14 @@ PageData deserializePage(const QJsonObject& root,
         const double op = lo.value("opacity").toDouble(1.0);
         layer.opacity = isFinite(op) ? std::clamp(op, 0.05, 1.0) : 1.0;
         outPage.layers.append(std::move(layer));
+    }
+    for (const auto& value : root.value("scenes").toArray()) {
+        const auto r = value.toArray();
+        if (r.size() != 4 || !std::all_of(r.begin(), r.end(), [](const QJsonValue& v) { return v.isDouble() && isFinite(v.toDouble()); }))
+            continue;
+        const QRectF scene(r[0].toDouble(), r[1].toDouble(), r[2].toDouble(), r[3].toDouble());
+        if (scene.width() > 1.0 && scene.height() > 1.0)
+            outPage.scenes.append(scene);
     }
     outPage.activeLayerId = root.value("activeLayerId").toString();
     const auto nsr = root.value("notesSheetRect").toArray();

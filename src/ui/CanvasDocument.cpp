@@ -1,7 +1,9 @@
 #include "CanvasWidget.h"
+#include "engine/Watermark.h"
 #include "CanvasWidgetInternal.h"
 #include "core/Utils.h"
 
+#include <QPainter>
 #include <QMetaObject>
 
 #include <algorithm>
@@ -129,7 +131,17 @@ void CanvasWidget::afterPageLoaded(bool structureChanged) {
     m_activeGuides.clear();
     m_lassoPolygon.clear();
     m_pdfRegionSelection = {};
-    m_audienceZoom = {}; // cada página empieza entera y sin nada señalado
+    const int stage = m_doc.currentPageIndex();
+    const bool newStage = structureChanged || stage != m_stagePage; // deshacer algo no mueve lo que ven
+    m_stagePage = stage;
+    if (newStage) { // cada página empieza entera y sin nada señalado
+        m_audienceZoom = {};
+        m_scene = -1;
+        m_sceneNext = 0;
+        m_sceneFocus = -1;
+    } else if (m_scene >= scenes().size()) {
+        m_scene = -1;
+    }
     m_markingZoom = false;
     m_focusStep = 0;
     m_lastPdfLassoRegion = {};
@@ -156,6 +168,8 @@ void CanvasWidget::afterPageLoaded(bool structureChanged) {
             vp = fittedSheetViewport(m_doc.pageFormat(), avail);
     }
 
+    if (newStage && m_audienceWatching && !scenes().isEmpty())
+        vp = wholeViewport(); // pudo quedar acercada al prepararla
     clampFiniteViewport();
     if (autoFitted)
         rememberFit();
@@ -702,7 +716,11 @@ QImage CanvasWidget::renderCurrentPageImage(const QSize& targetSize) const {
 bool CanvasWidget::exportCurrentPageToPng(const QString& filePath, const QSize& targetSize) const {
     if (filePath.isEmpty())
         return false;
-    const QImage img = renderCurrentPageImage(targetSize);
+    QImage img = renderCurrentPageImage(targetSize);
+    if (!img.isNull()) {
+        QPainter p(&img);
+        drawWatermark(p, QRectF(QPointF(), img.deviceIndependentSize()), isCurrentSheetDark(), watermark());
+    }
     return !img.isNull() && img.save(filePath, "PNG");
 }
 

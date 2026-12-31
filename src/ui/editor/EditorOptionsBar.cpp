@@ -637,6 +637,7 @@ EditorOptionsBar::Items EditorOptionsBar::toolItems(bool roomy) {
     case ToolType::Shape:
     case ToolType::Polyline: return shapeItems(roomy);
     case ToolType::Laser: return laserItems();
+    case ToolType::Show: return items; // no tiene opciones
     default: return pointItems(roomy);
     }
     return items;

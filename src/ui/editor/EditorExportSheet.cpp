@@ -1,4 +1,6 @@
 #include "ui/editor/EditorExportSheet.h"
+
+#include "engine/Watermark.h"
 #include "ui/FileDialogs.h"
 
 #include "core/Utils.h"
@@ -648,7 +650,15 @@ bool EditorExportSheet::exportTo(const QString& path) {
         job = [pages, look, numbers, aspects, many, fileFor, jpg = m_jpg, side = kSides[m_quality]] {
             for (int k = 0; k < pages.size(); ++k) {
                 const QSize px = QSizeF(aspects.at(k), 1.0).scaled(side, side, Qt::KeepAspectRatio).toSize();
-                if (!renderPageImage(pages.at(k), look, px).save(fileFor(k), jpg ? "JPG" : "PNG", jpg ? 92 : -1))
+                QImage out = renderPageImage(pages.at(k), look, px);
+                if (!out.isNull()) {
+                    QPainter p(&out);
+                    const bool pdf = std::any_of(pages.at(k).images.cbegin(), pages.at(k).images.cend(), [](const ImageItem& i) { return i.isPdfPage; });
+                    const auto& backdrop = pages.at(k).backdrop;
+                    const bool dark = !pdf && effectiveThemeConfig(look.theme, backdrop && backdrop->isValid() ? backdrop->solidColor : look.customBackground).isDark;
+                    drawWatermark(p, out.rect(), dark, watermark());
+                }
+                if (!out.save(fileFor(k), jpg ? "JPG" : "PNG", jpg ? 92 : -1))
                     return tr("No se pudo guardar la página %1").arg(numbers.at(k) + 1);
             }
             return files::savedNotice(many ? tr("%1 imágenes guardadas ✓").arg(pages.size()) : tr("Imagen guardada ✓"));

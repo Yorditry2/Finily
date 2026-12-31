@@ -891,6 +891,15 @@ void EditorElementsPanel::rebuildImages(QVector<ElementItem>& items, qreal& y) {
 }
 
 void EditorElementsPanel::rebuildSeals(QVector<ElementItem>& items, qreal& y) {
+    const QStringList saved = savedSeals();
+    items.append(elementHeader(QStringLiteral("Mis sellos"), saved.isEmpty() ? QString() : QString::number(saved.size()), y));
+    if (saved.isEmpty()) {
+        ElementItem how = elementNote(QStringLiteral("Selecciona algo de tu hoja y en ⋯ elige «Guardar como sello»."), y);
+        how.rect.translate(0.0, -24.0);
+        y -= 40.0;
+        items.append(how);
+    }
+    elementGrid(items, ElementItem::Photo, saved, true, {}, y);
     QVector<SealPreset> all;
     const int own = [&] {
         for (const QString& s : readAppSetting(kMySealsKey).toStringList())
@@ -1152,7 +1161,7 @@ void EditorElementsPanel::useItem(const ElementItem& item) {
     } else if (item.kind == ElementItem::Sticker) {
         useSticker(item.id);
     } else if (item.kind == ElementItem::Photo) {
-        place([&] { return m_canvas->importImageFile(item.id); });
+        place([&] { return m_tab == Seals ? m_canvas->insertSavedSeal(item.id) : m_canvas->importImageFile(item.id); });
     }
 }
 
@@ -1169,6 +1178,8 @@ void EditorElementsPanel::openItemMenu(const ElementItem& item, const QRect& rec
         menu.append({1, item.favorite ? QStringLiteral("Quitar de favoritos") : QStringLiteral("Añadir a favoritos"),
                      {}, QStringLiteral("star"), QStringLiteral("ui")});
         menu.append({2, QStringLiteral("Eliminar sticker"), {}, QStringLiteral("trash"), QStringLiteral("ui"), true, true});
+    } else if (item.kind == ElementItem::Photo && m_tab == Seals) {
+        menu.append({5, QStringLiteral("Eliminar sello"), {}, QStringLiteral("trash"), QStringLiteral("ui"), false, true});
     } else if (item.kind == ElementItem::Photo) {
         menu.append({item.own ? 2 : 4, item.own ? QStringLiteral("Eliminar imagen") : QStringLiteral("Quitar de recientes"),
                      {}, item.own ? QStringLiteral("trash") : QStringLiteral("x"), QStringLiteral("ui"), false, item.own});
@@ -1190,6 +1201,8 @@ void EditorElementsPanel::openItemMenu(const ElementItem& item, const QRect& rec
         } else if (action == 4) {
             m_loose.removeAll(item.id);
             writeAppSetting(kLooseImagesKey, m_loose);
+        } else if (action == 5) {
+            removeSavedSeal(item.id);
         }
         syncFromCanvas();
     });

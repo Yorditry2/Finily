@@ -2,6 +2,7 @@
 #include "core/Types.h"
 #include "core/TouchGestures.h"
 #include "core/Utils.h"
+#include "engine/DocumentSerializer.h"
 #include "engine/InkEngine.h"
 #include "engine/LiveStroke.h"
 
@@ -316,7 +317,7 @@ private slots:
         };
 
         QVERIFY(taperPenFlick(flick, 1.0));
-        QVERIFY(flick.points.back().pressure < 0.1);
+        QVERIFY(flick.points.back().pressure < 0.2);
         QCOMPARE(flick.points.front().pressure, 0.8);
 
         // Slow lift (< 0.5 px/ms) keeps round tip untouched.
@@ -400,8 +401,82 @@ private slots:
         QCOMPARE(split->size(), 2);
         QCOMPARE(split->at(0).tool, ToolType::Highlighter);
         QCOMPARE(split->at(0).tipStyle, 2);
-        QVERIFY(split->at(0).points.back().x < 35.0);
-        QVERIFY(split->at(1).points.front().x > 65.0);
+        // El corte llega justo hasta el borde del borrador: 50 ± 8 en los bordes de una franja de 12.
+        double left = 0.0, right = 100.0;
+        for (const Stroke& piece : *split)
+            for (const StrokePoint& p : piece.points)
+                (p.x < 50.0 ? left : right) = p.x < 50.0 ? std::max(left, p.x) : std::min(right, p.x);
+        QVERIFY(std::abs(left - 42.0) < 0.05);
+        QVERIFY(std::abs(right - 58.0) < 0.05);
+    }
+
+    // Apoyar el resaltador sin moverlo repite el mismo punto: cerraba el programa.
+    void highlighterRestingInPlaceIsADot() {
+        for (const int tip : {0, 1, 2}) {
+            for (const double drift : {0.0, 1e-9, 1e-5, 6e-4, 0.01}) {
+                Stroke hl = test::makeLineStroke({30.0, 30.0}, {30.0 + drift, 30.0}, 4, 16.0,
+                                                 ToolType::Highlighter, Qt::green);
+                hl.tipStyle = tip;
+                QImage image(60, 60, QImage::Format_ARGB32_Premultiplied);
+                image.fill(Qt::white);
+                QPainter p(&image);
+                drawStroke(p, hl, true);
+                p.end();
+                if (tip == 1)
+                    QVERIFY(image.pixel(30, 30) != QColor(Qt::white).rgb());
+                trimHighlight(hl, {30.0, 30.0}, {30.0, 30.0}, 3.0);
+            }
+        }
+    }
+
+    // Rozar el borde de un resaltado ancho recorta el borde y no parte la franja.
+    void highlighterEdgeCanBeTrimmed() {
+        Stroke hl = test::makeLineStroke({0.0, 0.0}, {200.0, 0.0}, 20, 20.0, ToolType::Highlighter, Qt::green);
+        hl.tipStyle = 1;
+        hl.opacity = 0.5;
+        const auto render = [](const QVector<Stroke>& strokes) {
+            QImage image(240, 60, QImage::Format_ARGB32_Premultiplied);
+            image.fill(Qt::white);
+            QPainter p(&image);
+            p.translate(20, 30);
+            for (const Stroke& s : strokes)
+                drawStroke(p, s, true);
+            return image;
+        };
+        const QRgb paper = QColor(Qt::white).rgb();
+        const QRgb green = render({hl}).pixel(120, 30);
+        QVERIFY(green != paper);
+
+        const auto trimmed = trimHighlight(hl, {-20.0, -10.0}, {220.0, -10.0}, 4.0);
+        QVERIFY(trimmed.has_value());
+        QCOMPARE(trimmed->size(), 1);
+        const QImage edge = render(*trimmed);
+        for (int x = 25; x < 215; ++x) {
+            QCOMPARE(edge.pixel(x, 22), paper); // y = -8: borrado
+            QCOMPARE(edge.pixel(x, 26), green); // y = -4: intacto
+            QCOMPARE(edge.pixel(x, 38), green);
+        }
+
+        // Un toque en el centro deja un hueco; el hueco se conserva al guardar y no se puede tocar.
+        const auto holed = trimHighlight(trimmed->first(), {100.0, 3.0}, {100.0, 3.0}, 2.0);
+        QVERIFY(holed.has_value());
+        QCOMPARE(holed->size(), 1);
+        QCOMPARE(holed->first().contours.size(), 2);
+        QCOMPARE(render(*holed).pixel(120, 33), paper);
+        QVERIFY(!hitTestStroke(holed->first(), {100.0, 3.0}, 1.0));
+        QVERIFY(hitTestStroke(holed->first(), {60.0, 3.0}, 1.0));
+        bool valid = true;
+        PageData page;
+        page.strokes = *holed;
+        const PageData loaded = deserializePage(serializePage(page, valid), {});
+        QVERIFY(valid);
+        QCOMPARE(loaded.strokes.size(), 1);
+        QCOMPARE(loaded.strokes.first().contours, holed->first().contours);
+        QCOMPARE(render(loaded.strokes), render(*holed));
+
+        QVERIFY(!trimHighlight(hl, {100.0, 40.0}, {120.0, 40.0}, 4.0).has_value());
+        const auto gone = trimHighlight(hl, {-20.0, 0.0}, {220.0, 0.0}, 30.0);
+        QVERIFY(gone.has_value() && gone->isEmpty());
     }
 
     void eraseStrokePartiallyDropsOnePointFragmentsAndClearsCache() {
@@ -1045,7 +1120,7 @@ private slots:
         QVERIFY(!taperPenFlick(dot, 1.0));
         QCOMPARE(dot.points.size(), 6);
 
-        // Con ratón (hasHardwarePressure=false) no se inyecta colita afilada sintética.
+        // Con ratón (hasHardwarePressure=false) no se afila nada.
         Stroke mouseFlick;
         mouseFlick.tool = ToolType::Pen;
         mouseFlick.tipStyle = int(PenTip::Fountain);
@@ -1065,12 +1140,13 @@ private slots:
         QCOMPARE(mouseFlick.points.size(), 7);
         QCOMPARE(mouseFlick.points.back().pressure, 0.55);
 
-        // Con lápiz de presión (hasHardwarePressure=true) un trazo rápido genera colita fina real.
+        // Con lápiz de presión (hasHardwarePressure=true) un trazo rápido sale afilado, sin alargarse.
         Stroke flick = mouseFlick;
         flick.hasHardwarePressure = true;
         QVERIFY(taperPenFlick(flick, 1.0));
-        QVERIFY(flick.points.size() > 7);
-        QCOMPARE(flick.points.back().pressure, 0.0);
+        QCOMPARE(flick.points.size(), 7);
+        QCOMPARE(flick.points.back().x, 100.0);
+        QVERIFY(flick.points.back().pressure < 0.55 * 0.3);
 
         QImage img(140, 60, QImage::Format_ARGB32_Premultiplied);
         img.fill(Qt::transparent);

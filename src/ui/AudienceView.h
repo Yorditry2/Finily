@@ -1,5 +1,7 @@
 #pragma once
 
+#include "core/CameraTravel.h"
+
 #include <QElapsedTimer>
 #include <QImage>
 #include <QPixmap>
@@ -66,6 +68,8 @@ private:
     QRectF targetRect(const QRectF& world) const;
     QRectF shownWorld() const; // lo que se ve en este cuadro, también a medio acercarse
     void startZoom();
+    QPixmap renderWide(const QRectF& world, double nearest);
+    void renderWorld(QPainter& p, const QRectF& world, const QRectF& target);
     void drawBackdrop(QPainter& p);
     BackdropKey currentKey() const;
     bool backdropStale() const;
@@ -108,10 +112,13 @@ private:
     struct Zoom {
         QPixmap from;
         QRectF fromWorld; // lo que abarca esa imagen
-        QRectF start;     // desde dónde se mueve la vista
+        CameraTravel path;
+        QPixmap wide;     // todo el camino, si no cabe en las otras dos
+        QRectF wideWorld;
         QElapsedTimer since;
     };
     std::optional<Zoom> m_zoom;
+    bool m_passing = false; // dibujando el camino: no se pide el PDF a ese tamaño
     double zoomProgress() const;
     QPixmap m_frozen;
     QImage m_pdf;

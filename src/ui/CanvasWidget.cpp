@@ -1,4 +1,5 @@
 #include <QFile>
+#include "engine/PageLayers.h"
 #include <QDir>
 #include "CanvasWidget.h"
 #include "GpuCanvasSurface.h"
@@ -308,12 +309,14 @@ CanvasWidget::CanvasWidget(QWidget* parent)
     connect(m_laserTimer, &QTimer::timeout, this, &CanvasWidget::tickLaser);
 
     m_zoomAnimation = new QVariantAnimation(this);
-    m_zoomAnimation->setDuration(140);
-    m_zoomAnimation->setEasingCurve(QEasingCurve::OutCubic);
     m_zoomAnimation->setStartValue(0.0);
     m_zoomAnimation->setEndValue(1.0);
     connect(m_zoomAnimation, &QVariantAnimation::valueChanged, this, [this](const QVariant& value) {
         const double t = value.toDouble();
+        if (m_travel) {
+            showTravel(t);
+            return;
+        }
         m_doc.viewport() = {
             m_zoomStart.x + (m_zoomTarget.x - m_zoomStart.x) * t,
             m_zoomStart.y + (m_zoomTarget.y - m_zoomStart.y) * t,
@@ -382,7 +385,11 @@ CanvasWidget::CanvasWidget(QWidget* parent)
     auto& ocrDownloader = OcrModelDownloader::instance();
     connect(&ocrDownloader, &OcrModelDownloader::downloadStarted, this, [this](OcrModelPack pack) {
         if (pack == OcrModelPack::Math)
+#ifdef Q_OS_ANDROID
             emit toastRequested(QStringLiteral("Descargando modelo matemático (114 MB, primera vez)…"));
+#else
+            emit toastRequested(QStringLiteral("Descargando modelo matemático (304 MB, primera vez)…"));
+#endif
         else if (pack == OcrModelPack::TextLatin)
             emit toastRequested(QStringLiteral("Descargando motor de letra bonita (7,5 MB)…"));
     });
@@ -1623,7 +1630,10 @@ void CanvasWidget::setActiveLayer(const QString& layerId) {
         if (l.id == layerId) {
             if (page.activeLayerId != layerId) {
                 page.activeLayerId = layerId;
+                pruneSelectionForHiddenOrLockedLayers();
+                invalidateStaticCache();
                 emit stateChanged();
+                update();
             }
             return;
         }
@@ -1649,7 +1659,7 @@ bool CanvasWidget::isLayerEditable(const QString& layerId) const {
     const QString key = itemLayerKey(layerId);
     for (const auto& l : layers) {
         if (l.id == key)
-            return l.visible && !l.locked;
+            return l.visible && !l.locked && key == activeLayerId(); // solo se toca la capa elegida
     }
     return true;
 }
@@ -1740,6 +1750,7 @@ QString CanvasWidget::addLayer(const QString& name) {
     layer.opacity = 1.0;
     page.layers.append(layer);
     page.activeLayerId = layer.id;
+    pruneSelectionForHiddenOrLockedLayers();
     invalidateStaticCache();
     saveAutosave();
     emit stateChanged();
@@ -1967,6 +1978,50 @@ bool CanvasWidget::mergeLayerDown(const QString& layerId) {
     emit stateChanged();
     update();
     return true;
+}
+
+// Tocar algo de otra capa no hace nada: se dice en cuál está.
+void CanvasWidget::tellOtherLayer(const QPointF& world) {
+    const auto& page = m_doc.currentPage();
+    if (page.layers.size() < 2 || hasSelection())
+        return;
+    const QString id = itemUnder(world, [](int) { return true; }).id;
+    if (id.isEmpty())
+        return;
+    QString owner;
+    forEachItemLayer([&](const QString& item, const QString& layer) {
+        if (item == id)
+            owner = itemLayerKey(layer);
+    });
+    if (owner == activeLayerId())
+        return;
+    for (const auto& l : page.layers)
+        if (l.id == owner && l.visible)
+            emit toastRequested(tr("Eso está en «%1»").arg(l.name));
+}
+
+QPixmap CanvasWidget::layerThumb(const QString& layerId, const QSize& size, double dpr) const {
+    QPixmap out(size * dpr);
+    out.setDevicePixelRatio(dpr);
+    out.fill(paperColor());
+    const auto slices = pageSlices(m_doc.currentPage(), true);
+    QRectF area = currentSheetWorldRect();
+    if (!hasFiniteSheet() || area.isEmpty()) {
+        area = {};
+        for (const auto& slice : slices)
+            area |= slice.bounds();
+        area.adjust(-12.0, -12.0, 12.0, 12.0);
+    }
+    QPainter p(&out);
+    p.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
+    const double scale = std::min(size.width() / area.width(), size.height() / area.height());
+    p.translate(size.width() / 2.0, size.height() / 2.0);
+    p.scale(scale, scale);
+    p.translate(-area.center());
+    for (const auto& slice : slices)
+        if (slice.id == layerId || slices.size() == 1)
+            slice.draw(p, !isCurrentSheetDark());
+    return out;
 }
 
 int CanvasWidget::layerItemCount(const QString& layerId) const {
@@ -2240,7 +2295,6 @@ bool CanvasWidget::isMovingContent() const {
     case InteractionMode::LassoDraw:
     case InteractionMode::LaserTrail:
     case InteractionMode::Pan:
-    case InteractionMode::RevealTap:
     case InteractionMode::StepPick:
     case InteractionMode::ZoomMark:
     case InteractionMode::ZoomDrag:
@@ -2316,6 +2370,9 @@ void CanvasWidget::animateViewport(const Viewport& target) {
     m_zoomAnimation->stop();
     m_zoomStart = m_doc.viewport();
     m_zoomTarget = target;
+    m_travel.reset();
+    m_zoomAnimation->setDuration(140);
+    m_zoomAnimation->setEasingCurve(QEasingCurve::OutCubic);
     m_zoomAnimation->start();
 }
 
@@ -2356,21 +2413,18 @@ void CanvasWidget::zoomOut() {
     animateZoom(1.0 / 1.18);
 }
 
-void CanvasWidget::resetViewport() {
-    Viewport target;
+Viewport CanvasWidget::wholeViewport() const {
     const QSize avail = availableViewportSize();
-    for (const auto& image : m_doc.images()) {
-        if (image.isPdfPage && !image.rect.isEmpty()) {
-            target = fittedPdfViewport(image.rect, avail);
-            animateViewport(target);
-            saveAutosave();
-            return;
-        }
-    }
+    for (const auto& image : m_doc.images())
+        if (image.isPdfPage && !image.rect.isEmpty())
+            return fittedPdfViewport(image.rect, avail);
     // En una pizarra, todo lo dibujado; vacía, vuelve al principio.
-    target = m_doc.pageFormat() != PageFormat::Infinite ? fittedSheetViewport(m_doc.pageFormat(), avail)
-                                                        : fittedContentViewport(m_doc.currentPage(), avail);
-    animateViewport(target);
+    return m_doc.pageFormat() != PageFormat::Infinite ? fittedSheetViewport(m_doc.pageFormat(), avail)
+                                                      : fittedContentViewport(m_doc.currentPage(), avail);
+}
+
+void CanvasWidget::resetViewport() {
+    animateViewport(wholeViewport());
     saveAutosave();
 }
 
@@ -2535,25 +2589,17 @@ void CanvasWidget::tabletEvent(QTabletEvent* event) {
     // ~0.1 a 0.7. Histéresis: se considera aire por debajo de kTipLift y solo se re-apoya sin
     // TabletPress por encima de kTipRetouch.
     // Umbrales según Ajustes → "Filtro de toques fantasma" (Suave / Normal / Estricto).
-    static constexpr double kLiftByLevel[3] = {0.012, 0.030, 0.075};
-    static constexpr double kRetouchByLevel[3] = {0.025, 0.060, 0.15};
-#ifdef Q_OS_ANDROID
-    // La pantalla ya avisa cuándo toca y cuándo se levanta la punta: todo contacto es tinta, también el muy suave.
-    const double kTipLift = 0.0;
-    const double kTipRetouch = 0.0;
-    Q_UNUSED(kLiftByLevel);
-    Q_UNUSED(kRetouchByLevel);
-#else
-    const double kTipLift = kLiftByLevel[std::clamp(m_contactFilterLevel, 0, 2)];
-    const double kTipRetouch = kRetouchByLevel[std::clamp(m_contactFilterLevel, 0, 2)];
-#endif
+    const auto filterLevel = size_t(std::clamp(m_contactFilterLevel, 0, 2));
+    const double kTipLift = kPenLift[filterLevel];
+    const double kTipRetouch = kPenTouch[filterLevel];
     const bool hoverButtonIsReal = !reportsPressure || event->pressure() >= kTipRetouch;
     // La misma tableta emite TabletPress falsos con presión de aire (0.055-0.067) mientras el lápiz
     // planea, y luego arrastra cientos de px con presión <0.07: un trazo fantasma completo. Con
     // herramientas de tinta/figura/borrador el trazo no arranca hasta presión de tinta real (los
     // toques reales empiezan en 0.10-0.5); si nunca llega, no se dibuja nada.
     const bool inkTool = eraserTip || m_tool == ToolType::Pen || m_tool == ToolType::Ballpoint
-        || m_tool == ToolType::Highlighter || m_tool == ToolType::Shape || m_tool == ToolType::Eraser;
+        || m_tool == ToolType::Highlighter || m_tool == ToolType::Shape || m_tool == ToolType::Eraser
+        || m_tool == ToolType::Show; // un toque fantasma mostraría algo antes de tiempo
     const bool pressIsReal = !reportsPressure || !inkTool || event->pressure() >= kTipRetouch;
     const bool curTip = !isReleaseEvt
         && (prevTip
@@ -2564,12 +2610,7 @@ void CanvasWidget::tabletEvent(QTabletEvent* event) {
     auto handleButtonTrigger = [&](TabletAction action) -> bool {
         if (action == TabletAction::None || action == TabletAction::HoldEraser)
             return false;
-        // En clase y ya con el lápiz en la mano, el botón que vuelve a él no haría nada: saca el siguiente paso.
-        const bool backToPen = action == TabletAction::LastWriteTool || action == TabletAction::Pen;
-        if (m_audienceWatching && backToPen && (m_tool == ToolType::Pen || m_tool == ToolType::Ballpoint))
-            showNextStep();
-        else
-            executeTabletAction(action, event->position());
+        executeTabletAction(action, event->position());
         return true;
     };
 
@@ -2679,6 +2720,7 @@ void CanvasWidget::tabletEvent(QTabletEvent* event) {
                 m_tabletPeakPressure = std::max(m_tabletPeakPressure, s.pressure);
             m_lastTipScreenPos = event->position();
             const auto& s0 = buffered[0];
+            m_penLift.press(s0.screenPos, s0.pressure, s0.timestamp);
             m_inputEventTs = s0.timestamp;
             beginInput(s0.screenPos, s0.pressure, s0.tiltX, s0.tiltY,
                        true, pendEraser || useEraser, Qt::LeftButton, s0.mods);
@@ -2720,6 +2762,7 @@ void CanvasWidget::tabletEvent(QTabletEvent* event) {
         m_tabletLiftRun = 0;
         m_tabletPeakPressure = event->pressure();
         m_lastTipScreenPos = event->position();
+        m_penLift.press(event->position(), event->pressure(), event->timestamp());
         beginInput(event->position(), event->pressure(), event->xTilt(), event->yTilt(),
                    true, useEraser, Qt::LeftButton, event->modifiers());
         updateCursorShape();
@@ -2729,7 +2772,7 @@ void CanvasWidget::tabletEvent(QTabletEvent* event) {
     // Anti-rayas fantasma: con la punta "apoyada" pero presión de aire (ver kTipLift), los puntos no
     // se añaden; tras 2 muestras seguidas se cierra el trazo/figura/borrado en el último punto con
     // contacto real. Solo cuando el trazo ya tuvo presión de tinta real (trazos muy suaves intactos)
-    // y no al arrastrar objetos (mover/escalar con poca presión sigue funcionando).
+    // y no al arrastrar objetos: esos esperan quietos (ver PenLift) a que se levante del todo.
     const bool liftSensitiveMode = m_mode == InteractionMode::Draw
         || m_mode == InteractionMode::ShapeCreate || m_mode == InteractionMode::Erase;
     if (prevTip && curTip)
@@ -2749,6 +2792,11 @@ void CanvasWidget::tabletEvent(QTabletEvent* event) {
         }
         m_tabletLiftRun = 0;
     }
+    const bool dragging = m_mode != InteractionMode::None && m_mode != InteractionMode::Draw
+        && m_mode != InteractionMode::Erase && m_mode != InteractionMode::LaserTrail;
+    if (prevTip && curTip && reportsPressure
+        && m_penLift.holds(event->position(), event->pressure(), event->timestamp(), kTipLift) && dragging)
+        return;
     if (curTip && (!reportsPressure || event->pressure() >= kTipLift || !liftSensitiveMode))
         m_lastTipScreenPos = event->position();
 
@@ -2787,9 +2835,8 @@ void CanvasWidget::tabletEvent(QTabletEvent* event) {
 
     if (prevTip && !curTip) {
         // El TabletRelease llega al final de la cola en el aire: cerrar en el último contacto real.
-        const bool airRelease = reportsPressure && liftSensitiveMode;
-        const QPointF endPos = airRelease ? m_lastTipScreenPos : event->position();
-        if (!airRelease)
+        const QPointF endPos = reportsPressure ? m_lastTipScreenPos : event->position();
+        if (!reportsPressure)
             moveInput(endPos, event->pressure(), event->xTilt(), event->yTilt(),
                       true, useEraser, event->modifiers());
         endInput(endPos, event->modifiers());
@@ -3410,6 +3457,8 @@ void CanvasWidget::updateCursorShape() {
         }
     } else if (m_tool == ToolType::Select) {
         key.kind = 0;
+    } else if (m_tool == ToolType::Show) {
+        key.kind = 10;
     } else if (m_tool == ToolType::Text) {
         key.kind = 4;
     } else {
@@ -3432,6 +3481,9 @@ void CanvasWidget::updateCursorShape() {
         break;
     case 3:
         setCursor(Qt::BlankCursor);
+        break;
+    case 10:
+        setCursor(Qt::PointingHandCursor);
         break;
     case 4:
         setCursor(Qt::IBeamCursor);

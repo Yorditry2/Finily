@@ -108,7 +108,7 @@ void NotebookDocument::ensureValidState() {
 DocumentSnapshot NotebookDocument::currentSnapshot() const {
     const auto& page = currentPage();
     return {page.strokes, page.shapes, page.images, page.texts, page.noteAnchors,
-            page.layers, page.activeLayerId};
+            page.layers, page.activeLayerId, page.scenes};
 }
 
 void NotebookDocument::restoreSnapshot(const DocumentSnapshot& snapshot) {
@@ -120,6 +120,7 @@ void NotebookDocument::restoreSnapshot(const DocumentSnapshot& snapshot) {
     page.noteAnchors = snapshot.noteAnchors;
     page.layers = snapshot.layers;
     page.activeLayerId = snapshot.activeLayerId;
+    page.scenes = snapshot.scenes;
     if (m_currentPageIndex == 0)
         m_coverThumbDirty = true;
 }
@@ -614,7 +615,7 @@ NotebookDocument::HistoryRestoreResult NotebookDocument::restoreHistoryEntry(
         reverse.content = {std::move(page.strokes), std::move(page.shapes),
                            std::move(page.images), std::move(page.texts),
                            std::move(page.noteAnchors), std::move(page.layers),
-                           std::move(page.activeLayerId)};
+                           std::move(page.activeLayerId), std::move(page.scenes)};
         page.strokes = std::move(entry.content.strokes);
         page.shapes = std::move(entry.content.shapes);
         page.images = std::move(entry.content.images);
@@ -622,6 +623,7 @@ NotebookDocument::HistoryRestoreResult NotebookDocument::restoreHistoryEntry(
         page.noteAnchors = std::move(entry.content.noteAnchors);
         page.layers = std::move(entry.content.layers);
         page.activeLayerId = std::move(entry.content.activeLayerId);
+        page.scenes = std::move(entry.content.scenes);
         if (targetIndex == 0)
             m_coverThumbDirty = true;
     }

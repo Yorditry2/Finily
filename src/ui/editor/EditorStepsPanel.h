@@ -9,9 +9,11 @@ namespace finily {
 class CanvasWidget;
 class EditorIconButton;
 class EditorPillButton;
+class EditorSegControl;
 
 // El orden de la clase: una miniatura por paso, de lo primero a lo último. Preparando se arrastran
-// para cambiarlas de sitio; con los alumnos mirando, tocar una la muestra.
+// para cambiarlas de sitio; con los alumnos mirando, tocar una la muestra. En la otra pestaña, las escenas: las partes
+// de la hoja por las que va la clase.
 class EditorStepsPanel : public EditorGlassCard {
     Q_OBJECT
 
@@ -33,12 +35,20 @@ protected:
     void hideEvent(QHideEvent* event) override;
 
 private:
+    class OrderList;
     class StepList;
+    class SceneList;
+
+    bool onScenes() const;
+    void applyTab(); // dice al lienzo qué se está preparando
 
     QPointer<CanvasWidget> m_canvas;
+    EditorSegControl* m_tabs = nullptr;
     StepList* m_list = nullptr;
+    SceneList* m_scenes = nullptr;
     EditorIconButton* m_close = nullptr;
     EditorPillButton* m_order = nullptr; // solo con la lista vacía
+    EditorPillButton* m_keep = nullptr;  // guarda como escena lo que se está viendo
 };
 
 } // namespace finily

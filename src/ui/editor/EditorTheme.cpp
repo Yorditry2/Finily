@@ -961,10 +961,8 @@ void EditorSlider::mouseMoveEvent(QMouseEvent* e) {
 }
 
 void EditorSlider::mouseReleaseEvent(QMouseEvent* e) {
-    if (m_dragging && e->button() == Qt::LeftButton) {
-        updateFromX(e->position().x());
-        m_dragging = false;
-    }
+    if (e->button() == Qt::LeftButton)
+        m_dragging = false; // el valor es el último que se vio
 }
 
 void EditorSlider::tabletEvent(QTabletEvent* e) {

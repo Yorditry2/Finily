@@ -1229,6 +1229,7 @@ void SplitReferencePane::tabletEvent(QTabletEvent* event) {
             m_contact.emplace_back(event->clone());
         else
             beginPan(event->position());
+        m_penLift.press(event->position(), event->pressure(), event->timestamp());
     } else if (!m_tabletDown) {
         return;
     } else if (m_forwarding) {
@@ -1248,8 +1249,6 @@ void SplitReferencePane::tabletEvent(QTabletEvent* event) {
 
     if (!m_contact.empty()) {
         // Los mismos umbrales que CanvasWidget::tabletEvent (Ajustes → Filtro de toques fantasma).
-        static constexpr double kLift[3] = {0.012, 0.030, 0.075};
-        static constexpr double kInk[3] = {0.025, 0.060, 0.15};
         const auto level = size_t(std::clamp(readAppSetting(QStringLiteral("tablet/contactFilter"), 1).toInt(), 0, 2));
         const ToolType tool = m_canvas->tool();
         const bool ink = event->pointerType() == QPointingDevice::PointerType::Eraser || tool == ToolType::Pen
@@ -1257,7 +1256,7 @@ void SplitReferencePane::tabletEvent(QTabletEvent* event) {
             || tool == ToolType::Eraser;
         const bool measures = event->pointingDevice()
             && event->pointingDevice()->capabilities().testFlag(QInputDevice::Capability::Pressure);
-        if (!release && (!ink || !measures || event->pressure() >= kInk[level])) {
+        if (!release && (!ink || !measures || event->pressure() >= kPenTouch[level])) {
             startWriting();
             if (!m_forwarding)
                 beginPan(event->position()); // no se pudo trasladar: que al menos no parezca muerto
@@ -1266,7 +1265,7 @@ void SplitReferencePane::tabletEvent(QTabletEvent* event) {
             double most = 0.0, travel = pointDistance(m_contact.front()->globalPosition(), event->globalPosition());
             for (const auto& e : m_contact)
                 most = std::max(most, e->pressure());
-            if (travel <= 6.0 && most >= kLift[level]) {
+            if (travel <= 6.0 && most >= kPenLift[level]) {
                 startWriting();
                 if (m_forwarding)
                     sendTablet(*event, QEvent::TabletRelease);
@@ -1275,7 +1274,9 @@ void SplitReferencePane::tabletEvent(QTabletEvent* event) {
             m_forwarding = false;
         }
     } else if (event->type() == QEvent::TabletMove) {
-        movePan(event->position());
+        const auto level = size_t(std::clamp(readAppSetting(QStringLiteral("tablet/contactFilter"), 1).toInt(), 0, 2));
+        if (!m_penLift.holds(event->position(), event->pressure(), event->timestamp(), kPenLift[level]))
+            movePan(event->position());
     } else if (release) {
         endPan(event->position());
     }

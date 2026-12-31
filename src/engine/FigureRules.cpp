@@ -287,9 +287,11 @@ bool canTurnShape(const ShapeItem& shape) {
     case ShapeKind::Ellipse:
     case ShapeKind::Sector:
     case ShapeKind::Arc:
-        return true;
     case ShapeKind::Polyline:
-        return shape.closed;
+    case ShapeKind::Line:
+    case ShapeKind::Curve:
+    case ShapeKind::Brace:
+        return true;
     default:
         return false;
     }
@@ -300,7 +302,9 @@ double steadyTurn(const ShapeItem& shape, double angle, double step, double pull
     const auto v = shape.kind == ShapeKind::Rectangle ? getShapeHandles(shape) : shape.vertices;
     const bool closed = shape.kind != ShapeKind::Sector && shape.kind != ShapeKind::Arc;
     QPointF longest;
-    if (shape.kind != ShapeKind::Ellipse)
+    if (shape.kind == ShapeKind::Curve && v.size() > 1)
+        longest = v.back() - v.front(); // en una curva lo que se ve recto es la cuerda
+    else if (shape.kind != ShapeKind::Ellipse)
         for (qsizetype i = 0; i + (closed ? 0 : 1) < v.size(); ++i)
             if (const QPointF side = v[(i + 1) % v.size()] - v[i]; length(side) > length(longest) + 1e-6)
                 longest = side;

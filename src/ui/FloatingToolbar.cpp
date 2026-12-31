@@ -512,7 +512,7 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
     m_optionsBar->setObjectName(QStringLiteral("options"));
     connect(m_toolsBar, &EditorBar::swipedUp, this, [this] { setTopHidden(true); });
     connect(m_optionsBar, &EditorOptionsBar::toolsRequested, this, [this](const QRect& anchor) {
-        openMenuAt(anchor, EditorToolsBar::toolMenu(m_canvas->tool()), [this](int id) {
+        openMenuAt(anchor, EditorToolsBar::toolMenu(m_canvas->tool(), m_canvas->isAudienceWatching()), [this](int id) {
             id == EditorToolsBar::kElementsId ? openElements() : selectTool(ToolType(id));
         });
     });
@@ -762,6 +762,9 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
     m_audioPill = new EditorAudioPill(m_audioSession, this);
     m_audioPopover = new EditorAudioPopover(m_audioSession, this);
     m_layersPopover = new EditorLayersPopover(m_canvas, this);
+    m_layersPopover->openMenu = [this](const QRect& anchor, const QVector<EditorDropdownItem>& items, std::function<void(int)> picked) {
+        openMenuOver(anchor, items, std::move(picked));
+    };
     m_stepsPanel = new EditorStepsPanel(m_canvas, this);
     connect(m_stepsPanel, &EditorStepsPanel::closeRequested, this, [this] { setStepsPanelOpen(false); });
     connect(m_optionsBar, &EditorOptionsBar::stepMarked, this, [this] { setStepsPanelOpen(true); });

@@ -221,7 +221,7 @@ QColor effectiveTextEffectColor(const TextItem& item, bool isDarkCanvas) {
     return QColor();
 }
 
-void drawRichTextItem(QPainter& painter, const TextItem& item, bool isDarkCanvas) {
+void drawRichTextItem(QPainter& painter, const TextItem& item, bool isDarkCanvas, double written) {
     const double fontSize = safeSize(item.fontSize);
     const QColor fill = item.color.isValid() ? item.color : QColor(QStringLiteral("#f8fafc"));
     if (item.isLatex) {
@@ -234,13 +234,41 @@ void drawRichTextItem(QPainter& painter, const TextItem& item, bool isDarkCanvas
             if (std::abs(item.rotationDeg) > 1e-9)
                 painter.rotate(item.rotationDeg);
             painter.translate(-center);
+            if (written < 1.0)
+                painter.setClipRect(QRectF(-fontSize, -fontSize, fontSize + sz.width() * written, sz.height() + 2.0 * fontSize),
+                                    Qt::IntersectClip);
             const bool ok = drawLatexFormula(painter, QPointF(0.0, 0.0), item.text, fontSize, fill, true);
             painter.restore();
             if (ok)
                 return;
         }
     }
-    const TextLayoutResult layout = layoutTextItem(item);
+    TextLayoutResult layout = layoutTextItem(item);
+    QString halfLetter; // la que se está escribiendo, y en qué línea
+    qsizetype halfLine = -1;
+    double halfDone = 0.0;
+    if (written < 1.0) {
+        qsizetype total = 0;
+        for (const auto& line : std::as_const(layout.lines))
+            total += line.displayText.size();
+        const double exact = double(total) * std::max(0.0, written);
+        auto left = qsizetype(exact);
+        for (qsizetype i = 0; i < layout.lines.size(); ++i) {
+            auto& line = layout.lines[i];
+            const qsizetype all = line.displayText.size();
+            if (left < all) {
+                if (halfLine < 0) {
+                    if (left > 0 && line.displayText[left].isLowSurrogate())
+                        --left;
+                    halfLine = i;
+                    halfDone = exact - std::floor(exact);
+                    halfLetter = line.displayText.mid(left, line.displayText[left].isHighSurrogate() ? 2 : 1);
+                }
+                line.displayText.truncate(left);
+            }
+            left = std::max<qsizetype>(0, left - all);
+        }
+    }
     if (layout.lines.isEmpty())
         return;
     const double lineStep = fontSize * safeLineHeight(item.lineHeight);
@@ -252,6 +280,17 @@ void drawRichTextItem(QPainter& painter, const TextItem& item, bool isDarkCanvas
     for (const auto& line : layout.lines) {
         if (!line.displayText.isEmpty())
             glyphs.addText(line.baselinePos / fontScale, font, line.displayText);
+    }
+    if (halfLine >= 0 && halfDone > 0.0) {
+        const auto& line = layout.lines.at(halfLine);
+        const QFontMetricsF metrics(font);
+        const QPointF at = line.baselinePos / fontScale + QPointF(metrics.horizontalAdvance(line.displayText), 0.0);
+        QPainterPath letter, seen;
+        letter.setFillRule(Qt::WindingFill);
+        letter.addText(at, font, halfLetter);
+        const QRectF box = letter.boundingRect();
+        seen.addRect(QRectF(box.topLeft(), QSizeF(box.width() * halfDone, box.height())));
+        glyphs.addPath(letter.intersected(seen));
     }
     if (std::abs(fontScale - 1.0) > 1e-6)
         glyphs = QTransform::fromScale(fontScale, fontScale).map(glyphs);

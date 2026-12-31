@@ -10,6 +10,10 @@
 #include <QPainter>
 #include <QSet>
 #include <QTemporaryDir>
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QtTest/QtTest>
 
 using namespace finily;
@@ -353,7 +357,7 @@ private slots:
         QVERIFY(paths.isValid());
 
         const QString defDir = MathOcrEngine::defaultModelDir();
-        QVERIFY(defDir.endsWith(QStringLiteral("/Finily/models/pix2text-mfr-1.5")));
+        QVERIFY(defDir.endsWith(QStringLiteral("/Finily/models/texteller-3-int8")));
         QVERIFY(!MathOcrEngine::instance().isModelReady(defDir));
 
         const QString customDir = paths.path(QStringLiteral("custom_model"));
@@ -384,8 +388,37 @@ private slots:
                 QVERIFY(isSafeInstallerAssetName(f.localFileName));
                 QVERIFY(f.sizeBytes > 0);
                 QCOMPARE(f.sha256.size(), 64);
-                const QUrl url(OcrModelDownloader::baseReleaseUrl() + QLatin1Char('/') + f.assetName);
-                QVERIFY(isTrustedUpdateUrl(url));
+                const QUrl url(f.directUrl.isEmpty()
+                                   ? OcrModelDownloader::baseReleaseUrl() + QLatin1Char('/') + f.assetName
+                                   : f.directUrl);
+                QVERIFY(OcrModelDownloader::isTrustedModelUrl(url));
+            }
+        }
+    }
+
+    // Letra ancha y baja: se leía "1 \\leq -b1 < \\alpha \\ll \\zeta + i\\zeta". El tamaño no debe influir.
+    void wideHandwritingReadsRightAtAnySize() {
+        auto& engine = MathOcrEngine::instance();
+        if (!engine.isRuntimeAvailable() || !engine.isModelReady())
+            QSKIP("Modelo matemático no instalado en defaultModelDir()");
+        QFile file(QFINDTESTDATA("data/letra_apaisada.json"));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QJsonObject formulas = QJsonDocument::fromJson(file.readAll()).object();
+        QVERIFY(!formulas.isEmpty());
+        for (auto it = formulas.begin(); it != formulas.end(); ++it) {
+            for (const double zoom : {1.0, 3.0}) {
+                QVector<Stroke> strokes;
+                QSet<QString> ids;
+                for (const QJsonValue& line : it.value().toArray()) {
+                    Stroke stroke;
+                    stroke.id = QString::number(strokes.size());
+                    stroke.tool = ToolType::Pen;
+                    for (const QJsonValue& p : line.toArray())
+                        stroke.points.push_back({p[0].toDouble() * zoom, p[1].toDouble() * zoom, 0.6, 0, 0.0, 0.0});
+                    ids.insert(stroke.id);
+                    strokes.append(stroke);
+                }
+                QCOMPARE(engine.recognizeStrokes(strokes, ids).latex.remove(u' '), it.key());
             }
         }
     }
@@ -398,7 +431,7 @@ private slots:
             QSKIP(qPrintable(QStringLiteral("ONNX Runtime no disponible: %1").arg(rtErr)));
 
         if (!engine.isModelReady())
-            QSKIP("Modelo pix2text-mfr-1.5 no instalado en defaultModelDir()");
+            QSKIP("Modelo matemático no instalado en defaultModelDir()");
 
         QString loadErr;
         QVERIFY2(engine.loadModel({}, &loadErr), qPrintable(loadErr));

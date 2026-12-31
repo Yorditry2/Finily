@@ -3,6 +3,8 @@
 
 #include "core/Utils.h"
 
+#include <clipper2/clipper.h>
+
 #include <QHash>
 #include <QImage>
 #include <QMutex>
@@ -50,6 +52,7 @@ double painterScale(const QPainter& painter) {
 bool isStraightHighlighter(const Stroke& stroke) {
     return stroke.tool == ToolType::Highlighter
         && stroke.tipStyle == 2
+        && stroke.contours.isEmpty()
         && stroke.points.size() >= 2;
 }
 
@@ -120,6 +123,76 @@ QPainterPath curveRange(const QVector<StrokePoint>& points, qsizetype fromIdx, q
 
 QPainterPath curve(const QVector<StrokePoint>& points) {
     return curveRange(points, 0, points.size() - 1);
+}
+
+constexpr double kOutlineTolerance = 0.02; // en unidades de la hoja: 0,16 px a 8 aumentos
+constexpr int kOutlineDecimals = 3;
+
+void addContour(QPainterPath& path, const Clipper2Lib::PathD& contour) {
+    QPolygonF polygon;
+    polygon.reserve(qsizetype(contour.size()));
+    for (const auto& p : contour)
+        polygon.append({p.x, p.y});
+    path.addPolygon(polygon);
+    path.closeSubpath();
+}
+
+// Área que cubre un resaltado. Rellenarla cuesta decenas de veces menos que pasar una pluma ancha por
+// cientos de puntos, y no hay que rehacerla al cambiar el zoom.
+QPainterPath highlightOutline(const Stroke& stroke) {
+    using namespace Clipper2Lib;
+    QPainterPath out;
+    if (!stroke.contours.isEmpty()) {
+        for (qsizetype c = 0; c < stroke.contours.size(); ++c) {
+            const qsizetype end = c + 1 < stroke.contours.size() ? stroke.contours[c + 1] : stroke.points.size();
+            PathD contour;
+            for (qsizetype i = stroke.contours[c]; i < end; ++i)
+                contour.emplace_back(stroke.points[i].x, stroke.points[i].y);
+            addContour(out, contour);
+        }
+        return out;
+    }
+    PathD spine;
+    if (isStraightHighlighter(stroke)) {
+        spine = {{stroke.points.front().x, stroke.points.front().y}, {stroke.points.back().x, stroke.points.back().y}};
+    } else {
+        constexpr double kFlatten = 16.0; // Qt aplana las curvas pensando en píxeles
+        const QTransform zoom = QTransform::fromScale(kFlatten, kFlatten);
+        const auto lines = curve(stroke.points).toSubpathPolygons(zoom);
+        if (!lines.isEmpty())
+            for (const QPointF& p : lines.first())
+                if (std::abs(p.x()) < 1e9 && std::abs(p.y()) < 1e9) // descarta también NaN; Clipper usa enteros
+                    spine.emplace_back(p.x() / kFlatten, p.y() / kFlatten);
+        spine = RamerDouglasPeucker(spine, kOutlineTolerance);
+    }
+    // El lápiz apoyado sin moverse repite el punto y Qt devuelve un recorrido vacío, con el que Clipper
+    // se cae: es un punto redondo.
+    if (spine.empty()) {
+        const QPointF at = pos(stroke.points.front());
+        if (std::abs(at.x()) < 1e9 && std::abs(at.y()) < 1e9)
+            out.addEllipse(at, stroke.size / 2.0, stroke.size / 2.0);
+        return out;
+    }
+    const double radius = std::max(0.01, stroke.size) / 2.0;
+    const auto inflate = [&](const PathD& path, EndType cap) {
+        return InflatePaths(PathsD{path}, radius, JoinType::Round, cap, 2.0, kOutlineDecimals, kOutlineTolerance);
+    };
+    PathsD area;
+    constexpr size_t kChunk = 32; // por tramos: un garabato repasado sobre sí mismo cuesta 8 veces menos
+    if (stroke.tipStyle != 1 || spine.size() <= kChunk + 1) {
+        area = inflate(spine, stroke.tipStyle == 1 ? EndType::Round : EndType::Butt);
+    } else {
+        for (size_t i = 0; i + 1 < spine.size(); i += kChunk) {
+            const PathD part(spine.begin() + std::ptrdiff_t(i),
+                             spine.begin() + std::ptrdiff_t(std::min(spine.size(), i + kChunk + 1)));
+            for (PathD& contour : inflate(part, EndType::Round))
+                area.push_back(std::move(contour));
+        }
+        area = Union(area, FillRule::NonZero, kOutlineDecimals);
+    }
+    for (const PathD& contour : SimplifyPaths(area, kOutlineTolerance / 2.0))
+        addContour(out, contour);
+    return out;
 }
 
 struct InkSample {
@@ -763,6 +836,8 @@ quint64 computeRelativeStrokeHash(const Stroke& s) {
     mixInt(quint64(s.downstrokeContrast));
     mixInt(safeRound(s.size * 1000.0));
     mixInt(quint64(s.points.size()));
+    for (const int start : s.contours)
+        mixInt(quint64(start));
     if (!s.points.isEmpty()) {
         const double x0 = s.points.front().x;
         const double y0 = s.points.front().y;
@@ -863,6 +938,7 @@ QPainterPath cachedLiquidPath(const Stroke& stroke, double zoom) {
     return stroke.cachedPath;
 }
 
+// Recorrido del trazo; en el resaltador continuo, el área que cubre.
 const QPainterPath& cachedCurvePath(const Stroke& stroke) {
     const quint64 h = computeRelativeStrokeHash(stroke);
     const QPointF origin = pos(stroke.points.front());
@@ -874,7 +950,7 @@ const QPainterPath& cachedCurvePath(const Stroke& stroke) {
         }
         return stroke.cachedPath;
     }
-    stroke.cachedPath = curve(stroke.points);
+    stroke.cachedPath = canTrimHighlight(stroke) ? highlightOutline(stroke) : curve(stroke.points);
     stroke.cachedOrigin = origin;
     stroke.cachedShapeHash = h;
     return stroke.cachedPath;
@@ -1808,6 +1884,19 @@ static double strokeHitPad(const Stroke& stroke) {
 bool hitTestStroke(const Stroke& stroke, const QPointF& p, double radius) {
     if (stroke.points.isEmpty())
         return false;
+    if (!stroke.contours.isEmpty()) {
+        const double reach = std::max(0.0, radius);
+        if (!stroke.bounds.isEmpty() && !stroke.bounds.adjusted(-reach, -reach, reach, reach).contains(p))
+            return false;
+        const QPainterPath& area = cachedCurvePath(stroke);
+        if (area.contains(p))
+            return true;
+        for (const QPolygonF& edge : area.toSubpathPolygons())
+            for (qsizetype i = 1; i < edge.size(); ++i)
+                if (distanceSquared(p, edge[i - 1], edge[i]) <= reach * reach)
+                    return true;
+        return false;
+    }
     radius = std::max(0.0, radius) + std::max(0.0, stroke.size) * strokeHitPad(stroke);
     const QRectF bounds = stroke.bounds.isEmpty() ? computeBounds(stroke.points) : stroke.bounds;
     if (!bounds.adjusted(-radius, -radius, radius, radius).contains(p))
@@ -1823,8 +1912,79 @@ bool hitTestStroke(const Stroke& stroke, const QPointF& p, double radius) {
     return false;
 }
 
+bool canTrimHighlight(const Stroke& stroke) {
+    return stroke.tool == ToolType::Highlighter && stroke.linePattern == LinePattern::Solid
+        && stroke.points.size() >= 2;
+}
+
+std::optional<QVector<Stroke>> trimHighlight(const Stroke& stroke, const QPointF& from, const QPointF& to,
+                                             double radius) {
+    using namespace Clipper2Lib;
+    const double reach = radius + stroke.size;
+    if (!canTrimHighlight(stroke) || radius <= 0.0
+        || (!stroke.bounds.isEmpty()
+            && !stroke.bounds.adjusted(-reach, -reach, reach, reach)
+                    .intersects(QRectF(from, to).normalized().adjusted(-reach, -reach, reach, reach))))
+        return std::nullopt;
+    PathsD area;
+    for (const QPolygonF& polygon : cachedCurvePath(stroke).toSubpathPolygons()) {
+        PathD contour;
+        for (const QPointF& p : polygon)
+            contour.emplace_back(p.x(), p.y());
+        area.push_back(std::move(contour));
+    }
+    PathD track{{from.x(), from.y()}};
+    if (from != to)
+        track.emplace_back(to.x(), to.y());
+    const PathsD eraser = InflatePaths(PathsD{track}, radius, JoinType::Round, EndType::Round, 2.0,
+                                       kOutlineDecimals, kOutlineTolerance);
+    if (std::abs(Area(Intersect(area, eraser, FillRule::EvenOdd, kOutlineDecimals))) < 1e-3)
+        return std::nullopt;
+
+    ClipperD clipper(kOutlineDecimals);
+    clipper.AddSubject(area);
+    clipper.AddClip(eraser);
+    PolyTreeD tree;
+    clipper.Execute(ClipType::Difference, FillRule::EvenOdd, tree);
+
+    QVector<Stroke> pieces;
+    const double crumb = 0.01 * stroke.size * stroke.size; // migas que ya no se ven como resaltado
+    const auto addPiece = [&](const PolyPathD& outer, const auto& self) -> void {
+        Stroke piece = stroke;
+        piece.points.clear();
+        piece.contours.clear();
+        const auto addEdge = [&](const PathD& edge) {
+            const PathD clean = SimplifyPath(edge, kOutlineTolerance / 4.0);
+            if (clean.size() < 3)
+                return;
+            piece.contours.append(int(piece.points.size()));
+            for (const auto& p : clean)
+                piece.points.append({p.x, p.y, 0.5, stroke.points.front().timestampMs, 0.0, 0.0});
+        };
+        addEdge(outer.Polygon());
+        const bool visible = !piece.points.isEmpty() && std::abs(Area(outer.Polygon())) > crumb;
+        for (const auto& hole : outer) {
+            if (visible)
+                addEdge(hole->Polygon());
+            for (const auto& island : *hole)
+                self(*island, self);
+        }
+        if (!visible)
+            return;
+        piece.id = freshId();
+        piece.bounds = computeBounds(piece.points, strokeBoundsPadding(piece));
+        dropStrokePathCache(piece);
+        pieces.append(piece);
+    };
+    for (const auto& outer : tree)
+        addPiece(*outer, addPiece);
+    return pieces;
+}
+
 std::optional<QVector<Stroke>> eraseStrokePartially(const Stroke& stroke, const QPointF& center,
                                                     double radius) {
+    if (canTrimHighlight(stroke))
+        return trimHighlight(stroke, center, center, radius);
     if (!hitTestStroke(stroke, center, radius))
         return std::nullopt;
     QVector<Stroke> result;
@@ -1895,12 +2055,8 @@ std::optional<QVector<Stroke>> eraseStrokePartially(const Stroke& stroke, const 
         }
     };
 
-    if (isStraightHighlighter(stroke)) {
-        processSegment(stroke.points.front(), stroke.points.back());
-    } else {
-        for (qsizetype i = 1; i < stroke.points.size(); ++i)
-            processSegment(stroke.points[i - 1], stroke.points[i]);
-    }
+    for (qsizetype i = 1; i < stroke.points.size(); ++i)
+        processSegment(stroke.points[i - 1], stroke.points[i]);
     flush();
     if (!touched)
         return std::nullopt;
@@ -1924,6 +2080,8 @@ void drawStroke(QPainter& painter, const Stroke& stroke, bool lightBackground) {
     if ((stroke.tool == ToolType::Pen || stroke.tool == ToolType::Ballpoint)
         && stroke.linePattern == LinePattern::Solid) {
         drawLiquidInk(painter, stroke);
+    } else if (canTrimHighlight(stroke)) {
+        painter.fillPath(cachedCurvePath(stroke), stroke.color);
     } else {
         const Qt::PenCapStyle cap = (stroke.tool == ToolType::Highlighter
                                      && (stroke.tipStyle == 0 || stroke.tipStyle == 2))
@@ -1981,10 +2139,11 @@ void prepareStrokePaths(const QVector<const Stroke*>& strokes, double zoom) {
     const auto work = [&] {
         for (qsizetype i = next++; i < strokes.size(); i = next++) {
             const Stroke& s = *strokes[i];
+            const bool highlight = canTrimHighlight(s);
             if (s.points.size() < 2 || s.linePattern != LinePattern::Solid
-                || (s.tool != ToolType::Pen && s.tool != ToolType::Ballpoint))
+                || (!highlight && s.tool != ToolType::Pen && s.tool != ToolType::Ballpoint))
                 continue;
-            if (isUniformMouseInk(s) || isHairlineInk(s, zoom))
+            if (highlight || isUniformMouseInk(s) || isHairlineInk(s, zoom))
                 cachedCurvePath(s);
             else
                 cachedLiquidPath(s, zoom);

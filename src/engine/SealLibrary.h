@@ -6,6 +6,7 @@
 #include <QColor>
 #include <QPointF>
 #include <QString>
+#include <QStringList>
 #include <QVector>
 
 namespace finily {
@@ -23,6 +24,12 @@ QVector<SealPreset> sealPresets();
 InstantiatedSticker instantiateSeal(const QString& text, const QColor& color,
                                     const QPointF& centerWorld, const ThemeConfig& theme,
                                     double scale = 1.0);
+
+// Los hechos con algo de la hoja: por cada uno, su dibujo (.png) y al lado lo que lleva (.json). El último, primero.
+QStringList savedSeals();
+QString savedSealsDir();
+QString savedSealData(const QString& preview);
+void removeSavedSeal(const QString& preview);
 
 // Tamaño justo (en px lógicos) que ocupa la vista previa de un sello.
 QSize sealThumbnailSize(const QString& text);

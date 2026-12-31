@@ -1,4 +1,6 @@
 #include "PdfEngine.h"
+#include "engine/PageLayers.h"
+#include "engine/Watermark.h"
 
 #include "GeometryEngine.h"
 #include "InkEngine.h"
@@ -399,10 +401,7 @@ QRectF strokeBounds(const Stroke& s) {
 }
 
 QVector<QRectF> pdfPageBounds(const PageData& document, PageFormat pageFormat) {
-    const auto& strokes = document.strokes;
-    const auto& shapes = document.shapes;
     const auto& images = document.images;
-    const auto& texts = document.texts;
     QVector<QRectF> pages;
     QVector<const ImageItem*> pdfPages;
     for (const auto& image : images) {
@@ -426,16 +425,17 @@ QVector<QRectF> pdfPageBounds(const PageData& document, PageFormat pageFormat) {
                 bounds = bounds.united(r);
             }
         };
-        for (const auto& s : strokes) {
-            if (!s.points.isEmpty())
-                add(strokeBounds(s));
+        for (const auto& layer : pageSlices(document)) { // lo oculto no agranda la hoja
+            for (const auto& s : layer.strokes)
+                if (!s.points.isEmpty())
+                    add(strokeBounds(s));
+            for (const auto& s : layer.shapes)
+                add(computeShapeBounds(s));
+            for (const auto& image : layer.images)
+                add(image.rect);
+            for (const auto& item : layer.texts)
+                add(textBounds(item));
         }
-        for (const auto& s : shapes)
-            add(computeShapeBounds(s));
-        for (const auto& image : images)
-            add(image.rect);
-        for (const auto& item : texts)
-            add(textBounds(item));
 
         const auto sheet = sheetRectForPageFormat(pageFormat);
         if (isValidRect(sheet)) {
@@ -471,18 +471,17 @@ QVector<QRectF> pdfPageBounds(const PageData& document, PageFormat pageFormat) {
             }
             pages[best] = pages[best].united(bounds);
         };
-        for (const auto& s : strokes) {
-            if (!s.points.isEmpty())
-                assign(strokeBounds(s));
-        }
-        for (const auto& s : shapes)
-            assign(computeShapeBounds(s));
-        for (const auto& image : images) {
-            if (!image.isPdfPage)
+        for (const auto& layer : pageSlices(document)) {
+            for (const auto& s : layer.strokes)
+                if (!s.points.isEmpty())
+                    assign(strokeBounds(s));
+            for (const auto& s : layer.shapes)
+                assign(computeShapeBounds(s));
+            for (const auto& image : layer.images)
                 assign(image.rect);
+            for (const auto& item : layer.texts)
+                assign(textBounds(item));
         }
-        for (const auto& item : texts)
-            assign(textBounds(item));
         for (auto& rect : pages)
             rect.adjust(-20.0, -20.0, 20.0, 20.0);
     }
@@ -576,16 +575,14 @@ bool exportPagesToPdf(const QString& path, const QVector<PageData>& notebook,
         };
         if (!layout(pages.front().rect))
             return false;
+        const Watermark mark = watermark();
         QPainter painter;
         if (!painter.begin(&writer))
             return false;
         for (qsizetype page = 0; page < pages.size(); ++page) {
             const auto rect = pages[page].rect;
             const auto& document = documents[pages[page].document];
-            const auto& strokes = document.strokes;
-            const auto& shapes = document.shapes;
             const auto& images = document.images;
-            const auto& texts = document.texts;
             const auto pageTemplate = document.background.value_or(tpl);
             if (page > 0) {
                 if (!layout(rect) || !writer.newPage()) {
@@ -631,12 +628,12 @@ bool exportPagesToPdf(const QString& path, const QVector<PageData>& notebook,
                 drawBackgroundTemplate(painter, pageTemplate, pageTheme, Viewport{}, sheet, tplScale, sheet);
                 painter.restore();
             }
-            for (int pass = 0; pass < 2; ++pass) {
-                for (const auto& image : images) {
+            const auto drawImages = [&](const QVector<ImageItem>& from, bool pdf) {
+                for (const auto& image : from) {
                     const bool canRenderPdf = image.isPdfPage && image.pdfPageIndex >= 0
                         && !image.pdfSourcePath.isEmpty() && image.rect.width() > 0.0
                         && image.rect.height() > 0.0;
-                    if (image.isPdfPage == (pass == 0) && image.rect.intersects(rect)
+                    if (image.isPdfPage == pdf && image.rect.intersects(rect)
                         && (!image.image.isNull() || canRenderPdf)) {
                         QImage pixels = image.image;
                         if (canRenderPdf) {
@@ -687,27 +684,34 @@ bool exportPagesToPdf(const QString& path, const QVector<PageData>& notebook,
                         drawImageItem(painter, image, pixels);
                     }
                 }
-            }
-            for (const auto& s : shapes) {
-                if (s.kind == ShapeKind::ShadedRegion && computeShapeBounds(s).intersects(rect))
-                    drawShape(painter, s);
-            }
-            for (const auto& s : strokes) {
-                if (s.tool == ToolType::Highlighter && strokeBounds(s).intersects(rect))
-                    drawStroke(painter, s, lightHlBg);
-            }
-            for (const auto& s : shapes) {
-                if (s.kind != ShapeKind::ShadedRegion && computeShapeBounds(s).intersects(rect))
-                    drawShape(painter, s);
-            }
-            for (const auto& s : strokes) {
-                if (s.tool != ToolType::Highlighter && strokeBounds(s).intersects(rect))
-                    drawStroke(painter, s, lightHlBg);
-            }
-            painter.setRenderHint(QPainter::TextAntialiasing);
-            for (const auto& item : texts) {
-                if (textBounds(item).intersects(rect))
-                    drawRichTextItem(painter, item, theme.isDark);
+            };
+            drawImages(images, true);
+            for (const LayerSlice& layer : pageSlices(document)) {
+                painter.save();
+                painter.setOpacity(painter.opacity() * layer.opacity);
+                drawImages(layer.images, false);
+                for (const auto& s : layer.shapes) {
+                    if (s.kind == ShapeKind::ShadedRegion && computeShapeBounds(s).intersects(rect))
+                        drawShape(painter, s);
+                }
+                for (const auto& s : layer.strokes) {
+                    if (s.tool == ToolType::Highlighter && strokeBounds(s).intersects(rect))
+                        drawStroke(painter, s, lightHlBg);
+                }
+                for (const auto& s : layer.shapes) {
+                    if (s.kind != ShapeKind::ShadedRegion && computeShapeBounds(s).intersects(rect))
+                        drawShape(painter, s);
+                }
+                for (const auto& s : layer.strokes) {
+                    if (s.tool != ToolType::Highlighter && strokeBounds(s).intersects(rect))
+                        drawStroke(painter, s, lightHlBg);
+                }
+                painter.setRenderHint(QPainter::TextAntialiasing);
+                for (const auto& item : layer.texts) {
+                    if (textBounds(item).intersects(rect))
+                        drawRichTextItem(painter, item, theme.isDark);
+                }
+                painter.restore();
             }
             for (const auto& anchor : document.noteAnchors) {
                 const QRectF badge = noteAnchorBadgeRect(anchor);
@@ -731,6 +735,7 @@ bool exportPagesToPdf(const QString& path, const QVector<PageData>& notebook,
                     }
                 }
             }
+            drawWatermark(painter, sheet.isEmpty() ? rect : sheet, !lightHlBg, mark);
             painter.restore();
         }
         if (!painter.end())

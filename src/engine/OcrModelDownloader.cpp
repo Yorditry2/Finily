@@ -76,8 +76,14 @@ bool OcrModelDownloader::isTrustedModelUrl(const QUrl& url) {
         const QString rawPath = url.path();
         const QString normalizedPath = url.adjusted(QUrl::NormalizePathSegments).path();
         const auto allowedPrefix = [](const QString& p) {
-            return p.startsWith(QLatin1String("/monkt/paddleocr-onnx/"), Qt::CaseInsensitive)
-                || p.startsWith(QLatin1String("/api/resolve-cache/models/monkt/paddleocr-onnx/"), Qt::CaseInsensitive);
+            for (const char* repo : {"monkt/paddleocr-onnx/", "Ji-Ha/TexTeller3-ONNX-dynamic/"}) {
+                const QLatin1String name(repo);
+                if (p.startsWith(QLatin1Char('/') + name, Qt::CaseInsensitive)
+                    || p.startsWith(QLatin1String("/api/resolve-cache/models/") + name, Qt::CaseInsensitive)) {
+                    return true;
+                }
+            }
+            return false;
         };
         return allowedPrefix(rawPath) && allowedPrefix(normalizedPath);
     }
@@ -108,6 +114,31 @@ QString OcrModelDownloader::targetDirForPack(OcrModelPack pack) {
 
 QVector<OcrModelFileSpec> OcrModelDownloader::filesForPack(OcrModelPack pack) {
     if (pack == OcrModelPack::Math) {
+#ifndef Q_OS_ANDROID
+        // Versión fijada: si el archivo publicado cambiara, la huella no coincidiría.
+        const QString base = QStringLiteral(
+            "https://huggingface.co/Ji-Ha/TexTeller3-ONNX-dynamic/resolve/1004f7549431b3974bcdf399cdd22e3e6d93ea78/");
+        return {
+            {QStringLiteral("texteller-3-int8__config.json"), QStringLiteral("config.json"), 1504,
+             QStringLiteral("e21568999b342471b80a410ff45ba6cc8cad0e9cc2266255e8e495ddbefdb6d5"),
+             base + QStringLiteral("config.json")},
+            {QStringLiteral("texteller-3-int8__generation_config.json"), QStringLiteral("generation_config.json"), 162,
+             QStringLiteral("dd9324b35802c9539dd96936d11284f632c55b2375bf8b560e2d25672e202afe"),
+             base + QStringLiteral("generation_config.json")},
+            {QStringLiteral("texteller-3-int8__preprocessor_config.json"), QStringLiteral("preprocessor_config.json"), 307,
+             QStringLiteral("a5ccd1a27b691d7158e93b46c93f0e14085037cd65008cc6ce08f6c47b69b835"),
+             base + QStringLiteral("preprocessor_config.json")},
+            {QStringLiteral("texteller-3-int8__tokenizer.json"), QStringLiteral("tokenizer.json"), 1370259,
+             QStringLiteral("ec4ca954798a092faf6fefcfa47fb5f85d76cdf6ab170b624ae1a683d53dae14"),
+             base + QStringLiteral("tokenizer.json")},
+            {QStringLiteral("texteller-3-int8__encoder_model.onnx"), QStringLiteral("encoder_model.onnx"), 88254758,
+             QStringLiteral("f6757c000c4cda7f6286a999193446b6618735e97cf2b46b8e0d62e51cfc71a8"),
+             base + QStringLiteral("onnx/encoder_model_int8.onnx")},
+            {QStringLiteral("texteller-3-int8__decoder_model.onnx"), QStringLiteral("decoder_model.onnx"), 229322140,
+             QStringLiteral("2590040b23aa50e76af8ad6c211edd34c1ed47439e31fd7b4ff935051b2efcac"),
+             base + QStringLiteral("onnx/decoder_model_merged_int8.onnx")},
+        };
+#else
         return {
             {QStringLiteral("pix2text-mfr-1.5__config.json"),
              QStringLiteral("config.json"),
@@ -140,6 +171,7 @@ QVector<OcrModelFileSpec> OcrModelDownloader::filesForPack(OcrModelPack pack) {
              QStringLiteral("080a3f660f08bc9ebcacdd96e34be6b6400f8c7e62d7cd0dd8251badc37f610b"),
              {}},
         };
+#endif
     }
 
     if (pack == OcrModelPack::TextLatin) {

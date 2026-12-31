@@ -25,7 +25,7 @@ Stroke withPredictedTip(const Stroke& stroke, double zoom);
 bool trimPenHooks(Stroke& stroke, double zoom);
 // Remate al soltar: si el lápiz se levantó en movimiento (un "latigazo"), la presión
 // del último tramo se limita con una rampa para que la punta salga afilada, como con
-// tinta real. Si se levantó despacio, no cambia nada (punta redonda). Solo pluma con
+// tinta real, sin alargar ni acortar el trazo. Si se levantó despacio, no cambia nada (punta redonda). Solo pluma con
 // presión de hardware; devuelve true si cambió algo.
 bool taperPenFlick(Stroke& stroke, double zoom);
 // Pulido opcional al soltar el lápiz: suaviza micro-ondulaciones en curvas preservando

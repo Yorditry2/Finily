@@ -26,6 +26,7 @@ constexpr ToolSpec kBarTools[] = {
     {ToolType::Laser, "laser", "laser", true},
 };
 const QString kElements = QStringLiteral("elements");
+const QString kShow = QStringLiteral("show"); // solo en clase
 
 // Lazo y Mover son otra forma de Tocar; Polilínea, una figura.
 ToolType barToolFor(ToolType tool) {
@@ -50,13 +51,15 @@ EditorToolsBar::EditorToolsBar(CanvasWidget* canvas, QWidget* parent)
     : EditorBar(parent), m_canvas(canvas) {}
 
 QString EditorToolsBar::toolKeyName(ToolType tool) {
+    if (tool == ToolType::Show)
+        return kShow;
     for (const ToolSpec& spec : kBarTools)
         if (spec.tool == barToolFor(tool))
             return QString::fromLatin1(spec.icon);
     return {};
 }
 
-QVector<EditorDropdownItem> EditorToolsBar::toolMenu(ToolType now) {
+QVector<EditorDropdownItem> EditorToolsBar::toolMenu(ToolType now, bool inClass) {
     QVector<EditorDropdownItem> items;
     for (const ToolSpec& spec : kBarTools) {
         if (spec.tool == ToolType::Laser)
@@ -67,6 +70,11 @@ QVector<EditorDropdownItem> EditorToolsBar::toolMenu(ToolType now) {
                 item.label = QString::fromUtf8(tool.name);
         item.checked = spec.tool == barToolFor(now);
         items.append(item);
+    }
+    if (inClass) {
+        EditorDropdownItem show{int(ToolType::Show), tr("Mostrar"), {}, kShow};
+        show.checked = now == ToolType::Show;
+        items.append(show);
     }
     return items;
 }
@@ -111,6 +119,17 @@ QVector<EditorBar::Item> EditorToolsBar::build(bool) {
             items.append(elements);
         }
         items.append(it);
+    }
+    if (m_canvas->isAudienceWatching()) { // siempre azul, como los números de lo que aparece
+        Item show = button(kShow, {}, now == ToolType::Show ? m_pal.selectionBlue : QColor());
+        show.newGroup = true;
+        show.tip = tr("Mostrar: toca en la hoja lo que quieres que aparezca");
+        if (!show.on)
+            show.paint = [blue = m_pal.selectionBlue](QPainter& p, const QRectF& r, bool) {
+                paintUiIcon(&p, QRectF(r.center() - QPointF(11.5, 11.5), QSizeF(23.0, 23.0)), kShow, blue);
+            };
+        show.tap = [this](const QRect&) { emit toolSelected(ToolType::Show); };
+        items.append(show);
     }
     return items;
 }

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/PenLift.h"
 #include "core/Types.h"
 #include "ui/editor/EditorPageThumbs.h"
 #include "ui/editor/EditorTheme.h"
@@ -282,6 +283,7 @@ private:
     bool m_forwarding = false; // el lienzo ya está aquí: este gesto es suyo hasta soltar
     std::vector<std::unique_ptr<QTabletEvent>> m_contact; // apoyos aún sin presión de tinta
     QPointF m_panStartScreen;
+    PenLift m_penLift;
     QPointF m_panStartVp;
 };
 

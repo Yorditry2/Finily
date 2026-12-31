@@ -1,5 +1,7 @@
 #pragma once
 
+#include "core/CameraTravel.h"
+#include "core/PenLift.h"
 #include "core/Types.h"
 #include "engine/InkEngine.h"
 #include "engine/LiveStroke.h"
@@ -81,6 +83,7 @@ struct SelectionStyle {
     std::optional<QString> label;
     std::optional<QColor> fillColor;
     std::optional<ShadePattern> fillPattern;
+    std::optional<double> opacity; // solo si lo elegido son resaltados
 };
 
 // Dónde va un apunte nuevo: en su hoja salvo que quepa holgado en otra, siempre en la suya o con los demás.
@@ -257,6 +260,7 @@ public:
     bool moveLayer(int fromIndex, int toIndex);
     bool mergeLayerDown(const QString& layerId);
     int layerItemCount(const QString& layerId) const;
+    QPixmap layerThumb(const QString& layerId, const QSize& size, double dpr) const;
     void releasePull();
     bool isPulled() const { return !m_pullShown.isNull(); }
     void setCustomSwatchColor(ToolType tool, const QColor& color, bool live = false);
@@ -355,6 +359,18 @@ public:
     bool isDraggingAudienceZoom() const { return m_mode == InteractionMode::ZoomDrag; }
     QRectF audienceZoom() const; // con la forma de su ventana y sin salirse de la hoja; vacío si ven todo
     void setAudienceAspect(double aspect) { m_audienceAspect = aspect; }
+    // Escenas de la página: por dónde va la clase (CanvasScenes.cpp).
+    const QVector<QRectF>& scenes() const { return m_doc.currentPage().scenes; }
+    int currentScene() const { return m_scene; } // la que ven los alumnos; -1, la hoja entera o la lupa
+    bool goToScene(int index); // -1: la hoja entera. Sin alumnos solo mueve la vista del profesor
+    void addSceneFromView();   // lo que está viendo el profesor
+    void removeScene(int index);
+    void moveScene(int from, int to);
+    // Preparando, encerrar una parte de la hoja la añade; tocar una escena la elige para moverla o agrandarla.
+    void setPreparingScenes(bool on);
+    bool isPickingScenes() const;
+    int focusedScene() const;
+    QRectF settledSheetWorldRect() const; // como currentSheetWorldRect, pero adonde va a llegar la vista
     // Pasos de la página: lo marcado aparece a los alumnos cuando el profesor quiere (CanvasSteps.cpp).
     bool selectionHasStep() const;
     void toggleSelectionStep();
@@ -409,6 +425,8 @@ public:
     bool insertStickerTemplate(const QString& stickerId, StickerStyle style, const QPointF* screenDrop = nullptr);
     bool insertLatexFormula(const QString& latex, const QPointF* screenDrop = nullptr);
     bool insertSeal(const QString& text, const QColor& color);
+    bool saveSelectionAsSeal();                      // en «Mis sellos», tal como está escrito
+    bool insertSavedSeal(const QString& preview);    // el dibujo que lo representa (savedSeals)
     QColor inkColor() const { return m_color; }
     double strokeSize() const { return m_size; }
     LinePattern linePattern() const { return m_linePattern; }
@@ -500,6 +518,8 @@ public:
     void deleteSelection();
     void duplicateSelection();
     bool copySelection();
+    PageData selectedItems() const;
+    bool placeItems(const PageData& items, const QPointF& center);
     void cutSelection();
     void groupSelection();
     void ungroupSelection();
@@ -630,6 +650,7 @@ signals:
     void contentRepainted();
     void stepShown(int step);
     void stepsChanged();
+    void scenesChanged();
     void audienceZoomChanged();
     void stepFocused();
 
@@ -674,7 +695,6 @@ private:
         StepPick,  // preparando: tocar o encerrar lo siguiente
         ZoomMark,  // marcando qué parte se acerca a los alumnos
         ZoomDrag,  // el marco de lo que se acerca a los alumnos
-        RevealTap  // sobre algo por mostrar: si no se arrastra, lo muestra
     };
 
     QSize availableViewportSize() const {
@@ -771,6 +791,8 @@ private:
     void moveLassoTransform(const QPointF& world);
     void moveImageTransform(const QPointF& world, Qt::KeyboardModifiers mods = Qt::NoModifier);
     void resizeAutoAngles(const ShapeItem& dragged, const QPointF& world);
+    bool eraseAngleAt(const QPointF& worldPos, bool starting);
+    const ShapeItem* autoAngleAt(const QPointF& world) const;
     void moveShapeEdit(const QPointF& world, Qt::KeyboardModifiers mods = Qt::NoModifier);
     void moveShapeCreate(const QPointF& world, Qt::KeyboardModifiers mods);
     void moveFreehandStroke(const QPointF& world, double pressure, double tiltX, double tiltY,
@@ -781,6 +803,7 @@ private:
     void finishAutoGeometry(const ShapeItem& pulseShape);
     void eraseArea();
     void eraseMedia(const QPointF& world, bool area);
+    void trimHighlights(const QPointF& from, const QPointF& to);
     void applyEraseAt(const QPointF& worldPos, bool trimToIntersections = false);
     bool removeCalcResultsForStrokes(const QSet<QString>& removedStrokeIds,
                                      QRectF* erasedArea = nullptr);
@@ -841,6 +864,7 @@ private:
     QVariantAnimation* m_zoomAnimation = nullptr;
     Viewport m_zoomStart;
     Viewport m_zoomTarget;
+    std::optional<CameraTravel> m_travel; // la animación va de una parte de la hoja a otra
     QVariantAnimation* m_shapePulseAnimation = nullptr;
     double m_shapePulseAlpha = 0.0;
     ShapeItem m_shapePulseShape;
@@ -993,6 +1017,7 @@ private:
     bool m_uiDarkMode = false;
     bool m_eraserOnlyHighlight = false;
     EraserTargets m_eraserTargets;
+    std::optional<QPointF> m_eraseAngleFrom; // el gesto del borrador empezó en un ángulo
     LassoTargetFilter m_lassoFilter;
     ToolStrokeBank m_penBank;
     int m_inkOwner = -1; // de quién son ahora los tamaños y el color de m_penBank
@@ -1037,6 +1062,7 @@ private:
     QVector<PendingTabletSample> m_tabletPendingSamples;
     int m_tabletLiftRun = 0;          // muestras seguidas sin presión con la punta "apoyada"
     QPointF m_lastTipScreenPos;       // última posición con contacto real
+    PenLift m_penLift;
     double m_tabletPeakPressure = 0.0; // presión máxima del trazo en curso
     bool m_inTabletProximity = false;
     bool m_hasHoverScreenPos = false;
@@ -1238,12 +1264,31 @@ private:
     QPointF zoomGripSpot(ZoomGrip grip) const; // en pantalla
     ZoomGrip zoomGripAt(const QPointF& screen) const;
     void finishZoomMark(const QPointF& world);
+    QRectF markedArea(const QPointF& world) const;
+    QRectF framed(QRectF area) const; // con la forma de la ventana de los alumnos y sin salirse de la hoja
+    QRectF gripFrame() const;         // el marco con asas
+    int m_scene = -1, m_sceneNext = 0, m_sceneFocus = -1;
+    int m_stagePage = -1; // de qué página son el acercamiento y la escena de ahora
+    bool m_preparingScenes = false;
+    QRectF freeArea() const; // en pantalla
+    QRectF freeAreaIn(const Viewport& vp) const;
+    Viewport viewportShowing(const QRectF& world) const;
+    Viewport wholeViewport() const;
+    void travelTo(const Viewport& wanted);
+    void showTravel(double t);
+    void changeScenes(const QVector<QRectF>& to, int focus);
+    void finishSceneMark(const QPointF& world);
+    void finishSceneDrag(int index);
+    int sceneOf(const QRectF& bounds) const;
+    bool hasPendingIn(int scene) const;
+    bool nextInScenes();
+    bool previousInScenes();
+    bool hideLastShown();
+    void drawScenes(QPainter& p) const;
     void dragAudienceZoom(const QPointF& world);
     void drawAudienceZoom(QPainter& p) const;
     void drawMarquee(QPainter& p) const;
     int m_audienceRun = 0;
-    int m_tapStep = 0;
-    QPointF m_tapScreen;
     template <class Visit>
     void forEachItem(Visit visit) const;
     QMap<int, QRectF> pageSteps() const; // cada paso y lo que ocupa
@@ -1257,6 +1302,19 @@ private:
     void assignSteps(StepOf stepOf);
     void renumberSteps(const QHash<int, int>& to);
     void finishStepPick(const QPointF& world);
+    int pendingStepAt(const QPointF& world) const;
+    // Lo recién mostrado se dibuja también delante del profesor, encima de lo tenue.
+    struct Appearing { int step; QElapsedTimer since; bool done = false; };
+    QVector<Appearing> m_appearing;
+    int m_appearingPage = -1;
+    QTimer m_appearFrames;
+    bool isAppearing(int step) const {
+        return m_appearingPage == currentPageIndex()
+            && std::any_of(m_appearing.cbegin(), m_appearing.cend(), [step](const Appearing& a) { return a.step == step; });
+    }
+    void startAppearing(int step);
+    void tickAppearing();
+    void drawAppearing(QPainter& p);
     bool m_preparingSteps = false;
     int m_focusStep = 0;
     QPointF m_pickFrom, m_pickTo; // en la hoja
@@ -1265,7 +1323,7 @@ private:
     template <class Draw>
     void drawByStep(QPainter& p, int step, const Draw& draw) const {
         const double before = p.opacity();
-        if (isStepPending(step))
+        if (isStepPending(step) || isAppearing(step))
             p.setOpacity(before * 0.3);
         draw();
         p.setOpacity(before);
@@ -1280,6 +1338,14 @@ private:
     bool isLayerEditable(const QString& layerId) const;
     double layerOpacity(const QString& layerId) const;
     bool isActiveLayerEditable() const;
+    void tellOtherLayer(const QPointF& world);
+    template <class Visit>
+    void forEachItemLayer(Visit visit) const {
+        for (const auto& i : m_doc.images()) visit(i.id, i.layerId);
+        for (const auto& s : m_doc.shapes()) visit(s.id, s.layerId);
+        for (const auto& s : m_doc.strokes()) visit(s.id, s.layerId);
+        for (const auto& t : m_doc.texts()) visit(t.id, t.layerId);
+    }
     void pruneSelectionForHiddenOrLockedLayers();
 
     // Dual-layer backing cache for <0.5ms live drawing latency

@@ -51,7 +51,8 @@ private:
 };
 
 // Motor neuronal offline de reconocimiento de fórmulas manuscritas a LaTeX
-// (ONNX Runtime cargado dinámicamente con QLibrary + breezedeus/pix2text-mfr-1.5).
+// (ONNX Runtime cargado dinámicamente con QLibrary). En PC lee TexTeller 3; en tabletas, por memoria,
+// pix2text-mfr-1.5.
 class MathOcrEngine {
 public:
     static MathOcrEngine& instance();
@@ -66,6 +67,9 @@ public:
 
     static QImage rasterizeStrokesForOcr(const QVector<Stroke>& strokes,
                                          const QSet<QString>& selectedIds);
+    // Encuadre de TexTeller: renglón entero, letra sin deformar y arriba a la izquierda.
+    static QImage rasterizeStrokesForLines(const QVector<Stroke>& strokes,
+                                           const QSet<QString>& selectedIds);
     // Variante con trazo ligeramente más lleno y encuadre ajustado (reintento SmartCalc).
     static QImage rasterizeStrokesForOcrTight(const QVector<Stroke>& strokes,
                                               const QSet<QString>& selectedIds);
@@ -98,6 +102,7 @@ private:
     MathOcrEngine(const MathOcrEngine&) = delete;
     MathOcrEngine& operator=(const MathOcrEngine&) = delete;
 
+    QImage imageForModel(const QVector<Stroke>& strokes, const QSet<QString>& ids);
     MathOcrResult recognizeImageInternal(const QImage& image, bool fastMode);
 
     struct Impl;

@@ -257,6 +257,10 @@ bool CanvasWidget::tryBeginSelectTool(const QPointF& world) {
         startShapeEdit(shape, InteractionMode::ShapeMove);
     };
 
+    if (const auto* angle = autoAngleAt(world)) {
+        selectShape(*angle);
+        return true;
+    }
     for (auto it = shapes.crbegin(); it != shapes.crend(); ++it) {
         if (it->kind != ShapeKind::ShadedRegion && isLayerEditable(it->layerId)
             && hitTestShape(*it, world, tolerance)) {
@@ -322,6 +326,27 @@ bool CanvasWidget::tryBeginSelectTool(const QPointF& world) {
     m_lassoPolygon.append(world);
     update();
     return true;
+}
+
+// Tocar dentro del arco elige el ángulo, no la recta que tiene al lado; justo sobre la recta, la recta.
+const ShapeItem* CanvasWidget::autoAngleAt(const QPointF& world) const {
+    const double zoom = std::max(0.05, m_doc.viewport().zoom);
+    const auto& shapes = m_doc.shapes();
+    const ShapeItem* angle = nullptr;
+    double nearest = 5.0 / zoom;
+    for (const auto& s : shapes) {
+        if (s.baseLayer || !isLayerEditable(s.layerId))
+            continue;
+        if (const double d = autoAngleDistance(s, world); d < nearest) {
+            nearest = d;
+            angle = &s;
+        }
+    }
+    if (angle && std::any_of(shapes.cbegin(), shapes.cend(), [&](const ShapeItem& s) {
+            return s.kind != ShapeKind::ShadedRegion && !isAutoVertexAngle(s) && hitTestShape(s, world, 2.0 / zoom);
+        }))
+        return nullptr;
+    return angle;
 }
 
 void CanvasWidget::setTouchSelectionActive(bool active) {
@@ -419,6 +444,10 @@ bool CanvasWidget::touchTapAt(const QPointF& canvasPos) {
     }
     // 2. Contornos de figuras (sin regiones sombreadas)
     const auto& shapes = m_doc.shapes();
+    if (const auto* angle = selected ? nullptr : autoAngleAt(world)) {
+        pickShape(*angle);
+        selected = true;
+    }
     if (!selected) {
         for (auto it = shapes.crbegin(); it != shapes.crend(); ++it) {
             if (!it->baseLayer && isLayerEditable(it->layerId)
@@ -562,8 +591,10 @@ void CanvasWidget::selectAll() {
     if (m_polylineActive)
         finishActivePolyline();
     clearSelection();
-    const auto add = [](const auto& items, QSet<QString>& ids) {
+    const auto add = [this](const auto& items, QSet<QString>& ids) {
         for (const auto& item : items) {
+            if (!isLayerEditable(item.layerId))
+                continue;
             if constexpr (requires { item.baseLayer; }) {
                 if (item.baseLayer)
                     continue;

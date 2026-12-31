@@ -68,6 +68,10 @@ bool hitTestStroke(const Stroke& stroke, const QPointF& worldPos, double radius)
 std::optional<QVector<Stroke>> eraseStrokePartially(const Stroke& stroke,
                                                     const QPointF& worldPos,
                                                     double radius);
+// Resaltador continuo: quita solo lo que pisa el borrador al ir de `from` a `to`. Sin valor = no lo toca.
+bool canTrimHighlight(const Stroke& stroke);
+std::optional<QVector<Stroke>> trimHighlight(const Stroke& stroke, const QPointF& from, const QPointF& to,
+                                             double radius);
 void drawStroke(QPainter& painter, const Stroke& stroke, bool lightBackground = false);
 // Nivel de detalle con que se calcula el contorno a ese zoom: mientras no cambie, sirve el guardado.
 int strokeDetailBucket(double zoom);

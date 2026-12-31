@@ -25,6 +25,10 @@ constexpr double kAccelWeight = 0.8;         // peso de la aceleración cuadrát
 constexpr double kRecentMs = 8.0;        // ventana de la velocidad reciente
 constexpr double kRecentSlack = 1.25;    // holgura de la cota de velocidad reciente
 constexpr double kStopLo = 0.15;         // último intervalo / ajuste: <= esto = parada
+constexpr double kFlickTip = 0.2;        // el remate se afila hasta aquí: a cero, la punta se veía retroceder
+constexpr double kLiftWindowMs = 50.0;   // presión reciente con la que se compara la de ahora
+constexpr double kLiftLo = 0.65;         // por debajo de esta parte de ella: levantando, sin adelanto
+constexpr double kLiftHi = 0.95;         // por encima: escribiendo, adelanto completo
 constexpr double kStopHi = 0.45;         // >= esto: sin efecto
 constexpr double kMinSpeedPxMs = 0.04;   // por debajo (px de pantalla/ms) no se predice
 
@@ -323,6 +327,13 @@ QVector<StrokePoint> predictedTipPoints(const Stroke& stroke, double zoom) {
     // en seco sobrepasa más): se adelanta menos de horizonte completo.
     damp *= 1.0 - (1.0 - kFastFraction) * (1.0 - kAccelFractionRelief * accelGain)
                 * smooth01((screenSpeed - 0.30) / 0.60);
+    // Presión en caída: el lápiz se está levantando. El adelanto se recoge antes, para que al soltar
+    // la tinta ya esté donde se queda y no dé un salto atrás.
+    double peak = last.pressure;
+    for (qsizetype i = n - 2; i >= 0 && last.timestampMs - pts[i].timestampMs <= kLiftWindowMs; --i)
+        peak = std::max(peak, pts[i].pressure);
+    if (peak > 0.0)
+        damp *= smooth01((last.pressure / peak - kLiftLo) / (kLiftHi - kLiftLo));
     QPointF end = at(kHorizonMs) * damp;
     const double len = std::hypot(end.x(), end.y());
     if (len * zoom < 0.5) {
@@ -474,46 +485,6 @@ bool taperPenFlick(Stroke& stroke, double zoom) {
         return false;
     }
 
-    // Proyectar una micro-colita balística siguiendo la tangente de salida
-    // para que incluso en tableta sin eventos en el aire el remate salga fino.
-    qsizetype tanStart = pts.size() - 2;
-    double tanWalked = segLen(pts[tanStart], pts.back());
-    const double targetTanWorld = 8.0 / zoom;
-    while (tanStart > 0 && tanWalked < targetTanWorld) {
-        --tanStart;
-        tanWalked += segLen(pts[tanStart], pts[tanStart + 1]);
-    }
-    const double ux = pts.back().x - pts[tanStart].x;
-    const double uy = pts.back().y - pts[tanStart].y;
-    const double uLen = std::hypot(ux, uy);
-    if (uLen > 1e-6) {
-        const double dirX = ux / uLen;
-        const double dirY = uy / uLen;
-        const double extLen = std::min({k * std::clamp(speed * 2.4, 1.8, 4.8) / zoom, baseTotal * 0.14});
-        if (extLen * zoom >= 1.5) {
-            const StrokePoint endPt = pts.back();
-            const double pEnd = std::max(0.05, endPt.pressure);
-            constexpr int kTailPts = 4;
-            const double frac[kTailPts] = {0.28, 0.58, 0.84, 1.0};
-            const double pMul[kTailPts] = {0.62, 0.33, 0.12, 0.0};
-            double prevFrac = 0.0;
-            qint64 tAcc = endPt.timestampMs;
-            for (int ti = 0; ti < kTailPts; ++ti) {
-                StrokePoint sp = endPt;
-                sp.x = endPt.x + dirX * extLen * frac[ti];
-                sp.y = endPt.y + dirY * extLen * frac[ti];
-                sp.pressure = pEnd * pMul[ti];
-                // Tiempo coherente con la velocidad real de salida: la colita no inventa
-                // un pico de velocidad (que adelgazaría el trazo de más).
-                const double stepPx = extLen * (frac[ti] - prevFrac) * zoom;
-                tAcc += std::max<qint64>(1, qint64(std::llround(stepPx / std::max(speed, 0.2))));
-                sp.timestampMs = tAcc;
-                prevFrac = frac[ti];
-                pts.append(sp);
-            }
-        }
-    }
-
     QVector<double> dist(pts.size(), 0.0);
     for (qsizetype i = 1; i < pts.size(); ++i) {
         dist[i] = dist[i - 1] + std::hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
@@ -534,15 +505,11 @@ bool taperPenFlick(Stroke& stroke, double zoom) {
     for (qsizetype i = pts.size() - 1; i >= 0 && total - dist[i] <= taper; --i) {
         const double t = std::clamp((total - dist[i]) / taper, 0.0, 1.0);
         const double s = t * t * (3.0 - 2.0 * t);
-        const double cap = median * s;
+        const double cap = median * (kFlickTip + (1.0 - kFlickTip) * s);
         if (pts[i].pressure > cap) {
             pts[i].pressure = cap;
             changed = true;
         }
-    }
-    if (pts.back().pressure > 0.0) {
-        pts.back().pressure = 0.0;
-        changed = true;
     }
     return changed;
 }

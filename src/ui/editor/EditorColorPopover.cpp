@@ -34,12 +34,14 @@ const char* const kTones[5][8] = {
 };
 
 struct PresetPalette { const char* name; const char* colors[5]; };
-const PresetPalette kPresets[4] = {
+const PresetPalette kPresets[] = {
     {"Papel claro", {"#18181B", "#2563EB", "#DC2626", "#16A34A", "#7C3AED"}},
     {"Pizarra", {"#FFFFFF", "#FACC15", "#4ADE80", "#60A5FA", "#F472B6"}},
     {"Pastel", {"#F87171", "#FB923C", "#2DD4BF", "#60A5FA", "#A78BFA"}},
     {"Marcadores", {"#FACC15", "#4ADE80", "#60A5FA", "#F472B6", "#FB923C"}},
+    {"Crema", {"#292524", "#DC2626", "#2563EB", "#0D9488", "#D97706"}},
 };
+constexpr int kPresetCount = int(std::size(kPresets));
 const QString kUserPaletteKey = QStringLiteral("palettes/custom");
 
 bool sameColor(const QColor& a, const QColor& b) {
@@ -154,7 +156,7 @@ QRectF EditorColorPopover::toneRect(int row, int col) const {
 }
 
 int EditorColorPopover::paletteCount() const {
-    return 4 + (m_userPalette.isEmpty() ? 0 : 1);
+    return kPresetCount + (m_userPalette.isEmpty() ? 0 : 1);
 }
 
 QRectF EditorColorPopover::paletteRowRect(int i) const {
@@ -162,7 +164,7 @@ QRectF EditorColorPopover::paletteRowRect(int i) const {
 }
 
 QVector<QColor> EditorColorPopover::paletteColors(int i) const {
-    if (i >= 4)
+    if (i >= kPresetCount)
         return m_userPalette;
     QVector<QColor> out;
     for (const char* c : kPresets[i].colors)
@@ -256,7 +258,7 @@ void EditorColorPopover::paintEvent(QPaintEvent* event) {
                 continue;
             }
             p.drawText(r.adjusted(14.0, 0.0, 0.0, 0.0), Qt::AlignLeft | Qt::AlignVCenter,
-                       i < 4 ? QString::fromUtf8(kPresets[i].name) : QStringLiteral("Mi paleta"));
+                       i < kPresetCount ? QString::fromUtf8(kPresets[i].name) : QStringLiteral("Mi paleta"));
             for (int k = 0; k < cols.size(); ++k) {
                 p.setPen(QPen(m_pal.panel, 2.0));
                 p.setBrush(cols.at(k));

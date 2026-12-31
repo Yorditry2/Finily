@@ -78,7 +78,8 @@ enum class ToolType {
     Eraser,
     Hand,
     Fill,
-    Select
+    Select,
+    Show // en clase: tocar algo por mostrar lo muestra, y nada se elige ni se mueve
 };
 
 enum class PenTip : int {
@@ -414,6 +415,9 @@ struct Stroke {
     bool downstrokeContrast = false;
     int tipStyle = 0; // Lápiz: 0=Bolígrafo, 1=Pluma, 2=Lápiz grafito, 3=Tiza | Resaltador: 0=Biselado, 1=Redondo, 2=Recto
     QVector<StrokePoint> points;
+    // Resaltado recortado con el borrador: `points` es su borde y aquí empieza cada contorno (el
+    // primero el exterior, los demás huecos). Vacío = trazo normal.
+    QVector<int> contours;
     QRectF bounds;
     QString groupId;
     int step = 0; // en qué paso aparece a los alumnos; 0 = desde el principio
@@ -573,6 +577,7 @@ struct DocumentSnapshot {
     QVector<NoteAnchor> noteAnchors;
     QVector<PageLayer> layers;
     QString activeLayerId;
+    QVector<QRectF> scenes;
 };
 
 struct Viewport {
@@ -598,6 +603,7 @@ struct PageData {
     QRectF notesSheetRect;                // Tamaño fijo de hoja (igual al PDF origen) para que no sea pizarra infinita
     QVector<PageLayer> layers;            // Vacío = una única capa implícita (retrocompatible)
     QString activeLayerId;
+    QVector<QRectF> scenes; // partes de la hoja por las que va la clase, en su orden
     QVector<int> shownSteps; // pasos ya mostrados, en orden; no se guarda
     int shownRun = 0;        // a qué clase corresponden: en la siguiente ya no cuentan
 };

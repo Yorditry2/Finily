@@ -10,6 +10,10 @@ namespace finily {
 // and Axes uses a rectangle with four independently draggable corner handles.
 QRectF computeShapeBounds(const ShapeItem& shape);
 QVector<QPointF> getShapeHandles(const ShapeItem& shape);
+// Ángulo automático: distancia al arco o a su relleno (0 dentro); infinito si no es uno.
+double autoAngleDistance(const ShapeItem& shape, const QPointF& point);
+// Cambia el tamaño de un ángulo automático sin que se salga de sus dos lados.
+bool setAutoAngleArm(ShapeItem& angle, const QVector<ShapeItem>& shapes, double arm);
 void applyHandleDrag(ShapeItem& shape,int handleIndex,const QPointF& newWorldPos);
 // Reglas de las figuras con nombre (FigureRules.cpp).
 constexpr int kFreeQuad = 6, kFreePolygon = 0; // variantes que mueven cada vértice por su cuenta
@@ -36,6 +40,10 @@ int hitTestResizeHandle(const ShapeItem& shape, QPointF point, double zoom);
 bool hitTestShape(const ShapeItem& shape,const QPointF& worldPos,double tolerance);
 int hitTestHandle(const ShapeItem& shape,const QPointF& worldPos,double handleRadiusWorld);
 void drawShape(QPainter& painter,const ShapeItem& shape);
+// Una figura trazándose: cuánto recorre el lápiz (0 si no tiene contorno: solo asoma), y la figura con parte recorrida
+// y con lo que no es contorno (relleno, flechas, medidas) a medio salir; la curva de unos ejes sale de izquierda a derecha.
+double shapeInkLength(const ShapeItem& shape);
+void drawShapeTraced(QPainter& painter, const ShapeItem& shape, double inkLength, double rest);
 // Imagen suelta o sticker con su giro, volteo, opacidad y esquinas.
 void drawImageItem(QPainter& painter, const ImageItem& image, const QImage& pixels);
 void drawSelectionFrame(QPainter& painter, const QPolygonF& outline, double zoom);
@@ -62,6 +70,8 @@ std::optional<ShapeItem> shadedRegionAt(const QPointF& point, const QVector<Shap
 std::optional<ShapeItem> shadedRegionForShape(const ShapeItem& shape, const QColor& color, ShadePattern pattern);
 void initializeShapeLinks(QVector<ShapeItem>& shapes);
 void attachNewShape(QVector<ShapeItem>& shapes);
+// Quita los ángulos que se quedaron sin uno de sus lados. Un relleno no es un lado.
+void removeOrphanAngles(QVector<ShapeItem>& shapes, const QVector<ShapeItem>& removed, double zoom);
 bool updateShapeLinks(QVector<ShapeItem>& shapes, const QVector<ShapeItem>& original,
                       const QSet<QString>& edited);
 std::optional<ShapeItem> recognizeFreehandShape(const Stroke& stroke, const AutoShapeOptions& opts = {});

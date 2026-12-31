@@ -81,6 +81,10 @@ add_library(finily_engine STATIC
     src/engine/StoreCatalog.cpp
     src/engine/FormulaCatalog.h
     src/engine/FormulaCatalog.cpp
+    src/engine/PageLayers.h
+    src/engine/PageLayers.cpp
+    src/engine/Watermark.h
+    src/engine/Watermark.cpp
     src/engine/SealLibrary.h
     src/engine/SealLibrary.cpp
     src/engine/UpdateManager.h
@@ -95,6 +99,8 @@ add_library(finily_engine STATIC
     src/engine/OnnxRuntimeLoader.cpp
     src/engine/OcrModelDownloader.h
     src/engine/OcrModelDownloader.cpp
+    src/engine/CachedFormulaDecoder.h
+    src/engine/CachedFormulaDecoder.cpp
     src/engine/MathOcrEngine.h
     src/engine/MathOcrEngine.cpp
     src/engine/TextOcrEngine.h
@@ -109,6 +115,8 @@ add_library(finily_engine STATIC
     src/engine/AudioNotesStore.cpp
     src/platform/AudioSession.h
     src/platform/AudioSession.cpp
+    third_party/Clipper2/src/clipper.engine.cpp
+    third_party/Clipper2/src/clipper.offset.cpp
 )
 
 if(ANDROID)
@@ -117,6 +125,7 @@ if(ANDROID)
     target_link_libraries(finily_engine PRIVATE Qt6::GuiPrivate)
 endif()
 target_include_directories(finily_engine PUBLIC src)
+target_include_directories(finily_engine SYSTEM PRIVATE third_party/Clipper2/include)
 target_link_libraries(finily_engine PUBLIC Qt6::Core Qt6::Gui Qt6::Network Qt6::Pdf Qt6::Svg)
 target_link_libraries(finily_engine PRIVATE finily_microtex)
 
@@ -168,6 +177,7 @@ set(FINILY_APP_SOURCES
     src/ui/CanvasNotes.cpp
     src/ui/CanvasSelection.cpp
     src/ui/CanvasSteps.cpp
+    src/ui/CanvasScenes.cpp
     src/ui/GpuCanvasSurface.h
     src/ui/GpuCanvasSurface.cpp
     src/ui/AudienceView.h
@@ -183,6 +193,7 @@ set(FINILY_APP_SOURCES
     src/ui/FileDialogs.h
     src/ui/FileDialogs.cpp
     src/ui/TouchInput.h
+    src/ui/PenLiftFilter.cpp
     src/ui/TouchInput.cpp
     src/ui/ToolShortcuts.h
     src/ui/editor/EditorTheme.h
@@ -373,6 +384,7 @@ elseif(UNIX AND NOT APPLE)
          "${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts/*-OFL.txt")
     install(FILES LICENSE ${FINILY_FONT_LICENSES} DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/finily)
     install(FILES third_party/MicroTeX/LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/finily RENAME MicroTeX-LICENSE.txt)
+    install(FILES third_party/Clipper2/LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/finily RENAME Clipper2-LICENSE.txt)
     install(FILES third_party/MicroTeX/res/lm-math/README DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/finily RENAME LatinModernMath-LICENSE.txt)
 endif()
 
@@ -425,7 +437,7 @@ if(FINILY_BUILD_TESTS)
     set_target_properties(test_gpu_canvas PROPERTIES AUTOMOC ON)
     # El lienzo real, con los objetos ya compilados de la app (sin compilarlos otra vez).
     get_target_property(FINILY_APP_LIBS finily LINK_LIBRARIES)
-    foreach(name test_canvas_paint test_touch_input test_welcome test_tablet_welcome)
+    foreach(name test_canvas_paint test_touch_input test_welcome test_tablet_welcome test_pen_release test_angles)
         finily_add_test(${name} tests/${name}.cpp)
         target_sources(${name} PRIVATE $<FILTER:$<TARGET_OBJECTS:finily>,EXCLUDE,/src/main\\.cpp|/src/dev/>)
         target_link_libraries(${name} PRIVATE ${FINILY_APP_LIBS})

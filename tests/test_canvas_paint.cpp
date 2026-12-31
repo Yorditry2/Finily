@@ -27,6 +27,10 @@
 #include "engine/PdfPageCache.h"
 #include "ui/editor/EditorExportSheet.h"
 #include "ui/editor/EditorLayersPopover.h"
+#include <QPdfDocument>
+#include "engine/Watermark.h"
+#include "engine/SealLibrary.h"
+#include "engine/PdfEngine.h"
 #include "ui/editor/EditorPagesPopover.h"
 #include "ui/editor/EditorMagnifier.h"
 #include "ui/editor/EditorPaperSheet.h"
@@ -68,6 +72,11 @@ using namespace finily::test;
 
 // El lienzo repinta solo lo que cambia. Estas pruebas vigilan las dos mitades del trato: que no se
 // redibuje todo (era el tirón al empezar a escribir) y que se vea igual que redibujándolo todo.
+static void shoot(QWidget& w, const char* name) {
+    if (const QByteArray dir = qgetenv("FINILY_SHOTS"); !dir.isEmpty())
+        w.grab().save(QString::fromLocal8Bit(dir) + QLatin1Char('/') + QLatin1String(name) + QStringLiteral(".png"));
+}
+
 class TestCanvasPaint : public QObject {
     Q_OBJECT
 
@@ -919,6 +928,101 @@ private slots:
         QCOMPARE(restored.toolWidths(ToolType::Eraser), (std::array<double,3>{12., 7., 115.}));
     }
 
+    // Uso real del resaltador: apoyar, quedarse quieto, arrastrar, soltar; con cada punta, ratón y lápiz.
+    void highlighterStartsStillAndMoves() {
+        const ScopedTestPaths paths;
+        CanvasWidget c;
+        c.newDocument();
+        c.resize(900, 640);
+        c.show();
+        c.setTool(ToolType::Highlighter);
+        const QPointingDevice device(QStringLiteral("lápiz"), 7, QInputDevice::DeviceType::Stylus,
+                                     QPointingDevice::PointerType::Pen,
+                                     QInputDevice::Capability::Position | QInputDevice::Capability::Pressure, 1, 1);
+        const auto pen = [&](QEvent::Type type, QPointF at) {
+            QTabletEvent e(type, &device, at, c.mapToGlobal(at), 0.5, 0, 0, 0, 0, 0, Qt::NoModifier,
+                           Qt::LeftButton, type == QEvent::TabletRelease ? Qt::NoButton : Qt::LeftButton);
+            QApplication::sendEvent(&c, &e);
+        };
+        for (const int tip : {0, 1, 2}) {
+            c.setHighlighterTip(tip);
+            for (const double travel : {0.0, 0.01, 1.0, 300.0}) {
+                for (const bool stylus : {false, true}) {
+                    const auto send = [&](int phase, QPointF at) {
+                        if (stylus)
+                            pen(phase == 0 ? QEvent::TabletPress : phase == 1 ? QEvent::TabletMove : QEvent::TabletRelease, at);
+                        else
+                            mouse(c, phase == 0 ? QEvent::MouseButtonPress : phase == 1 ? QEvent::MouseMove
+                                                                                       : QEvent::MouseButtonRelease, at);
+                        c.grab();
+                    };
+                    const QPointF from(200, 150 + tip * 100);
+                    send(0, from);
+                    for (int i = 0; i < 4; ++i)
+                        send(1, from);
+                    for (int i = 1; i <= 12; ++i)
+                        send(1, from + QPointF(travel * i / 12, 0));
+                    send(2, from + QPointF(travel, 0));
+                }
+            }
+        }
+        QVERIFY(c.pageDataAt(0)->strokes.size() >= 6);
+    }
+
+    // Con el lienzo real y ampliado: el borrador recorta el borde del resaltado, lo que queda en
+    // pantalla es lo mismo que un repintado entero, y deshacer lo devuelve igual.
+    void highlightTrimAndUndo() {
+        const ScopedTestPaths paths;
+        CanvasWidget c;
+        c.newDocument(); // sin lo que dejó guardado otra prueba
+        c.resize(900, 640);
+        c.show();
+        const auto drag = [&](QPointF a, QPointF b) {
+            mouse(c, QEvent::MouseButtonPress, a);
+            for (int i = 1; i <= 40; ++i)
+                mouse(c, QEvent::MouseMove, a + (b - a) * (i / 40.0));
+            mouse(c, QEvent::MouseButtonRelease, b);
+        };
+        const auto shot = [&] {
+            const QImage quick = c.grab().toImage();
+            const Viewport at = c.currentViewport();
+            c.setViewport({at.x, at.y, at.zoom * 2.0}); // ir y volver obliga a repintarlo todo
+            c.grab();
+            c.setViewport(at);
+            return std::pair(quick, c.grab().toImage());
+        };
+        c.setTool(ToolType::Highlighter);
+        c.setStrokeSize(30);
+        drag({200, 300}, {700, 300});
+        QCOMPARE(c.pageDataAt(0)->strokes.size(), 1);
+        const Viewport vp = c.currentViewport();
+        Viewport closer = vp;
+        closer.zoom = vp.zoom * 3.0;
+        closer.x = 450 - (450 - vp.x) * 3.0;
+        closer.y = 300 - (300 - vp.y) * 3.0;
+        c.setViewport(closer);
+        const QImage before = shot().second;
+
+        c.setTool(ToolType::Eraser);
+        c.setEraserMode(EraserMode::Partial);
+        c.setEraserSize(6);
+        const double top = 300 - 15 * vp.zoom * 3.0;
+        drag({10, top}, {890, top + 3});
+        QCOMPARE(c.pageDataAt(0)->strokes.size(), 1); // no parte la franja
+        QVERIFY(!c.pageDataAt(0)->strokes.first().contours.isEmpty());
+        mouse(c, QEvent::MouseMove, {5, 630}); // aparta el cursor del borrador
+        const auto [quick, full] = shot();
+        QCOMPARE(quick, full);
+        QCOMPARE(quick.pixel(450, 300), before.pixel(450, 300));
+        QVERIFY(quick.pixel(450, int(top) + 5) != before.pixel(450, int(top) + 5));
+
+        c.undo();
+        QVERIFY(c.pageDataAt(0)->strokes.first().contours.isEmpty());
+        const auto [undone, undoneFull] = shot();
+        QCOMPARE(undone, undoneFull);
+        QCOMPARE(undone, before);
+    }
+
     void filteredErase() {
         const ScopedTestPaths paths;
         NotebookDocument doc;
@@ -1132,8 +1236,15 @@ private slots:
         // Tocar el segundo lo adelanta, sin dejar ningún punto escrito.
         const auto count = [&] { return c.pageDataAt(0)->strokes.size(); };
         const auto written = count();
-        mouse(c, QEvent::MouseButtonPress, {300, 300});
-        mouse(c, QEvent::MouseButtonRelease, {300, 300});
+        const ToolType writing = c.tool();
+        for (const ToolType tool : {ToolType::Select, ToolType::Lasso, ToolType::Show}) { // solo Mostrar muestra
+            QVERIFY(c.isStepPending(2));
+            c.setTool(tool);
+            mouse(c, QEvent::MouseButtonPress, {300, 300});
+            mouse(c, QEvent::MouseButtonRelease, {300, 300});
+        }
+        c.clearSelection();
+        c.setTool(writing);
         QCOMPARE(count(), written);
         QVERIFY(c.isStepPending(1) && !c.isStepPending(2));
         QTest::qWait(90);
@@ -1462,50 +1573,616 @@ private slots:
         QVERIFY(c.canOrderSteps());
     }
 
-    // El botón que vuelve al lápiz, con el lápiz ya en la mano y en clase, saca el siguiente paso.
-    void penButtonShowsTheNextStep() {
+    // Una clase por escenas: «Siguiente» saca lo de cada una y viaja a la próxima; su vista y la del profesor van juntas.
+    void classGoesSceneByScene() {
+        const ScopedTestPaths paths;
+        QWidget window;
+        window.resize(1200, 760);
+        CanvasWidget c(&window);
+        c.resize(window.size());
+        NotebookDocument made;
+        made.resetNew();
+        const auto line = [](double x, double y, int step) {
+            ShapeItem s = makeShape(ShapeKind::Line, {{x, y}, {x + 100, y}});
+            s.step = step;
+            return s;
+        };
+        // Un título suelto, dos escenas lejos una de otra, y una conclusión fuera de las dos.
+        made.shapes() = {line(800, 20, 1), line(200, 200, 2), line(1500, 900, 3), line(1500, 950, 4), line(800, 1300, 5)};
+        const QString path = paths.path(QStringLiteral("escenas.finily"));
+        QVERIFY(made.saveToFile(path, {}) && c.loadFromFile(path));
+        FloatingToolbar bar(&c, &window);
+        bar.resize(window.size());
+        window.show();
+        c.setPageFormat(PageFormat::Infinite);
+        const auto drag = [&](QPointF a, QPointF b) { // en la hoja
+            a = c.worldToScreen(a), b = c.worldToScreen(b);
+            mouse(c, QEvent::MouseButtonPress, a);
+            for (int i = 1; i <= 10; ++i)
+                mouse(c, QEvent::MouseMove, a + (b - a) * (i / 10.0));
+            mouse(c, QEvent::MouseButtonRelease, b);
+        };
+
+        // Preparar: una guardando lo que se ve, la otra encerrándola.
+        bar.setStepsPanelOpen(true);
+        auto* panel = bar.findChild<QWidget*>("stepsPanel");
+        auto* tabs = panel->findChild<EditorSegControl*>();
+        QTest::mouseClick(tabs, Qt::LeftButton, {}, QPoint(tabs->width() * 3 / 4, tabs->height() / 2));
+        QVERIFY(c.isPickingScenes() && !c.isPickingSteps());
+        c.setViewport({100.0, 0.0, 1.5});
+        c.addSceneFromView();
+        QCOMPARE(c.scenes().size(), 1);
+        QVERIFY(c.scenes()[0].contains(QPointF(250, 200)));
+        QVERIFY(qAbs(c.scenes()[0].width() / c.scenes()[0].height() - 16.0 / 9.0) < 1e-6);
+        c.setViewport({-300.0, -200.0, 0.6});
+        drag({1350, 800}, {1700, 1000});
+        QCOMPARE(c.scenes().size(), 2);
+        const QRectF second = c.scenes()[1];
+        QVERIFY(second.contains(QRectF(1350, 800, 350, 200)));
+        drag(second.bottomRight(), second.bottomRight() + QPointF(80, 45)); // la esquina la agranda
+        QVERIFY(c.scenes()[1].width() > second.width() + 70.0);
+        c.undo();
+        QVERIFY(qAbs(c.scenes()[1].width() - second.width()) < 1e-6);
+        c.moveScene(1, 0);
+        QCOMPARE(c.scenes()[0], second);
+        c.undo();
+        QCOMPARE(c.scenes()[1], second);
+        c.removeScene(0);
+        QCOMPARE(c.scenes().size(), 1);
+        c.undo();
+        QCOMPARE(c.scenes().size(), 2);
+        QCOMPARE(c.pageDataAt(0)->shapes.size(), 5);
+        const QString copy = paths.path(QStringLiteral("copia.finily")); // se guarda en el cuaderno
+        QVERIFY(c.saveToFile(copy, true, true));
+        CanvasWidget reopened;
+        QVERIFY(reopened.loadFromFile(copy));
+        QCOMPARE(reopened.scenes(), c.scenes());
+        bar.setStepsPanelOpen(false);
+        QVERIFY(!c.isPickingScenes());
+
+        // La clase.
+        auto* view = new AudienceView(&c);
+        view->resize(1280, 720);
+        view->show();
+        const auto arrives = [&] { // el profesor ve entera la escena
+            QTest::qWait(1100);
+            const QRectF seen(c.screenToWorld({0, 0}), c.screenToWorld({double(c.width()), double(c.height())}));
+            return c.currentScene() < 0 || seen.contains(c.scenes()[c.currentScene()]);
+        };
+        const auto shown = [&] {
+            int n = 0;
+            for (int step = 1; step <= 5; ++step)
+                n += c.isStepPending(step) ? 0 : 1;
+            return n;
+        };
+        const auto at = [&] { return QPair(c.currentScene(), shown()); };
+        QCOMPARE(at(), QPair(-1, 0));
+        const QVector<QPair<int, int>> plan{{-1, 1}, {0, 1}, {0, 2}, {1, 2}, {1, 3}, {1, 4}, {-1, 5}};
+        for (const auto& stop : plan) {
+            QVERIFY(c.showNextStep());
+            QCOMPARE(at(), stop);
+            QVERIFY(arrives());
+            QCOMPARE(c.audienceZoom(), stop.first < 0 ? QRectF() : c.scenes()[stop.first]);
+        }
+        QVERIFY(!c.showNextStep()); // ya se puede pasar de página
+        for (qsizetype i = plan.size() - 2; i >= 0; --i) { // y hacia atrás, lo mismo al revés
+            QVERIFY(c.hideLastStep());
+            if (at() == QPair(-1, 4)) // la conclusión se esconde antes de volver
+                QVERIFY(c.hideLastStep());
+            QCOMPARE(at(), plan[i]);
+        }
+        QVERIFY(c.hideLastStep());
+        QCOMPARE(at(), QPair(-1, 0));
+        QVERIFY(!c.hideLastStep());
+
+        // Ver toda la hoja a media escena y seguir donde iba; deshacer un trazo no saca de la escena.
+        QVERIFY(c.showNextStep() && c.showNextStep());
+        QCOMPARE(at(), QPair(0, 1));
+        QVERIFY(arrives());
+        c.setTool(ToolType::Pen);
+        drag({230, 230}, {300, 240});
+        QCOMPARE(c.pageDataAt(0)->strokes.size(), 1);
+        c.undo();
+        QCOMPARE(at(), QPair(0, 1));
+        QVERIFY(!c.audienceZoom().isEmpty());
+        c.toggleAudienceZoom();
+        QCOMPARE(at(), QPair(-1, 1));
+        QVERIFY(c.showNextStep());
+        QCOMPARE(at(), QPair(0, 1));
+
+        // Escribir antes de llegar deja la vista donde iba a parar.
+        QVERIFY(c.goToScene(1));
+        QTest::qWait(60);
+        mouse(c, QEvent::MouseButtonPress, {600, 400});
+        mouse(c, QEvent::MouseButtonRelease, {600, 400});
+        const QRectF seen(c.screenToWorld({0, 0}), c.screenToWorld({double(c.width()), double(c.height())}));
+        QVERIFY(seen.contains(c.scenes()[1]));
+        c.hideAllSteps();
+        QCOMPARE(at(), QPair(-1, 0));
+
+        // Por el camino nunca se ve nada negro.
+        QTest::qWait(1100);
+        QVERIFY(c.goToScene(0));
+        QTest::qWait(1100);
+        QVERIFY(c.goToScene(1));
+        for (int i = 0; i < 12; ++i) {
+            QTest::qWait(70);
+            const QImage img = view->grab().toImage();
+            if (const QByteArray dir = qgetenv("FINILY_SHOTS"); !dir.isEmpty())
+                img.save(QString::fromLocal8Bit(dir) + QStringLiteral("/viaje-%1.png").arg(i, 2, 10, QLatin1Char('0')));
+            for (const QPoint at : {QPoint(3, 3), QPoint(1276, 3), QPoint(3, 716), QPoint(1276, 716), QPoint(640, 30)})
+                QVERIFY(qAbs(qGray(img.pixel(at)) - qGray(c.paperColor().rgb())) < 60);
+        }
+        view->close();
+    }
+
+    // Con Mostrar, tocar enseña lo que falta aunque la mano se mueva; nada se elige, se mueve ni se dibuja.
+    // Los botones del lápiz solo cambian de herramienta.
+    void showToolOnlyShows() {
+        const ScopedTestPaths paths;
+        QWidget window;
+        window.resize(1200, 760);
+        CanvasWidget c(&window);
+        c.resize(window.size());
+        FloatingToolbar bar(&c, &window);
+        bar.resize(window.size());
+        window.show();
+        NotebookDocument made;
+        made.resetNew();
+        made.shapes() = {makeShape(ShapeKind::Line, {{100, 100}, {300, 100}}), makeShape(ShapeKind::Line, {{100, 300}, {300, 400}})};
+        made.shapes()[0].step = 1;
+        made.shapes()[1].step = 2;
+        const QString path = paths.path(QStringLiteral("mostrar.finily"));
+        QVERIFY(made.saveToFile(path, {}) && c.loadFromFile(path));
+        c.setPageFormat(PageFormat::Infinite);
+        c.setViewport({0.0, 0.0, 1.0});
+        auto* tools = bar.findChild<EditorToolsBar*>(QStringLiteral("tools"));
+        const auto offered = [&] { return tools->itemRect(EditorToolsBar::toolKeyName(ToolType::Show)) != tools->geometry(); };
+        QVERIFY(tools && !offered());
+        c.setTool(ToolType::Pen);
+        c.setAudienceWatching(true);
+        QVERIFY(offered());
+
+        c.setStylusLowerAction(TabletAction::LastWriteTool);
+        static const QPointingDevice pen(QStringLiteral("pen"), 0xF7, QInputDevice::DeviceType::Stylus, QPointingDevice::PointerType::Pen,
+                                         QPointingDevice::Capability::Position | QInputDevice::Capability::Pressure, 1, 3);
+        const auto send = [&](QEvent::Type type, QPointF at, double pressure, Qt::MouseButton changed, Qt::MouseButtons down) {
+            QTabletEvent e(type, &pen, at, at, pressure, 0, 0, 0, 0, 0, Qt::NoModifier, changed, down);
+            QApplication::sendEvent(&c, &e);
+        };
+        const auto lower = [&] {
+            send(QEvent::TabletPress, {600, 500}, 0.0, Qt::MiddleButton, Qt::MiddleButton);
+            send(QEvent::TabletRelease, {600, 500}, 0.0, Qt::MiddleButton, Qt::NoButton);
+        };
+        const auto stroke = [&](QPointF from, QPointF to, double pressure) {
+            send(QEvent::TabletPress, from, pressure, Qt::LeftButton, Qt::LeftButton);
+            for (int i = 1; i <= 5; ++i)
+                send(QEvent::TabletMove, from + (to - from) * (i / 5.0), pressure, Qt::NoButton, Qt::LeftButton);
+            send(QEvent::TabletRelease, to, 0.0, Qt::LeftButton, Qt::NoButton);
+        };
+        const auto pending = [&] { return QPair(c.isStepPending(1), c.isStepPending(2)); };
+        lower();
+        QCOMPARE(pending(), QPair(true, true));
+
+        c.setTool(ToolType::Show);
+        const QPointF before = c.pageDataAt(0)->shapes[0].vertices[0];
+        stroke({200, 100}, {260, 160}, 0.02); // en el aire
+        QCOMPARE(pending(), QPair(true, true));
+        stroke({200, 100}, {260, 160}, 0.6);
+        QCOMPARE(pending(), QPair(false, true));
+        stroke({200, 100}, {260, 160}, 0.6); // ya mostrado: tampoco se mueve
+        stroke({120, 385}, {180, 340}, 0.6); // lejos de la línea, pero dentro de lo que ocupa
+        QCOMPARE(pending(), QPair(false, false));
+        QCOMPARE(c.pageDataAt(0)->shapes[0].vertices[0], before);
+        QVERIFY(c.pageDataAt(0)->strokes.isEmpty() && !c.hasSelection());
+        if (const QByteArray dir = qgetenv("FINILY_SHOTS"); !dir.isEmpty()) {
+            QTest::qWait(300);
+            window.grab().save(QString::fromLocal8Bit(dir) + QStringLiteral("/mostrar.png"));
+        }
+        lower();
+        QCOMPARE(c.tool(), ToolType::Pen);
+        c.setTool(ToolType::Show);
+        c.setAudienceWatching(false); // al acabar la clase se vuelve a escribir
+        QCOMPARE(c.tool(), ToolType::Pen);
+        QVERIFY(!offered());
+    }
+
+    // Se escribe en una capa y las demás ni se borran, ni se eligen, ni salen en el PDF si están ocultas.
+    void onlyTheChosenLayerIsTouched() {
+        const ScopedTestPaths paths;
+        QWidget host;
+        host.resize(1280, 800);
+        CanvasWidget c(&host);
+        c.setGeometry(host.rect());
+        c.newDocument();
+        c.setViewport({0, 0, 1.0});
+        FloatingToolbar bar(&c, &host);
+        bar.setGeometry(host.rect());
+        host.show();
+        const auto line = [&](qreal y) {
+            c.setTool(ToolType::Pen);
+            c.setPenColor(QColor("#2563EB")); // que se vea en cualquier papel
+            mouse(c, QEvent::MouseButtonPress, {300, y});
+            mouse(c, QEvent::MouseMove, {420, y + 30});
+            mouse(c, QEvent::MouseMove, {560, y});
+            mouse(c, QEvent::MouseButtonRelease, {560, y});
+        };
+        line(300);
+        const QString second = c.addLayer(QStringLiteral("Dibujo"));
+        const QString first = c.currentLayers().first().id;
+        line(450);
+        QCOMPARE(c.layerItemCount(first), 1);
+
+        QSignalSpy told(&c, &CanvasWidget::toastRequested);
+        c.setTool(ToolType::Eraser);
+        c.setEraserMode(EraserMode::Stroke);
+        c.setEraserSize(18.0);
+        mouse(c, QEvent::MouseButtonPress, {300, 300});
+        mouse(c, QEvent::MouseButtonRelease, {300, 300});
+        QCOMPARE(c.layerItemCount(first), 1);
+        QCOMPARE(told.size(), 1);
+        told.clear();
+
+        c.setTool(ToolType::Select);
+        mouse(c, QEvent::MouseButtonPress, {300, 300});
+        mouse(c, QEvent::MouseButtonRelease, {300, 300});
+        QVERIFY(!c.hasSelection());
+        QCOMPARE(told.size(), 1);
+        QVERIFY(told.first().first().toString().contains(c.currentLayers().first().name));
+        c.selectAll();
+        c.deleteSelection();
+        QCOMPARE(c.layerItemCount(first), 1);
+        QCOMPARE(c.layerItemCount(second), 0);
+        c.undo();
+        c.selectAll();
+        QVERIFY(c.hasSelection());
+        c.setActiveLayer(first); // y al cambiar de capa se suelta
+        QVERIFY(!c.hasSelection());
+
+        const auto exported = [&] {
+            const QString path = paths.path(QStringLiteral("capas.pdf"));
+            PageData page = *c.pageDataAt(0);
+            const QRectF ink = page.strokes[0].bounds | page.strokes[1].bounds; // la hoja puede no empezar en el 0
+            page.notesSheetRect = ink.adjusted(-60, -60, 60, 60);
+            if (!exportPagesToPdf(path, {page}, getThemeConfig(ThemeId::PaperLight), BackgroundTemplate::Blank))
+                return QImage();
+            QPdfDocument pdf;
+            pdf.load(path);
+            QImage out(600, 400, QImage::Format_RGB32);
+            out.fill(Qt::white);
+            QPainter(&out).drawImage(0, 0, pdf.render(0, out.size()));
+            return out;
+        };
+        const QImage both = exported();
+        QVERIFY(!both.isNull());
+        QVERIFY(c.setLayerVisible(second, false));
+        const QImage one = exported();
+        QVERIFY(one != both);
+        QCOMPARE(one.copy(0, 0, 600, 180), both.copy(0, 0, 600, 180));
+        QVERIFY(c.setLayerVisible(second, true));
+
+        bar.toggleLayers();
+        auto* panel = bar.findChild<EditorLayersPopover*>();
+        auto* list = panel->findChild<EditorScrollView*>();
+        QTest::qWait(300);
+        shoot(host, "capas");
+        const QPointF more(list->width() - 21.0, 30.0); // ⋯ de la de arriba
+        QTest::mouseClick(list, Qt::LeftButton, {}, more.toPoint());
+        QTest::qWait(250);
+        QVERIFY(panel->isVisible());
+        shoot(host, "capas-menu");
+    }
+
+    // Lo guardado como sello vuelve igual: letra, color, imagen, y junto.
+    void ownSealComesBackTheSame() {
+        const ScopedTestPaths paths;
+        QWidget host;
+        host.resize(1280, 800);
+        CanvasWidget c(&host);
+        c.setGeometry(host.rect());
+        NotebookDocument made;
+        made.resetNew();
+        TextItem text;
+        text.id = QStringLiteral("t");
+        text.text = QStringLiteral("x^2+1");
+        text.isLatex = true;
+        text.pos = {300, 300};
+        text.fontSize = 40.0;
+        text.color = QColor("#DC2626");
+        text.bounds = computeTextWorldBounds(text);
+        text.step = 2;
+        made.texts() = {text};
+        Stroke ink = makeLineStroke({300, 380}, {460, 390}, 24, 3.0, ToolType::Pen, QColor("#2563EB"));
+        made.strokes() = {ink};
+        const QString path = paths.path(QStringLiteral("sello.finily"));
+        QVERIFY(made.saveToFile(path, {}) && c.loadFromFile(path));
+        c.setViewport({0, 0, 1.0});
+        FloatingToolbar bar(&c, &host);
+        bar.setGeometry(host.rect());
+        host.show();
+        for (const QString& old : savedSeals())
+            removeSavedSeal(old);
+        QVERIFY(!c.saveSelectionAsSeal()); // nada elegido
+        c.selectAll();
+        QVERIFY(c.saveSelectionAsSeal());
+        QCOMPARE(savedSeals().size(), 1);
+        const QString seal = savedSeals().first();
+        QVERIFY(!QImage(seal).isNull());
+        if (const QByteArray dir = qgetenv("FINILY_SHOTS"); !dir.isEmpty())
+            QImage(seal).save(QString::fromLocal8Bit(dir) + QStringLiteral("/sello-guardado.png"));
+        c.clearSelection();
+        QVERIFY(c.insertSavedSeal(seal));
+        const PageData& page = *c.pageDataAt(0);
+        QCOMPARE(page.texts.size(), 2);
+        QCOMPARE(page.strokes.size(), 2);
+        const TextItem& back = page.texts.last();
+        QVERIFY(back.isLatex && back.text == text.text && back.color == text.color && back.step == 0);
+        QCOMPARE(back.fontSize, text.fontSize);
+        QVERIFY(!back.groupId.isEmpty() && back.groupId == page.strokes.last().groupId);
+        QVERIFY(back.id != text.id);
+        c.undo();
+        QCOMPARE(c.pageDataAt(0)->texts.size(), 1);
+
+        bar.openElements(EditorElementsPanel::Seals);
+        QTest::qWait(400);
+        shoot(host, "sellos");
+        removeSavedSeal(paths.path(QStringLiteral("sello.png"))); // fuera de la carpeta de sellos, nada
+        QCOMPARE(savedSeals().size(), 1);
+        removeSavedSeal(seal);
+        QVERIFY(savedSeals().isEmpty());
+        QVERIFY(!c.insertSavedSeal(seal));
+    }
+
+    // La marca sale donde miran los alumnos y en lo exportado; en la hoja del profesor, no.
+    void watermarkOnlyForOthers() {
+        const ScopedTestPaths paths;
+        const auto off = qScopeGuard([] { setWatermark({}); });
+        setWatermark({});
+        QWidget host;
+        host.resize(1280, 800);
+        CanvasWidget c(&host);
+        c.setGeometry(host.rect());
+        c.newDocument();
+        FloatingToolbar bar(&c, &host);
+        bar.setGeometry(host.rect());
+        host.show();
+        AudienceView view(&c, nullptr);
+        view.setAttribute(Qt::WA_DeleteOnClose, false);
+        view.resize(1280, 720);
+        const auto exported = [&] {
+            const QString path = paths.path(QStringLiteral("marca.pdf"));
+            if (!exportPagesToPdf(path, {PageData{}}, getThemeConfig(ThemeId::PaperLight), BackgroundTemplate::Blank))
+                return QImage();
+            QPdfDocument pdf;
+            pdf.load(path);
+            return pdf.render(0, {1000, 700});
+        };
+        const QImage teacher = c.grab().toImage(), pupils = view.grab().toImage(), file = exported();
+        QVERIFY(!file.isNull());
+        for (const int place : {int(Watermark::Corner), int(Watermark::Repeated)}) {
+            setWatermark({true, QStringLiteral("Academia Ejemplo"), place, 1});
+            QCOMPARE(c.grab().toImage(), teacher);
+            const QImage marked = view.grab().toImage(), print = exported();
+            QVERIFY(marked != pupils);
+            QVERIFY(print != file);
+            if (const QByteArray dir = qgetenv("FINILY_SHOTS"); !dir.isEmpty()) {
+                marked.save(QString::fromLocal8Bit(dir) + QStringLiteral("/marca-%1.png").arg(place));
+                QImage paper(print.size(), QImage::Format_RGB32);
+                paper.fill(Qt::white);
+                QPainter(&paper).drawImage(0, 0, print);
+                paper.save(QString::fromLocal8Bit(dir) + QStringLiteral("/marca-pdf-%1.png").arg(place));
+            }
+        }
+        setWatermark({true, QStringLiteral("  "), 0, 1}); // sin texto no hay marca
+        QCOMPARE(view.grab().toImage(), pupils);
+        setWatermark({true, QStringLiteral("Academia Ejemplo"), 0, 1});
+        auto* settings = bar.findChild<EditorSettingsModal*>();
+        settings->openSection(QStringLiteral("marca"));
+        settings->resize(900, 620);
+        settings->show();
+        QTest::qWait(300);
+        shoot(*settings, "marca-ajustes");
+    }
+
+    // Un texto que aparece se va escribiendo, y cada letra sale ya en su sitio.
+    void shownTextWritesItself() {
         const ScopedTestPaths paths;
         CanvasWidget c;
         c.resize(900, 700);
+        for (const bool latex : {false, true}) {
+            NotebookDocument made;
+            made.resetNew();
+            TextItem text;
+            text.id = QStringLiteral("t");
+            text.text = latex ? QStringLiteral("a+b+c+d+e+f") : QStringLiteral("Triángulo rectángulo");
+            text.isLatex = latex;
+            text.pos = {60, 60};
+            text.fontSize = 40.0;
+            text.color = Qt::black;
+            text.bounds = computeTextWorldBounds(text);
+            text.step = 1;
+            made.texts() = {text};
+            const QString path = paths.path(QStringLiteral("texto.finily"));
+            QVERIFY(made.saveToFile(path, {}) && c.loadFromFile(path));
+            const auto at = [&](qint64 ms, bool* done = nullptr) {
+                QImage img(600, 200, QImage::Format_RGB32);
+                img.fill(Qt::white);
+                QPainter p(&img);
+                const bool finished = c.renderStep(p, QRectF(0, 0, 600, 200), QRectF(0, 0, 600, 200), 1, ms);
+                if (done)
+                    *done = finished;
+                return img;
+            };
+            const auto right = [](const QImage& img) {
+                for (int x = img.width() - 1; x >= 0; --x)
+                    for (int y = 0; y < img.height(); ++y)
+                        if (qGray(img.pixel(x, y)) < 128)
+                            return x;
+                return -1;
+            };
+            bool early = true, late = false;
+            const QImage half = at(latex ? 290 : 450, &early), whole = at(20000, &late);
+            QVERIFY(!early && late);
+            QVERIFY2(right(half) > 60 && right(half) < right(whole) * 0.8,
+                     qPrintable(QStringLiteral("%1 de %2").arg(right(half)).arg(right(whole))));
+        }
+    }
+
+    // Una figura se traza con el lápiz y acaba igual que siempre; lo escrito espera a que esté.
+    void shownFiguresDrawThemselves() {
+        const ScopedTestPaths paths;
+        CanvasWidget c;
+        c.resize(900, 700);
+        struct Case { ShapeKind kind; QVector<QPointF> points; const char* name; QString label = {}; LineEnding ending = LineEnding::None; };
+        const QVector<Case> cases{
+            {ShapeKind::Triangle, {{80, 320}, {80, 80}, {420, 320}}, "triangulo"},
+            {ShapeKind::Circle, {{250, 200}, {380, 200}}, "circulo"},
+            {ShapeKind::Solid3D, {{120, 80}, {380, 320}}, "cubo"},
+            {ShapeKind::Line, {{80, 200}, {420, 200}}, "flecha", {}, LineEnding::Arrow},
+            {ShapeKind::Axes, {{80, 60}, {440, 340}}, "ejes", QStringLiteral("x^2")}};
+        for (const Case& it : cases) {
+            NotebookDocument made;
+            made.resetNew();
+            ShapeItem shape;
+            shape.id = QStringLiteral("s");
+            shape.kind = it.kind;
+            shape.vertices = it.points;
+            shape.closed = it.kind == ShapeKind::Triangle;
+            shape.label = it.label;
+            shape.lineEnding = it.ending;
+            shape.color = Qt::black;
+            shape.size = 4.0;
+            shape.bounds = computeShapeBounds(shape);
+            shape.step = 1;
+            made.shapes() = {shape};
+            QElapsedTimer clock;
+            TextItem text;
+            text.id = QStringLiteral("t");
+            text.text = QStringLiteral("Hola");
+            text.pos = {500, 60};
+            text.fontSize = 40.0;
+            text.color = Qt::black;
+            text.bounds = computeTextWorldBounds(text);
+            text.step = 1;
+            made.texts() = {text};
+            const QString path = paths.path(QStringLiteral("figura.finily"));
+            QVERIFY(made.saveToFile(path, {}) && c.loadFromFile(path));
+            const auto at = [&](qint64 ms, bool* done = nullptr) {
+                QImage img(700, 400, QImage::Format_RGB32);
+                img.fill(Qt::white);
+                QPainter p(&img);
+                const bool finished = c.renderStep(p, QRectF(0, 0, 700, 400), QRectF(0, 0, 700, 400), 1, ms);
+                if (done)
+                    *done = finished;
+                return img;
+            };
+            const auto ink = [](const QImage& img, const QRect& in) {
+                int count = 0;
+                for (int y = in.top(); y <= in.bottom(); ++y)
+                    for (int x = in.left(); x <= in.right(); ++x)
+                        count += qGray(img.pixel(x, y)) < 128;
+                return count;
+            };
+            const QRect figure(0, 0, 480, 400), words(490, 0, 200, 400);
+            bool early = true, late = false;
+            const QImage half = at(250, &early), whole = at(20000, &late);
+            QVERIFY(!early && late);
+            QVERIFY2(ink(half, figure) > 50 && ink(half, figure) < ink(whole, figure) * 0.8, it.name);
+            QCOMPARE(ink(half, words), 0);
+            QVERIFY(ink(whole, words) > 50);
+            clock.start();
+            int before = 0; // nunca se va lo ya trazado
+            for (int ms = 0; ms <= 5000; ms += 100) {
+                clock.restart();
+                const QImage now = at(ms);
+                if (clock.elapsed() > 8)
+                    qInfo() << it.name << ms << "tarda" << clock.elapsed();
+                const int drawn = ink(now, figure);
+                QVERIFY2(drawn >= before * 0.99, qPrintable(QStringLiteral("%1 %2: %3 de %4").arg(QLatin1String(it.name)).arg(ms).arg(drawn).arg(before)));
+                before = drawn;
+                if (const QByteArray dir = qgetenv("FINILY_SHOTS"); !dir.isEmpty() && ms % 300 == 0 && ms <= 2400)
+                    now.save(QString::fromLocal8Bit(dir) + QStringLiteral("/fig-%1-%2.png").arg(QLatin1String(it.name)).arg(ms, 4, 10, QLatin1Char('0')));
+            }
+            QImage plain(700, 400, QImage::Format_RGB32);
+            plain.fill(Qt::white);
+            {
+                QPainter p(&plain);
+                p.setClipRect(plain.rect());
+                drawShape(p, c.pageDataAt(0)->shapes[0]);
+            }
+            QCOMPARE(whole.copy(figure), plain.copy(figure));
+        }
+    }
+
+    // Lo que se muestra se dibuja a la vez delante del profesor y de los alumnos.
+    void bothSeeItBeingDrawn() {
+        const ScopedTestPaths paths;
+        CanvasWidget c;
+        c.resize(1280, 720);
+        c.show();
         NotebookDocument made;
         made.resetNew();
-        made.shapes() = {makeShape(ShapeKind::Line, {{100, 100}, {300, 100}}), makeShape(ShapeKind::Line, {{100, 300}, {300, 300}})};
-        made.shapes()[0].step = 1;
-        made.shapes()[1].step = 2;
-        const QString path = paths.path(QStringLiteral("boton.finily"));
-        QVERIFY(made.saveToFile(path, {}) && c.loadFromFile(path));
-        c.setStylusLowerAction(TabletAction::LastWriteTool);
-        c.setStylusUpperAction(TabletAction::Eraser);
-        static const QPointingDevice pen(QStringLiteral("pen"), 0xF7, QInputDevice::DeviceType::Stylus, QPointingDevice::PointerType::Pen,
-                                         QPointingDevice::Capability::Position | QInputDevice::Capability::Pressure, 1, 3);
-        const auto click = [&](Qt::MouseButton button) {
-            const QPointF at(500, 500);
-            const auto send = [&](QEvent::Type type, Qt::MouseButton changed, Qt::MouseButtons down) {
-                QTabletEvent e(type, &pen, at, at, 0, 0, 0, 0, 0, 0, Qt::NoModifier, changed, down);
-                QApplication::sendEvent(&c, &e);
-            };
-            send(QEvent::TabletPress, button, button);
-            send(QEvent::TabletMove, Qt::NoButton, button); // mantenerlo apretado cuenta una vez
-            send(QEvent::TabletRelease, button, Qt::NoButton);
+        ShapeItem shape = makeShape(ShapeKind::Rectangle, {{200, 150}, {900, 550}});
+        shape.color = QColor("#DC2626");
+        shape.size = 5.0;
+        shape.step = 1;
+        made.shapes() = {shape};
+        const QString path = paths.path(QStringLiteral("ambos.finily"));
+        const QString real = qEnvironmentVariable("FINILY_CLASS"); // una clase de verdad, para mirarla
+        if (real.isEmpty())
+            QVERIFY(made.saveToFile(path, {}));
+        else
+            QVERIFY(QFile::copy(real, path));
+        QVERIFY(c.loadFromFile(path));
+        if (real.isEmpty()) {
+            c.setPageFormat(PageFormat::Infinite);
+            c.setViewport({0, 0, 1.0});
+        }
+        AudienceView view(&c);
+        view.setAttribute(Qt::WA_DeleteOnClose, false);
+        view.resize(1280, 720);
+        view.show();
+        QTest::qWait(real.isEmpty() ? 200 : 1500);
+        const auto red = [](const QImage& img) {
+            int n = 0;
+            for (int y = 0; y < img.height(); ++y)
+                for (int x = 0; x < img.width(); ++x) {
+                    const QColor at = img.pixelColor(x, y);
+                    n += at.red() - at.green() > 130;
+                }
+            return n;
         };
-        const auto pending = [&] { return QPair(c.isStepPending(1), c.isStepPending(2)); };
-        c.setTool(ToolType::Pen);
-        click(Qt::MiddleButton); // sin alumnos no pasa nada
-        QCOMPARE(c.tool(), ToolType::Pen);
-        c.setAudienceWatching(true);
-        QCOMPARE(pending(), QPair(true, true));
-        click(Qt::MiddleButton);
-        QCOMPARE(pending(), QPair(false, true));
-        click(Qt::RightButton); // el de borrar sigue igual
-        QCOMPARE(c.tool(), ToolType::Eraser);
-        click(Qt::MiddleButton); // y este primero devuelve el lápiz
-        QCOMPARE(c.tool(), ToolType::Pen);
-        QCOMPARE(pending(), QPair(false, true));
-        click(Qt::MiddleButton);
-        QCOMPARE(pending(), QPair(false, false));
-        click(Qt::MiddleButton); // al acabar no salta de página
-        QCOMPARE(c.currentPageIndex(), 0);
-        QVERIFY(c.pageDataAt(0)->strokes.isEmpty());
+        if (!real.isEmpty()) {
+            const QString dir = qEnvironmentVariable("FINILY_SHOTS");
+            QElapsedTimer frame;
+            for (int k = 0; k < 6; ++k) {
+                c.showNextStep();
+                for (const int ms : {250, 500, 1200, 1500}) {
+                    QTest::qWait(ms == 250 ? 250 : ms == 500 ? 250 : ms == 1200 ? 700 : 300);
+                    frame.start();
+                    const QPixmap mine = c.grab();
+                    const qint64 cost = frame.restart();
+                    const QPixmap theirs = view.grab();
+                    qInfo() << k << ms << "profesor" << cost << "alumnos" << frame.elapsed();
+                    mine.save(QStringLiteral("%1/clase-%2-%3-a.png").arg(dir).arg(k).arg(ms, 4, 10, QLatin1Char('0')));
+                    theirs.save(QStringLiteral("%1/clase-%2-%3-b.png").arg(dir).arg(k).arg(ms, 4, 10, QLatin1Char('0')));
+                }
+            }
+            return;
+        }
+        QCOMPARE(red(c.grab().toImage()), 0);
+        for (const bool again : {false, true}) {
+            if (again)
+                c.repeatStep(1);
+            else
+                c.showStep(1);
+            QTest::qWait(700);
+            const int mine = red(c.grab().toImage()), theirs = red(view.grab().toImage());
+            QTest::qWait(3000);
+            const int mineAll = red(c.grab().toImage()), theirsAll = red(view.grab().toImage());
+            QVERIFY2(mine > 100 && mine < mineAll * 0.8, qPrintable(QStringLiteral("%1 de %2").arg(mine).arg(mineAll)));
+            QVERIFY2(theirs > 100 && theirs < theirsAll * 0.8, qPrintable(QStringLiteral("%1 de %2").arg(theirs).arg(theirsAll)));
+        }
     }
 
     // Con una sola pantalla es una ventana normal, para compartirla; con dos, llena la otra.

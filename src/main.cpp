@@ -1,4 +1,5 @@
 #include "ui/MainWindow.h"
+#include "ui/PenLiftFilter.h"
 #include "ui/welcome/WelcomeStartup.h"
 #include "ui/editor/EditorChrome.h"
 
@@ -137,6 +138,8 @@ int main(int argc, char* argv[]) {
     app.installEventFilter(&tooltips);
     AppFontKeeper fontKeeper(uiFont);
     app.installEventFilter(&fontKeeper);
+    finily::PenLiftFilter penLift;
+    app.installEventFilter(&penLift);
 
     const QString path = QApplication::arguments().value(1);
     const bool openingFile = !path.isEmpty() && QFileInfo::exists(path);
