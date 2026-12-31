@@ -48,11 +48,15 @@ bool CanvasWidget::eventFilter(QObject* watched, QEvent* event) {
                 ? ((m_tabletActive || m_tabletTipDown) && m_mode != InteractionMode::None)
                 : (m_mode != InteractionMode::None);
             if (shouldEnd) {
-                endInput(m_hasHoverScreenPos ? m_lastHoverScreenPos : QPointF(rect().center()),
-                         Qt::NoModifier);
+                const QPointF endPos = m_tabletTipDown
+                    ? m_lastTipScreenPos
+                    : (m_hasHoverScreenPos ? m_lastHoverScreenPos : QPointF(rect().center()));
+                endInput(endPos, Qt::NoModifier);
             }
             m_tabletTipDown = false;
             m_tabletActive = false;
+            m_tabletLiftRun = 0;
+            m_tabletLatch = TabletLatch::None;
             m_holdEraseUpper = false;
             m_holdEraseLower = false;
             m_lastTabletButtons = Qt::NoButton;
@@ -119,17 +123,20 @@ void CanvasWidget::tabletEvent(QTabletEvent* event) {
         m_tabletResumeFrom.reset();
     const bool isPressEvt = (event->type() == QEvent::TabletPress);
     const bool isReleaseEvt = (event->type() == QEvent::TabletRelease);
+    const bool leftDown = effectiveBtns.testFlag(Qt::LeftButton);
+    if (!leftDown || isReleaseEvt)
+        m_tabletLatch = TabletLatch::None;
     // Nunca iniciar un trazo nuevo en hover solo por ruido residual de presión del sensor Wacom:
-    // para empezar (!prevTip) se exige TabletPress o LeftButton real; una vez apoyado (prevTip)
-    // se mantiene mientras haya LeftButton o presión > 0.01 hasta TabletRelease.
+    // para empezar (!prevTip) se exige TabletPress o presión real sobre un toque pendiente; una vez
+    // apoyado (prevTip) se mantiene solo mientras LeftButton siga abajo (nunca por presión atascada
+    // en hover de QtWayland).
     const bool reportsPressure = event->pointingDevice()
         && event->pointingDevice()->capabilities().testFlag(QInputDevice::Capability::Pressure);
     // Wacom Intuos BT S en Wayland (medido con FINILY_TABLET_LOG): tras levantar el lápiz, libinput
     // sigue marcando la punta "apoyada" (LeftButton) 100-200 ms con presión residual 0.005-0.04 y el
     // lápiz arrastrándose en el aire: eso dibujaba colas largas y rayas finas. La tinta real va de
     // ~0.1 a 0.7. Histéresis: se considera aire por debajo de kTipLift y solo se re-apoya sin
-    // TabletPress por encima de kTipRetouch.
-    // Umbrales según Ajustes → "Filtro de toques fantasma" (Suave / Normal / Estricto).
+    // TabletPress tras un corte temprano si vuelve con presión firme (kRetouchAfterLift).
     const auto filterLevel = size_t(std::clamp(m_contactFilterLevel, 0, 2));
     const double kTipLift = kPenLift[filterLevel];
     const double kTipRetouch = kPenTouch[filterLevel];
@@ -142,11 +149,17 @@ void CanvasWidget::tabletEvent(QTabletEvent* event) {
         || m_tool == ToolType::Highlighter || m_tool == ToolType::Shape || m_tool == ToolType::Eraser
         || m_tool == ToolType::Show; // un toque fantasma mostraría algo antes de tiempo
     const bool pressIsReal = !reportsPressure || !inkTool || event->pressure() >= kTipRetouch;
+    const double kRetouchAfterLift = std::max(0.20, kTipRetouch * 2.5);
+    const bool allowPressStart = (m_tabletLatch != TabletLatch::UntilRelease)
+        && isPressEvt && (leftDown || btn == Qt::NoButton) && pressIsReal;
+    const bool allowPendingStart = (m_tabletLatch == TabletLatch::None)
+        && m_tabletPendingPress && leftDown && hoverButtonIsReal;
+    const bool allowLiftRetouch = (m_tabletLatch == TabletLatch::AfterEarlyLift)
+        && reportsPressure && leftDown && event->pressure() >= kRetouchAfterLift;
     const bool curTip = !isReleaseEvt
         && (prevTip
-                ? (effectiveBtns.testFlag(Qt::LeftButton) || event->pressure() > 0.01)
-                : ((isPressEvt && (btn == Qt::LeftButton || btn == Qt::NoButton) && pressIsReal)
-                   || (effectiveBtns.testFlag(Qt::LeftButton) && hoverButtonIsReal)));
+                ? leftDown
+                : (allowPressStart || allowPendingStart || allowLiftRetouch));
 
     auto handleButtonTrigger = [&](TabletAction action) -> bool {
         if (action == TabletAction::None || action == TabletAction::HoldEraser)
@@ -175,7 +188,8 @@ void CanvasWidget::tabletEvent(QTabletEvent* event) {
                 return;
         }
         if (inkTool && reportsPressure) {
-            if (isPressEvt && (btn == Qt::LeftButton || btn == Qt::NoButton)) {
+            if (m_tabletLatch != TabletLatch::UntilRelease
+                && isPressEvt && (btn == Qt::LeftButton || btn == Qt::NoButton)) {
                 m_tabletPendingPress = true;
                 m_tabletPendingEraser = eraserTip || m_holdEraseUpper || m_holdEraseLower;
                 m_tabletPendingSamples.clear();
@@ -185,7 +199,7 @@ void CanvasWidget::tabletEvent(QTabletEvent* event) {
                 return;
             }
             if (m_tabletPendingPress && event->type() == QEvent::TabletMove
-                && effectiveBtns.testFlag(Qt::LeftButton) && !m_tabletPendingSamples.isEmpty()) {
+                && leftDown && !m_tabletPendingSamples.isEmpty()) {
                 const auto& first = m_tabletPendingSamples.front();
                 const double travel = pointDistance(first.screenPos, event->position());
                 const bool timestampWentBack = (event->timestamp() < first.timestamp);
@@ -198,6 +212,7 @@ void CanvasWidget::tabletEvent(QTabletEvent* event) {
                 }
                 m_tabletPendingPress = false;
                 m_tabletPendingSamples.clear();
+                m_tabletLatch = TabletLatch::UntilRelease;
             } else if (m_tabletPendingPress && isReleaseEvt) {
                 const auto buffered = std::move(m_tabletPendingSamples);
                 const bool pendEraser = m_tabletPendingEraser;
@@ -252,6 +267,7 @@ void CanvasWidget::tabletEvent(QTabletEvent* event) {
     const bool useEraser = eraserTip || m_holdEraseUpper || m_holdEraseLower;
 
     if (!prevTip && curTip) {
+        m_tabletLatch = TabletLatch::None;
         if (m_tabletPendingPress && !m_tabletPendingSamples.isEmpty()) {
             const auto buffered = std::move(m_tabletPendingSamples);
             const bool pendEraser = m_tabletPendingEraser;
@@ -332,6 +348,7 @@ void CanvasWidget::tabletEvent(QTabletEvent* event) {
             endInput(m_lastTipScreenPos, event->modifiers());
             m_tabletTipDown = false;
             m_tabletActive = false;
+            m_tabletLatch = TabletLatch::AfterEarlyLift;
             updateHoverCursors(screenToWorld(event->position()), useEraser);
             updateCursorShape();
             return;
@@ -388,6 +405,8 @@ void CanvasWidget::tabletEvent(QTabletEvent* event) {
         endInput(endPos, event->modifiers());
         m_tabletTipDown = false;
         m_tabletActive = false;
+        m_tabletLiftRun = 0;
+        m_tabletLatch = TabletLatch::None;
         updateHoverCursors(screenToWorld(event->position()), useEraser);
         updateCursorShape();
         return;
@@ -839,6 +858,8 @@ void CanvasWidget::focusOutEvent(QFocusEvent* event) {
     m_spaceHeld = false;
     m_tabletActive = false;
     m_tabletTipDown = false;
+    m_tabletLiftRun = 0;
+    m_tabletLatch = TabletLatch::None;
     m_tabletPendingPress = false;
     m_tabletPendingSamples.clear();
     m_holdEraseUpper = false;

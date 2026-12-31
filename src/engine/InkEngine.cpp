@@ -396,11 +396,11 @@ LiquidShape liquidShapeRange(const Stroke& stroke, qsizetype startPoint,
             double profileMul = 1.0;
             if (entryTaper > 1e-6) {
                 const double ts = std::clamp(distances[i] / entryTaper, 0.0, 1.0);
-                profileMul = std::min(profileMul, 0.55 + 0.45 * ts * ts * (3.0 - 2.0 * ts));
+                profileMul = std::min(profileMul, 0.70 + 0.30 * ts * ts * (3.0 - 2.0 * ts));
             }
             if (exitTaper > 1e-6) {
                 const double te = std::clamp((total - distances[i]) / exitTaper, 0.0, 1.0);
-                profileMul = std::min(profileMul, 0.30 + 0.70 * te * te * (3.0 - 2.0 * te));
+                profileMul = std::min(profileMul, 0.48 + 0.52 * te * te * (3.0 - 2.0 * te));
             }
             factor *= profileMul;
             if (hasFlickTail && (total - distances[i]) <= tailZone && sample.point.pressure < 0.22) {

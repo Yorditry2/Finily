@@ -655,19 +655,27 @@ void InkSmoother::push(Stroke& stroke) {
         }
 
         // Proteger esquinas agudas reduciendo sigma según el giro entre entrante y saliente,
-        // ignorando micro-escalones de 1-2 px (p. ej. escalera entera de ratón 0°/45°).
+        // ignorando micro-escalones ruidosos del sensor y curvas suaves pequeñas (como 'o'/'a'/'e').
         double localSigma = m_sigma;
         const QPointF vIn = m_raw[i] - m_raw[i - 1];
         const QPointF vOut = m_raw[i + 1] - m_raw[i];
         const double lIn = std::hypot(vIn.x(), vIn.y());
         const double lOut = std::hypot(vOut.x(), vOut.y());
-        const double minCornerStep = stroke.hasHardwarePressure
-            ? 1e-6
-            : (m_minStep > 0.0 ? m_minStep * 2.5 : 2.2);
-        if (lIn > minCornerStep && lOut > minCornerStep) {
-            double minCos = (vIn.x() * vOut.x() + vIn.y() * vOut.y()) / (lIn * lOut);
-            if (stroke.hasHardwarePressure && r >= 2) {
-                const double targetChord = std::max(localSigma * 1.4, m_minStep * 3.0);
+        double cornerCos = 1.0;
+        if (!stroke.hasHardwarePressure) {
+            const double minCornerStep = m_minStep > 0.0 ? m_minStep * 2.5 : 2.2;
+            if (lIn > minCornerStep && lOut > minCornerStep)
+                cornerCos = (vIn.x() * vOut.x() + vIn.y() * vOut.y()) / (lIn * lOut);
+        } else {
+            const double smallStep = std::max(m_minStep * 2.5, 1.8);
+            const bool hasAdj = (lIn > 1e-6 && lOut > 1e-6);
+            const double cosAdj = hasAdj
+                ? std::clamp((vIn.x() * vOut.x() + vIn.y() * vOut.y()) / (lIn * lOut), -1.0, 1.0)
+                : 1.0;
+            bool hasChord = false;
+            double cosChord = 1.0;
+            if (r >= 2) {
+                const double targetChord = std::max(localSigma * 1.6, m_minStep * 3.5);
                 auto findAnchor = [&](int dir) {
                     qsizetype idx = i;
                     double walked = 0.0;
@@ -685,15 +693,23 @@ void InkSmoother::push(Stroke& stroke) {
                 const QPointF cOut = findAnchor(1) - m_raw[i];
                 const double lcIn = std::hypot(cIn.x(), cIn.y());
                 const double lcOut = std::hypot(cOut.x(), cOut.y());
-                if (lcIn > minCornerStep && lcOut > minCornerStep) {
-                    const double cosChord = (cIn.x() * cOut.x() + cIn.y() * cOut.y()) / (lcIn * lcOut);
-                    minCos = std::min(minCos, cosChord);
+                if (lcIn > 1e-6 && lcOut > 1e-6) {
+                    cosChord = std::clamp((cIn.x() * cOut.x() + cIn.y() * cOut.y()) / (lcIn * lcOut), -1.0, 1.0);
+                    hasChord = true;
                 }
             }
-            if (minCos < 0.42) {
-                const double sharpness = std::clamp((0.42 - minCos) / 0.52, 0.0, 1.0);
-                localSigma *= (1.0 - 0.92 * sharpness);
+            if (hasChord) {
+                // Con micro-pasos ruidosos solo manda la cuerda; con pasos normales ambos deben girar fuerte.
+                cornerCos = (lIn < smallStep || lOut < smallStep)
+                    ? cosChord
+                    : std::max(cosAdj, cosChord);
+            } else if (lIn > smallStep && lOut > smallStep) {
+                cornerCos = cosAdj;
             }
+        }
+        if (cornerCos < 0.30) {
+            const double sharpness = std::clamp((0.30 - cornerCos) / 0.35, 0.0, 1.0);
+            localSigma *= (1.0 - 0.92 * sharpness);
         }
         if (!stroke.hasHardwarePressure && m_minStep > 0.0) {
             localSigma = std::max(localSigma, std::min(m_sigma, m_minStep * 0.85));
@@ -731,7 +747,7 @@ bool refineStrokePreservingCorners(Stroke& stroke, double zoom) {
     if (n < 5)
         return false;
 
-    const double chordTarget = 5.0 / std::max(zoom, 0.25);
+    const double chordTarget = 4.0 / std::max(zoom, 0.25);
     QVector<bool> pinned(n, false);
     QVector<double> cosChord(n, 1.0);
     pinned[0] = true;
@@ -749,7 +765,7 @@ bool refineStrokePreservingCorners(Stroke& stroke, double zoom) {
             continue;
         }
         const double cosAdj = (ax * bx + ay * by) / (la * lb);
-        if (cosAdj < 0.55)
+        if (la >= chordTarget * 0.8 && lb >= chordTarget * 0.8 && cosAdj < 0.25)
             pinned[i] = true;
 
         auto walkAnchor = [&](int dir) {
@@ -778,13 +794,13 @@ bool refineStrokePreservingCorners(Stroke& stroke, double zoom) {
             cosChord[i] = std::clamp((cxIn * cxOut + cyIn * cyOut) / (lcIn * lcOut), -1.0, 1.0);
     }
 
-    // En cada racha contigua donde la cuerda gira fuerte (< 0.45), fijar el vértice más agudo.
+    // En cada racha contigua donde la cuerda gira fuerte (< 0.25, > 75.5°), fijar el vértice más agudo.
     for (qsizetype i = 1; i + 1 < n; ++i) {
-        if (cosChord[i] >= 0.45)
+        if (cosChord[i] >= 0.25)
             continue;
         qsizetype j = i;
         qsizetype minIdx = i;
-        while (j + 1 < n - 1 && cosChord[j + 1] < 0.45) {
+        while (j + 1 < n - 1 && cosChord[j + 1] < 0.25) {
             ++j;
             if (cosChord[j] < cosChord[minIdx])
                 minIdx = j;
@@ -811,8 +827,8 @@ bool refineStrokePreservingCorners(Stroke& stroke, double zoom) {
 
     QVector<StrokePoint> work = pts;
     for (int pass = 0; pass < 2; ++pass) {
-        work = taubinStep(work, 0.44);
-        work = taubinStep(work, -0.20);
+        work = taubinStep(work, 0.33);
+        work = taubinStep(work, -0.34);
     }
 
     pts = std::move(work);

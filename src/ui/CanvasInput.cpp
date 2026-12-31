@@ -154,6 +154,12 @@ void CanvasWidget::cancelInteraction() {
         m_doc.restoreSnapshot(*snapshot);
     }
     m_holdTimer->stop();
+    if (m_tabletTipDown || m_tabletActive)
+        m_tabletLatch = TabletLatch::UntilRelease;
+    m_tabletTipDown = false;
+    m_tabletActive = false;
+    m_tabletLiftRun = 0;
+    m_tabletResumeFrom.reset();
     m_tabletPendingPress = false;
     m_tabletPendingSamples.clear();
     m_holdEraseUpper = false;
@@ -1055,8 +1061,9 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
                 m_activeStroke.points = {m_rawStartPoint, snappedPoint(m_rawStartPoint, end)};
             } else if (straightHighlight()) {
                 m_activeStroke.points = {m_rawStartPoint, straightHighlightEnd(end)};
-            } else if (pointDistance({last.x, last.y}, {end.x, end.y}) > 0.001) {
-                m_inkSmoother.add(m_activeStroke, end);
+            } else if ((!m_activeStroke.hasHardwarePressure || m_activeStroke.points.size() == 1)
+                       && pointDistance({last.x, last.y}, {end.x, end.y}) > 0.001) {
+                m_inkSmoother.add(m_activeStroke, m_stabilizerFilter->filter(end));
             }
         }
         if ((m_activeStroke.tool == ToolType::Pen || m_activeStroke.tool == ToolType::Ballpoint)

@@ -27,15 +27,20 @@ class TestPenRelease : public QObject {
         double pressure = 0.0;
     };
 
-    static void pen(QObject* target, QEvent::Type type, const Sample& s) {
+    static void penBtns(QObject* target, QEvent::Type type, const Sample& s,
+                        Qt::MouseButton btn, Qt::MouseButtons btns) {
         static const QPointingDevice device(QStringLiteral("lápiz"), 0x51, QInputDevice::DeviceType::Stylus,
                                             QPointingDevice::PointerType::Pen,
                                             QInputDevice::Capability::Position | QInputDevice::Capability::Pressure, 1, 3);
-        QTabletEvent e(type, &device, s.pos, s.pos, s.pressure, 0, 0, 0, 0, 0, Qt::NoModifier,
-                       type == QEvent::TabletMove ? Qt::NoButton : Qt::LeftButton,
-                       type == QEvent::TabletRelease ? Qt::NoButton : Qt::LeftButton);
+        QTabletEvent e(type, &device, s.pos, s.pos, s.pressure, 0, 0, 0, 0, 0, Qt::NoModifier, btn, btns);
         e.setTimestamp(s.ms);
         QCoreApplication::sendEvent(target, &e);
+    }
+
+    static void pen(QObject* target, QEvent::Type type, const Sample& s) {
+        penBtns(target, type, s,
+                type == QEvent::TabletMove ? Qt::NoButton : Qt::LeftButton,
+                type == QEvent::TabletRelease ? Qt::NoButton : Qt::LeftButton);
     }
 
     static QImage frame(CanvasWidget& c) { return c.grab().toImage().convertToFormat(QImage::Format_Grayscale8); }
@@ -183,6 +188,84 @@ private slots:
         pen(&c, QEvent::TabletRelease, {ms += 5, at + QPointF(20, 0), 0.0});
         const double after = reach(blank, frame(c), at, {1, 0});
         QVERIFY2(std::abs(after - before) <= 2.0, qPrintable(QStringLiteral("%1 -> %2").arg(before).arg(after)));
+    }
+
+    // QtWayland puede dejar presión residual fija (>0.16) en hover con btns=0 tras perder RELEASE.
+    void staleHoverPressureEndsStrokeImmediately() {
+        ScopedTestPaths paths;
+        CanvasWidget c;
+        c.resize(900, 700);
+        c.newDocument();
+        c.setPageFormat(PageFormat::Infinite);
+        c.setViewport({0.0, 0.0, 1.0});
+        c.setTool(ToolType::Pen);
+        ulong ms = 2000;
+        penBtns(&c, QEvent::TabletPress, {ms, {100, 200}, 0.45}, Qt::LeftButton, Qt::LeftButton);
+        for (int i = 1; i <= 10; ++i)
+            penBtns(&c, QEvent::TabletMove, {ms += 6, {100.0 + i * 10.0, 200.0}, 0.45},
+                    Qt::NoButton, Qt::LeftButton);
+        // Sin TabletRelease: llegan eventos hover con buttons=0 y presión congelada en 0.1677.
+        for (int i = 0; i < 10; ++i)
+            penBtns(&c, QEvent::TabletMove, {ms += 8, {250.0 + i * 25.0, 200.0 + i * 20.0}, 0.1677},
+                    Qt::NoButton, Qt::NoButton);
+        const auto& strokes = c.pageDataAt(0)->strokes;
+        QCOMPARE(strokes.size(), 1);
+        QVERIFY2(strokes.first().bounds.right() < 215.0,
+                 qPrintable(QStringLiteral("stroke extended in air: right=%1").arg(strokes.first().bounds.right())));
+    }
+
+    // libinput/Wayland puede dejar btns=1 durante cientos de px tras levantar la punta con presión de aire.
+    void stuckLeftButtonAfterLiftDoesNotSpawnGhostStroke() {
+        ScopedTestPaths paths;
+        CanvasWidget c;
+        c.resize(900, 700);
+        c.newDocument();
+        c.setPageFormat(PageFormat::Infinite);
+        c.setViewport({0.0, 0.0, 1.0});
+        c.setTool(ToolType::Pen);
+        ulong ms = 3000;
+        penBtns(&c, QEvent::TabletPress, {ms, {100, 200}, 0.55}, Qt::LeftButton, Qt::LeftButton);
+        for (int i = 1; i <= 10; ++i)
+            penBtns(&c, QEvent::TabletMove, {ms += 6, {100.0 + i * 10.0, 200.0}, 0.55},
+                    Qt::NoButton, Qt::LeftButton);
+        for (const double p : {0.01, 0.008, 0.008})
+            penBtns(&c, QEvent::TabletMove, {ms += 6, {205.0, 200.0}, p}, Qt::NoButton, Qt::LeftButton);
+        for (int i = 0; i < 30; ++i) {
+            const double p = 0.01 + (0.11 * i) / 29.0;
+            penBtns(&c, QEvent::TabletMove, {ms += 8, {220.0 + i * 12.0, 220.0 + i * 4.0}, p},
+                    Qt::NoButton, Qt::LeftButton);
+        }
+        penBtns(&c, QEvent::TabletRelease, {ms += 8, {580.0, 340.0}, 0.0}, Qt::LeftButton, Qt::NoButton);
+        QCOMPARE(c.pageDataAt(0)->strokes.size(), 1);
+    }
+
+    // Cancelar a mitad de trazo no deja la punta atascada ni permite pintar al seguir moviendo.
+    void cancelInteractionResetsTabletState() {
+        ScopedTestPaths paths;
+        CanvasWidget c;
+        c.resize(900, 700);
+        c.newDocument();
+        c.setPageFormat(PageFormat::Infinite);
+        c.setViewport({0.0, 0.0, 1.0});
+        c.setTool(ToolType::Pen);
+        ulong ms = 4000;
+        penBtns(&c, QEvent::TabletPress, {ms, {100, 200}, 0.5}, Qt::LeftButton, Qt::LeftButton);
+        for (int i = 1; i <= 3; ++i)
+            penBtns(&c, QEvent::TabletMove, {ms += 6, {100.0 + i * 10.0, 200.0}, 0.5},
+                    Qt::NoButton, Qt::LeftButton);
+        c.cancelInteraction();
+        for (int i = 1; i <= 5; ++i)
+            penBtns(&c, QEvent::TabletMove, {ms += 6, {140.0 + i * 10.0, 220.0}, 0.5},
+                    Qt::NoButton, Qt::LeftButton);
+        penBtns(&c, QEvent::TabletRelease, {ms += 6, {200.0, 220.0}, 0.0}, Qt::LeftButton, Qt::NoButton);
+        QCOMPARE(c.pageDataAt(0)->strokes.size(), 0);
+
+        penBtns(&c, QEvent::TabletPress, {ms += 20, {300.0, 300.0}, 0.5}, Qt::LeftButton, Qt::LeftButton);
+        for (int i = 1; i <= 5; ++i)
+            penBtns(&c, QEvent::TabletMove, {ms += 6, {300.0 + i * 10.0, 300.0}, 0.5},
+                    Qt::NoButton, Qt::LeftButton);
+        penBtns(&c, QEvent::TabletRelease, {ms += 6, {360.0, 300.0}, 0.0}, Qt::LeftButton, Qt::NoButton);
+        QCOMPARE(c.pageDataAt(0)->strokes.size(), 1);
     }
 
     // FINILY_PEN_LOG=grabación.log ./test_pen_release replay -> cuánto cambia la punta de cada trazo real al soltar.

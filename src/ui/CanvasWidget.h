@@ -1084,6 +1084,8 @@ private:
     bool m_tabletPendingEraser = false;
     QVector<PendingTabletSample> m_tabletPendingSamples;
     int m_tabletLiftRun = 0;          // muestras seguidas sin presión con la punta "apoyada"
+    enum class TabletLatch { None, AfterEarlyLift, UntilRelease };
+    TabletLatch m_tabletLatch = TabletLatch::None;
     QPointF m_lastTipScreenPos;       // última posición con contacto real
     PenLift m_penLift;
     double m_tabletPeakPressure = 0.0; // presión máxima del trazo en curso

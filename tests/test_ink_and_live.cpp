@@ -1775,6 +1775,61 @@ private slots:
         QVERIFY2(fine035 < fine100 * 0.55,
                  qPrintable(QString("fine035=%1 fine100=%2").arg(fine035).arg(fine100)));
     }
+
+    void smallOvalLetterStaysSmoothWithoutPolygonalKinks() {
+        constexpr double rx = 6.5;
+        constexpr double ry = 9.0;
+        constexpr int kN = 48;
+        Stroke s;
+        s.tool = ToolType::Pen;
+        s.tipStyle = int(PenTip::Ballpoint);
+        s.hasHardwarePressure = true;
+
+        VelocityGaussianStabilizer stab;
+        stab.setStrength(VelocityGaussianStabilizer::kNoiseOnlyStrength);
+        InkSmoother smoother;
+        smoother.reset(0.85, 3, InkSmoother::kMinStepPx);
+
+        for (int i = 0; i < kN; ++i) {
+            const double ang = (2.0 * 3.14159265358979323846 * i) / kN;
+            const double jitter = (i % 2 == 0) ? 0.25 : -0.25;
+            const StrokePoint raw{(rx + jitter) * std::cos(ang),
+                                  (ry + jitter) * std::sin(ang),
+                                  0.5, qint64(i) * 6, 0.0, 0.0};
+            const StrokePoint filtered = stab.filter(raw);
+            if (i == 0) {
+                s.points.append(filtered);
+                smoother.push(s);
+            } else {
+                smoother.add(s, filtered);
+            }
+        }
+        QVERIFY(refineStrokePreservingCorners(s, 1.0));
+
+        double maxTurnDeg = 0.0;
+        const auto& pts = s.points;
+        for (qsizetype i = 1; i + 1 < pts.size(); ++i) {
+            const double ax = pts[i].x - pts[i - 1].x;
+            const double ay = pts[i].y - pts[i - 1].y;
+            const double bx = pts[i + 1].x - pts[i].x;
+            const double by = pts[i + 1].y - pts[i].y;
+            const double la = std::hypot(ax, ay);
+            const double lb = std::hypot(bx, by);
+            if (la < 0.4 || lb < 0.4)
+                continue;
+            const double c = std::clamp((ax * bx + ay * by) / (la * lb), -1.0, 1.0);
+            maxTurnDeg = std::max(maxTurnDeg, std::acos(c) * 180.0 / 3.14159265358979323846);
+        }
+        QVERIFY2(maxTurnDeg < 38.0,
+                 qPrintable(QString("Small oval kinked: maxTurnDeg=%1").arg(maxTurnDeg)));
+
+        double normRadiusSum = 0.0;
+        for (const auto& pt : pts)
+            normRadiusSum += std::hypot(pt.x / rx, pt.y / ry);
+        const double meanNormR = normRadiusSum / double(pts.size());
+        QVERIFY2(meanNormR >= 0.93,
+                 qPrintable(QString("Small oval shrank too much: meanNormR=%1").arg(meanNormR)));
+    }
 };
 
 QTEST_MAIN(TestInkAndLive)

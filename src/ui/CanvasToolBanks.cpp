@@ -488,8 +488,7 @@ void CanvasWidget::loadToolBanksAndSettings() {
         m_inkFramePacing = tabletUi() || m_streamMode;
     if (m_laserTimer)
         m_laserTimer->setInterval(m_streamMode ? 33 : 16);
-    m_contactFilterLevel =
-        std::clamp(settings->value(QStringLiteral("tablet/contactFilter"), 1).toInt(), 0, 2);
+    m_contactFilterLevel = 1;
     setCachedContactFilterLevel(m_contactFilterLevel);
 
     seedInkOwners();

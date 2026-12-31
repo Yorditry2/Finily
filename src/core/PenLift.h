@@ -16,8 +16,8 @@ namespace finily {
 inline constexpr std::array<double, 3> kPenLift = {0.0, 0.0, 0.0};
 inline constexpr std::array<double, 3> kPenTouch = {0.0, 0.0, 0.0};
 #else
-inline constexpr std::array<double, 3> kPenLift = {0.012, 0.030, 0.075};
-inline constexpr std::array<double, 3> kPenTouch = {0.025, 0.060, 0.15};
+inline constexpr std::array<double, 3> kPenLift = {0.012, 0.028, 0.050};
+inline constexpr std::array<double, 3> kPenTouch = {0.025, 0.052, 0.100};
 #endif
 
 inline std::atomic<int>& contactFilterStorage() {
