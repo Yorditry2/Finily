@@ -197,6 +197,7 @@ set(FINILY_APP_SOURCES
     src/ui/TouchInput.h
     src/ui/PenLiftFilter.cpp
     src/ui/TouchInput.cpp
+    src/ui/CanvasPageSwipe.cpp
     src/ui/ToolShortcuts.h
     src/ui/editor/EditorTheme.h
     src/ui/editor/EditorTheme.cpp

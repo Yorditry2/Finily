@@ -81,6 +81,7 @@ public:
 signals:
     void createDocumentRequested(const finily::NewDocumentSpec& spec);
     void openNotebookRequested(const QString& filePath);
+    void importNotebookRequested();
     void openNotebookInNewTabRequested(const QString& filePath);
     void openNotebooksInTabsRequested(const QStringList& filePaths);
     void notebookRenamed(const QString& oldPath, const QString& newPath);

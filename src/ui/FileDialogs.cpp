@@ -15,6 +15,10 @@
 
 namespace finily::files {
 
+QString pick(QWidget* parent, const QString& title) {
+    return QFileDialog::getOpenFileName(parent, title);
+}
+
 #ifdef Q_OS_ANDROID
 namespace {
 

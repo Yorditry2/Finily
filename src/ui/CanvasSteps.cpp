@@ -128,6 +128,18 @@ void CanvasWidget::setAudienceWatching(bool on) {
     emit stateChanged(); // la barra pone o quita Mostrar
 }
 
+void CanvasWidget::setPlayingHere(bool on) {
+    if (m_playingHere == on)
+        return;
+    m_playingHere = on;
+    if (on && (m_tool == ToolType::Select || m_tool == ToolType::Lasso))
+        setTool(m_lastWriteTool); // se venía de preparar con la flecha
+    const bool moved = m_scene >= 0;
+    setAudienceWatching(on);
+    if (!on && moved)
+        travelTo(wholeViewport());
+}
+
 void CanvasWidget::setAudienceFrozen(bool on) {
     m_audienceFrozen = on;
     m_focusStep = 0; // tampoco lo que se señaló durante la pausa
@@ -862,7 +874,7 @@ void CanvasWidget::drawMarquee(QPainter& p) const {
 // El marco de lo que ven los alumnos, con un asa para moverlo y las esquinas para agrandarlo.
 void CanvasWidget::drawAudienceZoom(QPainter& p) const {
     const bool marking = m_mode == InteractionMode::ZoomMark;
-    if (!marking && gripFrame().isEmpty())
+    if (m_playingHere || (!marking && gripFrame().isEmpty()))
         return;
     p.save();
     p.resetTransform();

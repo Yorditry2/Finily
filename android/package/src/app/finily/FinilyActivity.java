@@ -71,6 +71,7 @@ public class FinilyActivity extends QtActivity {
     private org.qtproject.qt.android.FinilyImeBridge m_imeBridge;
     private File m_library;
     private File m_pendingPhoto;
+    private String m_arrived; // archivo que otra app pidió abrir, hasta que la app esté lista
     // Al apoyar la punta, Android avisa antes de que «salió» del aire: se espera un poco.
     private final Runnable m_away = () -> {
         refreshOrigin();
@@ -83,6 +84,7 @@ public class FinilyActivity extends QtActivity {
     static native void recovery(int phase, int notebooks, int failed);
     static native void photoTaken(String path);
     static native void imeInsetChanged(int bottomPx);
+    static native void fileArrived(String uri);
 
     @Override
     public void onCreate(Bundle state) {
@@ -92,6 +94,38 @@ public class FinilyActivity extends QtActivity {
         useFastestScreen();
         installImeInsetTracker();
         m_handler.post(this::updateGestureExclusion);
+        receiveFile(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        receiveFile(intent);
+    }
+
+    // «Abrir con» y «Compartir» desde otra app.
+    private void receiveFile(Intent intent) {
+        if (intent == null || (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0)
+            return;
+        final Uri uri = Intent.ACTION_VIEW.equals(intent.getAction()) ? intent.getData()
+                : Intent.ACTION_SEND.equals(intent.getAction()) ? (Uri) intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                : null;
+        if (uri == null || !ContentResolver.SCHEME_CONTENT.equals(uri.getScheme()))
+            return;
+        m_arrived = uri.toString();
+        setIntent(new Intent(Intent.ACTION_MAIN)); // que no vuelva a entrar si Android rehace la pantalla
+        deliverFile();
+    }
+
+    private void deliverFile() {
+        if (m_arrived == null || isDestroyed())
+            return;
+        if (!ready()) {
+            m_handler.postDelayed(this::deliverFile, 200);
+            return;
+        }
+        fileArrived(m_arrived);
+        m_arrived = null;
     }
 
     public void setImmersiveBars(boolean enabled) {

@@ -659,6 +659,58 @@ private slots:
         QCOMPARE_LE(maxDifference(moving.copy(edge), still.copy(edge)), 40);
     }
 
+    // Tras acercar mucho, alejar de un pellizco enseña siempre la página: ni mesa negra ni redibujos a medias.
+    void pinchingOutNeverFlashesTheDesk() {
+        const ScopedTestPaths paths;
+        qputenv("FINILY_TABLET", "1");
+        const auto pc = qScopeGuard([] { qunsetenv("FINILY_TABLET"); });
+        for (const PageFormat format : {PageFormat::Tablet, PageFormat::Infinite}) {
+            NotebookDocument doc;
+            doc.resetNew();
+            doc.setPageFormat(format);
+            for (int i = 0; i < 40; ++i)
+                doc.strokes().append(makeLineStroke(QPointF(-600, -380 + i * 19), QPointF(600, -380 + i * 19), 20));
+            const QString path = paths.path(QStringLiteral("hoja%1.finily").arg(int(format)));
+            QVERIFY(doc.saveToFile(path, {}));
+            CanvasWidget c;
+            c.setUiDarkMode(true);
+            c.resize(1100, 700);
+            c.show();
+            QVERIFY(c.loadFromFile(path));
+            c.setViewport({550, 350, 12});
+            frame(c);
+            const quint64 rebuilds = c.staticCacheRebuilds();
+            c.beginPinch();
+            for (int i = 0; i < 24; ++i) {
+                c.pinchViewport(0.88, {}, {550, 350});
+                const QImage moving = frame(c);
+                const Viewport vp = c.currentViewport();
+                // El papel visible, muestreado: nada tan oscuro como la mesa salvo la propia tinta.
+                QRect paper = moving.rect();
+                if (format != PageFormat::Infinite)
+                    paper &= QRectF(vp.x - 640 * vp.zoom, vp.y - 400 * vp.zoom, 1280 * vp.zoom, 800 * vp.zoom)
+                                 .toAlignedRect().adjusted(3, 3, -3, -3);
+                int dark = 0, all = 0;
+                for (int y = paper.top(); y <= paper.bottom(); y += 5)
+                    for (int x = paper.left(); x <= paper.right(); x += 5, ++all)
+                        dark += qGray(moving.pixel(x, y)) < 20;
+                QVERIFY2(dark * 100 < all * 30, qPrintable(QStringLiteral("paso %1: %2 de %3").arg(i).arg(dark).arg(all)));
+                // Y la tinta de alrededor también está: junto al borde izquierdo del papel hay renglones.
+                if (vp.zoom < 3.0 && vp.zoom > 0.9) {
+                    int ink = 0;
+                    const int x = std::max(paper.left(), int(vp.x - 590 * vp.zoom)) + 2;
+                    for (int y = paper.top(); y <= paper.bottom(); ++y)
+                        ink += qGray(moving.pixel(x, y)) < 160;
+                    QVERIFY2(ink > 5, qPrintable(QStringLiteral("paso %1: %2").arg(i).arg(ink)));
+                }
+            }
+            QCOMPARE(c.staticCacheRebuilds(), rebuilds);
+            QCOMPARE_LE(c.overviewBuilds(), quint64(format == PageFormat::Infinite ? 5 : 1));
+            c.endPinch();
+            QCOMPARE_LE(maxDifference(frame(c), fullFrame(c)), 2);
+        }
+    }
+
     // Al abrir y al girar la tableta, el dibujo queda centrado y la flecha junto a «Nuevo».
     void emptyLibraryFollowsTheScreen() {
         const ScopedTestPaths paths;
@@ -1770,6 +1822,81 @@ private slots:
                 QVERIFY(qAbs(qGray(img.pixel(at)) - qGray(c.paperColor().rgb())) < 60);
         }
         view->close();
+    }
+
+    // En la tableta la clase va en la misma hoja: lo que falta no se ve ni se puede borrar, y al salir todo vuelve.
+    void tabletPlaysOnItsOwnSheet() {
+        qputenv("FINILY_TABLET", "1");
+        const auto pc = qScopeGuard([] { qunsetenv("FINILY_TABLET"); });
+        const ScopedTestPaths paths;
+        QWidget window;
+        window.resize(1408, 880);
+        CanvasWidget c(&window);
+        c.resize(window.size());
+        FloatingToolbar bar(&c, &window);
+        bar.resize(window.size());
+        window.show();
+        NotebookDocument made;
+        made.resetNew();
+        made.shapes() = {makeShape(ShapeKind::Line, {{100, 300}, {500, 300}}), makeShape(ShapeKind::Line, {{100, 500}, {500, 500}})};
+        made.shapes()[0].step = 1;
+        made.shapes()[1].step = 2;
+        const QString path = paths.path(QStringLiteral("animar.finily"));
+        QVERIFY(made.saveToFile(path, {}) && c.loadFromFile(path));
+        c.setPageFormat(PageFormat::Infinite);
+        c.setViewport({0.0, 0.0, 1.0});
+        const auto shot = [&](const char* name) {
+            if (const QByteArray dir = qgetenv("FINILY_SHOTS"); !dir.isEmpty()) {
+                QTest::qWait(400);
+                window.grab().save(QString::fromLocal8Bit(dir) + QLatin1Char('/') + QLatin1String(name) + QStringLiteral(".png"));
+            }
+        };
+        const auto inked = [&](double y) { // si hay trazo donde está esa línea
+            const QImage img = c.grab().toImage();
+            const QPointF at = c.worldToScreen({300, y}) * img.devicePixelRatio();
+            int dark = 0;
+            for (int dy = -4; dy <= 4; ++dy)
+                dark = std::max(dark, qAbs(qGray(img.pixel(at.toPoint() + QPoint(0, dy))) - qGray(c.paperColor().rgb())));
+            return dark > 60;
+        };
+        QVERIFY(inked(300) && inked(500));
+        bar.setStepsPanelOpen(true);
+        const auto* panel = bar.findChild<QWidget*>(QStringLiteral("stepsPanel"));
+        QCOMPARE(panel->geometry().bottomRight(), bar.rect().bottomRight()); // pegado al borde, sin otra barra al lado
+        QVERIFY(!bar.findChild<EditorOptionsBar*>()->isVisible());
+        shot("animar-panel");
+        bar.setPlaying(true);
+        QVERIFY(c.isPlayingHere() && bar.presentationMode());
+        QVERIFY(c.tool() != ToolType::Select);
+        QVERIFY(!inked(300) && !inked(500));
+        c.setTool(ToolType::Eraser);
+        mouse(c, QEvent::MouseButtonPress, c.worldToScreen({300, 280}));
+        mouse(c, QEvent::MouseMove, c.worldToScreen({300, 320}));
+        mouse(c, QEvent::MouseButtonRelease, c.worldToScreen({300, 320}));
+        QCOMPARE(c.pageDataAt(0)->shapes.size(), qsizetype(2));
+        c.setTool(ToolType::Pen);
+        bar.stepAudience(true);
+        QTest::qWait(3200);
+        QVERIFY(inked(300) && !inked(500));
+        shot("animar-paso");
+        bar.stepAudience(false);
+        QVERIFY(!inked(300));
+        bar.setPresentationMode(false); // el botón Atrás de Android
+        QVERIFY(!c.isPlayingHere() && !c.isAudienceWatching());
+        QVERIFY(inked(300) && inked(500));
+
+        // Por escenas la vista viaja, y al terminar vuelve a la hoja entera.
+        bar.setStepsPanelOpen(true);
+        c.setPreparingScenes(true);
+        c.addSceneFromView();
+        QCOMPARE(c.scenes().size(), qsizetype(1));
+        shot("animar-escenas");
+        bar.setPlaying(true);
+        QTest::qWait(900);
+        bar.stepAudience(true);
+        QCOMPARE(c.currentScene(), 0);
+        bar.setPlaying(false);
+        QCOMPARE(c.currentScene(), -1);
     }
 
     // Con Mostrar, tocar enseña lo que falta aunque la mano se mueva; nada se elige, se mueve ni se dibuja.

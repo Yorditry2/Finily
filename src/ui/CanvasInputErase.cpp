@@ -65,7 +65,7 @@ void CanvasWidget::eraseMedia(const QPointF& world, bool area) {
     if (m_eraserTargets.images) {
         QSet<QString> removedImageIds;
         const bool removedImages = m_doc.images().removeIf([&](const ImageItem& i) {
-            const bool drop = !i.locked && !i.baseLayer && !i.isPdfPage && isLayerEditable(i.layerId) && hit(i.rect, i.rotationDeg);
+            const bool drop = !i.locked && !i.baseLayer && !i.isPdfPage && isErasable(i) && hit(i.rect, i.rotationDeg);
             if (drop)
                 removedImageIds.insert(i.id);
             return drop;
@@ -83,7 +83,7 @@ void CanvasWidget::eraseMedia(const QPointF& world, bool area) {
     if (m_eraserTargets.ink) {
         if (area) {
             changed |= m_doc.texts().removeIf([&](const TextItem& t) {
-                return !t.locked && !t.baseLayer && isLayerEditable(t.layerId)
+                return !t.locked && !t.baseLayer && isErasable(t)
                     && hit(t.bounds.isEmpty() ? computeTextWorldBounds(t) : t.bounds, 0);
             }) > 0;
         } else {
@@ -101,7 +101,7 @@ void CanvasWidget::eraseMedia(const QPointF& world, bool area) {
             };
             for (qsizetype i = 0; i < texts.size(); ++i) {
                 const TextItem& t = texts.at(i);
-                if (t.locked || t.baseLayer || !isLayerEditable(t.layerId)) {
+                if (t.locked || t.baseLayer || !isErasable(t)) {
                     if (textsChanged)
                         nextTexts.append(t);
                     continue;
@@ -157,7 +157,7 @@ void CanvasWidget::eraseArea() {
     eraseMedia({}, true);
     QSet<QString> removedStrokeIds;
     m_erasedAnything |= m_doc.strokes().removeIf([&](const Stroke& s) {
-        if (isLayerEditable(s.layerId) && strokes.contains(s.id) && (s.tool == ToolType::Highlighter
+        if (isErasable(s) && strokes.contains(s.id) && (s.tool == ToolType::Highlighter
                 ? m_eraserTargets.highlighter : m_eraserTargets.ink)) {
             removedStrokeIds.insert(s.id);
             return true;
@@ -168,12 +168,12 @@ void CanvasWidget::eraseArea() {
         m_erasedAnything = true;
     QVector<ShapeItem> removedShapes;
     for (const ShapeItem& s : std::as_const(m_doc.shapes())) {
-        if (!s.locked && !s.baseLayer && isLayerEditable(s.layerId) && shapes.contains(s.id))
+        if (!s.locked && !s.baseLayer && isErasable(s) && shapes.contains(s.id))
             removedShapes.append(s);
     }
     if (!removedShapes.isEmpty()) {
         m_doc.shapes().removeIf([&](const ShapeItem& s) {
-            return !s.locked && !s.baseLayer && isLayerEditable(s.layerId) && shapes.contains(s.id);
+            return !s.locked && !s.baseLayer && isErasable(s) && shapes.contains(s.id);
         });
         removeOrphanAngles(m_doc.shapes(), removedShapes, m_doc.viewport().zoom);
         updateShapeLinks(m_doc.shapes(), m_snapshotBeforeErase.shapes, {});
@@ -237,7 +237,7 @@ bool CanvasWidget::eraseAngleAt(const QPointF& worldPos, bool starting) {
     auto& shapes = m_doc.shapes();
     for (qsizetype i = 0; i < shapes.size(); ++i) {
         const ShapeItem& s = std::as_const(shapes)[i];
-        if (s.locked || s.baseLayer || !isLayerEditable(s.layerId))
+        if (s.locked || s.baseLayer || !isErasable(s))
             continue;
         if (const double d = autoAngleDistance(s, worldPos); d <= nearest) {
             nearest = d;
@@ -269,7 +269,7 @@ void CanvasWidget::trimHighlights(const QPointF& from, const QPointF& to) {
     const auto& strokes = std::as_const(m_doc).strokes();
     for (qsizetype i = 0; i < strokes.size(); ++i) {
         const Stroke& stroke = strokes[i];
-        const auto pieces = isLayerEditable(stroke.layerId) ? trimHighlight(stroke, from, to, radius) : std::nullopt;
+        const auto pieces = isErasable(stroke) ? trimHighlight(stroke, from, to, radius) : std::nullopt;
         if (pieces) {
             if (removed.isEmpty())
                 next = strokes.mid(0, i);
@@ -300,7 +300,7 @@ void CanvasWidget::applyEraseAt(const QPointF& worldPos, bool trimToIntersection
     if (m_eraserTargets.ink || m_eraserTargets.highlighter) {
         for (const auto& stroke : m_doc.strokes()) {
             const bool isHighlight = (stroke.tool == ToolType::Highlighter);
-            if (!isLayerEditable(stroke.layerId)
+            if (!isErasable(stroke)
                 || !(isHighlight ? m_eraserTargets.highlighter : m_eraserTargets.ink))
                 continue;
             const double pad = radius + stroke.size + 4.0;
@@ -313,7 +313,7 @@ void CanvasWidget::applyEraseAt(const QPointF& worldPos, bool trimToIntersection
     bool anyShapeNear = false;
     if (m_eraserTargets.shapes) {
         for (const auto& shape : m_doc.shapes()) {
-            if (shape.locked || shape.baseLayer || !isLayerEditable(shape.layerId))
+            if (shape.locked || shape.baseLayer || !isErasable(shape))
                 continue;
             const double pad = radius + shape.size + 6.0;
             if (shape.bounds.adjusted(-pad, -pad, pad, pad).contains(worldPos)) {
@@ -349,7 +349,7 @@ void CanvasWidget::applyEraseAt(const QPointF& worldPos, bool trimToIntersection
         for (qsizetype i = 0; i < strokes.size(); ++i) {
             const auto& stroke = strokes.at(i);
             const bool isHighlight = (stroke.tool == ToolType::Highlighter);
-            const bool canEraseStroke = isLayerEditable(stroke.layerId)
+            const bool canEraseStroke = isErasable(stroke)
                 && !(m_eraserMode == EraserMode::Partial && canTrimHighlight(stroke)) // lo hace trimHighlights
                 && (isHighlight ? m_eraserTargets.highlighter : m_eraserTargets.ink);
             if (!canEraseStroke) {
@@ -405,7 +405,7 @@ void CanvasWidget::applyEraseAt(const QPointF& worldPos, bool trimToIntersection
             nextShapes.reserve(shapes.size());
             for (const auto& shape : shapes) {
                 // La capa base y las capas ocultas/bloqueadas jamás se borran al dictar.
-                if (shape.locked || shape.baseLayer || !isLayerEditable(shape.layerId)
+                if (shape.locked || shape.baseLayer || !isErasable(shape)
                     || shape.kind == ShapeKind::ShadedRegion) {
                     nextShapes.append(shape);
                     continue;
@@ -439,7 +439,7 @@ void CanvasWidget::applyEraseAt(const QPointF& worldPos, bool trimToIntersection
         QVector<ShapeItem> keptShapes;
         keptShapes.reserve(shapes.size());
         for (const auto& shape : shapes) {
-            if (!shape.locked && !shape.baseLayer && isLayerEditable(shape.layerId)
+            if (!shape.locked && !shape.baseLayer && isErasable(shape)
                 && (shape.kind == ShapeKind::ShadedRegion) == shading
                 && hitTestShape(shape, worldPos, radius)) {
                 changed = true;

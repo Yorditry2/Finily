@@ -2200,7 +2200,7 @@ void HomeScreen::openCreateMenu() {
     const QRect button = newButtonRect();
     const QPoint at(button.right() + 1 - kWidth, button.bottom() + 12);
     const QString folder = (m_viewMode == ViewMode::Folder) ? m_currentFolder : QString();
-    m_menu->popup(at, {
+    QVector<HomeMenuItem> items{
         HomeMenuItem::act(QStringLiteral("board"), QStringLiteral("Pizarra"), [this, folder] {
             m_boardSheet->setFolders(m_allFolders);
             m_boardSheet->setTags(m_allTags);
@@ -2216,7 +2216,11 @@ void HomeScreen::openCreateMenu() {
             m_folderSheet->setFolders(m_allFolders);
             m_folderSheet->openCreate(folder, homePaletteFor(m_dark), m_dark);
         }),
-    }, kWidth);
+    };
+    if (tabletUi()) // en el PC se abren desde el explorador
+        items.insert(3, HomeMenuItem::act(QStringLiteral("download"), QStringLiteral("Importar cuaderno"),
+                                          [this] { emit importNotebookRequested(); }));
+    m_menu->popup(at, items, kWidth);
 }
 
 void HomeScreen::launchQuickNote() {

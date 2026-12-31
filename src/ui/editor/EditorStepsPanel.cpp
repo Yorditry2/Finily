@@ -8,6 +8,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QTimer>
 
 #include <algorithm>
 #include <cmath>
@@ -18,13 +19,23 @@ namespace finily {
 
 namespace {
 constexpr int kTitle = 48, kHeader = 90, kHint = 40, kKeep = 44;
+int playRoom() { return tabletUi() ? 58 : 0; }
+double partSize() { return tabletUi() ? 42.0 : 30.0; } // con el dedo hace falta más sitio
 } // namespace
 
 // Miniaturas numeradas que se arrastran para cambiarlas de sitio.
 class EditorStepsPanel::OrderList : public EditorScrollView {
 public:
     OrderList(CanvasWidget* canvas, qreal rowHeight, QWidget* parent)
-        : EditorScrollView(parent), m_canvas(canvas), m_rowHeight(rowHeight) { setMouseTracking(true); }
+        : EditorScrollView(parent), m_canvas(canvas), m_rowHeight(rowHeight) {
+        setMouseTracking(true);
+        m_hold.setSingleShot(true);
+        m_hold.setInterval(200);
+        connect(&m_hold, &QTimer::timeout, this, [this] {
+            m_lifted = m_pressRow >= 0;
+            update();
+        });
+    }
 
     void sync() {
         const int before = m_shownRows;
@@ -60,7 +71,12 @@ protected:
     QRectF rowRect(int row) const { return {0.0, row * m_rowHeight + 3.0, double(width()), m_rowHeight - 6.0}; }
     QRectF partRect(int row, Part part) const {
         const QRectF r = rowRect(row);
-        return {r.right() - (part == Join ? 64.0 : 34.0), r.center().y() - 15.0, 30.0, 30.0};
+        const double size = partSize();
+        return {r.right() - 4.0 - size * (part == Join ? 2.0 : 1.0), r.center().y() - size / 2.0, size, size};
+    }
+
+    QRectF glyph(int row, Part part, double size) const {
+        return {partRect(row, part).center() - QPointF(size / 2.0, size / 2.0), QSizeF(size, size)};
     }
 
     int itemAt(const QPointF& pos) const override {
@@ -76,12 +92,25 @@ protected:
         const int code = itemAt(event->position() + QPointF(0.0, offset()));
         m_pressRow = event->button() == Qt::LeftButton && canMove() && code >= 0 && code % kParts == Body ? code / kParts : -1;
         m_pressY = event->position().y();
+        m_lifted = false;
+        if (tabletUi() && m_pressRow >= 0) // con el dedo se desliza; para mover una, se mantiene pulsada
+            m_hold.start();
         EditorScrollView::mousePressEvent(event);
+    }
+
+    void wheelEvent(QWheelEvent* event) override {
+        if (m_lifted) {
+            event->ignore(); // si no, el dedo pasaría de arrastrar la fila a deslizar la lista
+            return;
+        }
+        EditorScrollView::wheelEvent(event);
     }
 
     void mouseMoveEvent(QMouseEvent* event) override {
         const qreal y = event->position().y();
-        if (m_pressRow >= 0 && rows() > 1 && std::abs(y - m_pressY) > 6.0) {
+        if (m_hold.isActive() && std::abs(y - m_pressY) > 8.0)
+            m_hold.stop();
+        if (m_pressRow >= 0 && rows() > 1 && (tabletUi() ? m_lifted : std::abs(y - m_pressY) > 6.0)) {
             m_drop = std::clamp(int(std::lround((y + offset()) / m_rowHeight)), 0, rows());
             if (y < 24.0 || y > height() - 24.0)
                 scrollTo(offset() + (y < 24.0 ? -14.0 : 14.0), false);
@@ -95,7 +124,14 @@ protected:
     }
 
     void mouseReleaseEvent(QMouseEvent* event) override {
+        m_hold.stop();
+        const bool lifted = std::exchange(m_lifted, false);
         const int from = std::exchange(m_pressRow, -1), gap = std::exchange(m_drop, -1);
+        if (lifted && gap < 0) { // solo se levantó
+            cancelScrollDrag();
+            update();
+            return;
+        }
         if (gap < 0) {
             EditorScrollView::mouseReleaseEvent(event);
             return;
@@ -144,7 +180,7 @@ protected:
         }
         p.drawPixmap(thumb.topLeft(), pix);
     }
-    bool isDragged(int row) const { return m_drop >= 0 && row == m_pressRow; }
+    bool isDragged(int row) const { return (m_drop >= 0 || m_lifted) && row == m_pressRow; }
 
     CanvasWidget* m_canvas;
 
@@ -157,6 +193,8 @@ private:
     int m_pressRow = -1;
     int m_drop = -1; // hueco donde caería: 0 antes del primero
     qreal m_pressY = 0.0;
+    bool m_lifted = false;
+    QTimer m_hold;
 };
 
 class EditorStepsPanel::StepList : public OrderList {
@@ -201,15 +239,15 @@ protected:
         p.save();
         if (isDragged(row) || shown)
             p.setOpacity(0.45);
-        paintBase(p, row, rowRect(row).adjusted(34.0, 5.0, -68.0, -5.0), step == m_canvas->focusedStep(), shown);
+        paintBase(p, row, rowRect(row).adjusted(34.0, 5.0, -8.0 - 2.0 * partSize(), -5.0), step == m_canvas->focusedStep(), shown);
         if (row > 0 && !repeat)
-            paintUiIcon(&p, partRect(row, Join).adjusted(6.0, 6.0, -6.0, -6.0), QStringLiteral("group"),
+            paintUiIcon(&p, glyph(row, Join, 18.0), QStringLiteral("group"),
                         m_pal.text2, QStringLiteral("editor"));
         if (!repeat)
-            paintUiIcon(&p, partRect(row, Remove).adjusted(7.0, 7.0, -7.0, -7.0), QStringLiteral("x"), m_pal.text2);
+            paintUiIcon(&p, glyph(row, Remove, 16.0), QStringLiteral("x"), m_pal.text2);
         p.restore();
         if (repeat)
-            paintUiIcon(&p, partRect(row, Repeat).adjusted(6.0, 6.0, -6.0, -6.0), QStringLiteral("refresh"), m_pal.text);
+            paintUiIcon(&p, glyph(row, Repeat, 18.0), QStringLiteral("refresh"), m_pal.text);
     }
 
     void drawThumb(QPainter& p, int row, const QRectF& area) override {
@@ -259,7 +297,7 @@ protected:
         paintBase(p, row, QRectF(QPointF(r.left() + 34.0, r.center().y() - size.height() / 2.0), size),
                   row == (picking ? m_canvas->focusedScene() : m_canvas->currentScene()), false);
         if (picking)
-            paintUiIcon(&p, partRect(row, Remove).adjusted(7.0, 7.0, -7.0, -7.0), QStringLiteral("x"), m_pal.text2);
+            paintUiIcon(&p, glyph(row, Remove, 16.0), QStringLiteral("x"), m_pal.text2);
         p.restore();
     }
 
@@ -280,9 +318,10 @@ EditorStepsPanel::EditorStepsPanel(CanvasWidget* canvas, QWidget* parent)
       m_list(new StepList(canvas, this)), m_scenes(new SceneList(canvas, this)),
       m_close(new EditorIconButton(QStringLiteral("x"), QStringLiteral("ui"), this)),
       m_order(new EditorPillButton(tr("Ordenar como lo hice"), true, this)),
-      m_keep(new EditorPillButton(tr("Guardar lo que veo"), true, this)) {
+      m_keep(new EditorPillButton(tr("Guardar lo que veo"), !tabletUi(), this)),
+      m_play(new EditorPillButton(tr("Reproducir"), true, this)) {
     setObjectName(QStringLiteral("stepsPanel"));
-    setCornerRadius(18.0);
+    setCornerRadius(tabletUi() ? 0.0 : 18.0);
     m_tabs->setOptions({tr("Lo que aparece"), tr("Escenas")});
     connect(m_tabs, &EditorSegControl::currentIndexChanged, this, [this] {
         applyTab();
@@ -291,6 +330,8 @@ EditorStepsPanel::EditorStepsPanel(CanvasWidget* canvas, QWidget* parent)
     connect(m_keep, &EditorPillButton::clicked, canvas, &CanvasWidget::addSceneFromView);
     connect(canvas, &CanvasWidget::scenesChanged, this, &EditorStepsPanel::syncFromCanvas);
     connect(m_close, &EditorIconButton::clicked, this, &EditorStepsPanel::closeRequested);
+    connect(m_play, &EditorPillButton::clicked, this, &EditorStepsPanel::playRequested);
+    m_play->hide();
     connect(m_order, &EditorPillButton::clicked, canvas, &CanvasWidget::orderStepsAsMade);
     connect(canvas, &CanvasWidget::stepsChanged, this, &EditorStepsPanel::syncFromCanvas);
     connect(canvas, &CanvasWidget::stepFocused, this, &EditorStepsPanel::syncFromCanvas);
@@ -320,6 +361,7 @@ void EditorStepsPanel::syncFromCanvas() {
         m_list->sync();
     m_order->setVisible(!onScenes() && m_canvas->canOrderSteps());
     m_keep->setVisible(onScenes() && m_canvas->isPickingScenes());
+    m_play->setVisible(tabletUi() && (!m_canvas->scenes().isEmpty() || !m_canvas->steps().isEmpty()));
     update();
 }
 
@@ -331,6 +373,7 @@ void EditorStepsPanel::applyEditorTheme(bool dark) {
     m_keep->applyEditorTheme(dark);
     m_close->applyEditorTheme(dark);
     m_order->applyEditorTheme(dark);
+    m_play->applyEditorTheme(dark);
 }
 
 void EditorStepsPanel::showEvent(QShowEvent* event) {
@@ -354,19 +397,25 @@ void EditorStepsPanel::resizeEvent(QResizeEvent* event) {
     m_order->resize(m_order->sizeHint());
     m_order->move((width() - m_order->width()) / 2, 250);
     m_tabs->setGeometry(12, kTitle, width() - 24, 32);
-    m_list->setGeometry(10, kHeader, width() - 20, std::max(0, height() - kHeader - kHint));
-    m_scenes->setGeometry(10, kHeader, width() - 20, std::max(0, height() - kHeader - kHint - kKeep));
+    const int bottom = height() - playRoom();
+    m_play->setGeometry(12, bottom + 4, width() - 24, m_play->sizeHint().height());
+    m_list->setGeometry(10, kHeader, width() - 20, std::max(0, bottom - kHeader - kHint));
+    m_scenes->setGeometry(10, kHeader, width() - 20, std::max(0, bottom - kHeader - kHint - kKeep));
     m_keep->resize(m_keep->sizeHint());
-    m_keep->move((width() - m_keep->width()) / 2, height() - kHint - kKeep + (kKeep - m_keep->height()) / 2 + 4);
+    m_keep->move((width() - m_keep->width()) / 2, bottom - kHint - kKeep + (kKeep - m_keep->height()) / 2 + 4);
 }
 
 void EditorStepsPanel::paintEvent(QPaintEvent* event) {
     EditorGlassCard::paintEvent(event);
     QPainter p(this);
     const EditorPalette& pal = palette();
+    if (tabletUi())
+        p.fillRect(0, 0, 1, height(), pal.border);
     p.setFont(editorFont(15.0, QFont::DemiBold));
     p.setPen(pal.text);
-    p.drawText(QRect(18, 2, width() - 70, kTitle), Qt::AlignLeft | Qt::AlignVCenter, tr("Orden de la clase"));
+    p.drawText(QRect(18, 2, width() - 70, kTitle), Qt::AlignLeft | Qt::AlignVCenter,
+               tabletUi() ? tr("Animar") : tr("Orden de la clase"));
+    const int bottom = height() - playRoom();
     p.setFont(editorFont(12.5));
     p.setPen(pal.text2);
     const bool picking = m_canvas && m_canvas->isPickingSteps();
@@ -374,12 +423,12 @@ void EditorStepsPanel::paintEvent(QPaintEvent* event) {
     if (onScenes()) {
         const bool preparing = m_canvas && m_canvas->isPickingScenes();
         if (m_scenes->isEmpty())
-            p.drawText(rect().adjusted(28, 126, -28, -kHint - kKeep), Qt::AlignHCenter | Qt::AlignTop | Qt::TextWordWrap,
+            p.drawText(rect().adjusted(28, 126, -28, -kHint - kKeep - playRoom()), Qt::AlignHCenter | Qt::AlignTop | Qt::TextWordWrap,
                        preparing ? tr("Acerca una parte de la hoja como quieres dictarla y guárdala. Luego la siguiente, y así.\n\n"
                                       "En clase, Siguiente te lleva de una a otra.")
                                  : tr("Esta página no tiene escenas. Pausa lo que ven para añadirlas."));
         if (preparing || !m_scenes->isEmpty())
-            p.drawText(QRect(10, height() - kHint, width() - 20, kHint - 4), Qt::AlignCenter,
+            p.drawText(QRect(10, bottom - kHint, width() - 20, kHint - 4), Qt::AlignCenter,
                        !preparing ? tr("Toca para ir a una escena")
                        : arrow ? tr("O enciérrala en la hoja") : tr("O enciérrala con la flecha"));
         return;
@@ -390,7 +439,7 @@ void EditorStepsPanel::paintEvent(QPaintEvent* event) {
                       "Para que varias cosas salgan juntas, enciérralas."));
         return;
     }
-    p.drawText(QRect(10, height() - kHint, width() - 20, kHint - 4), Qt::AlignCenter,
+    p.drawText(QRect(10, bottom - kHint, width() - 20, kHint - 4), Qt::AlignCenter,
                !picking ? tr("Toca para mostrar o resaltar")
                : arrow ? tr("Toca o encierra para añadir") : tr("Con la flecha, toca para añadir"));
 }

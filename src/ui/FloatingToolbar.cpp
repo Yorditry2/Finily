@@ -204,13 +204,22 @@ public:
         setObjectName(QStringLiteral("audiencePill"));
         setCursor(Qt::PointingHandCursor);
         setMouseTracking(true);
-        setFixedSize(int(buttonRect(Close).right()) + 8, 38);
+        setFixedSize(int(buttonRect(Close).right()) + (tabletUi() ? 6 : 8), tabletUi() ? 56 : 38);
         hide();
     }
 
     std::function<void(Action)> onAction;
 
     static QRectF buttonRect(int action) {
+        if (tabletUi()) { // la clase va en la propia hoja: ni pausa, ni lupa, ni orden
+            switch (action) {
+            case Previous: return {6.0, 6.0, 44.0, 44.0};
+            case Next: return {54.0, 6.0, 132.0, 44.0};
+            case Restart: return {190.0, 6.0, 44.0, 44.0};
+            case Close: return {236.0, 6.0, 44.0, 44.0};
+            default: return {};
+            }
+        }
         constexpr double kNext = 104.0;
         const double x = action <= Next ? 8.0 + action * 32.0 : 8.0 + 32.0 + kNext + 4.0 + (action - Pause) * 32.0;
         return {x, 4.0, action == Next ? kNext : 30.0, 30.0};
@@ -235,18 +244,24 @@ protected:
         p.setRenderHint(QPainter::Antialiasing, true);
         p.setPen(QPen(m_pal.sep, 1.0));
         p.setBrush(m_pal.panel);
-        p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 19.0, 19.0);
+        p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), height() / 2.0, height() / 2.0);
         const auto icon = [&](int action, const QString& name, const QColor& color) {
-            paintUiIcon(&p, buttonRect(action).adjusted(6.0, 6.0, -6.0, -6.0), name, color);
+            const double in = tabletUi() ? 12.0 : 6.0;
+            paintUiIcon(&p, buttonRect(action).adjusted(in, in, -in, -in), name, color);
         };
         icon(Previous, QStringLiteral("chevL"), m_pal.text);
         const QRectF next = buttonRect(Next);
         p.setPen(Qt::NoPen);
-        p.setBrush(m_pal.selectionBlue);
-        p.drawRoundedRect(next, 15.0, 15.0);
-        p.setPen(Qt::white);
-        p.setFont(editorFont(13.0, QFont::DemiBold));
+        p.setBrush(tabletUi() ? m_pal.accent : m_pal.selectionBlue);
+        p.drawRoundedRect(next, next.height() / 2.0, next.height() / 2.0);
+        p.setPen(tabletUi() ? m_pal.accentFg : QColor(Qt::white));
+        p.setFont(editorFont(tabletUi() ? 16.0 : 13.0, QFont::DemiBold));
         p.drawText(next, Qt::AlignCenter, FloatingToolbar::tr("Siguiente"));
+        if (tabletUi()) {
+            icon(Restart, QStringLiteral("refresh"), m_pal.text);
+            icon(Close, QStringLiteral("x"), m_pal.text);
+            return;
+        }
 
         const auto toggle = [&](int action, bool on) { // deja puesto el trazo de su dibujo
             if (on) {
@@ -300,6 +315,9 @@ private:
     bool m_paused = false;
     bool m_zoomed = false;
 };
+
+// Lo que ocupan abajo los botones al reproducir en la tableta.
+constexpr int kPlayRoom = 88;
 
 // El hueco donde caería una barra al soltarla.
 class DockHint : public QWidget {
@@ -767,6 +785,7 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
     };
     m_stepsPanel = new EditorStepsPanel(m_canvas, this);
     connect(m_stepsPanel, &EditorStepsPanel::closeRequested, this, [this] { setStepsPanelOpen(false); });
+    connect(m_stepsPanel, &EditorStepsPanel::playRequested, this, [this] { setPlaying(true); });
     connect(m_optionsBar, &EditorOptionsBar::stepMarked, this, [this] { setStepsPanelOpen(true); });
     connect(m_audioSession, &AudioSession::errorOccurred, this, [this](const QString& msg) {
         showToast(msg, false);
@@ -809,7 +828,7 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
     auto* audiencePill = new AudiencePill(this);
     m_audiencePill = audiencePill;
     audiencePill->onAction = [this, audiencePill](AudiencePill::Action action) {
-        if (!m_audience || !m_canvas)
+        if ((!m_audience && !m_playing) || !m_canvas)
             return;
         switch (action) {
         case AudiencePill::Previous: stepAudience(false); break;
@@ -826,7 +845,10 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
             break;
         case AudiencePill::Order: setStepsPanelOpen(!m_stepsPanel->isVisible()); break;
         case AudiencePill::Restart: m_canvas->hideAllSteps(); break;
-        default: setAudienceVisible(false); break;
+        default:
+            setPlaying(false);
+            setAudienceVisible(false);
+            break;
         }
     };
     presentPill->onExit = [this] { setPresentationMode(false); };
@@ -1206,6 +1228,8 @@ void FloatingToolbar::setPresentationMode(bool enabled) {
     if (m_presentMode == enabled)
         return;
     m_presentMode = enabled;
+    if (!enabled && std::exchange(m_playing, false) && m_canvas)
+        m_canvas->setPlayingHere(false);
     closeTransientPopovers();
     closeElements();
     if (enabled && m_magnifier && m_magnifier->isOpen())
@@ -1215,6 +1239,20 @@ void FloatingToolbar::setPresentationMode(bool enabled) {
     if (enabled && m_presentPill)
         static_cast<EditorPresentPill*>(m_presentPill)->setCollapsed(false);
     positionAll();
+}
+
+void FloatingToolbar::setPlaying(bool on) {
+    if (!m_canvas || m_playing == on)
+        return;
+    if (!on) {
+        setPresentationMode(false);
+        return;
+    }
+    setStepsPanelOpen(false);
+    m_playing = true;
+    setPresentationMode(true); // primero sin barras: las escenas se encajan en lo que queda libre
+    positionAll();
+    m_canvas->setPlayingHere(true);
 }
 
 void FloatingToolbar::setAudienceVisible(bool visible) {
@@ -1251,7 +1289,7 @@ void FloatingToolbar::setAudienceAway(bool away) {
 }
 
 void FloatingToolbar::stepAudience(bool forward) {
-    if (!m_audience || !m_canvas || (forward ? m_canvas->showNextStep() : m_canvas->hideLastStep()))
+    if ((!m_audience && !m_playing) || !m_canvas || (forward ? m_canvas->showNextStep() : m_canvas->hideLastStep()))
         return;
     const int page = m_canvas->currentPageIndex() + (forward ? 1 : -1);
     if (page >= 0 && page < m_canvas->pageCount()) {
@@ -1272,22 +1310,34 @@ void FloatingToolbar::setStepsPanelOpen(bool open) {
     closeElements();
     if (!m_canvas->isAudienceWatching())
         m_canvas->setTool(ToolType::Select);
+    if (tabletUi()) // cada escena llenará esta pantalla
+        m_canvas->setAudienceAspect(double(std::max(1, width())) / std::max(1, height() - kPlayRoom));
     placeStepsPanel();
     m_stepsPanel->show();
+    positionAll();
     m_stepsPanel->raise();
     playEntry(m_stepsPanel);
     refreshFromCanvas();
 }
 
 void FloatingToolbar::placeStepsPanel() {
+    if (tabletUi()) { // pegado al borde, como la tira de páginas
+        const bool toolsRight = m_dockMode == ToolbarDockMode::Right && m_toolsBar->isVisible();
+        const int right = toolsRight ? m_toolsBar->x() : width(), w = EditorStepsPanel::panelWidth();
+        int top = topBarHeight();
+        if (m_dockMode == ToolbarDockMode::Top && m_toolsBar->isVisible())
+            top = std::max(top, m_toolsBar->geometry().bottom() + 1);
+        m_stepsPanel->setGeometry(right - w, top, w, height() - top);
+        return;
+    }
     placeSidePanel(m_stepsPanel);
-    m_stepsPanel->setGeometry(m_stepsPanel->geometry().adjusted(m_stepsPanel->width() - EditorStepsPanel::kWidth, 0, 0, 0));
+    m_stepsPanel->setGeometry(m_stepsPanel->geometry().adjusted(m_stepsPanel->width() - EditorStepsPanel::panelWidth(), 0, 0, 0));
 }
 
 void FloatingToolbar::placeAudiencePill(int right, int top) {
     if (m_stepsPanel->isVisible())
         right = m_stepsPanel->x() - 10;
-    const bool show = m_audience && !sheetOpen() && !(m_pagesViewer && m_pagesViewer->isVisible());
+    const bool show = (m_audience || m_playing) && !sheetOpen() && !(m_pagesViewer && m_pagesViewer->isVisible());
     if (show) {
         m_audiencePill->move(right - m_audiencePill->width(), top);
         m_audiencePill->raise();
@@ -1742,12 +1792,10 @@ void FloatingToolbar::openMoreMenu(const QRect& anchor) {
         items.append({Photo, tr("Tomar foto"), {}, QStringLiteral("camera")});
 #endif
         items.append({Audio, tr("Grabar clase"), {}, QStringLiteral("mic")});
+        items.append({Steps, tr("Animar"), {}, QStringLiteral("play")});
         items.append({Present, tr("Modo enfoque"), {}, QStringLiteral("expand")});
-        items.append({Stream, streamOn ? tr("Transmisión fluida (activa)") : tr("Modo transmisión (Meet)"),
-                      {}, QStringLiteral("refresh")});
         items.append({Paper, tr("Papel"), {}, QStringLiteral("paper")});
         items.append({Export, tr("Exportar"), {}, QStringLiteral("export")});
-        items.append({Fit, tr("Centrar la hoja"), {}, QStringLiteral("expand")});
         if (m_splitLeftOffset > 0 || m_splitRightWidth > 0)
             items.append({OneSide, tr("Volver a un solo lado"), {}, QStringLiteral("board")});
         items.append({Settings, tr("Ajustes"), {}, QStringLiteral("gear"), QStringLiteral("ui"), true});
@@ -1861,8 +1909,10 @@ void FloatingToolbar::positionAll() {
                 w->hide();
         }
         if (tabletUi() && m_canvas)
-            m_canvas->setBarMargins(0, 0);
-        if (m_presentPill) {
+            m_canvas->setBarMargins(0, m_playing ? kPlayRoom : 0);
+        if (m_presentPill && m_playing) {
+            m_presentPill->hide();
+        } else if (m_presentPill) {
             if (m_canvas)
                 static_cast<EditorPresentPill*>(m_presentPill)->syncState(m_canvas->tool(), m_canvas->currentPageIndex(), m_canvas->pageCount());
             m_presentPill->move(std::max(10, W - m_presentPill->width() - 14),
@@ -1870,7 +1920,10 @@ void FloatingToolbar::positionAll() {
             m_presentPill->show();
             m_presentPill->raise();
         }
-        placeAudiencePill(W - 14, 14);
+        if (m_playing)
+            placeAudiencePill((W + m_audiencePill->width()) / 2, H - m_audiencePill->height() - 18);
+        else
+            placeAudiencePill(W - 14, 14);
         m_toast->setArea(rect());
         if (m_confirm->isVisible())
             m_confirm->setGeometry(rect());
@@ -1899,6 +1952,7 @@ void FloatingToolbar::positionAll() {
     const QRect gap = topHidden ? QRect() : m_topBar->freeSpan();
     const bool toolsAway = topHidden && m_dockMode == ToolbarDockMode::Top; // se van con la fila de arriba
     m_optionsBar->setToolButton(toolsAway);
+    const bool stepping = tabletUi() && m_stepsPanel->isVisible(); // al animar no hacen falta opciones, y el panel va en su sitio
     const int space = fixed ? 0 : 10; // entre una barra y otra
     const int activeLeft = m_splitLeftOffset;
     const int activeRight = std::max(activeLeft + 260, W - m_splitRightWidth);
@@ -1920,7 +1974,7 @@ void FloatingToolbar::positionAll() {
         if (side == ToolbarDockMode::Left || side == ToolbarDockMode::Right)
             return;
         dock->fitLength(std::max(1, right - left));
-        if (dock->isEmpty() || (toolsAway && dock == m_toolsBar)) {
+        if (dock->isEmpty() || (toolsAway && dock == m_toolsBar) || (stepping && dock == m_optionsBar)) {
             dock->hide();
             return;
         }
@@ -1993,7 +2047,7 @@ void FloatingToolbar::positionAll() {
             ? (reservedCapY - 10)
             : (H - edgeGap());
         dock->fitLength(std::max(1, bottomLimit - start));
-        if (dock->isEmpty()) {
+        if (dock->isEmpty() || (stepping && dock == m_optionsBar)) {
             dock->hide();
             return;
         }
@@ -2125,7 +2179,7 @@ void FloatingToolbar::updateOverlayMask() {
                 const auto* bar = qobject_cast<EditorBar*>(w);
                 if ((bar && bar->seat() == EditorBar::Seat::Loose) || w == m_pageCapsule || w == m_zoomPill || w == m_audioPill || w == m_presentPill || w == m_audiencePill) {
                     const QRect exp = QRect(tl, w->size()).adjusted(-2, -2, 2, 2);
-                    const int rad = std::clamp(int(std::lround((w == m_pageCapsule ? 25.0 : (w == m_zoomPill || w == m_audioPill || w == m_presentPill || w == m_audiencePill) ? 19.0 : std::min(w->width(), w->height()) * 0.5))) + 2,
+                    const int rad = std::clamp(int(std::lround((w == m_pageCapsule ? 25.0 : w == m_audiencePill ? w->height() * 0.5 : (w == m_zoomPill || w == m_audioPill || w == m_presentPill) ? 19.0 : std::min(w->width(), w->height()) * 0.5))) + 2,
                                                0, std::min(exp.width(), exp.height()) / 2);
                     const int d = rad * 2;
                     region += QRegion(exp.left() + rad, exp.top(), std::max(0, exp.width() - d), exp.height());

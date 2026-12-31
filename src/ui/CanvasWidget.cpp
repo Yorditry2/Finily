@@ -2237,6 +2237,18 @@ void CanvasWidget::setBarMargins(double top, double bottom) {
     update();
 }
 
+// En la tableta una hoja se aleja hasta verse entera y ahí se para, como el papel. La pizarra, y el PC, hasta el 20 %.
+double CanvasWidget::minZoom() const {
+    constexpr double kFarthest = 0.2;
+    const QRectF sheet = activeFiniteSheetRect();
+    if (!tabletUi() || sheet.isEmpty() || width() <= 0 || height() <= 0)
+        return kFarthest;
+    const auto [side, top, bottom] = sheetMargins();
+    const double whole = std::min((width() - side * 2.0) / sheet.width(), (height() - top - bottom) / sheet.height());
+    // Nunca más cerca de lo que ya la deja «Ajustar».
+    return std::clamp(std::min(whole, wholeViewport().zoom), kFarthest, 20.0);
+}
+
 void CanvasWidget::clampFiniteViewport() {
     if (width() <= 0 || height() <= 0)
         return;
@@ -2247,8 +2259,7 @@ void CanvasWidget::clampFiniteViewport() {
     Viewport& vp = m_doc.viewport();
     const auto [marginX, marginTop, marginBottom] = sheetMargins();
     constexpr double centerShiftY = kEditorCenterShiftY;
-    // Se puede alejar libremente (la hoja queda centrada); antes el mínimo era "ajustar a pantalla".
-    vp.zoom = std::clamp(vp.zoom, 0.2, 20.0);
+    vp.zoom = std::clamp(vp.zoom, minZoom(), 20.0);
 
     const double sheetW = sheet.width() * vp.zoom;
     const double sheetH = sheet.height() * vp.zoom;
@@ -2404,6 +2415,7 @@ void CanvasWidget::beginPinch() {
     // La caché compuesta ya contiene los resaltados terminados.
     m_hlBackground = {};
     m_hlInk = {};
+    seedOverview();
     m_pinchBlocked = false;
     m_pinching = m_zooming = true;
 }
@@ -2415,7 +2427,7 @@ void CanvasWidget::pinchViewport(double factor, const QPointF& panDelta, const Q
     const QPointF world = screenToWorld(anchor - panDelta);
     Viewport& vp = m_doc.viewport();
     if (!m_zoomLocked)
-        vp.zoom = std::clamp(vp.zoom * factor, 0.2, 20.0);
+        vp.zoom = std::clamp(vp.zoom * factor, minZoom(), 20.0);
     else if (factor != 1.0)
         m_pinchBlocked = true;
     vp.x = anchor.x() - world.x() * vp.zoom;
@@ -2429,7 +2441,10 @@ void CanvasWidget::endPinch() {
         return;
     m_pinching = false;
     cancelPendingInkPacing();
+    // Suele venir otro pellizco detrás: la vista de lejos aún vale si nada cambió.
+    Overview overview = hasSelection() ? Overview{} : std::move(m_overview);
     invalidateStaticCache();
+    m_overview = std::move(overview);
     // La cápsula, el porcentaje y la lupa se sincronizan una vez al soltar.
     emit viewportChanged(m_doc.viewport().zoom);
     if (m_pinchBlocked)
@@ -2447,7 +2462,7 @@ void CanvasWidget::zoomByFactor(double factor, const QPointF& anchor) {
     clearPenCursor();
     const auto world = screenToWorld(anchor);
     Viewport& vp = m_doc.viewport();
-    vp.zoom = std::clamp(vp.zoom * factor, 0.2, 20.0);
+    vp.zoom = std::clamp(vp.zoom * factor, minZoom(), 20.0);
     vp.x = anchor.x() - world.x() * vp.zoom;
     vp.y = anchor.y() - world.y() * vp.zoom;
     clampFiniteViewport();
@@ -2491,7 +2506,7 @@ void CanvasWidget::animateZoom(double factor) {
         ? m_zoomTarget
         : m_doc.viewport();
     const QPointF world((anchor.x() - base.x) / base.zoom, (anchor.y() - base.y) / base.zoom);
-    const double zoom = std::clamp(base.zoom * factor, 0.2, 20.0);
+    const double zoom = std::clamp(base.zoom * factor, minZoom(), 20.0);
     Viewport target{anchor.x() - world.x() * zoom, anchor.y() - world.y() * zoom, zoom};
     if (!activeFiniteSheetRect().isEmpty()) {
         m_doc.viewport() = target;
@@ -2556,6 +2571,7 @@ void CanvasWidget::keepViewportCenterOnResize(const QSize& oldAvail, const QSize
 }
 
 void CanvasWidget::resizeEvent(QResizeEvent* event) {
+    settlePageSwipe();
     QWidget::resizeEvent(event);
 #if FINILY_HAS_GPU_CANVAS
     if (m_gpuSurface)

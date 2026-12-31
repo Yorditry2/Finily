@@ -5,6 +5,7 @@
 #include "ui/Motion.h"
 #include "ui/TouchInput.h"
 #include "ui/WelcomeScreen.h"
+#include <QRegularExpression>
 #include <QKeyEvent>
 #include <QWindow>
 #else
@@ -38,6 +39,8 @@
 #include <QCoreApplication>
 #include <QDesktopServices>
 #include <QDir>
+#include <QDirIterator>
+#include <QScopeGuard>
 #include <QEvent>
 #include <QFile>
 #include <QFileInfo>
@@ -173,6 +176,9 @@ void MainWindow::setupHomeConnections() {
         if (!openNotebookInTab(path, false))
             m_homeScreen->showErrorToast(tr("No se pudo abrir el cuaderno."));
     });
+
+    connect(m_homeScreen, &HomeScreen::importNotebookRequested, this,
+            [this] { importNotebook(files::pick(this, tr("Importar cuaderno"))); });
 
     connect(m_homeScreen, &HomeScreen::openNotebookInNewTabRequested, this, [this](const QString& path) {
         if (!openNotebookInTab(path, true) && m_homeScreen)
@@ -619,10 +625,7 @@ bool MainWindow::readyToExit() {
     const QStringList failed = saveAllDirtyTabsBeforeExit();
     if (failed.isEmpty())
         return true;
-    if (!m_exitWarning)
-        m_exitWarning = new ConfirmDialog(this);
-    m_exitWarning->applyTheme(m_homeScreen && m_homeScreen->isDark());
-    m_exitWarning->ask(tr("No se pudo guardar «%1»").arg(failed.first()),
+    confirmDialog()->ask(tr("No se pudo guardar «%1»").arg(failed.first()),
                        failed.size() > 1
                            ? tr("Y otros %1 más. Si cierras ahora perderás los últimos cambios.").arg(failed.size() - 1)
                            : tr("Si cierras ahora perderás los últimos cambios. Revisa que haya espacio en el disco."),
@@ -1088,6 +1091,105 @@ void MainWindow::openInitialFile(const QString& path) {
     }
 }
 
+ConfirmDialog* MainWindow::confirmDialog() {
+    if (!m_confirm)
+        m_confirm = new ConfirmDialog(this);
+    m_confirm->applyTheme(m_homeScreen && m_homeScreen->isDark());
+    return m_confirm;
+}
+
+void MainWindow::importNotebook(const QString& source) {
+    if (source.isEmpty())
+        return;
+    const auto fail = [this](const QString& text) {
+        if (m_stack->currentWidget() == m_homeScreen)
+            m_homeScreen->showErrorToast(text);
+        else
+            m_toolbar->showToast(text);
+    };
+    // Algunas apps le añaden otra extensión: «Clase.finily.bin».
+    const QLatin1String ext(".finily");
+    QString base = QFileInfo(source).fileName();
+    const qsizetype cut = base.lastIndexOf(ext, -1, Qt::CaseInsensitive);
+    if (cut >= 0) {
+        base.truncate(cut);
+    } else { // WhatsApp y otras lo entregan sin su extensión («Documento de Ana»): decide lo que lleva dentro
+        static const QRegularExpression other(QStringLiteral("\\.(json|bin|txt)$"), QRegularExpression::CaseInsensitiveOption);
+        base.remove(other);
+        const QJsonObject inside = loadDocumentFromFile(source, nullptr);
+        if (!inside.contains(QLatin1String("pages")) && !inside.contains(QLatin1String("strokes"))) {
+            fail(tr("Ese archivo no es un cuaderno de Finily"));
+            return;
+        }
+    }
+    base = LibraryStore::sanitizeBaseName(base);
+    if (base.isEmpty())
+        base = tr("Cuaderno importado");
+    const QDir library(LibraryStore::resolveDirectory({}));
+    QDir().mkpath(library.path());
+    const QString arrived = library.filePath(QStringLiteral(".importando.part"));
+    const auto cleanup = qScopeGuard([&] { QFile::remove(arrived); });
+    QFile::remove(arrived);
+    QString error;
+    if (!QFile::copy(source, arrived) || !NotebookDocument().loadFromFile(arrived, nullptr, false, &error)) {
+        fail(error.isEmpty() ? tr("No se pudo leer el cuaderno") : error);
+        return;
+    }
+    saveAllDirtyTabsBeforeExit(); // se compara, y se guarda en la papelera, lo último que se escribió
+
+    QString mine;
+    for (QDirIterator it(library.path(), {QStringLiteral("*.finily")}, QDir::Files, QDirIterator::Subdirectories);
+         it.hasNext() && mine.isEmpty();) {
+        const QFileInfo info(it.next());
+        if (info.completeBaseName().compare(base, Qt::CaseInsensitive) == 0)
+            mine = info.absoluteFilePath();
+    }
+    const auto freePath = [](const QDir& dir, const QString& name) {
+        QString path = dir.filePath(name + QStringLiteral(".finily"));
+        for (int n = 2; QFileInfo::exists(path); ++n)
+            path = dir.filePath(QStringLiteral("%1 (%2).finily").arg(name).arg(n));
+        return path;
+    };
+    const auto content = [](const QString& path) {
+        QFile file(path);
+        return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+    };
+    QString target = mine;
+    if (mine.isEmpty() || content(mine) != content(arrived)) {
+        auto answer = ConfirmDialog::Confirmed;
+        if (!mine.isEmpty())
+            answer = confirmDialog()->exec(tr("Ya tienes «%1»").arg(base),
+                                           tr("Si lo reemplazas, el de aquí va a la papelera."), tr("Guardar los dos"),
+                                           false, tr("Reemplazar"));
+        if (answer == ConfirmDialog::Cancelled)
+            return;
+        QString old;
+        if (answer == ConfirmDialog::Alternative) {
+            // Mismo sitio y nombre: conserva carpeta, etiquetas y favorito.
+            closeOpenTabsMatching([&](const QString& path) { return normalizedFilePath(path) == normalizedFilePath(mine); });
+            m_canvas->waitForAutosave();
+            old = freePath(QFileInfo(mine).absoluteDir(), tr("%1 (antes de importar)").arg(base));
+            if (!QFile::rename(mine, old)) {
+                fail(tr("No se pudo reemplazar el cuaderno"));
+                return;
+            }
+        } else {
+            target = freePath(library, base);
+        }
+        if (!QFile::rename(arrived, target)) {
+            if (!old.isEmpty())
+                QFile::rename(old, mine);
+            fail(tr("No se pudo guardar el cuaderno"));
+            return;
+        }
+        if (!old.isEmpty())
+            LibraryStore::moveToTrash(old);
+    }
+    m_homeScreen->refreshLibrary();
+    if (!openNotebookInTab(target))
+        fail(tr("No se pudo abrir el cuaderno."));
+}
+
 void MainWindow::showEditorPage() {
     LibraryStore::trimPreviewCache();
     if (m_stack)
@@ -1179,6 +1281,7 @@ void MainWindow::showHomePage() {
         m_canvas->waitForAutosave(); // en la biblioteca se renombra y mueve: nada debe quedar escribiéndose
     if (m_toolbar) {
         m_toolbar->closeTransientPopovers();
+        m_toolbar->setPlaying(false);
         if (m_classMode)
             m_toolbar->setAudienceAway(true);
         else
@@ -1435,6 +1538,7 @@ void MainWindow::showEvent(QShowEvent* event) {
         executeTabletAction(fingers == 2 ? TabletAction::Undo : TabletAction::Redo);
     };
     windowHandle()->installEventFilter(this); // el gesto Atrás
+    android::setFileArrivedCallback([this](const QString& uri) { importNotebook(uri); });
     android::installPen(windowHandle());
     android::setImeInsetCallback([this](int bottomPx) {
         const int logical = bottomPx > 0

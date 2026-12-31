@@ -28,6 +28,7 @@ QPointingDevice* g_eraser = nullptr;
 std::function<void(const Recovery&)> g_recovery;
 std::function<void(const QString&)> g_photoReady;
 std::function<void(int)> g_imeChanged;
+std::function<void(const QString&)> g_fileArrived;
 
 QPointingDevice* makeDevice(const QString& name, qint64 id, QPointingDevice::PointerType type) {
     using Cap = QInputDevice::Capability;
@@ -49,6 +50,7 @@ void installPen(QWindow* window) {
         g_ready = false;
         g_imeBottomPx = 0;
         g_imeChanged = {};
+        g_fileArrived = {};
     });
 }
 
@@ -98,6 +100,10 @@ void takePhoto(std::function<void(const QString& path)> onReady) {
     });
 }
 
+void setFileArrivedCallback(std::function<void(const QString& uri)> onArrived) {
+    g_fileArrived = std::move(onArrived);
+}
+
 void setImeInsetCallback(std::function<void(int bottomPx)> onChanged) {
     g_imeChanged = std::move(onChanged);
 }
@@ -131,6 +137,15 @@ extern "C" JNIEXPORT void JNICALL Java_app_finily_FinilyActivity_photoTaken(JNIE
     QMetaObject::invokeMethod(qApp, [path] {
         if (auto cb = std::exchange(g_photoReady, {}))
             cb(path);
+    }, Qt::QueuedConnection);
+}
+
+extern "C" JNIEXPORT void JNICALL Java_app_finily_FinilyActivity_fileArrived(JNIEnv*, jclass, jstring juri) {
+    if (!g_ready || !juri)
+        return;
+    QMetaObject::invokeMethod(qApp, [uri = QJniObject(juri).toString()] {
+        if (g_fileArrived)
+            g_fileArrived(uri);
     }, Qt::QueuedConnection);
 }
 

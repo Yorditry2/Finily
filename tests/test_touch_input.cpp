@@ -157,6 +157,151 @@ private slots:
         QVERIFY2(moved > 120 && moved < 240, qPrintable(QString::number(moved)));
     }
 
+    // En la tableta la hoja se queda donde la deja el dedo, y el zoom solo entra a propósito.
+    void tabletSheetStaysCalm() {
+        qputenv("FINILY_TABLET", "1");
+        const auto pc = qScopeGuard([] { qunsetenv("FINILY_TABLET"); });
+        QWindow* w = m_root->windowHandle();
+        const auto send = [&](QEvent::Type type, const QList<QPointF>& at, int lifted = -1) {
+            QList<QEventPoint> points;
+            for (int i = 0; i < at.size(); ++i) {
+                const auto state = type == QEvent::TouchBegin ? QEventPoint::Pressed
+                    : type == QEvent::TouchEnd || i == lifted ? QEventPoint::Released : QEventPoint::Updated;
+                points.append(QEventPoint(i, state, at[i], w->mapToGlobal(at[i])));
+            }
+            QTouchEvent e(type, m_touch, Qt::NoModifier, points);
+            e.setTimestamp(m_time += 10);
+            QCoreApplication::sendEvent(w, &e);
+        };
+        // Lo que la hoja sigue sola tras arrastrar a esa velocidad (px cada 10 ms).
+        const auto glide = [&](double step) {
+            m_canvas->setViewport({0, 0, 1});
+            send(QEvent::TouchBegin, {{600, 200}});
+            for (int i = 1; i <= 20; ++i)
+                send(QEvent::TouchUpdate, {{600, 200 + i * step}});
+            const double held = m_canvas->viewport().y;
+            send(QEvent::TouchEnd, {{600, 200 + 20 * step}});
+            QTest::qWait(900);
+            return m_canvas->viewport().y - held;
+        };
+        QCOMPARE(glide(2), 0.0);
+        const double gentle = glide(4), thrown = glide(20);
+        QVERIFY2(gentle > 5 && gentle < 60, qPrintable(QString::number(gentle)));
+        QVERIFY2(thrown > 250 && thrown < 480, qPrintable(QString::number(thrown)));
+
+        // Dos dedos que arrastran abriéndose un poco: se mueve, no cambia de tamaño.
+        m_canvas->setViewport({0, 0, 1});
+        send(QEvent::TouchBegin, {{550, 200}, {750, 200}});
+        for (int i = 1; i <= 10; ++i)
+            send(QEvent::TouchUpdate, {{550 - i * 0.8, 200 + i * 10.0}, {750 + i * 0.8, 200 + i * 10.0}});
+        QCOMPARE(m_canvas->viewport().zoom, 1.0);
+        QCOMPARE(m_canvas->viewport().y, 100.0);
+        // Abrirlos de verdad sí amplía, y al levantar uno el otro no corre la hoja ni la lanza.
+        for (int i = 1; i <= 10; ++i)
+            send(QEvent::TouchUpdate, {{542 - i * 10.0, 300}, {758 + i * 10.0, 300}});
+        const double zoom = m_canvas->viewport().zoom; // los dedos se abren casi al doble
+        QVERIFY2(zoom > 1.3 && zoom < 1.6, qPrintable(QString::number(zoom)));
+        send(QEvent::TouchUpdate, {{442, 300}, {858, 300}}, 1);
+        const Viewport left = m_canvas->viewport();
+        send(QEvent::TouchUpdate, {{442, 304}});
+        send(QEvent::TouchUpdate, {{442, 308}});
+        QVERIFY(m_canvas->viewport() == left);
+        for (int i = 1; i <= 10; ++i)
+            send(QEvent::TouchUpdate, {{442, 308 + i * 20.0}});
+        const Viewport dragged = m_canvas->viewport();
+        QVERIFY(dragged.y > left.y + 100);
+        send(QEvent::TouchEnd, {{442, 508}});
+        QTest::qWait(200);
+        QVERIFY(m_canvas->viewport() == dragged);
+    }
+
+    // Arrastrar la hoja de lado pasa de página en la tableta; en el PC no.
+    void tabletSwipeTurnsThePage() {
+        const auto board = qScopeGuard([this] {
+            qunsetenv("FINILY_TABLET");
+            m_canvas->setPageFormat(PageFormat::Infinite);
+            m_canvas->newDocument();
+        });
+        const auto page = [this] { return m_canvas->currentPageIndex(); };
+        m_canvas->setPageFormat(PageFormat::Slide16x9);
+        m_canvas->addPage();
+        m_canvas->goToPage(0);
+        drag({900, 300}, {500, 300});
+        QTest::qWait(400);
+        QCOMPARE(page(), 0);
+
+        qputenv("FINILY_TABLET", "1");
+        m_canvas->goToPage(1);
+        m_canvas->goToPage(0); // con los márgenes de la tableta
+        const Viewport whole = m_canvas->viewport();
+        drag({900, 300}, {500, 310});
+        QTRY_COMPARE(page(), 1);
+        drag({900, 300}, {500, 300}); // no hay más: vuelve sola
+        QTest::qWait(400);
+        QCOMPARE(page(), 1);
+        drag({500, 300}, {560, 300}); // corto y parado: se queda
+        QTest::qWait(400);
+        QCOMPARE(page(), 1);
+        drag({500, 300}, {900, 300});
+        QTRY_COMPARE(page(), 0);
+        QVERIFY(m_canvas->viewport() == whole);
+
+        // Escribir antes de que acabe de llegar: la tinta va en la página nueva.
+        drag({900, 300}, {500, 300});
+        QCOMPARE(page(), 0);
+        pen(QEvent::TabletPress, {600, 300}, Qt::LeftButton, 0.5);
+        QCOMPARE(page(), 1);
+        for (int i = 1; i <= 10; ++i)
+            pen(QEvent::TabletMove, {600.0 + i * 10, 300}, Qt::LeftButton, 0.5);
+        pen(QEvent::TabletRelease, {700, 300}, Qt::NoButton, 0.0);
+        const auto pages = m_canvas->exportSession().pages;
+        QCOMPARE(pages[0].strokes.size(), 0);
+        QCOMPARE(pages[1].strokes.size(), 1);
+        pen(QEvent::TabletLeaveProximity, {700, 300}, Qt::NoButton, 0.0);
+        QTest::qWait(400);
+
+        // Ampliada, el dedo recorre la hoja y solo pasa si ya está en el borde.
+        m_canvas->goToPage(0);
+        m_canvas->zoomByFactor(3.0, {350, 350});
+        const double x = m_canvas->viewport().x;
+        drag({900, 300}, {600, 300});
+        QTest::qWait(400);
+        QCOMPARE(page(), 0);
+        QVERIFY(m_canvas->viewport().x < x - 100);
+    }
+
+    // Por mucho que se cierren los dedos, la hoja nunca queda más pequeña que entera en pantalla.
+    void tabletPinchStopsAtTheWholeSheet() {
+        QWindow* w = m_root->windowHandle();
+        const auto squeeze = [&] {
+            QTest::touchEvent(w, m_touch).press(0, QPoint(350, 350), w).press(1, QPoint(950, 350), w);
+            for (int i = 1; i <= 28; ++i)
+                QTest::touchEvent(w, m_touch).move(0, QPoint(350 + i * 10, 350), w).move(1, QPoint(950 - i * 10, 350), w);
+            QTest::touchEvent(w, m_touch).release(0, QPoint(630, 350), w).release(1, QPoint(670, 350), w);
+        };
+        // El formato se recuerda para el próximo documento: las demás pruebas lo esperan sin hoja.
+        const auto board = qScopeGuard([this] { m_canvas->setPageFormat(PageFormat::Infinite); m_canvas->newDocument(); });
+        for (const PageFormat format : {PageFormat::Slide16x9, PageFormat::A4}) {
+            qputenv("FINILY_TABLET", "1");
+            const auto pc = qScopeGuard([] { qunsetenv("FINILY_TABLET"); });
+            m_canvas->setPageFormat(format);
+            const QRectF sheet = sheetRectForPageFormat(format);
+            const auto [side, top, bottom] = sheetMargins();
+            m_canvas->setViewport({0, 0, 1.5});
+            squeeze();
+            squeeze();
+            const Viewport vp = m_canvas->viewport();
+            const double gapX = m_canvas->width() - side * 2 - sheet.width() * vp.zoom;
+            const double gapY = m_canvas->height() - top - bottom - sheet.height() * vp.zoom;
+            QVERIFY2(gapX > -1 && gapY > -1 && std::min(gapX, gapY) < 1,
+                     qPrintable(QStringLiteral("%1 %2").arg(gapX).arg(gapY)));
+            m_canvas->zoomByFactor(0.5, {350, 350});
+            QCOMPARE(m_canvas->viewport().zoom, vp.zoom);
+        }
+        m_canvas->zoomByFactor(0.01, {350, 350}); // el PC sigue alejando lo que quiera
+        QCOMPARE(m_canvas->viewport().zoom, 0.2);
+    }
+
     void pinchCombinesPanAndZoomAndSettlesOnce() {
         QWindow* w = m_root->windowHandle();
         m_canvas->setViewport({0, 0, 1});

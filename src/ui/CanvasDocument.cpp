@@ -95,7 +95,23 @@ bool CanvasWidget::preparePageChange() {
     return true;
 }
 
+Viewport CanvasWidget::openingViewport(const PageData& page) const {
+    const Viewport& vp = page.viewport;
+    if (size().isEmpty() || vp.x != 0.0 || vp.y != 0.0 || vp.zoom != 1.0)
+        return vp;
+    const QSize avail = availableViewportSize();
+    for (const auto& image : page.images)
+        if (image.isPdfPage && !image.rect.isEmpty())
+            return fittedPdfViewport(image.rect, avail);
+    if (!page.notesSheetRect.isEmpty())
+        return fittedPdfViewport(page.notesSheetRect, avail);
+    if (m_doc.pageFormat() != PageFormat::Infinite)
+        return fittedSheetViewport(m_doc.pageFormat(), avail);
+    return vp;
+}
+
 void CanvasWidget::afterPageLoaded(bool structureChanged) {
+    cancelPageSwipe();
     m_zoomAnimation->stop();
     if (m_viewportSettleTimer)
         m_viewportSettleTimer->stop();
@@ -154,25 +170,9 @@ void CanvasWidget::afterPageLoaded(bool structureChanged) {
     m_rightClickPending = false;
 
     Viewport& vp = m_doc.viewport();
-    bool autoFitted = false;
-    if (!size().isEmpty() && vp.x == 0.0 && vp.y == 0.0 && vp.zoom == 1.0) {
-        autoFitted = true;
-        bool fittedPdf = false;
-        const QSize avail = availableViewportSize();
-        for (const auto& image : m_doc.images()) {
-            if (image.isPdfPage && !image.rect.isEmpty()) {
-                vp = fittedPdfViewport(image.rect, avail);
-                fittedPdf = true;
-                break;
-            }
-        }
-        if (!fittedPdf && !m_doc.currentPage().notesSheetRect.isEmpty()) {
-            vp = fittedPdfViewport(m_doc.currentPage().notesSheetRect, avail);
-            fittedPdf = true;
-        }
-        if (!fittedPdf && m_doc.pageFormat() != PageFormat::Infinite)
-            vp = fittedSheetViewport(m_doc.pageFormat(), avail);
-    }
+    const Viewport opening = openingViewport(m_doc.currentPage());
+    const bool autoFitted = opening != vp;
+    vp = opening;
 
     if (newStage && m_audienceWatching && !scenes().isEmpty())
         vp = wholeViewport(); // pudo quedar acercada al prepararla

@@ -112,6 +112,7 @@ public:
     void setAudienceAway(bool away);
     // Muestra u oculta un paso; cuando no quedan, cambia de página. Nada si no hay alumnos mirando.
     void stepAudience(bool forward);
+    void setPlaying(bool on); // tableta: la clase, en la misma hoja
     void setStepsPanelOpen(bool open);
     void toggleLayers();
 
@@ -290,6 +291,7 @@ private:
     QPointer<AudienceView> m_audience;
     bool m_audienceAway = false; // en pausa por estar en la biblioteca
     QWidget* m_audiencePill = nullptr;
+    bool m_playing = false;
     EditorStepsPanel* m_stepsPanel = nullptr;
     void placeStepsPanel();
     void placeAudiencePill(int right, int top);

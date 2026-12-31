@@ -747,7 +747,8 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
             };
             rows.append(look);
         }
-        note(QStringLiteral("La ven tus alumnos en clase y sale en los PDF e imágenes que exportes. En tu hoja no aparece."));
+        note(tabletUi() ? QStringLiteral("Sale en los PDF e imágenes que exportes. En tu hoja no aparece.")
+                        : QStringLiteral("La ven tus alumnos en clase y sale en los PDF e imágenes que exportes. En tu hoja no aparece."));
     } else if (m_section == QLatin1String("atajos")) {
         title(QStringLiteral("Herramientas"));
         for (int i = 0; i < shortcuts::kToolCount; ++i) {

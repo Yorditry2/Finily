@@ -28,6 +28,8 @@ struct Recovery {
 void recoverLibrary(const QString& library, std::function<void(const Recovery&)> progress);
 // Abre la cámara del sistema; devuelve la ruta temporal del archivo o cadena vacía si no se pudo abrir.
 void takePhoto(std::function<void(const QString& path)> onReady);
+// Otra app pidió abrir un archivo con Finily. Poner antes de installPen.
+void setFileArrivedCallback(std::function<void(const QString& uri)> onArrived);
 // Alto actual del teclado virtual en píxeles físicos y aviso cuando cambia.
 void setImeInsetCallback(std::function<void(int bottomPx)> onChanged);
 int imeBottomInsetPx();

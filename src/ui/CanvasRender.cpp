@@ -231,6 +231,7 @@ QImage CanvasWidget::animatedFrameFor(const ImageItem& image) const {
 void CanvasWidget::invalidateStaticCache() {
     m_zooming = m_pinching;
     m_staticCacheDirty = true;
+    m_overview = {};
     update();
 }
 
@@ -498,6 +499,8 @@ bool CanvasWidget::canStretchCache() const {
         || m_staticCache.size() != QSize(qCeil(width() * devicePixelRatioF()), qCeil(height() * devicePixelRatioF())))
         return false;
     const double stretch = m_doc.viewport().zoom / m_cacheViewport.zoom;
+    if (m_pinching && tabletUi())
+        return stretch <= 4.0; // lo que falte alrededor lo pone la vista de lejos
     const double minStretch = m_pinching ? 0.25 : (m_streamMode ? 0.45 : (tabletUi() ? 0.60 : 0.8));
     const double maxStretch = m_pinching ? 4.0 : (m_streamMode ? 2.20 : (tabletUi() ? 1.75 : 1.5));
     if (stretch < minStretch || stretch > maxStretch)
@@ -516,12 +519,66 @@ QRectF CanvasWidget::stretchedCacheRect() const {
             m_staticCache.height() / m_staticCache.devicePixelRatio() * stretch};
 }
 
+void CanvasWidget::seedOverview() {
+    const QRectF sheet = activeFiniteSheetRect();
+    if (!tabletUi() || sheet.isEmpty() || hasSelection() || !staticCacheCurrent() || !m_staticStaleRect.isEmpty()
+        || !visibleWorldRect().contains(sheet))
+        return;
+    m_overview = {m_staticCache, m_cacheViewport, m_doc.revision(), m_doc.currentPageIndex()};
+}
+
+void CanvasWidget::ensureOverview() {
+    const double dpr = devicePixelRatioF();
+    const QSize pixels(qCeil(width() * dpr), qCeil(height() * dpr));
+    const QRectF sheet = activeFiniteSheetRect();
+    const QRectF seen = visibleWorldRect();
+    const auto world = [this](const Viewport& vp) {
+        return QRectF(-vp.x / vp.zoom, -vp.y / vp.zoom, width() / vp.zoom, height() / vp.zoom);
+    };
+    if (m_overview.image.size() == pixels && m_overview.image.devicePixelRatio() == dpr
+        && m_overview.revision == m_doc.revision() && m_overview.page == m_doc.currentPageIndex()
+        && world(m_overview.vp).adjusted(-0.5, -0.5, 0.5, 0.5).contains(sheet.isEmpty() ? seen : sheet))
+        return;
+    // De una hoja, entera; de la pizarra, tres veces lo que se ve, para no rehacerla a cada paso.
+    const double zoom = sheet.isEmpty() ? m_doc.viewport().zoom / 3.0 : minZoom();
+    const QPointF center = sheet.isEmpty() ? seen.center() : sheet.center();
+    const Viewport vp{width() / 2.0 - center.x() * zoom, height() / 2.0 - center.y() * zoom, zoom};
+    prepareVisibleInk(vp);
+    QImage image(pixels, QImage::Format_ARGB32_Premultiplied);
+    image.setDevicePixelRatio(dpr);
+    QPainter p(&image);
+    paintStaticCacheRegion(p, QRectF(rect()), vp, dpr);
+    p.end();
+    m_overview = {image, vp, m_doc.revision(), m_doc.currentPageIndex()};
+    ++m_overviewBuilds;
+}
+
 void CanvasWidget::paintStretchedCache(QPainter& p) {
     const QRectF target = stretchedCacheRect();
     // Cubrir hasta el último píxel entero, sin dejar huecos en los bordes.
     const QRect covered = QRect(QPoint(qCeil(target.left()), qCeil(target.top())),
                                 QPoint(qFloor(target.right()) - 1, qFloor(target.bottom()) - 1))
                               .intersected(rect());
+    if (m_pinching && tabletUi() && covered != rect()) {
+        ensureOverview();
+        const Viewport& vp = m_doc.viewport();
+        const double k = vp.zoom / m_overview.vp.zoom;
+        const auto theme = effectiveThemeConfig(m_doc.themeId(), m_doc.customBackground());
+        const bool finite = !activeFiniteSheetRect().isEmpty() || !m_doc.currentPage().notesSheetRect.isEmpty();
+        p.save();
+        p.setCompositionMode(QPainter::CompositionMode_Source);
+        p.fillRect(rect(), !finite ? theme.background
+                                   : m_uiDarkMode || theme.isDark ? QColor("#0b0b0d") : QColor("#f2f2f6"));
+        p.drawImage(QRectF(vp.x - m_overview.vp.x * k, vp.y - m_overview.vp.y * k, width() * k, height() * k),
+                    m_overview.image, QRectF(m_overview.image.rect()));
+        // Ya casi a ese tamaño se ve igual de bien, y encoger lo de cerca dejaría la letra a saltos.
+        if (k > 1.5 && !covered.isEmpty()) {
+            p.setClipRect(covered);
+            p.drawImage(target, m_staticCache, QRectF(m_staticCache.rect()));
+        }
+        p.restore();
+        return;
+    }
     p.save();
     p.setClipRect(covered);
     p.setCompositionMode(QPainter::CompositionMode_Source);
@@ -614,6 +671,8 @@ void CanvasWidget::releaseIdleMemory() {
         return;
     }
     m_staticCacheScratch = QImage();
+    if (!m_pinching)
+        m_overview = {};
     if (!m_hasActiveStroke) {
         m_liveInk.reset(m_liveInkLayer);
         m_liveInkLayer = QImage();
@@ -632,8 +691,7 @@ void CanvasWidget::releaseIdleMemory() {
 }
 
 // Al cambiar de zoom o de página casi todos los trazos necesitan contorno nuevo a la vez.
-void CanvasWidget::prepareVisibleInk() {
-    const Viewport& vp = m_doc.viewport();
+void CanvasWidget::prepareVisibleInk(const Viewport& vp) {
     const int detail = strokeDetailBucket(vp.zoom);
     if (vp.zoom <= 0.0 || (detail == m_preparedInkDetail && m_doc.currentPageIndex() == m_preparedInkPage))
         return;
@@ -661,7 +719,7 @@ void CanvasWidget::rebuildStaticCache() {
     QElapsedTimer clock;
     clock.start();
     const auto timed = qScopeGuard([&] { m_staticRebuildMs = double(clock.nsecsElapsed()) / 1e6; });
-    prepareVisibleInk();
+    prepareVisibleInk(m_doc.viewport());
     m_idleMemoryTimer->start();
     if (m_staticCache.size() != pixels || m_staticCache.devicePixelRatio() != dpr) {
         m_staticCache = QImage(pixels, QImage::Format_ARGB32_Premultiplied);

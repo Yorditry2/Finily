@@ -1,5 +1,6 @@
 #include "ui/TouchInput.h"
 
+#include "core/Utils.h"
 #include "ui/CanvasWidget.h"
 
 #include <QAbstractScrollArea>
@@ -36,6 +37,13 @@ constexpr int kProximityStaleMs = 2500; // salvaguarda si un digitalizador no en
 constexpr int kPalmRollbackMs = 350;    // deshace un breve movimiento de la palma al llegar el lápiz
 constexpr ulong kTrailMs = 80;     // la velocidad al soltar es la de este último tramo
 constexpr double kMaxSpeed = 3.0;  // px/ms
+// La hoja en tableta: calmada, se queda donde la deja el dedo salvo que se la lance de verdad.
+constexpr double kSheetFling = 0.25;      // px/ms; más despacio no es un lanzamiento
+constexpr ulong kSheetRestMs = 35;        // el dedo ya se había parado al levantarse
+constexpr double kSheetBrake = 0.0015;    // px/ms²; roce fijo: frena pronto lo lento y no deja cola
+constexpr double kZoomSlop = 20.0;        // dos dedos que arrastran siempre se abren o cierran un poco
+constexpr double kZoomGain = 0.7;         // un pellizco avanza menos que los dedos: se llega por pasos, no de golpe
+constexpr double kSwipeSlope = 1.5;       // así de tumbado, el dedo quiere pasar de página y no bajar
 constexpr QPointF kOutside{-10000.0, -10000.0}; // soltar aquí no activa ningún botón
 
 double length(const QPointF& p) { return std::hypot(p.x(), p.y()); }
@@ -183,6 +191,8 @@ bool TouchInput::eventFilter(QObject* watched, QEvent* event) {
             m_coastTimer.stop();
             cancelCanvasPalm(true);
             cancel();
+            if (m_swiped)
+                m_swiped->settlePageSwipe(); // se escribe en la página nueva, no en la que se va
         } else if (!down && !m_penDown) {
             if (m_mode != Mode::Idle || m_coastTimer.isActive())
                 cancelCanvasPalm(true);
@@ -256,11 +266,14 @@ void TouchInput::handleTouch(QTouchEvent* event) {
 
 void TouchInput::begin(const QPointF& pos) {
     m_coastTimer.stop();
+    if (m_swiped)
+        m_swiped->settlePageSwipe();
     m_start = m_last = pos;
     m_carry = m_speed = {};
     m_trail.clear();
     m_zoomCarry = 0.0;
     m_decided = false;
+    m_pinched = m_settling = false;
     m_clock.start();
     m_touchBeginClock.start();
     m_target = m_root->childAt(pos.toPoint());
@@ -336,6 +349,14 @@ void TouchInput::moveOne(const QPointF& pos) {
             m_holdTimer.stop();
             m_menuTimer.stop();
             m_decided = true;
+            if (auto* canvas = calmSheet() ? qobject_cast<CanvasWidget*>(m_target.data()) : nullptr;
+                canvas && std::abs(total.x()) > std::abs(total.y()) * kSwipeSlope && canvas->beginPageSwipe(total.x())) {
+                m_mode = Mode::Swipe;
+                m_swiped = canvas;
+                m_start = m_last = pos;
+                trackFinger(pos);
+                return;
+            }
             if (m_onCanvas || scroll(total, true)) {
                 if (pressed)
                     dropMouse();
@@ -360,16 +381,27 @@ void TouchInput::moveOne(const QPointF& pos) {
     case Mode::Scroll:
         if (delta.isNull())
             return;
+        if (m_settling) { // los dedos no se levantan a la vez: el último no debe correr la hoja
+            if (length(delta) <= kSlop)
+                return;
+            m_settling = false;
+            m_last = pos;
+            return;
+        }
         m_last = pos;
-        m_clock.restart();
-        m_trail.append({m_eventTime, pos});
-        if (m_trail.size() > 64)
-            m_trail.removeFirst();
+        trackFinger(pos);
         scroll(delta, false);
+        return;
+    case Mode::Swipe:
+        m_last = pos;
+        trackFinger(pos);
+        if (m_swiped)
+            m_swiped->movePageSwipe(pos.x() - m_start.x());
         return;
     case Mode::Pinch: // se levantó uno de los dos: sigue con el otro, sin salto
         endPinch();
         m_mode = Mode::Scroll;
+        m_settling = calmSheet();
         m_last = pos;
         m_trail.clear();
         m_clock.restart();
@@ -377,6 +409,13 @@ void TouchInput::moveOne(const QPointF& pos) {
     default:
         return;
     }
+}
+
+void TouchInput::trackFinger(const QPointF& pos) {
+    m_clock.restart();
+    m_trail.append({m_eventTime, pos});
+    if (m_trail.size() > 64)
+        m_trail.removeFirst();
 }
 
 void TouchInput::moveTwo(const QPointF& a, const QPointF& b) {
@@ -403,10 +442,13 @@ void TouchInput::moveTwo(const QPointF& a, const QPointF& b) {
         }
         m_allowFingerTapSelect = false;
         if (canvas) {
+            canvas->cancelPageSwipe();
             m_onCanvas = true;
             canvas->beginPinch();
         }
         m_mode = Mode::Pinch;
+        m_pinched = true;
+        m_zoomWaiting = calmSheet();
         m_last = center;
         m_spread = spread;
         m_trail.clear();
@@ -414,8 +456,16 @@ void TouchInput::moveTwo(const QPointF& a, const QPointF& b) {
     }
     const QPointF delta = center - m_last;
     m_last = center;
-    const double factor = spread / m_spread;
-    m_spread = spread;
+    double factor = 1.0;
+    if (!m_zoomWaiting) {
+        factor = spread / m_spread;
+        if (calmSheet())
+            factor = std::pow(factor, kZoomGain);
+        m_spread = spread;
+    } else if (std::abs(spread - m_spread) > kZoomSlop) {
+        m_zoomWaiting = false; // el zoom empieza desde aquí, sin salto
+        m_spread = spread;
+    }
     if (canvas) {
         canvas->pinchViewport(factor, delta, canvas->mapFrom(m_root, center));
         return;
@@ -478,7 +528,9 @@ void TouchInput::finish(const QPointF& pos) {
         break;
     case Mode::Scroll:
         m_speed = m_clock.elapsed() < 60 && !isPulled() ? releaseSpeed() : QPointF();
-        if (length(m_speed) > 0.15) {
+        if (calmSheet() && (m_pinched || m_trail.isEmpty() || m_eventTime - m_trail.last().first > kSheetRestMs))
+            m_speed = {};
+        if (length(m_speed) > (calmSheet() ? kSheetFling : 0.15)) {
             m_clock.restart();
             // Al ritmo de la pantalla: a 90, 120 o 144 Hz, 60 pasos por segundo se ven a saltos.
             const double hz = m_window->screen() ? m_window->screen()->refreshRate() : 60.0;
@@ -486,6 +538,10 @@ void TouchInput::finish(const QPointF& pos) {
         } else {
             releasePull();
         }
+        break;
+    case Mode::Swipe:
+        if (m_swiped)
+            m_swiped->releasePageSwipe(m_eventTime - m_trail.last().first > kSheetRestMs ? 0.0 : releaseSpeed().x());
         break;
     case Mode::Pinch:
         releasePull();
@@ -507,6 +563,8 @@ void TouchInput::cancel() {
     m_holdTimer.stop();
     m_menuTimer.stop();
     releasePull();
+    if (m_mode == Mode::Swipe && m_swiped)
+        m_swiped->cancelPageSwipe();
     if (m_mode == Mode::Mouse) {
         if (auto* canvas = qobject_cast<CanvasWidget*>(m_target.data()))
             canvas->cancelInteraction();
@@ -634,6 +692,8 @@ void TouchInput::showListPull() {
                            -m_list->verticalScrollBar()->value() + int(std::copysign(give, m_listPull)));
 }
 
+bool TouchInput::calmSheet() const { return m_onCanvas && tabletUi(); }
+
 bool TouchInput::isPulled() const {
     const auto* canvas = m_onCanvas ? qobject_cast<const CanvasWidget*>(m_target.data()) : nullptr;
     return canvas ? canvas->isPulled() : std::abs(m_listPull) >= 1.0;
@@ -681,6 +741,10 @@ QPointF TouchInput::releaseSpeed() const {
 void TouchInput::coast() {
     const double ms = std::clamp<double>(double(m_clock.restart()), 1.0, 50.0);
     m_speed *= std::exp(-ms / (isPulled() ? 30.0 : 325.0)); // pasado el tope se frena enseguida
+    if (calmSheet()) {
+        const double speed = length(m_speed);
+        m_speed *= std::max(0.0, 1.0 - kSheetBrake * ms / std::max(speed, 1e-6));
+    }
     if (!m_target || length(m_speed) < 0.03) {
         m_coastTimer.stop();
         releasePull();

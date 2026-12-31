@@ -51,6 +51,8 @@ public:
     // Abre un archivo recibido por CLI (.finily o .pdf) y va directo al editor;
     // si no hay archivo válido, arranca limpio en la pantalla de inicio.
     void openInitialFile(const QString& path);
+    // Trae un cuaderno de fuera (ruta o permiso de Android) a la biblioteca y lo abre.
+    void importNotebook(const QString& source);
     void applyImeBottomInset(int logicalPx);
     // Modo clase: muestra la hoja a los alumnos (al abrir una, si se está en la biblioteca) y no los corta al cambiar de hoja.
     void setClassMode(bool on);
@@ -77,7 +79,8 @@ private:
     TouchInput* m_touchInput = nullptr;
 #endif
     bool readyToExit();
-    ConfirmDialog* m_exitWarning = nullptr;
+    ConfirmDialog* confirmDialog();
+    ConfirmDialog* m_confirm = nullptr;
     NewBoardSheet* m_boardSheet = nullptr; // las mismas del Inicio, encima de la clase
     NewNotebookSheet* m_notebookSheet = nullptr;
     bool m_closeWithoutSaving = false;

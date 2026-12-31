@@ -1,8 +1,10 @@
 #include "TestHelpers.h"
+#include "engine/LibraryStore.h"
 #include "engine/NotebookDocument.h"
 #include "ui/CanvasWidget.h"
 #include "ui/HomeScreen.h"
 #include "ui/MainWindow.h"
+#include "ui/Notices.h"
 #include "ui/welcome/WelcomeStartup.h"
 #include "ui/welcome/WelcomeWidget.h"
 
@@ -23,6 +25,7 @@ private slots:
     void priorUse_data();
     void priorUse();
     void saveOpenTextEditorOnExit();
+    void importNotebook();
     void navigate();
 };
 
@@ -88,6 +91,94 @@ void TestWelcome::saveOpenTextEditorOnExit() {
     QVERIFY(reopened.loadFromFile(path));
     QCOMPARE(reopened.texts().size(), 1);
     QCOMPARE(reopened.texts().first().text, text);
+}
+
+// Traer a la tableta un cuaderno del PC, y otra vez tras cambiarlo allá.
+void TestWelcome::importNotebook() {
+    test::ScopedTestPaths paths;
+    QVERIFY(paths.isValid());
+    const QString shelf = paths.path(QStringLiteral("library"));
+    const test::ScopedLibraryDir library(shelf);
+    writeAppSetting(QStringLiteral("updates/autoCheck"), false);
+    const auto write = [](const QString& path, const QString& text) {
+        NotebookDocument doc;
+        TextItem item;
+        item.id = QStringLiteral("t");
+        item.text = text;
+        doc.texts().append(item);
+        return doc.saveToFile(path, {});
+    };
+    const auto read = [](const QString& path) {
+        NotebookDocument doc;
+        return doc.loadFromFile(path) && !doc.texts().isEmpty() ? doc.texts().first().text : QString();
+    };
+    const auto count = [&] { return QDir(shelf).entryList({QStringLiteral("*.finily")}, QDir::Files).size(); };
+    const QString pc = paths.path(QStringLiteral("Clase.finily.bin"));
+    const QString mine = shelf + QStringLiteral("/Clase.finily");
+    MainWindow window;
+    window.show();
+    auto* canvas = window.findChild<CanvasWidget*>();
+
+    QVERIFY(write(pc, QStringLiteral("uno")));
+    window.importNotebook(pc);
+    QCOMPARE(canvas->currentFilePath(), mine);
+    QCOMPARE(read(mine), QStringLiteral("uno"));
+    window.importNotebook(pc); // sin cambios no se repite ni pregunta
+    QCOMPARE(count(), 1);
+
+    const auto answer = [&](int result) {
+        QTimer::singleShot(100, &window, [&window, result] {
+            for (auto* dialog : window.findChildren<ConfirmDialog*>())
+                if (dialog->isVisible()) {
+                    emit dialog->finished(result);
+                    dialog->hide();
+                }
+        });
+    };
+    QVERIFY(write(pc, QStringLiteral("dos")));
+    answer(ConfirmDialog::Cancelled);
+    window.importNotebook(pc);
+    QCOMPARE(count(), 1);
+    QCOMPARE(read(mine), QStringLiteral("uno"));
+    answer(ConfirmDialog::Confirmed); // guardar los dos
+    window.importNotebook(pc);
+    QCOMPARE(count(), 2);
+    QCOMPARE(read(canvas->currentFilePath()), QStringLiteral("dos"));
+    QCOMPARE(read(mine), QStringLiteral("uno"));
+
+    // Reemplazar: queda el nuevo con el mismo nombre y el de antes en la papelera.
+    QVERIFY(write(pc, QStringLiteral("tres")));
+    answer(ConfirmDialog::Alternative);
+    window.importNotebook(pc);
+    QCOMPARE(count(), 2);
+    QCOMPARE(canvas->currentFilePath(), mine);
+    QCOMPARE(read(mine), QStringLiteral("tres"));
+    const auto trash = LibraryStore::listTrash();
+    QCOMPARE(trash.size(), 1);
+    QString restored;
+    QVERIFY(LibraryStore::restoreFromTrash(trash.first().id, &restored));
+    QCOMPARE(read(restored), QStringLiteral("uno"));
+
+    QFile bad(paths.path(QStringLiteral("Mala.finily")));
+    QVERIFY(bad.open(QIODevice::WriteOnly) && bad.write("no es un cuaderno") > 0);
+    bad.close();
+    window.importNotebook(bad.fileName());
+    window.importNotebook(paths.path(QStringLiteral("foto.jpg")));
+    QCOMPARE(count(), 3);
+    QFile other(paths.path(QStringLiteral("datos.json")));
+    QVERIFY(other.open(QIODevice::WriteOnly) && other.write("{\"a\": 1}") > 0);
+    other.close();
+    window.importNotebook(other.fileName());
+    QCOMPARE(count(), 3);
+
+    // Compartido por WhatsApp llega sin extensión.
+    const QString shared = paths.path(QStringLiteral("Documento de Ana"));
+    QVERIFY(write(paths.path(QStringLiteral("x.finily")), QStringLiteral("cuatro")));
+    QVERIFY(QFile::rename(paths.path(QStringLiteral("x.finily")), shared));
+    window.importNotebook(shared);
+    QCOMPARE(count(), 4);
+    QCOMPARE(canvas->currentFilePath(), shelf + QStringLiteral("/Documento de Ana.finily"));
+    QCOMPARE(read(canvas->currentFilePath()), QStringLiteral("cuatro"));
 }
 
 void TestWelcome::navigate() {

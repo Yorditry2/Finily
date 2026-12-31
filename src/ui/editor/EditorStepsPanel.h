@@ -18,7 +18,7 @@ class EditorStepsPanel : public EditorGlassCard {
     Q_OBJECT
 
 public:
-    static constexpr int kWidth = 264;
+    static int panelWidth() { return tabletUi() ? 304 : 264; }
 
     explicit EditorStepsPanel(CanvasWidget* canvas, QWidget* parent = nullptr);
 
@@ -27,6 +27,7 @@ public:
 
 signals:
     void closeRequested();
+    void playRequested(); // solo en la tableta
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -49,6 +50,7 @@ private:
     EditorIconButton* m_close = nullptr;
     EditorPillButton* m_order = nullptr; // solo con la lista vacía
     EditorPillButton* m_keep = nullptr;  // guarda como escena lo que se está viendo
+    EditorPillButton* m_play = nullptr;  // en la tableta, donde la clase se ve en la misma hoja
 };
 
 } // namespace finily

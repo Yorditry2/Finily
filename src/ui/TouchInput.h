@@ -39,7 +39,7 @@ protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
-    enum class Mode { Idle, Waiting, Mouse, Scroll, Pinch, Ignored };
+    enum class Mode { Idle, Waiting, Mouse, Scroll, Swipe, Pinch, Ignored };
 
     void handleTouch(QTouchEvent* event);
     void begin(const QPointF& pos);
@@ -62,8 +62,10 @@ private:
     void coast();
     void scrollList(QScrollArea* area, QScrollBar* bar, int dy);
     void showListPull();
+    bool calmSheet() const; // la hoja en tableta: menos inercia y zoom solo a propósito
     bool isPulled() const;
     void releasePull();
+    void trackFinger(const QPointF& pos);
 
     QWidget* m_root;
     QWindow* m_window;
@@ -73,7 +75,11 @@ private:
     bool m_onTextInput = false;
     bool m_allowFingerTapSelect = false;
     QPointer<CanvasWidget> m_touchSelectCanvas;
+    QPointer<CanvasWidget> m_swiped; // la hoja que quizá aún está acabando de pasar
     bool m_decided = false;   // ya se sabe si este dedo desplaza o arrastra
+    bool m_pinched = false;     // en este gesto ya hubo dos dedos: al soltar no hay inercia
+    bool m_settling = false;    // queda un dedo tras pellizcar y aún no arrastra a propósito
+    bool m_zoomWaiting = false; // dos dedos puestos, sin separarse lo bastante para hacer zoom
     bool m_penDown = false;
     bool m_penInProximity = false;
     QPointF m_start, m_last;

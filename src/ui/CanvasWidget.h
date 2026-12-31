@@ -91,6 +91,7 @@ enum class NotePlacement { Auto = 0, OwnPage, Together };
 
 struct ShapeRest;
 
+class PageSwipe;
 class CanvasWidget : public QWidget {
     Q_OBJECT
 
@@ -265,6 +266,12 @@ public:
     int layerItemCount(const QString& layerId) const;
     QPixmap layerThumb(const QString& layerId, const QSize& size, double dpr) const;
     void releasePull();
+    // Pasar de página arrastrando la hoja de lado (tableta). false: aquí el dedo solo la desplaza.
+    bool beginPageSwipe(double dx);
+    void movePageSwipe(double dx);
+    void releasePageSwipe(double speed); // px/ms
+    void settlePageSwipe();              // termina ya lo que esté a medio pasar
+    void cancelPageSwipe();
     bool isPulled() const { return !m_pullShown.isNull(); }
     void setCustomSwatchColor(ToolType tool, const QColor& color, bool live = false);
     void setToolPalette(ToolType tool, const QVector<QColor>& palette);
@@ -351,6 +358,7 @@ public:
     QPointF worldToScreen(const QPointF& world) const;
     QPointF screenToWorld(const QPointF& screen) const;
     QRectF currentSheetWorldRect() const;
+    quint64 overviewBuilds() const { return m_overviewBuilds; }
     uint64_t contentRevision() const { return m_doc.revision(); }
     void setMagnifierWatching(bool on);
     void setAudienceWatching(bool on);
@@ -362,6 +370,9 @@ public:
     bool isDraggingAudienceZoom() const { return m_mode == InteractionMode::ZoomDrag; }
     QRectF audienceZoom() const; // con la forma de su ventana y sin salirse de la hoja; vacío si ven todo
     void setAudienceAspect(double aspect) { m_audienceAspect = aspect; }
+    // En la tableta la clase se ve en la misma hoja: lo que falta no se ve, ni tenue.
+    void setPlayingHere(bool on);
+    bool isPlayingHere() const { return m_playingHere; }
     // Escenas de la página: por dónde va la clase (CanvasScenes.cpp).
     const QVector<QRectF>& scenes() const { return m_doc.currentPage().scenes; }
     int currentScene() const { return m_scene; } // la que ven los alumnos; -1, la hoja entera o la lupa
@@ -713,7 +724,7 @@ private:
     void invalidateStaticRegion(const QRectF& world);
     bool staticCacheCurrent() const;
     void repaintStaleStaticRegion();
-    void prepareVisibleInk();
+    void prepareVisibleInk(const Viewport& vp);
     int m_preparedInkDetail = -1;
     int m_preparedInkPage = -1;
     void resetSelectionState();
@@ -727,6 +738,7 @@ private:
     void applyDocumentToolSettings(const NotebookDocument::DocumentToolSettings& settings);
     bool preparePageChange();
     void afterPageLoaded(bool structureChanged);
+    Viewport openingViewport(const PageData& page) const; // la guardada o, sin estrenar, la hoja encajada
     void writeAutosaveNow(bool async = true);
     void reportSave(const std::optional<BackgroundSave::Result>& result);
     void pushUndoSnapshot(const DocumentSnapshot& snapshot);
@@ -822,6 +834,7 @@ private:
     // Viewport & overlays
     void animateViewport(const Viewport& target);
     void animateZoom(double factor);
+    double minZoom() const;
     void clampFiniteViewport();
     void scrollBy(const QPointF& delta, bool elastic);
     void showPull();      // mueve la hoja a donde toca según m_pull
@@ -829,11 +842,24 @@ private:
     bool canStretchCache() const;
     QRectF stretchedCacheRect() const; // dónde cae lo guardado con el zoom de ahora
     void paintStretchedCache(QPainter& p);
+    // Tableta: la página de lejos. Al pellizcar rellena lo que no cubre la caché, que tras acercar mucho es un trocito.
+    struct Overview {
+        QImage image;
+        Viewport vp;
+        uint64_t revision = 0;
+        int page = -1;
+    };
+    Overview m_overview;
+    quint64 m_overviewBuilds = 0;
+    void seedOverview(); // si la caché ya muestra la hoja entera, sirve tal cual
+    void ensureOverview();
     void showScrolled();  // pinta lo desplazado aprovechando la caché
     QPointF m_pull;       // cuánto tira el dedo más allá del tope
     QPointF m_pullShown;  // lo que cede la hoja
     Viewport m_pullView;  // la vista con ese tirón: si cambió por otro lado, el tirón ya no cuenta
     QVariantAnimation* m_pullBack = nullptr;
+    PageSwipe* m_swipe = nullptr;
+    int m_swipeTarget = -1; // la página a la que va al soltar
     bool matchesLastFit(const Viewport& vp) const;
     void rememberFit();
     void keepViewportCenterOnResize(const QSize& oldAvail, const QSize& newAvail);
@@ -1260,6 +1286,7 @@ private:
     void composeFrame(QPainter& p, const QRect& dirty);
     bool m_magnifierWatching = false;
     bool m_audienceWatching = false;
+    bool m_playingHere = false;
     bool m_audienceFrozen = false;
     enum class ZoomGrip { None, Move, TopLeft, TopRight, BottomRight, BottomLeft };
     QRectF m_audienceZoom;
@@ -1331,8 +1358,11 @@ private:
     template <class Draw>
     void drawByStep(QPainter& p, int step, const Draw& draw) const {
         const double before = p.opacity();
-        if (isStepPending(step) || isAppearing(step))
+        if (isStepPending(step) || isAppearing(step)) {
+            if (m_playingHere)
+                return;
             p.setOpacity(before * 0.3);
+        }
         draw();
         p.setOpacity(before);
     }
@@ -1344,6 +1374,11 @@ private:
     QString itemLayerKey(const QString& layerId) const;
     bool isLayerVisible(const QString& layerId) const;
     bool isLayerEditable(const QString& layerId) const;
+    // Lo que aún no se ve tampoco se borra sin querer.
+    template <class Item>
+    bool isErasable(const Item& item) const {
+        return isLayerEditable(item.layerId) && !(m_playingHere && isStepPending(item.step));
+    }
     double layerOpacity(const QString& layerId) const;
     bool isActiveLayerEditable() const;
     void tellOtherLayer(const QPointF& world);

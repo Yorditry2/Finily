@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/DocumentSerializer.h"
 #include "core/Types.h"
 #include "core/Utils.h"
 #include "engine/GeometryEngine.h"
@@ -8,6 +9,7 @@
 #include <QByteArray>
 #include <QColor>
 #include <QDir>
+#include <QFile>
 #include <QPointF>
 #include <QSettings>
 #include <QStandardPaths>
@@ -31,6 +33,9 @@ public:
         , m_prevConfigHome(qgetenv("XDG_CONFIG_HOME"))
         , m_prevSettingsFormat(QSettings::defaultFormat()) {
         QStandardPaths::setTestModeEnabled(true);
+        // Qt guarda lo de pruebas en ~/.qttest, común a todas: sin esto, una abre la hoja que dejó otra.
+        if (const QString left = autosavePath(); left.contains(QStringLiteral("/.qttest/")))
+            QFile::remove(left);
         if (m_dir.isValid()) {
             const QString dataDir = m_dir.filePath(QStringLiteral("data"));
             const QString cfgDir = m_dir.filePath(QStringLiteral("config"));
