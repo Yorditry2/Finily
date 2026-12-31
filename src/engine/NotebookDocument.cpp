@@ -24,8 +24,15 @@ namespace {
 
 constexpr qsizetype kMaxUndoEntries = 50;
 constexpr int kMaxFullPageHistoryEntries = 12;
+#ifdef Q_OS_ANDROID
+// En vista dividida puede haber dos historiales. Incluso tras borrar una foto
+// mayor que el presupuesto, se conserva al menos el último cambio.
+constexpr qsizetype kMinUndoEntriesForBudget = 1;
+constexpr qint64 kMaxUndoBytes = 64LL * 1024 * 1024;
+#else
 constexpr qsizetype kMinUndoEntriesForBudget = 5;
 constexpr qint64 kMaxUndoBytes = 128LL * 1024 * 1024;
+#endif
 
 // Lo que un estado del cuaderno mantiene en memoria. Las copias de Qt comparten los datos mientras
 // nadie los cambie, así que una foto que sigue en la hoja no ocupa nada más en el historial.
