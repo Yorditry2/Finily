@@ -1830,6 +1830,26 @@ private slots:
         QVERIFY2(meanNormR >= 0.93,
                  qPrintable(QString("Small oval shrank too much: meanNormR=%1").arg(meanNormR)));
     }
+
+    void fountainPressureExpressiveDynamicRange() {
+        auto makeStrokeWithPressure = [](double p) {
+            Stroke s;
+            s.tool = ToolType::Pen;
+            s.tipStyle = int(PenTip::Fountain);
+            s.size = 6.0;
+            s.color = Qt::white;
+            s.hasHardwarePressure = true;
+            s.pressureSensitivity = 0.78;
+            for (int i = 0; i < 60; ++i)
+                s.points.push_back({10.0 + i * 2.0, 30.0, p, qint64(i) * 8, 0.0, 0.0});
+            return s;
+        };
+        const double lightW = columnWidth(renderFountain(makeStrokeWithPressure(0.12)), 70);
+        const double firmW = columnWidth(renderFountain(makeStrokeWithPressure(0.80)), 70);
+        QVERIFY2(lightW > 0.8, qPrintable(QString("lightW too faint: %1").arg(lightW)));
+        QVERIFY2(lightW < firmW * 0.65,
+                 qPrintable(QString("fountain contrast too flat: light=%1 firm=%2").arg(lightW).arg(firmW)));
+    }
 };
 
 QTEST_MAIN(TestInkAndLive)

@@ -1009,7 +1009,7 @@ void CanvasWidget::inkTraceEnd() {
 // entrada pendientes, es decir, ya pinta una vez por lote de eventos con el dato mas reciente.
 // "frame" (FINILY_INK_PACING=frame) limita ademas a ~1 paint por periodo de refresco.
 void CanvasWidget::requestInkUpdate(const QRect& dirty) {
-    if (!m_inkFramePacing && !m_streamMode && !m_zooming) {
+    if (!m_inkFramePacing && !m_zooming) {
         update(dirty);
         return;
     }
@@ -1458,7 +1458,7 @@ void CanvasWidget::composeFrame(QPainter& p, const QRect& dirty) {
         }
         // La predicción son solo 0..2 puntos extra: no se copia el trazo (O(1) por cuadro).
         const QVector<StrokePoint> predicted =
-            (m_tipPredictionEnabled && m_activeStroke.hasHardwarePressure)
+            (m_tipPredictionEnabled && m_activeStroke.hasHardwarePressure && tabletUi())
                 ? predictedTipPoints(m_activeStroke, vp.zoom)
                 : QVector<StrokePoint>();
         if (m_activeStroke.tool == ToolType::Highlighter

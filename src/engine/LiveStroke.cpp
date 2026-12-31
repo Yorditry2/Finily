@@ -379,7 +379,7 @@ QRectF liveDirtyRect(const Stroke& stroke, double zoom) {
     // real que puede cambiar en el extremo final del trazo.
     const bool isCalligraphy =
         (stroke.tool == ToolType::Pen && stroke.tipStyle == int(PenTip::Calligraphy));
-    const double minTailWorld = isCalligraphy ? 26.0 : std::max(12.0, stroke.size * 2.5);
+    const double minTailWorld = isCalligraphy ? 26.0 : std::max(12.0, stroke.size * 3.2);
     const double tailLength = std::max(minTailWorld, kTailLength / std::max(1.0, zoom));
     double walked = 0.0;
     for (qsizetype i = stroke.points.size() - 1; i >= 0; --i) {
@@ -667,7 +667,7 @@ void InkSmoother::push(Stroke& stroke) {
             if (lIn > minCornerStep && lOut > minCornerStep)
                 cornerCos = (vIn.x() * vOut.x() + vIn.y() * vOut.y()) / (lIn * lOut);
         } else {
-            const double smallStep = std::max(m_minStep * 2.5, 1.8);
+            const double smallStep = (m_minStep > 0.0) ? (m_minStep * 2.5) : 1.8;
             const bool hasAdj = (lIn > 1e-6 && lOut > 1e-6);
             const double cosAdj = hasAdj
                 ? std::clamp((vIn.x() * vOut.x() + vIn.y() * vOut.y()) / (lIn * lOut), -1.0, 1.0)

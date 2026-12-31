@@ -384,23 +384,25 @@ LiquidShape liquidShapeRange(const Stroke& stroke, qsizetype startPoint,
                 const double rawP = std::clamp(
                     profiledPressure(sample.point.pressure, stroke.pressureProfile, stroke.pressureCurve),
                     0.0, 1.0);
-                const double speedFactor = 1.0 - 0.12 * fast;
-                factor = pressureMix(0.94, 0.52 + 0.68 * rawP,
+                const double speedFactor = 1.0 - 0.14 * fast;
+                // Rango expresivo real: entradas/subidas ligeras finas y nítidas, bajadas firmes.
+                const double dynamic = 0.24 + 1.00 * std::pow(rawP, 1.15);
+                factor = pressureMix(0.94, dynamic,
                                      std::clamp(stroke.pressureSensitivity, 0.0, 1.0))
                        * speedFactor;
             } else {
                 factor = 0.94;
             }
-            const double entryTaper = std::min(stroke.size * 0.85, total * 0.12);
-            const double exitTaper = std::min(stroke.size * 1.8, total * 0.20);
+            const double entryTaper = std::min(stroke.size * 2.0, total * 0.20);
+            const double exitTaper = std::min(stroke.size * 2.4, total * 0.24);
             double profileMul = 1.0;
             if (entryTaper > 1e-6) {
                 const double ts = std::clamp(distances[i] / entryTaper, 0.0, 1.0);
-                profileMul = std::min(profileMul, 0.70 + 0.30 * ts * ts * (3.0 - 2.0 * ts));
+                profileMul = std::min(profileMul, 0.38 + 0.62 * ts * ts * (3.0 - 2.0 * ts));
             }
             if (exitTaper > 1e-6) {
                 const double te = std::clamp((total - distances[i]) / exitTaper, 0.0, 1.0);
-                profileMul = std::min(profileMul, 0.48 + 0.52 * te * te * (3.0 - 2.0 * te));
+                profileMul = std::min(profileMul, 0.28 + 0.72 * te * te * (3.0 - 2.0 * te));
             }
             factor *= profileMul;
             if (hasFlickTail && (total - distances[i]) <= tailZone && sample.point.pressure < 0.22) {

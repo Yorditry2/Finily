@@ -966,7 +966,7 @@ void CanvasWidget::setStreamMode(bool enabled) {
     m_streamMode = enabled;
     writeAppSetting(QStringLiteral("render/streamMode"), enabled);
     if (qgetenv("FINILY_INK_PACING").isEmpty())
-        m_inkFramePacing = tabletUi() || m_streamMode;
+        m_inkFramePacing = tabletUi();
     if (m_laserTimer)
         m_laserTimer->setInterval(m_streamMode ? 33 : 16);
     m_animatedSyncRev = 0;

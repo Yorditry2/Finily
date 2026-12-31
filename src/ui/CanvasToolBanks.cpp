@@ -485,7 +485,7 @@ void CanvasWidget::loadToolBanksAndSettings() {
     m_desktopPointerVisible = settings->value(QStringLiteral("cursor/customEnabled"), true).toBool();
     m_streamMode = settings->value(QStringLiteral("render/streamMode"), false).toBool();
     if (qgetenv("FINILY_INK_PACING").isEmpty())
-        m_inkFramePacing = tabletUi() || m_streamMode;
+        m_inkFramePacing = tabletUi();
     if (m_laserTimer)
         m_laserTimer->setInterval(m_streamMode ? 33 : 16);
     m_contactFilterLevel = 1;
