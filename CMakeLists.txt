@@ -107,9 +107,12 @@ add_library(finily_engine STATIC
     src/engine/MathOcrEngine.h
     src/engine/MathOcrInternal.h
     src/engine/MathOcrEngine.cpp
+    src/engine/MathOcrGeometry.cpp
     src/engine/MathOcrPostProcess.cpp
     src/engine/TextOcrEngine.h
+    src/engine/TextOcrInternal.h
     src/engine/TextOcrEngine.cpp
+    src/engine/TextOcrLayout.cpp
     src/engine/SpanishLineFusion.h
     src/engine/SpanishLineFusion.cpp
     src/engine/SpanishTextCorrector.h
@@ -197,6 +200,7 @@ set(FINILY_APP_SOURCES
     src/ui/AudienceView.cpp
     src/ui/FloatingToolbar.h
     src/ui/FloatingToolbar.cpp
+    src/ui/ToolbarLayout.cpp
     src/ui/ToolbarPopovers.cpp
     src/ui/DesignTokens.h
     src/ui/Motion.h
