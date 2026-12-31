@@ -45,13 +45,44 @@ bool openHidden(const QString& title) {
         "hl.config({ misc = { render_unfocused_fps = 30 } })").arg(title));
 }
 
-// Falla mientras la ventana no exista todavía.
-bool parkAtCorner(const QString& title, QPoint corner) {
-    return hyprland(QStringLiteral(
+// Falla mientras la ventana no exista todavía (no bloquea el hilo de interfaz).
+void parkAtCornerAsync(QObject* owner, const QString& title, QPoint corner, QTimer* timer, int* tries) {
+    if (!qEnvironmentVariableIsSet("HYPRLAND_INSTANCE_SIGNATURE")
+        || !QGuiApplication::platformName().startsWith(QLatin1String("wayland"))) {
+        timer->deleteLater();
+        return;
+    }
+    if (owner->property("_finilyParkInFlight").toBool())
+        return;
+    const QString lua = QStringLiteral(
         "local w = 'title:^%1$' if not hl.get_window(w) then error('aun no') end "
         "hl.dispatch(hl.dsp.window.move({ workspace = tostring(hl.get_active_workspace().id), follow = false, window = w })) "
         "hl.dispatch(hl.dsp.window.move({ x = %2, y = %3, window = w })) "
-        "hl.dispatch(hl.dsp.window.pin({ action = 'on', window = w }))").arg(title).arg(corner.x()).arg(corner.y()));
+        "hl.dispatch(hl.dsp.window.pin({ action = 'on', window = w }))").arg(title).arg(corner.x()).arg(corner.y());
+    auto* proc = new QProcess(owner);
+    owner->setProperty("_finilyParkInFlight", true);
+    QObject::connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), owner,
+                     [owner, proc, timer, tries](int code, QProcess::ExitStatus status) {
+                         owner->setProperty("_finilyParkInFlight", false);
+                         proc->deleteLater();
+                         const bool ok = (status == QProcess::NormalExit && code == 0);
+                         if (ok || ++(*tries) >= 30) {
+                             if (timer) {
+                                 timer->stop();
+                                 timer->deleteLater();
+                             }
+                         }
+                     });
+    QObject::connect(proc, &QProcess::errorOccurred, owner,
+                     [owner, proc, timer, tries](QProcess::ProcessError) {
+                         owner->setProperty("_finilyParkInFlight", false);
+                         proc->deleteLater();
+                         if (++(*tries) >= 30 && timer) {
+                             timer->stop();
+                             timer->deleteLater();
+                         }
+                     });
+    proc->start(QStringLiteral("hyprctl"), {QStringLiteral("eval"), lua});
 }
 
 } // namespace
@@ -118,9 +149,9 @@ void AudienceView::showAsWindow(QWidget* teacher) {
     if (openHidden(windowTitle())) {
         setFixedSize(1920, 1080); // si cambia de tamaño mientras se comparte, la transmisión se queda clavada
         auto* park = new QTimer(this);
-        connect(park, &QTimer::timeout, this, [this, park, corner = teacher->screen()->geometry().bottomRight(), tries = 0]() mutable {
-            if (parkAtCorner(windowTitle(), corner) || ++tries == 30)
-                park->deleteLater();
+        auto tries = std::make_shared<int>(0);
+        connect(park, &QTimer::timeout, this, [this, park, tries, corner = teacher->screen()->geometry().bottomRight()]() {
+            parkAtCornerAsync(this, windowTitle(), corner, park, tries.get());
         });
         park->start(100);
     }
@@ -134,6 +165,12 @@ void AudienceView::closeEvent(QCloseEvent* event) {
     m_rebuild.stop();
     m_fade.stop();
     m_frames.stop();
+    m_backdrop = {};
+    m_pdf = {};
+    m_pdfKey = {};
+    m_pdfWanted = {};
+    m_frozen = {};
+    m_zoom.reset();
     qApp->removeEventFilter(this);
     if (m_canvas) {
         m_canvas->disconnect(this);
@@ -141,6 +178,16 @@ void AudienceView::closeEvent(QCloseEvent* event) {
     }
     emit closed();
     QWidget::closeEvent(event);
+}
+
+void AudienceView::hideEvent(QHideEvent* event) {
+    m_backdrop = {};
+    m_pdf = {};
+    m_pdfKey = {};
+    m_pdfWanted = {};
+    m_frozen = {};
+    m_zoom.reset();
+    QWidget::hideEvent(event);
 }
 
 void AudienceView::resizeEvent(QResizeEvent* event) {
@@ -376,7 +423,13 @@ void AudienceView::rebuildBackdrop() {
     m_backdrop.fill(Qt::black);
     QPainter p(&m_backdrop);
     p.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
+    m_pdfUsedInRebuild = false;
     renderWorld(p, m_key.world, targetRect(m_key.world));
+    if (!m_pdfUsedInRebuild && !m_pdf.isNull()) {
+        m_pdf = {};
+        m_pdfKey = {};
+        m_pdfWanted = {};
+    }
     m_buildMs = cost.elapsed();
     m_sinceBuild.start();
 }
@@ -408,6 +461,7 @@ QPixmap AudienceView::renderWide(const QRectF& world, double nearest) {
 bool AudienceView::drawPdf(QPainter& p, const ImageItem& page) {
     if (page.pdfSourcePath.isEmpty() || page.pdfPageIndex < 0)
         return false;
+    m_pdfUsedInRebuild = true;
     QSizeF shown = p.deviceTransform().mapRect(page.rect).size();
     constexpr double kMaxPixels = 24e6; // con la hoja muy acercada, la página entera pesaría cientos de megas
     if (const double pixels = shown.width() * shown.height(); pixels > kMaxPixels)

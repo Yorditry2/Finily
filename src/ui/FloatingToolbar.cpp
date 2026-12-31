@@ -1417,7 +1417,8 @@ void FloatingToolbar::refreshFromCanvas() {
             || m_openPopover == m_handwritingPanel || m_openPopover == m_shapesPanel || m_openPopover == m_colorPopover))
         closeTransientPopovers();
     static_cast<AudiencePill*>(m_audiencePill)->setZoomed(m_canvas->isAudienceZoomOn());
-    m_stepsPanel->syncFromCanvas();
+    if (m_stepsPanel && m_stepsPanel->isVisible())
+        m_stepsPanel->syncFromCanvas();
     m_topBar->syncFromCanvas(m_canvas);
     m_toolsBar->syncFromCanvas(m_dockMode);
     m_optionsBar->syncFromCanvas(m_optionsMode);
@@ -1440,7 +1441,8 @@ void FloatingToolbar::refreshFromCanvas() {
     }
     else if (m_openPopover == m_colorPopover) m_colorPopover->setBarColors(m_canvas->toolPalette(m_colorTargetTool));
 
-    m_pagesViewer->syncActivePageOnly();
+    if (m_pagesViewer && m_pagesViewer->isVisible())
+        m_pagesViewer->syncActivePageOnly();
     if (m_presentMode && m_presentPill)
         static_cast<EditorPresentPill*>(m_presentPill)->syncState(m_canvas->tool(), m_canvas->currentPageIndex(), m_canvas->pageCount());
 

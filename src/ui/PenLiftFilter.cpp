@@ -26,7 +26,12 @@ bool PenLiftFilter::eventFilter(QObject* watched, QEvent* event) {
             m_down = pen->button() == Qt::LeftButton && pen->pointingDevice()
                 && pen->pointingDevice()->capabilities().testFlag(QInputDevice::Capability::Pressure);
             if (m_down) {
-                m_threshold = kPenLift[size_t(std::clamp(readAppSetting(QStringLiteral("tablet/contactFilter"), 1).toInt(), 0, 2))];
+                int lvl = cachedContactFilterLevel();
+                if (lvl < 0) {
+                    lvl = std::clamp(readAppSetting(QStringLiteral("tablet/contactFilter"), 1).toInt(), 0, 2);
+                    setCachedContactFilterLevel(lvl);
+                }
+                m_threshold = kPenLift[size_t(lvl)];
                 m_lift.press(pen->globalPosition(), pen->pressure(), pen->timestamp());
             }
         } else if (m_down && event->type() == QEvent::TabletRelease) {

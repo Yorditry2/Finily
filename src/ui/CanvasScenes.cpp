@@ -47,7 +47,12 @@ void CanvasWidget::travelTo(const Viewport& wanted) {
 void CanvasWidget::showTravel(double t) {
     m_doc.viewport() = t >= 1.0 ? m_zoomTarget : viewportShowing(m_travel->at(t));
     emit viewportChanged(m_doc.viewport().zoom);
-    invalidateStaticCache();
+    if (t >= 1.0) {
+        invalidateStaticCache();
+    } else {
+        m_zooming = true;
+        update();
+    }
 }
 
 QRectF CanvasWidget::settledSheetWorldRect() const {

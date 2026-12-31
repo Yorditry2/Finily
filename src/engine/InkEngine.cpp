@@ -1308,6 +1308,7 @@ void LiveInkRenderer::reset() {
     m_vp = {};
     m_pixels = {};
     m_dpr = 1.0;
+    m_hlTmp = QImage();
 }
 
 void LiveInkRenderer::reset(QImage& layer) {
@@ -1331,6 +1332,7 @@ void LiveInkRenderer::reset(QImage& layer) {
     m_vp = {};
     m_pixels = {};
     m_dpr = 1.0;
+    m_hlTmp = QImage();
 }
 
 bool LiveInkRenderer::usable(const Viewport& vp, const QSize& pixels, double dpr) const {
@@ -1640,17 +1642,24 @@ void LiveInkRenderer::drawLive(QPainter& painter, const Stroke& stroke,
         const QRect r = dirty.intersected(logical);
         if (r.isEmpty())
             return;
-        QImage tmp(QSize(int(std::ceil(r.width() * dpr)), int(std::ceil(r.height() * dpr))),
-                   QImage::Format_ARGB32_Premultiplied);
-        tmp.setDevicePixelRatio(dpr);
-        tmp.fill(Qt::transparent);
+        const int needW = int(std::ceil(r.width() * dpr));
+        const int needH = int(std::ceil(r.height() * dpr));
+        if (m_hlTmp.width() < needW || m_hlTmp.height() < needH
+            || m_hlTmp.devicePixelRatio() != dpr
+            || m_hlTmp.format() != QImage::Format_ARGB32_Premultiplied) {
+            m_hlTmp = QImage(std::max(needW, m_hlTmp.width()),
+                             std::max(needH, m_hlTmp.height()),
+                             QImage::Format_ARGB32_Premultiplied);
+            m_hlTmp.setDevicePixelRatio(dpr);
+        }
         {
-            QPainter tp(&tmp);
+            QPainter tp(&m_hlTmp);
             tp.setRenderHint(QPainter::Antialiasing, true);
             tp.setCompositionMode(QPainter::CompositionMode_Source);
             tp.drawImage(QRectF(0, 0, r.width(), r.height()), layer,
                          QRectF(r.left() * dpr, r.top() * dpr, r.width() * dpr, r.height() * dpr));
             tp.setCompositionMode(QPainter::CompositionMode_SourceOver);
+            tp.setClipRect(QRectF(0, 0, r.width(), r.height()));
             tp.translate(-r.topLeft());
             tp.translate(m_vp.x, m_vp.y);
             tp.scale(m_vp.zoom, m_vp.zoom);
@@ -1671,7 +1680,8 @@ void LiveInkRenderer::drawLive(QPainter& painter, const Stroke& stroke,
         painter.setCompositionMode(lightBackground ? QPainter::CompositionMode_Multiply
                                                    : QPainter::CompositionMode_SourceOver);
         painter.setOpacity(highlighterLiveOpacity(stroke));
-        painter.drawImage(r.topLeft(), tmp);
+        painter.drawImage(QPointF(r.topLeft()), m_hlTmp,
+                          QRectF(0, 0, r.width() * dpr, r.height() * dpr));
         painter.restore();
         return;
     }

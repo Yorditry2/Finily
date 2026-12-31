@@ -128,6 +128,7 @@ void CanvasWidget::startSelectionTransform(int handle, const QPointF& world) {
     }
 
     m_lassoHandleIndex = handle;
+    m_lassoTransformClock.invalidate();
     m_lassoPreviewDelta = QPointF();
     m_lassoCommittedDelta = QPointF();
     m_lassoHasPartialLinks = false;

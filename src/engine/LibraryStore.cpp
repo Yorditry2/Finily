@@ -29,7 +29,7 @@
 namespace finily {
 namespace {
 
-constexpr qsizetype kMaxNotebookMetaCache = 128;
+constexpr qsizetype kMaxNotebookMetaCache = 48;
 
 struct CachedNotebookMeta {
     QDateTime modified;
@@ -85,7 +85,17 @@ NotebookMeta readNotebookMetaCached(const QFileInfo& info, const QString& folder
             it->lastAccess = nextMetaCacheAccess();
             it->meta.title = info.completeBaseName();
             it->meta.folderRelativePath = folderRel;
-            return it->meta;
+            if (!it->meta.preview.isNull())
+                return it->meta;
+            NotebookMeta metaCopy = it->meta;
+            locker.unlock();
+            const QImage reloaded = loadOrGenerateCoverThumbnail(absPath, mod);
+            metaCopy.preview = reloaded;
+            QMutexLocker relock(&metaCacheMutex());
+            auto it2 = cache.find(absPath);
+            if (it2 != cache.end() && it2->modified == mod && it2->size == fsize)
+                it2->meta.preview = reloaded;
+            return metaCopy;
         }
     }
 
@@ -692,6 +702,13 @@ void LibraryStore::invalidateCache(const QString& path) {
         notebookMetaCache().clear();
     else
         notebookMetaCache().remove(QFileInfo(path).absoluteFilePath());
+}
+
+void LibraryStore::trimPreviewCache() {
+    QMutexLocker locker(&metaCacheMutex());
+    auto& cache = notebookMetaCache();
+    for (auto it = cache.begin(); it != cache.end(); ++it)
+        it->meta.preview = QImage();
 }
 
 } // namespace finily

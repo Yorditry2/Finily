@@ -166,7 +166,11 @@ void CanvasWidget::moveLassoDraw(const QPointF& world) {
         requestInkUpdate(dirty);
 }
 
-void CanvasWidget::moveLassoTransform(const QPointF& world) {
+void CanvasWidget::moveLassoTransform(const QPointF& world, bool committing) {
+    if (!committing && m_lassoTransformClock.isValid() && m_lassoTransformClock.elapsed() < 14
+        && (m_selectedStrokeIds.size() > 6 || !m_selectedTextIds.isEmpty()))
+        return;
+    m_lassoTransformClock.restart();
     auto& strokes = m_doc.strokes();
     auto& shapes = m_doc.shapes();
     auto& texts = m_doc.texts();
@@ -258,7 +262,8 @@ void CanvasWidget::moveLassoTransform(const QPointF& world) {
                     const QPointF newCenter =
                         m_lassoTransformCenter + (oldCenter - m_lassoTransformCenter) * scale;
                     const double origFontSize = text.fontSize;
-                    text.fontSize = std::clamp(text.fontSize * scale, 6.0, 240.0);
+                    const double rawFs = std::clamp(text.fontSize * scale, 6.0, 240.0);
+                    text.fontSize = committing ? rawFs : std::clamp(std::round(rawFs * 2.0) * 0.5, 6.0, 240.0);
                     const double appliedScale = origFontSize > 1e-6 ? text.fontSize / origFontSize : scale;
                     if (text.wrapWidth > 0.0)
                         text.wrapWidth = std::clamp(text.wrapWidth * appliedScale, 40.0, 20000.0);

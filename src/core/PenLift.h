@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 
 namespace finily {
@@ -18,6 +19,17 @@ inline constexpr std::array<double, 3> kPenTouch = {0.0, 0.0, 0.0};
 inline constexpr std::array<double, 3> kPenLift = {0.012, 0.030, 0.075};
 inline constexpr std::array<double, 3> kPenTouch = {0.025, 0.060, 0.15};
 #endif
+
+inline std::atomic<int>& contactFilterStorage() {
+    static std::atomic<int> level{-1};
+    return level;
+}
+inline int cachedContactFilterLevel() {
+    return contactFilterStorage().load(std::memory_order_relaxed);
+}
+inline void setCachedContactFilterLevel(int level) {
+    contactFilterStorage().store(std::clamp(level, 0, 2), std::memory_order_relaxed);
+}
 
 // Al arrastrar algo con el lápiz, la mano sigue moviéndose mientras se levanta y la tableta sigue
 // avisando desde el aire (medido: 5-11 px de media, hasta 23). Nada de eso debe mover lo arrastrado.

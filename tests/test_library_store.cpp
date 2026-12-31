@@ -791,6 +791,43 @@ private slots:
         QCOMPARE(LibraryStore::quickNoteSpec().format, PageFormat::Infinite);
         QCOMPARE(LibraryStore::quickNoteSpec().tpl, BackgroundTemplate::Dots);
     }
+
+    void metadataCacheAndTrimPreviewCache() {
+        ScopedTestPaths paths;
+        QVERIFY(paths.isValid());
+        QTemporaryDir lib;
+        QVERIFY(lib.isValid());
+        ScopedLibraryDirEnv env(lib.path());
+
+        const QString docPath = QDir(lib.path()).filePath(QStringLiteral("CacheTest.finily"));
+        NotebookDocument doc;
+        NotebookDocument::DocumentToolSettings ts;
+        QVERIFY(doc.createNotebook(docPath, ThemeId::PaperLight, BackgroundTemplate::Dots,
+                                   PageFormat::Infinite, Viewport{}, ts));
+        doc.strokes().push_back(makeLineStroke(QPointF(10, 10), QPointF(120, 90), 8, 4.0));
+        QVERIFY(doc.saveToFile(docPath, ts));
+
+        QVERIFY(!LibraryStore::isDocumentFavorite(docPath));
+        QVERIFY(LibraryStore::setDocumentFavorite(docPath, true));
+        QVERIFY(LibraryStore::isDocumentFavorite(docPath));
+
+        const auto before = LibraryStore::listAllNotebooksRecursive();
+        QCOMPARE(before.size(), 1);
+        QVERIFY(before.first().isFavorite);
+        const QSize previewSizeBefore = before.first().preview.size();
+        const bool previewNullBefore = before.first().preview.isNull();
+
+        QVERIFY(LibraryStore::setDocumentFavorite(docPath, false));
+        QVERIFY(!LibraryStore::isDocumentFavorite(docPath));
+
+        LibraryStore::trimPreviewCache();
+
+        const auto after = LibraryStore::listAllNotebooksRecursive();
+        QCOMPARE(after.size(), 1);
+        QVERIFY(!after.first().isFavorite);
+        QCOMPARE(after.first().preview.isNull(), previewNullBefore);
+        QCOMPARE(after.first().preview.size(), previewSizeBefore);
+    }
 };
 
 QTEST_MAIN(TestLibraryStore)

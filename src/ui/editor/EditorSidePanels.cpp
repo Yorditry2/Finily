@@ -649,6 +649,12 @@ void EditorElementsPanel::mouseReleaseEvent(QMouseEvent* event) {
     }
 }
 
+void EditorElementsPanel::hideEvent(QHideEvent* event) {
+    if (m_thumbs)
+        m_thumbs->clear();
+    EditorGlassCard::hideEvent(event);
+}
+
 void EditorElementsPanel::paintEvent(QPaintEvent* event) {
     EditorGlassCard::paintEvent(event);
     static const QPair<const char*, const char*> kTabs[kTabCount] = {

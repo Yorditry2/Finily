@@ -108,16 +108,44 @@ struct LibraryIndexData {
     QStringList recentMoves;
 };
 
+struct CachedIndex {
+    bool exists = false;
+    QDateTime modified;
+    qint64 size = -1;
+    LibraryIndexData data;
+};
+
+QHash<QString, CachedIndex>& indexCache() {
+    static QHash<QString, CachedIndex> cache;
+    return cache;
+}
+
 LibraryIndexData loadIndexUnlocked(const QString& rootDir) {
     LibraryIndexData data;
     if (rootDir.isEmpty())
         return data;
-    QFile f(QDir(rootDir).filePath(QString(kMetadataFile)));
+    const QString indexPath = QDir(rootDir).filePath(QString(kMetadataFile));
+    const QFileInfo fi(indexPath);
+    const bool exists = fi.exists();
+    const QDateTime mod = exists ? fi.lastModified() : QDateTime();
+    const qint64 sz = exists ? fi.size() : -1;
+    auto& cache = indexCache();
+    if (const auto it = cache.constFind(rootDir); it != cache.cend()) {
+        if (it->exists == exists && it->modified == mod && it->size == sz)
+            return it->data;
+    }
+    if (!exists) {
+        cache.insert(rootDir, CachedIndex{false, {}, -1, data});
+        return data;
+    }
+    QFile f(indexPath);
     if (!f.open(QIODevice::ReadOnly))
         return data;
     const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
-    if (!doc.isObject())
+    if (!doc.isObject()) {
+        cache.insert(rootDir, CachedIndex{true, mod, sz, data});
         return data;
+    }
     const QJsonObject root = doc.object();
 
     QSet<QString> seenFavs;
@@ -167,6 +195,7 @@ LibraryIndexData loadIndexUnlocked(const QString& rootDir) {
                 break;
         }
     }
+    cache.insert(rootDir, CachedIndex{true, mod, sz, data});
     return data;
 }
 
@@ -197,14 +226,19 @@ bool saveIndexUnlocked(const QString& rootDir, const LibraryIndexData& data) {
     root.insert(QStringLiteral("recentMoves"), QJsonArray::fromStringList(data.recentMoves));
 
     const QByteArray payload = QJsonDocument(root).toJson(QJsonDocument::Compact);
-    QSaveFile file(QDir(rootDir).filePath(QString(kMetadataFile)));
+    const QString indexPath = QDir(rootDir).filePath(QString(kMetadataFile));
+    QSaveFile file(indexPath);
     if (!file.open(QIODevice::WriteOnly))
         return false;
     if (file.write(payload) != payload.size()) {
         file.cancelWriting();
         return false;
     }
-    return file.commit();
+    if (!file.commit())
+        return false;
+    const QFileInfo fi(indexPath);
+    indexCache().insert(rootDir, CachedIndex{fi.exists(), fi.lastModified(), fi.size(), data});
+    return true;
 }
 
 QSet<QString> validTagIdsUnlocked(const QString& rootDir, const LibraryIndexData& data) {

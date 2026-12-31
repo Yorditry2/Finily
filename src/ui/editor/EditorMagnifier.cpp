@@ -715,6 +715,8 @@ protected:
         m_fingerPanPending = false;
         m_fingerPanning = false;
         m_lastTabletButtons = Qt::NoButton;
+        m_backdropCache = {};
+        m_backdropDirty = true;
         if (m_canvas && (m_penActive || m_mouseActive)) {
             m_penActive = false;
             m_activeEraser = false;

@@ -222,12 +222,19 @@ struct SyncDocPool {
 };
 
 struct PdfPageCache::Impl {
-    SyncDocPool syncPool;
+    SyncDocPool renderPool;
+    SyncDocPool metaPool;
     struct Entry {
         PdfPageCache::Tile tile;
         QImage overview;
         quint64 used = 0;
     };
+    static qint64 entryBytes(const Entry& e) {
+        const qint64 tileB = e.tile.image.isNull() ? 0 : e.tile.image.sizeInBytes();
+        const bool distinctOverview = !e.overview.isNull()
+            && (e.tile.image.isNull() || e.overview.constBits() != e.tile.image.constBits());
+        return tileB + (distinctOverview ? e.overview.sizeInBytes() : 0);
+    }
     QMutex mutex;                    // protege entries / pending / bytes / tick
     QHash<QString, Entry> entries;   // último tile listo por página
     QHash<QString, Job> pending;     // tile encolado o en curso por página
@@ -249,8 +256,7 @@ struct PdfPageCache::Impl {
             for (auto it = entries.begin(); it != entries.end(); ++it)
                 if (it->used < victim->used)
                     victim = it;
-            bytes -= victim->tile.image.sizeInBytes();
-            bytes -= victim->overview.sizeInBytes();
+            bytes = std::max<qint64>(0, bytes - entryBytes(*victim));
             entries.erase(victim);
         }
     }
@@ -342,7 +348,7 @@ PdfPageCache::PdfPageCache() : d(new Impl) {
                     d->pending.erase(pend);
                 if (!image.isNull()) {
                     auto& e = d->entries[k];
-                    d->bytes += image.sizeInBytes() - e.tile.image.sizeInBytes();
+                    const qint64 oldB = Impl::entryBytes(e);
                     e.tile = {image, job.clip, job.scaled};
                     if (job.clip == QRect(QPoint(0, 0), job.scaled)) {
                         const int maxDim = std::max(image.width(), image.height());
@@ -351,10 +357,10 @@ PdfPageCache::PdfPageCache() : d(new Impl) {
                             : image;
                         if (!nextOv.isNull()
                             && (e.overview.isNull() || nextOv.width() > e.overview.width())) {
-                            d->bytes += nextOv.sizeInBytes() - e.overview.sizeInBytes();
                             e.overview = nextOv;
                         }
                     }
+                    d->bytes = std::max<qint64>(0, d->bytes + Impl::entryBytes(e) - oldB);
                     e.used = ++d->tick;
                     d->evict();
                 }
@@ -447,7 +453,7 @@ QImage PdfPageCache::cachedOverview(const QString& path, int page) const {
 QImage PdfPageCache::renderSync(const QString& path, int page, QSize size) {
     if (path.isEmpty() || page < 0 || size.isEmpty())
         return {};
-    auto& pool = PdfPageCache::instance().d->syncPool;
+    auto& pool = PdfPageCache::instance().d->renderPool;
     std::lock_guard<std::mutex> lock(pool.mutex);
     QPdfDocument* doc = pool.acquireLocked(path);
     return doc ? renderOnWhite(*doc, page, size) : QImage();
@@ -460,7 +466,7 @@ QImage PdfPageCache::renderCropSync(const QString& path, int page, const QRectF&
     const QRectF nr = normRect.intersected(QRectF(0.0, 0.0, 1.0, 1.0));
     if (nr.width() <= 1e-4 || nr.height() <= 1e-4)
         return {};
-    auto& pool = PdfPageCache::instance().d->syncPool;
+    auto& pool = PdfPageCache::instance().d->renderPool;
     std::lock_guard<std::mutex> lock(pool.mutex);
     QPdfDocument* doc = pool.acquireLocked(path);
     if (!doc || page >= doc->pageCount())
@@ -499,7 +505,7 @@ QVector<PdfLinkItem> PdfPageCache::linksForPage(const QString& path, int page) {
     if (path.isEmpty() || page < 0)
         return {};
     const QString key = tileKey(path, page);
-    auto& pool = PdfPageCache::instance().d->syncPool;
+    auto& pool = PdfPageCache::instance().d->metaPool;
     std::lock_guard<std::mutex> lock(pool.mutex);
     if (const auto it = pool.linksCache.constFind(key); it != pool.linksCache.constEnd())
         return it.value();
@@ -551,7 +557,7 @@ QVector<PdfLinkItem> PdfPageCache::linksForPage(const QString& path, int page) {
 QVector<PdfBookmarkItem> PdfPageCache::bookmarksFor(const QString& path) {
     if (path.isEmpty())
         return {};
-    auto& pool = PdfPageCache::instance().d->syncPool;
+    auto& pool = PdfPageCache::instance().d->metaPool;
     std::lock_guard<std::mutex> lock(pool.mutex);
     if (const auto it = pool.bookmarksCache.constFind(path); it != pool.bookmarksCache.constEnd())
         return it.value();
@@ -736,7 +742,7 @@ QVector<QRectF> PdfPageCache::textSelectionRects(const QString& path, int page,
     QVector<QRectF> out;
     if (path.isEmpty() || page < 0)
         return out;
-    auto& pool = PdfPageCache::instance().d->syncPool;
+    auto& pool = PdfPageCache::instance().d->metaPool;
     std::lock_guard<std::mutex> lock(pool.mutex);
     QPdfDocument* doc = pool.acquireLocked(path);
     if (!doc || page >= doc->pageCount())
@@ -815,10 +821,12 @@ QVector<QRectF> PdfPageCache::textSelectionRects(const QString& path, int page,
 
 void PdfPageCache::shutdown() {
     d->shutdown();
-    std::lock_guard<std::mutex> lock(d->syncPool.mutex);
-    d->syncPool.docs.clear();
-    d->syncPool.linksCache.clear();
-    d->syncPool.bookmarksCache.clear();
+    for (SyncDocPool* pool : {&d->renderPool, &d->metaPool}) {
+        std::lock_guard<std::mutex> lock(pool->mutex);
+        pool->docs.clear();
+        pool->linksCache.clear();
+        pool->bookmarksCache.clear();
+    }
 }
 
 void PdfPageCache::evictPath(const QString& path) {
@@ -847,8 +855,7 @@ void PdfPageCache::evictPath(const QString& path) {
         QMutexLocker lock(&d->mutex);
         for (auto it = d->entries.begin(); it != d->entries.end();) {
             if (matchesPrefix(it.key())) {
-                d->bytes -= it->tile.image.sizeInBytes();
-                d->bytes -= it->overview.sizeInBytes();
+                d->bytes = std::max<qint64>(0, d->bytes - Impl::entryBytes(*it));
                 it = d->entries.erase(it);
             } else {
                 ++it;
@@ -880,24 +887,23 @@ void PdfPageCache::evictPath(const QString& path) {
         }
     }
 
-    {
-        auto& pool = d->syncPool;
-        std::lock_guard<std::mutex> slock(pool.mutex);
-        for (auto it = pool.docs.begin(); it != pool.docs.end();) {
+    for (SyncDocPool* pool : {&d->renderPool, &d->metaPool}) {
+        std::lock_guard<std::mutex> slock(pool->mutex);
+        for (auto it = pool->docs.begin(); it != pool->docs.end();) {
             if (matchesPath(QString::fromStdString(it->first)))
-                it = pool.docs.erase(it);
+                it = pool->docs.erase(it);
             else
                 ++it;
         }
-        for (auto it = pool.bookmarksCache.begin(); it != pool.bookmarksCache.end();) {
+        for (auto it = pool->bookmarksCache.begin(); it != pool->bookmarksCache.end();) {
             if (matchesPath(it.key()))
-                it = pool.bookmarksCache.erase(it);
+                it = pool->bookmarksCache.erase(it);
             else
                 ++it;
         }
-        for (auto it = pool.linksCache.begin(); it != pool.linksCache.end();) {
+        for (auto it = pool->linksCache.begin(); it != pool->linksCache.end();) {
             if (matchesPrefix(it.key()))
-                it = pool.linksCache.erase(it);
+                it = pool->linksCache.erase(it);
             else
                 ++it;
         }

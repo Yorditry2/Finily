@@ -658,8 +658,10 @@ bool MainWindow::openInReusableOrNewTab(const std::function<bool()>& loader) {
         if (!reuseCurrent && !m_tabs.isEmpty()) {
             m_tabs.removeLast();
             m_activeTab = std::clamp(prevActive, 0, std::max(0, int(m_tabs.size()) - 1));
-            if (!m_tabs.isEmpty())
+            if (!m_tabs.isEmpty()) {
                 m_canvas->importSession(m_tabs.at(m_activeTab));
+                releaseActiveTabDuplicatePages();
+            }
             m_lastTabBarSig.clear();
             syncTabBarUi();
         }
@@ -879,6 +881,7 @@ void MainWindow::closeOpenTabsMatching(const std::function<bool(const QString&)>
     m_lastTabBarSig.clear();
     if (activeRemoved && m_canvas) {
         m_canvas->importSession(m_tabs.at(m_activeTab));
+        releaseActiveTabDuplicatePages();
         if (m_toolbar)
             m_toolbar->refreshFromCanvas();
     }
@@ -933,6 +936,7 @@ void MainWindow::discardActiveEphemeralTab() {
         m_activeTab = std::clamp(m_activeTab, 0, int(m_tabs.size()) - 1);
         m_lastTabBarSig.clear();
         m_canvas->importSession(m_tabs.at(m_activeTab));
+        releaseActiveTabDuplicatePages();
     } else {
         if (!m_tabs.isEmpty()) {
             m_tabs[0].ephemeralIfEmpty = false;
@@ -940,7 +944,8 @@ void MainWindow::discardActiveEphemeralTab() {
         }
         m_canvas->newDocument();
         m_canvas->cancelPendingAutosave();
-        syncActiveTabFromCanvas();
+        releaseActiveTabDuplicatePages();
+        syncTabBarUi();
     }
     if (m_toolbar)
         m_toolbar->refreshFromCanvas();
@@ -1079,6 +1084,7 @@ void MainWindow::openInitialFile(const QString& path) {
 }
 
 void MainWindow::showEditorPage() {
+    LibraryStore::trimPreviewCache();
     if (m_stack)
         m_stack->setCurrentWidget(m_container);
     layoutChildren();
@@ -1285,6 +1291,16 @@ int MainWindow::tabIndexForDocumentPath(const QString& path) const {
                                                                : m_tabs.at(i).filePath;
         if (!tabPath.isEmpty() && canonicalPathKey(tabPath) == target)
             return i;
+        if (i == m_activeTab && m_canvas) {
+            if (const PageData* first = m_canvas->pageDataAt(0)) {
+                for (const auto& img : first->images) {
+                    if (img.isPdfPage && !img.pdfSourcePath.isEmpty()
+                        && canonicalPathKey(img.pdfSourcePath) == target)
+                        return i;
+                }
+            }
+            continue;
+        }
         const auto& pages = m_tabs.at(i).pages;
         if (!pages.isEmpty()) {
             for (const auto& img : pages.first().images) {
@@ -1780,12 +1796,23 @@ void MainWindow::syncActiveTabFromCanvas(bool leaving) {
     syncTabBarUi();
 }
 
+void MainWindow::releaseActiveTabDuplicatePages() {
+    if (m_tabs.isEmpty())
+        return;
+    m_activeTab = std::clamp(m_activeTab, 0, int(m_tabs.size()) - 1);
+    auto& active = m_tabs[m_activeTab];
+    active.pages.clear();
+    active.history.reset();
+}
+
 void MainWindow::syncTabBarUi() {
     if (!m_toolbar || !m_canvas)
         return;
     if (m_tabs.isEmpty()) {
-        syncActiveTabFromCanvas();
-        return;
+        NotebookSession slot;
+        slot.id = freshId();
+        m_tabs.append(std::move(slot));
+        m_activeTab = 0;
     }
     m_activeTab = std::clamp(m_activeTab, 0, int(m_tabs.size()) - 1);
     m_tabs[m_activeTab].filePath = m_canvas->currentFilePath();
@@ -1903,6 +1930,7 @@ void MainWindow::switchToTab(int index) {
     m_activeTab = index;
     m_lastTabBarSig.clear();
     m_canvas->importSession(m_tabs.at(m_activeTab));
+    releaseActiveTabDuplicatePages();
     keepDocumentInSplit(prevId, prevPage);
     dropHiddenHistories();
     if (m_splitActive)
@@ -1938,7 +1966,8 @@ void MainWindow::openNewBlankTab() {
     m_activeTab = int(m_tabs.size()) - 1;
     m_lastTabBarSig.clear();
     m_canvas->newDocument();
-    syncActiveTabFromCanvas();
+    releaseActiveTabDuplicatePages();
+    syncTabBarUi();
     keepDocumentInSplit(prevId, prevPage);
     dropHiddenHistories();
     if (m_splitActive)
@@ -1993,6 +2022,7 @@ void MainWindow::closeTab(int index) {
     m_activeTab = std::clamp(m_activeTab, 0, int(m_tabs.size()) - 1);
     m_lastTabBarSig.clear();
     m_canvas->importSession(m_tabs.at(m_activeTab));
+    releaseActiveTabDuplicatePages();
     m_toolbar->refreshFromCanvas();
     updateWindowTitle();
     syncTabBarUi();

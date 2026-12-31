@@ -44,6 +44,7 @@ protected:
     void paintEvent(QPaintEvent*) override;
     void resizeEvent(QResizeEvent* event) override;
     void closeEvent(QCloseEvent* event) override;
+    void hideEvent(QHideEvent* event) override;
     bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
@@ -123,6 +124,7 @@ private:
     QPixmap m_frozen;
     QImage m_pdf;
     PdfKey m_pdfKey, m_pdfWanted;
+    bool m_pdfUsedInRebuild = false;
 };
 
 } // namespace finily

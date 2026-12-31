@@ -1,5 +1,6 @@
 #include "ui/UiIcons.h"
 
+#include <QCache>
 #include <QDir>
 #include <QFile>
 #include <QHash>
@@ -7,8 +8,6 @@
 #include <QPixmap>
 #include <QStandardPaths>
 #include <QSvgRenderer>
-
-#include <memory>
 
 namespace finily {
 
@@ -41,29 +40,35 @@ QByteArray loadSvgSource(const QString& pack, const QString& name) {
 namespace {
 
 // Cada cuadro repinta barras y tarjetas: analizar el SVG cada vez costaba más que dibujar la hoja.
-QSvgRenderer& svgRenderer(const QByteArray& svg) {
-    static QHash<QByteArray, std::shared_ptr<QSvgRenderer>> ready;
-    if (const auto it = ready.constFind(svg); it != ready.cend())
-        return **it;
-    if (ready.size() >= 400) // los colores libres no la hacen crecer sin fin
-        ready.clear();
-    return **ready.insert(svg, std::make_shared<QSvgRenderer>(svg));
+QSvgRenderer* svgRendererFor(const QString& pack, const QString& name, const QColor& solid) {
+    static QCache<QString, QSvgRenderer> ready(400);
+    const QString key = pack + QLatin1Char('/') + name + QLatin1Char('@') + solid.name(QColor::HexRgb);
+    if (QSvgRenderer* hit = ready.object(key))
+        return hit;
+    QByteArray svg = loadSvgSource(pack, name);
+    if (svg.isEmpty())
+        return nullptr;
+    svg.replace("currentColor", solid.name(QColor::HexRgb).toLatin1());
+    auto* renderer = new QSvgRenderer(svg);
+    ready.insert(key, renderer, 1);
+    return ready.object(key);
 }
 
 } // namespace
 
 void paintUiIcon(QPainter* painter, const QRectF& rect, const QString& name, const QColor& color,
                  const QString& pack) {
-    QByteArray svg = loadSvgSource(pack, name);
-    if (svg.isEmpty() || !painter)
+    if (!painter)
         return;
     QColor solid = color;
     const qreal alpha = solid.alphaF();
     solid.setAlpha(255);
-    svg.replace("currentColor", solid.name(QColor::HexRgb).toLatin1());
+    QSvgRenderer* renderer = svgRendererFor(pack, name, solid);
+    if (!renderer)
+        return;
     painter->save();
     painter->setOpacity(painter->opacity() * alpha);
-    svgRenderer(svg).render(painter, rect);
+    renderer->render(painter, rect);
     painter->restore();
 }
 

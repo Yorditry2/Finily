@@ -941,7 +941,8 @@ struct MathOcrEngine::Impl {
         if (!ortCheck(api, api->SetIntraOpNumThreads(opts.get(), threads), errorOut)
             || !ortCheck(api, api->SetInterOpNumThreads(opts.get(), 1), errorOut)
             || !ortCheck(api, api->SetSessionExecutionMode(opts.get(), ORT_SEQUENTIAL), errorOut)
-            || !ortCheck(api, api->SetSessionGraphOptimizationLevel(opts.get(), ORT_ENABLE_ALL), errorOut)) {
+            || !ortCheck(api, api->SetSessionGraphOptimizationLevel(opts.get(), ORT_ENABLE_ALL), errorOut)
+            || !ortCheck(api, api->DisableCpuMemArena(opts.get()), errorOut)) {
             resetSessions();
             return false;
         }

@@ -431,6 +431,9 @@ void EditorLayersPopover::finishRename(bool commit) {
 
 void EditorLayersPopover::hideEvent(QHideEvent* event) {
     finishRename(false);
+    m_thumbKey.clear();
+    if (m_list)
+        m_list->setThumbs({});
     EditorGlassCard::hideEvent(event);
 }
 

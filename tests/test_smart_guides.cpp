@@ -4,6 +4,7 @@
 #include "engine/SmartGuides.h"
 
 #include <QColor>
+#include <QElapsedTimer>
 #include <QImage>
 #include <QPainter>
 #include <QPointF>
@@ -470,6 +471,39 @@ private slots:
             }
             QVERIFY2(nonZeroPixels > 500, "drawSmartGuides debe pintar píxeles visibles para todos los tipos");
         }
+    }
+
+    void spacingQueryWithManyBoxesIsFastAndExact() {
+        BoxSnapContext ctx;
+        for (int i = 0; i < 60; ++i)
+            ctx.otherBoxes.append(QRectF(i * 120.0, 100.0, 40.0, 40.0));
+
+        // Entre box[29] (right=3520) y box[30] (left=3600): centro=3560 -> left=3540 (gap=20).
+        const QRectF proposed(3542.0, 100.0, 40.0, 40.0);
+        const BoxSnapResult first = snapMovingBoxWithGuides(proposed, ctx);
+        QVERIFY(first.snappedX);
+        QCOMPARE(proposed.translated(first.delta).left(), 3540.0);
+        QVERIFY(hasGuideKind(first.guides, SmartGuideKind::Spacing, QStringLiteral("20")));
+
+        QElapsedTimer timer;
+        timer.start();
+        for (int i = 0; i < 200; ++i) {
+            const BoxSnapResult res = snapMovingBoxWithGuides(proposed, ctx);
+            QVERIFY(res.snappedX);
+        }
+        const qint64 elapsedMs = timer.elapsed();
+        QVERIFY2(elapsedMs < 150, qPrintable(QStringLiteral("findSpacing demasiado lento: %1 ms").arg(elapsedMs)));
+
+        // Un bloqueador estrictamente entre L y R debe impedir que se use el par L—R.
+        BoxSnapContext blocked;
+        blocked.otherBoxes = {
+            QRectF(0.0, 100.0, 50.0, 40.0),    // right = 50
+            QRectF(120.0, 100.0, 40.0, 40.0),  // center = 140 (estrictamente entre 50 y 250)
+            QRectF(250.0, 100.0, 50.0, 40.0),  // left = 250
+        };
+        const QRectF mid(131.0, 100.0, 40.0, 40.0); // cerca del centro 150 de [50..250] (gap=80)
+        const BoxSnapResult bRes = snapMovingBoxWithGuides(mid, blocked);
+        QVERIFY(!hasGuideKind(bRes.guides, SmartGuideKind::Spacing, QStringLiteral("80")));
     }
 };
 

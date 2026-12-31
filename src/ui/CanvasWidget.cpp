@@ -22,10 +22,13 @@
 #include <QFocusEvent>
 #include <QGuiApplication>
 #include <QKeyEvent>
+#include <QHideEvent>
 #include <QMimeData>
 #include <QMouseEvent>
+#include <QMovie>
 #include <QPointingDevice>
 #include <QResizeEvent>
+#include <QShowEvent>
 #include <QTabletEvent>
 #include <QUrl>
 #include <QWheelEvent>
@@ -472,6 +475,11 @@ void CanvasWidget::setTool(ToolType tool) {
     if (tool != m_tool) {
         m_lastFillId.clear();
         m_markingZoom = false;
+        if (m_tool == ToolType::Highlighter && (!m_hlBackground.isNull() || !m_hlInk.isNull())) {
+            m_hlBackground = QImage();
+            m_hlInk = QImage();
+            invalidateStaticCache();
+        }
     }
     m_tool = tool;
     if (tool == ToolType::Eraser || tool == ToolType::Hand) {
@@ -1168,6 +1176,7 @@ void CanvasWidget::loadToolBanksAndSettings() {
         m_laserTimer->setInterval(m_streamMode ? 33 : 16);
     m_contactFilterLevel =
         std::clamp(settings->value(QStringLiteral("tablet/contactFilter"), 1).toInt(), 0, 2);
+    setCachedContactFilterLevel(m_contactFilterLevel);
 
     seedInkOwners();
     m_inkOwner = -1;
@@ -1479,6 +1488,8 @@ void CanvasWidget::setHighlighterDrawBehindInk(bool behind) {
         return;
     m_hlDrawBehindInk = behind;
     writeAppSetting(QStringLiteral("highlighter/drawBehindInk"), behind);
+    m_hlBackground = QImage();
+    m_hlInk = QImage();
     invalidateStaticCache();
     emit stateChanged();
 }
@@ -1518,6 +1529,7 @@ void CanvasWidget::setShowAutoMeasurements(bool show) {
 
 void CanvasWidget::setContactFilterLevel(int level) {
     m_contactFilterLevel = std::clamp(level, 0, 2);
+    setCachedContactFilterLevel(m_contactFilterLevel);
     writeAppSetting(QStringLiteral("tablet/contactFilter"), m_contactFilterLevel);
 }
 
@@ -3424,6 +3436,33 @@ void CanvasWidget::leaveEvent(QEvent* event) {
     clearPenCursor();
     clearEraserCursor();
     QWidget::leaveEvent(event);
+}
+
+void CanvasWidget::showEvent(QShowEvent* event) {
+    QWidget::showEvent(event);
+    for (auto it = m_animatedPlayers.begin(); it != m_animatedPlayers.end(); ++it) {
+        if (!it->movie)
+            continue;
+        bool wantPaused = m_streamMode;
+        if (!wantPaused) {
+            for (const ImageItem& img : m_doc.images()) {
+                if (img.id == it.key()) {
+                    wantPaused = img.animatedPaused;
+                    break;
+                }
+            }
+        }
+        if (!wantPaused && it->movie->state() != QMovie::Running)
+            it->movie->setPaused(false);
+    }
+}
+
+void CanvasWidget::hideEvent(QHideEvent* event) {
+    for (auto it = m_animatedPlayers.begin(); it != m_animatedPlayers.end(); ++it) {
+        if (it->movie && it->movie->state() == QMovie::Running)
+            it->movie->setPaused(true);
+    }
+    QWidget::hideEvent(event);
 }
 
 void CanvasWidget::dragEnterEvent(QDragEnterEvent* event) {

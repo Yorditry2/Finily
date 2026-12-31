@@ -952,7 +952,7 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
     }
     case InteractionMode::LassoScale:
     case InteractionMode::LassoRotate:
-        moveLassoTransform(world);
+        moveLassoTransform(world, true);
         if (pointDistance(world, m_lassoDragStartWorld) * zoom > 0.01) {
             if (!m_selectedShapeIds.isEmpty())
                 updateShapeLinks(m_doc.shapes(), m_snapshotBeforeLassoTransform.shapes, m_selectedShapeIds);

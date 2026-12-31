@@ -50,6 +50,10 @@ QByteArray pageContentKey(const PageData& page) {
 PageData detachedPage(const PageData& page) {
     PageData copy = page;
     copy.strokes.detach();
+    for (Stroke& s : copy.strokes) {
+        s.cachedPath = QPainterPath{};
+        s.cachedShapeHash = 0;
+    }
     copy.shapes.detach();
     return copy;
 }

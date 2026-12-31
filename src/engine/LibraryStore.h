@@ -206,6 +206,7 @@ public:
     static void migrateCoverSettings(const QString& oldPath, const QString& newPath);
     static void removeCoverSettings(const QString& path);
     static void invalidateCache(const QString& path = {});
+    static void trimPreviewCache();
     static LibraryMetadataSnapshot metadataSnapshotForDirectory(const QString& rootDir);
     static void migrateMetadataForDocument(const QString& oldAbsPath, const QString& newAbsPath);
     static void removeMetadataForDocument(const QString& absPath);

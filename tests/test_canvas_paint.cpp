@@ -29,6 +29,7 @@
 #include "ui/editor/EditorLayersPopover.h"
 #include <QPdfDocument>
 #include "engine/Watermark.h"
+#include "engine/UserTemplates.h"
 #include "engine/SealLibrary.h"
 #include "engine/PdfEngine.h"
 #include "ui/editor/EditorPagesPopover.h"
@@ -5183,6 +5184,81 @@ private slots:
             return e && e->text() == QStringLiteral("Introducción");
         });
         QVERIFY2(foundPrefilled, "editTag did not prefill existing page title");
+    }
+
+    void phase2PenDownDoesNotSpamStateChangedAndHighlighterReusesCache() {
+        const ScopedTestPaths paths;
+        CanvasWidget c;
+        c.newDocument();
+        c.resize(900, 640);
+        c.show();
+        c.setTool(ToolType::Pen);
+        c.grab();
+
+        QSignalSpy stateSpy(&c, &CanvasWidget::stateChanged);
+        mouse(c, QEvent::MouseButtonPress, {120, 160});
+        QCOMPARE(stateSpy.count(), 0);
+        mouse(c, QEvent::MouseMove, {260, 160});
+        mouse(c, QEvent::MouseButtonRelease, {260, 160});
+        c.grab();
+
+        stateSpy.clear();
+        mouse(c, QEvent::MouseButtonPress, {120, 220});
+        QCOMPARE(stateSpy.count(), 0);
+        mouse(c, QEvent::MouseMove, {260, 220});
+        mouse(c, QEvent::MouseButtonRelease, {260, 220});
+        c.grab();
+
+        // Dos trazos de resaltador detrás de la tinta: el 2º reutiliza m_hlBackground/m_hlInk sin reconstruir.
+        c.setTool(ToolType::Highlighter);
+        c.setHighlighterDrawBehindInk(true);
+        c.grab();
+        mouse(c, QEvent::MouseButtonPress, {120, 300});
+        mouse(c, QEvent::MouseMove, {280, 300});
+        c.grab();
+        mouse(c, QEvent::MouseButtonRelease, {280, 300});
+        const QImage afterFirst = c.grab().toImage();
+        const quint64 rebuildsAfterFirst = c.staticCacheRebuilds();
+
+        mouse(c, QEvent::MouseButtonPress, {120, 380});
+        mouse(c, QEvent::MouseMove, {280, 380});
+        c.grab();
+        mouse(c, QEvent::MouseButtonRelease, {280, 380});
+        const QImage afterSecond = c.grab().toImage();
+        QCOMPARE(c.staticCacheRebuilds(), rebuildsAfterFirst);
+        QVERIFY2(afterFirst != afterSecond, "El segundo trazo de resaltador debe verse en pantalla");
+    }
+
+    void phase2UserTemplatesBoundedCacheAndOpenSessionRetention() {
+        const ScopedTestPaths paths;
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto addAndRemove = [&](int idx) -> std::optional<BackgroundTemplate> {
+            const QString pngPath = QDir(dir.path()).filePath(QStringLiteral("tpl_%1.png").arg(idx));
+            QImage img(2000, 1000, QImage::Format_ARGB32_Premultiplied);
+            img.fill(QColor(idx * 23 % 256, (idx * 67 + 40) % 256, (idx * 113 + 90) % 256));
+            if (!img.save(pngPath))
+                return std::nullopt;
+            const auto tpl = addUserTemplate(pngPath);
+            if (!tpl || userTemplateImage(*tpl).isNull())
+                return std::nullopt;
+            if (!removeUserTemplate(*tpl))
+                return std::nullopt;
+            return tpl;
+        };
+
+        const auto first = addAndRemove(0);
+        QVERIFY(first.has_value());
+        QVERIFY(userTemplates().isEmpty());
+        QVERIFY(!userTemplateImage(*first).isNull());
+
+        std::optional<BackgroundTemplate> last;
+        for (int i = 1; i <= 9; ++i) {
+            last = addAndRemove(i);
+            QVERIFY(last.has_value());
+        }
+        QVERIFY(!userTemplateImage(*last).isNull());
+        QVERIFY(userTemplateImage(*first).isNull());
     }
 };
 

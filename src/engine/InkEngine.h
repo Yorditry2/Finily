@@ -57,6 +57,7 @@ private:
     Viewport m_vp;
     QSize m_pixels;
     double m_dpr = 1.0;
+    mutable QImage m_hlTmp;
 };
 
 QRectF computeBounds(const QVector<StrokePoint>& points, double padding = 0.0);

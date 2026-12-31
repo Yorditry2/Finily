@@ -668,6 +668,8 @@ protected:
     void focusOutEvent(QFocusEvent* event) override;
     void enterEvent(QEnterEvent* event) override;
     void leaveEvent(QEvent* event) override;
+    void showEvent(QShowEvent* event) override;
+    void hideEvent(QHideEvent* event) override;
     void dragEnterEvent(QDragEnterEvent* event) override;
     void dropEvent(QDropEvent* event) override;
 
@@ -788,7 +790,7 @@ private:
     void movePan(const QPointF& screen);
     void moveErase(const QPointF& world, Qt::KeyboardModifiers mods);
     void moveLassoDraw(const QPointF& world);
-    void moveLassoTransform(const QPointF& world);
+    void moveLassoTransform(const QPointF& world, bool committing = false);
     void moveImageTransform(const QPointF& world, Qt::KeyboardModifiers mods = Qt::NoModifier);
     void resizeAutoAngles(const ShapeItem& dragged, const QPointF& world);
     bool eraseAngleAt(const QPointF& worldPos, bool starting);
@@ -1183,6 +1185,7 @@ private:
     QPointF m_lassoTransformCenter;
     double m_lassoStartAngle = 0.0;
     int m_lassoHandleIndex = -1;
+    QElapsedTimer m_lassoTransformClock;
     DocumentSnapshot m_snapshotBeforeLassoTransform;
     QString m_selectedImageId;
     int m_imageHandleIndex = -1;

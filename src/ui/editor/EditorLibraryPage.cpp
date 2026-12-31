@@ -496,6 +496,8 @@ void EditorLibraryPage::resizeEvent(QResizeEvent* event) {
 void EditorLibraryPage::hideEvent(QHideEvent* event) {
     QWidget::hideEvent(event);
     m_view->stopAnimations();
+    if (m_cache)
+        m_cache->clear();
     if (m_ghost)
         m_ghost->hide();
 }

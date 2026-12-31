@@ -1,6 +1,7 @@
 #include "engine/UserTemplates.h"
 
 #include <QBuffer>
+#include <QCache>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFileInfo>
@@ -29,9 +30,13 @@ QMutex& mutex() {
     static QMutex m;
     return m;
 }
-QHash<int, Entry>& cache() {
-    static QHash<int, Entry> c;
+QCache<int, Entry>& cache() {
+    static QCache<int, Entry> c(64 * 1024); // 64 MB en KB
     return c;
+}
+
+int entryCostKb(const Entry& entry) {
+    return std::max(1, int((entry.image.sizeInBytes() + entry.data.size()) / 1024));
 }
 
 QString directory() {
@@ -69,15 +74,17 @@ Entry entryFor(BackgroundTemplate tpl) {
         return {};
     {
         QMutexLocker locker(&mutex());
-        if (const auto it = cache().constFind(id); it != cache().constEnd())
-            return *it;
+        if (const Entry* hit = cache().object(id))
+            return *hit;
     }
     QFile file(fileFor(id));
     if (file.fileName().isEmpty() || !file.open(QIODevice::ReadOnly))
         return {};
     registerUserTemplate(id, file.readAll());
     QMutexLocker locker(&mutex());
-    return cache().value(id);
+    if (const Entry* hit = cache().object(id))
+        return *hit;
+    return {};
 }
 
 QImage onWhite(const QImage& source) {
@@ -190,7 +197,8 @@ void registerUserTemplate(int id, const QByteArray& data) {
     if (image.isNull())
         return;
     QMutexLocker locker(&mutex());
-    cache().insert(id, {image, data});
+    auto* entry = new Entry{image, data};
+    cache().insert(id, entry, entryCostKb(*entry));
 }
 
 } // namespace finily

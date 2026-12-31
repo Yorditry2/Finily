@@ -192,34 +192,50 @@ SpacingMatch findSpacing(Axis axis, const QRectF& box, const QVector<QRectF>& ot
         };
     };
 
-    // 1. Centrado equidistante entre 2 vecinos L — [M] — R
+    QVector<QPair<double, qsizetype>> centers;
+    centers.reserve(band.size());
+    for (qsizetype i = 0; i < band.size(); ++i)
+        centers.append({axisCenter(band[i], axis), i});
+    std::sort(centers.begin(), centers.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+
+    // 1. Centrado equidistante entre 2 vecinos L — [M] — R en O(N log N)
+    const double boxCenter = axisCenter(box, axis);
+    const double boxSpan = axisSpan(box, axis);
     for (qsizetype i = 0; i < band.size(); ++i) {
         const QRectF& L = band[i];
-        for (qsizetype j = i + 1; j < band.size(); ++j) {
-            const QRectF& R = band[j];
-            if (axisMax(L, axis) >= axisMin(R, axis) - 2.0)
+        const double maxL = axisMax(L, axis);
+        const double targetMinR = 2.0 * boxCenter - maxL;
+        const double loMinR = std::max(maxL + 2.0, targetMinR - 2.0 * tol);
+        const double hiMinR = targetMinR + 2.0 * tol;
+        auto it = std::lower_bound(band.cbegin() + i + 1, band.cend(), loMinR,
+                                   [axis](const QRectF& r, double value) { return axisMin(r, axis) < value; });
+        for (; it != band.cend(); ++it) {
+            const qsizetype j = qsizetype(it - band.cbegin());
+            const QRectF& R = *it;
+            const double minR = axisMin(R, axis);
+            if (minR > hiMinR)
+                break;
+            if (maxL >= minR - 2.0)
+                continue;
+            const double targetCenter = 0.5 * (maxL + minR);
+            const double delta = targetCenter - boxCenter;
+            const double err = std::abs(delta);
+            const double gap = 0.5 * (minR - maxL - boxSpan);
+            if (err > tol || gap < 2.0 || err >= best.err)
                 continue;
             bool blocked = false;
-            for (qsizetype k = 0; k < band.size(); ++k) {
-                if (k == i || k == j)
-                    continue;
-                const double c = axisCenter(band[k], axis);
-                if (c > axisMax(L, axis) && c < axisMin(R, axis)) {
+            auto cit = std::upper_bound(centers.cbegin(), centers.cend(), maxL,
+                                        [](double value, const auto& entry) { return value < entry.first; });
+            for (; cit != centers.cend() && cit->first < minR; ++cit) {
+                if (cit->second != i && cit->second != j) {
                     blocked = true;
                     break;
                 }
             }
             if (blocked)
                 continue;
-
-            const double targetCenter = 0.5 * (axisMax(L, axis) + axisMin(R, axis));
-            const double delta = targetCenter - axisCenter(box, axis);
-            const double err = std::abs(delta);
-            const double gap = 0.5 * (axisMin(R, axis) - axisMax(L, axis) - axisSpan(box, axis));
-            if (err <= tol && gap >= 2.0 && err < best.err) {
-                const QRectF snapped = translateOnAxis(box, axis, delta);
-                recordTwoGapGuides(delta, err, gap, L, snapped, snapped, R);
-            }
+            const QRectF snapped = translateOnAxis(box, axis, delta);
+            recordTwoGapGuides(delta, err, gap, L, snapped, snapped, R);
         }
     }
 

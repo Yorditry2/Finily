@@ -1268,9 +1268,17 @@ void SplitReferencePane::tabletEvent(QTabletEvent* event) {
         m_contact.emplace_back(event->clone());
     }
 
+    auto resolveContactFilterLevel = []() -> size_t {
+        int lvl = cachedContactFilterLevel();
+        if (lvl < 0) {
+            lvl = std::clamp(readAppSetting(QStringLiteral("tablet/contactFilter"), 1).toInt(), 0, 2);
+            setCachedContactFilterLevel(lvl);
+        }
+        return size_t(lvl);
+    };
     if (!m_contact.empty()) {
         // Los mismos umbrales que CanvasWidget::tabletEvent (Ajustes → Filtro de toques fantasma).
-        const auto level = size_t(std::clamp(readAppSetting(QStringLiteral("tablet/contactFilter"), 1).toInt(), 0, 2));
+        const auto level = resolveContactFilterLevel();
         const ToolType tool = m_canvas->tool();
         const bool ink = event->pointerType() == QPointingDevice::PointerType::Eraser || tool == ToolType::Pen
             || tool == ToolType::Ballpoint || tool == ToolType::Highlighter || tool == ToolType::Shape
@@ -1295,7 +1303,7 @@ void SplitReferencePane::tabletEvent(QTabletEvent* event) {
             m_forwarding = false;
         }
     } else if (event->type() == QEvent::TabletMove) {
-        const auto level = size_t(std::clamp(readAppSetting(QStringLiteral("tablet/contactFilter"), 1).toInt(), 0, 2));
+        const auto level = resolveContactFilterLevel();
         if (!m_penLift.holds(event->position(), event->pressure(), event->timestamp(), kPenLift[level]))
             movePan(event->position());
     } else if (release) {

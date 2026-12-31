@@ -99,11 +99,22 @@ void CanvasWidget::beginFreehandStroke(const QPointF& world,
             flushPendingFormula();
         }
     }
+    const auto hlCacheReady = [&]() {
+        const double dpr = devicePixelRatioF();
+        const QSize pixels(qCeil(width() * dpr), qCeil(height() * dpr));
+        const Viewport& vp = m_doc.viewport();
+        return !m_staticCacheDirty && !m_zooming && !hasSelection() && !m_staticCache.isNull()
+            && !m_hlBackground.isNull() && !m_hlInk.isNull()
+            && m_staticCache.size() == pixels && m_hlBackground.size() == pixels && m_hlInk.size() == pixels
+            && m_staticCache.devicePixelRatio() == dpr && m_hlBackground.devicePixelRatio() == dpr
+            && m_hlInk.devicePixelRatio() == dpr
+            && m_cacheViewport.x == vp.x && m_cacheViewport.y == vp.y && m_cacheViewport.zoom == vp.zoom;
+    };
+    const bool reusableHlCache = (m_tool == ToolType::Highlighter && m_hlDrawBehindInk && hlCacheReady());
     // Sin selección que quitar la caché sigue valiendo: redibujar todo aquí era el tirón
     // que se notaba en el primer punto de cada trazo.
-    if (staticCacheCurrent() && !hasSelection() && m_lassoPolygon.isEmpty()) {
+    if ((staticCacheCurrent() || reusableHlCache) && !hasSelection() && m_lassoPolygon.isEmpty()) {
         resetSelectionState();
-        emit stateChanged();
     } else {
         clearSelection();
     }
@@ -167,7 +178,7 @@ void CanvasWidget::beginFreehandStroke(const QPointF& world,
             || m_tool == ToolType::Highlighter)) {
         m_holdTimer->start();
     }
-    if (m_activeStroke.tool == ToolType::Highlighter) {
+    if (m_activeStroke.tool == ToolType::Highlighter && m_hlDrawBehindInk && !reusableHlCache) {
         invalidateStaticCache();
     } else if (!m_staticCacheDirty) {
         const QPointF ptScreen = QPointF(m_activeStroke.points.front().x, m_activeStroke.points.front().y) * zoom

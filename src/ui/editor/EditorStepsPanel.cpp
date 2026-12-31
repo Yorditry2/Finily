@@ -42,6 +42,7 @@ public:
         update();
     }
     bool isEmpty() const { return rows() == 0; }
+    void clearThumbs() { m_thumbs.clear(); }
 
 protected:
     enum Part { Body, Join, Remove, Repeat, kParts };
@@ -339,6 +340,10 @@ void EditorStepsPanel::showEvent(QShowEvent* event) {
 }
 
 void EditorStepsPanel::hideEvent(QHideEvent* event) {
+    if (m_list)
+        m_list->clearThumbs();
+    if (m_scenes)
+        m_scenes->clearThumbs();
     EditorGlassCard::hideEvent(event);
     applyTab();
 }

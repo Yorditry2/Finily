@@ -414,6 +414,7 @@ bool MainWindow::moveCanvasToOtherSide() {
         if (!next.pages.isEmpty())
             next.pages[next.currentPageIndex].viewport = paneVp;
         m_canvas->importSession(next);
+        releaseActiveTabDuplicatePages();
         m_canvas->setViewport(paneVp);
         m_splitTabId = leaving;
         const NotebookSession& left = m_tabs.at(tabIndexById(leaving));

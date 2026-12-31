@@ -843,6 +843,10 @@ NotebookDocument::AutosaveJob NotebookDocument::prepareAutosave(
             // Desacoplar página 0 para que renderPageThumbnail en el worker no comparta
             // cachés mutables (`cachedPath`/`cachedShapeHash`) con el hilo de interfaz.
             job.pages[0].strokes.detach();
+            for (Stroke& s : job.pages[0].strokes) {
+                s.cachedPath = QPainterPath{};
+                s.cachedShapeHash = 0;
+            }
         } else {
             const auto& first = job.pages.first();
             if (pageHasVisibleContent(first))

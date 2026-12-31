@@ -605,6 +605,10 @@ void CanvasWidget::releaseIdleMemory() {
     if (!m_hasActiveStroke) {
         m_liveInk.reset(m_liveInkLayer);
         m_liveInkLayer = QImage();
+        if (!hasSelection()) {
+            m_hlBackground = QImage();
+            m_hlInk = QImage();
+        }
     }
     for (int i = 0; i < m_doc.pageCount(); ++i)
         if (i != m_doc.currentPageIndex())
@@ -661,8 +665,8 @@ void CanvasWidget::rebuildStaticCache() {
     const bool selectedShade = hasSelectedShadedRegion(shapes, m_selectedShapeIds, m_selectedShapeId);
     const bool imageUnderlay = !m_selectedImageId.isEmpty() || !m_selectedImageIds.isEmpty();
     const bool splitHighlightLayers =
-        (m_hasActiveStroke && m_activeStroke.tool == ToolType::Highlighter) || selectedHighlight
-        || selectedShade || imageUnderlay;
+        (m_hasActiveStroke && m_activeStroke.tool == ToolType::Highlighter && m_hlDrawBehindInk)
+        || selectedHighlight || selectedShade || imageUnderlay;
 
     if (!splitHighlightLayers) {
         QPainter p(&m_staticCache);
@@ -831,17 +835,66 @@ void CanvasWidget::rebuildStaticCache() {
 }
 
 bool CanvasWidget::appendStrokeToStaticCache(const Stroke& stroke) {
-    if ((stroke.tool != ToolType::Pen && stroke.tool != ToolType::Ballpoint)
-        || hasSelection() || !staticCacheCurrent())
-        return false;
     const Viewport& vp = m_doc.viewport();
-    const double margin = std::max(16.0, stroke.size * 5.0);
-    const QRectF wb = stroke.bounds.adjusted(-margin, -margin, margin, margin);
-    // Lo que va por encima de la tinta (textos, apuntes, resaltador delante) o varias capas
-    // obliga a repintar el trozo en su orden exacto; si no, basta con añadir el trazo encima.
+    const double dpr = devicePixelRatioF();
+    const QSize pixels(qCeil(width() * dpr), qCeil(height() * dpr));
     const auto& pageLayers = m_doc.currentPage().layers;
     const bool singlePlainLayer = pageLayers.isEmpty()
         || (pageLayers.size() == 1 && pageLayers.first().visible && pageLayers.first().opacity >= 0.999);
+    const ThemeConfig theme = effectiveThemeConfig(m_doc.themeId(), m_doc.customBackground());
+    const bool hasPdfPage = hasPdfBackground(m_doc.images());
+    const QRectF& pageSheet = m_doc.currentPage().notesSheetRect;
+    const QRectF sheet = hasPdfPage ? QRectF()
+        : (!pageSheet.isEmpty() ? pageSheet : sheetRectForPageFormat(m_doc.pageFormat()));
+    const bool lightBackdrop = m_doc.currentPage().backdrop
+        && m_doc.currentPage().backdrop->isValid()
+        && m_doc.currentPage().backdrop->solidColor.lightness() > 140;
+    const bool lightHlBg = !theme.isDark || hasPdfPage || lightBackdrop;
+    const double margin = std::max(16.0, stroke.size * 5.0);
+    const QRectF wb = stroke.bounds.adjusted(-margin, -margin, margin, margin);
+    const QPointF offset(vp.x, vp.y);
+    QRect dirty = QRectF(wb.topLeft() * vp.zoom + offset, wb.bottomRight() * vp.zoom + offset)
+                      .adjusted(-4.0, -4.0, 4.0, 4.0)
+                      .toAlignedRect()
+                      .intersected(rect());
+    if (!m_lastLiveDirtyRect.isEmpty())
+        dirty = dirty.isEmpty() ? m_lastLiveDirtyRect : dirty.united(m_lastLiveDirtyRect);
+
+    // Resaltador detrás de la tinta: si m_hlBackground/m_hlInk siguen vigentes, pintarlo
+    // directo sobre m_hlBackground y recomponer solo el área sucia en m_staticCache.
+    if (stroke.tool == ToolType::Highlighter && m_hlDrawBehindInk) {
+        if (m_staticCacheDirty || hasSelection() || !singlePlainLayer
+            || m_staticCache.isNull() || m_hlBackground.isNull() || m_hlInk.isNull()
+            || m_staticCache.size() != pixels || m_hlBackground.size() != pixels || m_hlInk.size() != pixels
+            || m_staticCache.devicePixelRatio() != dpr || m_hlBackground.devicePixelRatio() != dpr
+            || m_hlInk.devicePixelRatio() != dpr
+            || m_cacheViewport.x != vp.x || m_cacheViewport.y != vp.y || m_cacheViewport.zoom != vp.zoom) {
+            return false;
+        }
+        repaintStaleStaticRegion();
+        {
+            QPainter bg(&m_hlBackground);
+            bg.translate(vp.x, vp.y);
+            bg.scale(vp.zoom, vp.zoom);
+            if (!sheet.isEmpty())
+                bg.setClipRect(sheet, Qt::IntersectClip);
+            drawStroke(bg, stroke, lightHlBg);
+        }
+        if (!dirty.isEmpty()) {
+            QPainter dst(&m_staticCache);
+            blitImageRegion(dst, m_hlBackground, dirty, dpr, /*opaque=*/true);
+            blitImageRegion(dst, m_hlInk, dirty, dpr, /*opaque=*/false);
+            update(dirty);
+        }
+        return true;
+    }
+
+    const bool canAppend = (stroke.tool == ToolType::Pen || stroke.tool == ToolType::Ballpoint
+                            || (stroke.tool == ToolType::Highlighter && !m_hlDrawBehindInk));
+    if (!canAppend || hasSelection() || !staticCacheCurrent())
+        return false;
+    // Lo que va por encima de la tinta (textos, apuntes, resaltador delante) o varias capas
+    // obliga a repintar el trozo en su orden exacto; si no, basta con añadir el trazo encima.
     const bool underSomething = !singlePlainLayer
         || std::any_of(m_doc.texts().cbegin(), m_doc.texts().cend(),
                        [&](const TextItem& t) { return t.bounds.isEmpty() || t.bounds.intersects(wb); })
@@ -849,7 +902,7 @@ bool CanvasWidget::appendStrokeToStaticCache(const Stroke& stroke) {
                        [&](const NoteAnchor& na) {
                            return na.rect.intersects(wb) || noteAnchorBadgeRect(na).intersects(wb);
                        })
-        || (!m_hlDrawBehindInk
+        || (!m_hlDrawBehindInk && stroke.tool != ToolType::Highlighter
             && std::any_of(m_doc.strokes().cbegin(), m_doc.strokes().cend(), [&](const Stroke& s) {
                    return s.tool == ToolType::Highlighter && s.bounds.intersects(wb);
                }));
@@ -860,31 +913,15 @@ bool CanvasWidget::appendStrokeToStaticCache(const Stroke& stroke) {
         return true;
     }
     repaintStaleStaticRegion();
-
-    const ThemeConfig theme = effectiveThemeConfig(m_doc.themeId(), m_doc.customBackground());
-    const bool hasPdfPage = hasPdfBackground(m_doc.images());
-    const QRectF& pageSheet = m_doc.currentPage().notesSheetRect;
-    const QRectF sheet = hasPdfPage ? QRectF()
-        : (!pageSheet.isEmpty() ? pageSheet : sheetRectForPageFormat(m_doc.pageFormat()));
-    const bool lightBackdrop = m_doc.currentPage().backdrop
-        && m_doc.currentPage().backdrop->isValid()
-        && m_doc.currentPage().backdrop->solidColor.lightness() > 140;
     {
         QPainter p(&m_staticCache);
         p.translate(vp.x, vp.y);
         p.scale(vp.zoom, vp.zoom);
         if (!sheet.isEmpty())
             p.setClipRect(sheet, Qt::IntersectClip);
-        drawStroke(p, stroke, !theme.isDark || hasPdfPage || lightBackdrop);
+        drawStroke(p, stroke, lightHlBg);
     }
 
-    const QPointF offset(vp.x, vp.y);
-    QRect dirty = QRectF(wb.topLeft() * vp.zoom + offset, wb.bottomRight() * vp.zoom + offset)
-                      .adjusted(-4.0, -4.0, 4.0, 4.0)
-                      .toAlignedRect()
-                      .intersected(rect());
-    if (!m_lastLiveDirtyRect.isEmpty())
-        dirty = dirty.isEmpty() ? m_lastLiveDirtyRect : dirty.united(m_lastLiveDirtyRect);
     if (!dirty.isEmpty())
         update(dirty);
     return true;
@@ -1245,8 +1282,14 @@ void CanvasWidget::composeFrame(QPainter& p, const QRect& dirty) {
     if (canFastPan && !scrollStaticCacheToViewport())
         m_staticCacheDirty = true;
 
+    const bool liveHighlight = (m_hasActiveStroke && m_activeStroke.tool == ToolType::Highlighter && m_hlDrawBehindInk)
+        || !m_selectedImageId.isEmpty() || !m_selectedImageIds.isEmpty()
+        || hasSelectedHighlightStroke(m_doc.strokes(), m_selectedStrokeIds)
+        || hasSelectedShadedRegion(m_doc.shapes(), m_selectedShapeIds, m_selectedShapeId);
+
     const bool stretched = canStretchCache();
     if (m_staticCacheDirty || m_staticCache.size() != pixels || m_staticCache.devicePixelRatio() != dpr
+        || (liveHighlight && m_hlBackground.isNull() && !stretched)
         || (m_zooming && !stretched && !staticCacheCurrent()))
         rebuildStaticCache();
     else
@@ -1257,11 +1300,6 @@ void CanvasWidget::composeFrame(QPainter& p, const QRect& dirty) {
     const auto& images = m_doc.images();
     const auto& texts = m_doc.texts();
     const ThemeConfig theme = effectiveThemeConfig(m_doc.themeId(), m_doc.customBackground());
-
-    const bool liveHighlight = (m_hasActiveStroke && m_activeStroke.tool == ToolType::Highlighter)
-        || !m_selectedImageId.isEmpty() || !m_selectedImageIds.isEmpty()
-        || hasSelectedHighlightStroke(strokes, m_selectedStrokeIds)
-        || hasSelectedShadedRegion(shapes, m_selectedShapeIds, m_selectedShapeId);
 
     const QImage& baseCache =
         (liveHighlight && !m_hlBackground.isNull()) ? m_hlBackground : m_staticCache;

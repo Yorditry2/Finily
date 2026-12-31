@@ -152,6 +152,7 @@ private:
     void startUpdateInstall();
     bool launchInstaller(const QString& path);
     void syncActiveTabFromCanvas(bool leaving = false); // leaving: otro documento va a ocupar el lienzo
+    void releaseActiveTabDuplicatePages();
     void syncTabBarUi();
     void switchToTab(int index);
     void openNewBlankTab();
