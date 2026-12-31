@@ -241,6 +241,13 @@ void CanvasWidget::openInlineTextEditor(const TextItem& draft,
     editor->onClosed = [this] {
         m_textEditor.clear(); // ya no se escribe, aunque el campo se borre después: su cápsula no debe quedarse
         m_textEditorClosedMs = nowMs();
+#ifdef Q_OS_ANDROID
+        // Al confirmar antes de que baje el teclado ya no llegará otro ajuste del editor.
+        const Viewport before = m_doc.viewport();
+        clampFiniteViewport();
+        if (m_doc.viewport() != before)
+            invalidateStaticCache();
+#endif
         emit inlineTextEditorChanged(false, QRect());
         update();
     };
@@ -296,11 +303,8 @@ void CanvasWidget::keepTextEditorInView() {
         }
     }
 #ifdef Q_OS_ANDROID
-    if (bottomMargin == 96) {
-        const int imeH = androidImeBottomLogicalPx(this);
-        if (imeH > 0)
-            bottomMargin = std::max(bottomMargin, imeH + 16);
-    }
+    // El rectángulo de Qt puede ir un cuadro por detrás de los insets de Android.
+    bottomMargin = std::max(bottomMargin, androidImeBottomLogicalPx(this) + 16);
 #endif
     const int maxBottom = height() - kTop - 48;
     if (maxBottom > 0)
@@ -308,12 +312,22 @@ void CanvasWidget::keepTextEditorInView() {
     const QRect box = m_textEditor->geometry();
     const QPoint shift(-std::clamp(box.right() - (width() - kSide), 0, std::max(0, box.left() - kSide)),
                        -std::clamp(box.bottom() - (height() - bottomMargin), 0, std::max(0, box.top() - kTop)));
-    if (!shift.isNull()) {
-        Viewport& vp = m_doc.viewport();
-        const QPointF before(vp.x, vp.y);
-        vp.x += shift.x();
-        vp.y += shift.y();
+    Viewport& vp = m_doc.viewport();
+    const QPointF before(vp.x, vp.y);
+    vp.x += shift.x();
+    vp.y += shift.y();
+#ifdef Q_OS_ANDROID
+    // Una hoja que cabe entera se centra normalmente. Mientras el teclado ocupa la
+    // parte inferior debe poder subir junto con el editor, sin mover el texto en el PDF.
+    const double shiftedY = vp.y;
+    clampFiniteViewport();
+    if (bottomMargin > 96)
+        vp.y = std::min(vp.y, shiftedY);
+#else
+    if (!shift.isNull())
         clampFiniteViewport();
+#endif
+    if (before != QPointF(vp.x, vp.y)) {
         m_textEditor->move(box.topLeft() + (QPointF(vp.x, vp.y) - before).toPoint());
         if (!scrollStaticCacheToViewport())
             invalidateStaticCache();
