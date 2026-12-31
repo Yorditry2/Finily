@@ -1354,7 +1354,8 @@ private:
     int m_focusStep = 0;
     QPointF m_pickFrom, m_pickTo; // en la hoja
     void drawStepBadges(QPainter& p) const;
-    // El profesor ve tenue lo que a los alumnos aún no les ha salido.
+    // El profesor ve tenue lo que a los alumnos aún no les ha salido, y al preparar pasos
+    // atenúa lo no animado para que el orden salte a la vista.
     template <class Draw>
     void drawByStep(QPainter& p, int step, const Draw& draw) const {
         const double before = p.opacity();
@@ -1362,6 +1363,11 @@ private:
             if (m_playingHere)
                 return;
             p.setOpacity(before * 0.3);
+        } else if (m_preparingSteps && !m_audienceWatching && !isPickingScenes()) {
+            if (step <= 0)
+                p.setOpacity(before * 0.25);
+            else if (m_focusStep > 0 && step != m_focusStep)
+                p.setOpacity(before * 0.45);
         }
         draw();
         p.setOpacity(before);

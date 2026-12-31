@@ -5485,6 +5485,49 @@ private slots:
         QVERIFY(!userTemplateImage(*last).isNull());
         QVERIFY(userTemplateImage(*first).isNull());
     }
+
+    void preparingStepsDimsNonAnimatedItems() {
+        CanvasWidget canvas;
+        canvas.resize(600, 400);
+        NotebookSession session;
+        session.pageFormat = PageFormat::Infinite;
+        PageData page;
+        page.id = QStringLiteral("page-steps-dim");
+        page.background = BackgroundTemplate::Blank;
+        auto makeBar = [](const QString& id, double y, int step) {
+            Stroke s;
+            s.id = id;
+            s.tool = ToolType::Pen;
+            s.color = QColor(15, 15, 15);
+            s.size = 18.0;
+            s.step = step;
+            s.points = {{120, y, 0.9, 0}, {240, y, 0.9, 20}};
+            s.bounds = computeBounds(s.points, 20.0);
+            return s;
+        };
+        page.strokes.append(makeBar(QStringLiteral("fixed-bar"), 120.0, 0));
+        page.strokes.append(makeBar(QStringLiteral("step-bar"), 260.0, 1));
+        session.pages.append(page);
+
+        canvas.importSession(session);
+        canvas.setViewport({0, 0, 1.0});
+        canvas.setThemeId(ThemeId::PaperLight);
+        const QImage before = canvas.grab().toImage();
+        const quint64 rebuildsBefore = canvas.staticCacheRebuilds();
+        const int fixedDarkBefore = qGray(before.pixel(180, 120));
+        const int stepDarkBefore = qGray(before.pixel(180, 260));
+        QVERIFY(fixedDarkBefore < 80);
+        QVERIFY(stepDarkBefore < 80);
+
+        canvas.setPreparingSteps(true);
+        const QImage after = canvas.grab().toImage();
+        QVERIFY(canvas.staticCacheRebuilds() > rebuildsBefore);
+        const int fixedDarkAfter = qGray(after.pixel(180, 120));
+        const int stepDarkAfter = qGray(after.pixel(180, 260));
+        // step == 0 queda claramente más claro (atenuado al 25%) que step == 1.
+        QVERIFY2(fixedDarkAfter > stepDarkAfter + 80,
+                 qPrintable(QStringLiteral("fixed=%1 step=%2").arg(fixedDarkAfter).arg(stepDarkAfter)));
+    }
 };
 
 QTEST_MAIN(TestCanvasPaint)

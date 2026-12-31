@@ -391,15 +391,19 @@ EditorBar::Item EditorOptionsBar::slider(const QString& key, const QString& tip,
             paintWidthTrack(p, track, value, m_pal.text, m_pal.fill2);
             return;
         }
+        const QRectF pill = track.adjusted(0.0, 3.0, 0.0, -3.0);
+        p.setPen(Qt::NoPen);
+        p.setBrush(m_pal.fill2);
+        p.drawRoundedRect(pill, 5.0, 5.0);
         QLinearGradient fade(track.topLeft(), track.topRight());
         QColor ink = m_tool == ToolType::Fill ? m_canvas->toolColor(ToolType::Fill) : m_pal.text2;
-        ink.setAlphaF(0.12f);
+        ink.setAlphaF(0.22f);
         fade.setColorAt(0.0, ink);
         ink.setAlphaF(1.0f);
         fade.setColorAt(1.0, ink);
-        p.setPen(Qt::NoPen);
+        p.setPen(QPen(m_pal.border, 1.0));
         p.setBrush(fade);
-        p.drawRoundedRect(track.adjusted(0.0, 3.0, 0.0, -3.0), 5.0, 5.0);
+        p.drawRoundedRect(pill, 5.0, 5.0);
     };
     return it;
 }

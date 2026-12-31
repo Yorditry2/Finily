@@ -464,6 +464,7 @@ void CanvasWidget::setPreparingSteps(bool on) {
     m_preparingSteps = on;
     m_focusStep = 0;
     clearSelection();
+    invalidateStaticCache();
     update();
     emit stateChanged();
 }
@@ -474,6 +475,7 @@ bool CanvasWidget::isPickingSteps() const {
 
 void CanvasWidget::focusStep(int step) {
     m_focusStep = m_focusStep == step ? 0 : step;
+    invalidateStaticCache();
     update();
     emit stepFocused();
 }
@@ -836,24 +838,78 @@ void CanvasWidget::drawStepBadges(QPainter& p) const {
     for (const auto& s : m_doc.shapes())
         if (s.step > 0 && count.value(s.step) == 1)
             spots.insert(s.step, badgeSpot(s, s.bounds));
+    struct BadgePos {
+        int step = 0;
+        int order = 0;
+        QPointF pos;
+    };
+    QVector<BadgePos> positions;
+    positions.reserve(steps.size());
     int order = 0;
+    for (auto it = steps.cbegin(); it != steps.cend(); ++it) {
+        ++order;
+        QPointF at = spots.contains(it.key()) ? worldToScreen(spots.value(it.key()))
+                                              : worldToScreen(it.value().topLeft()) - QPointF(8.0, 8.0);
+        // Evitar que dos insignias se tapen si coinciden en pantalla.
+        for (int tries = 0; tries < 6; ++tries) {
+            bool overlaps = false;
+            for (const auto& prev : std::as_const(positions)) {
+                if (std::hypot(at.x() - prev.pos.x(), at.y() - prev.pos.y()) < 22.0) {
+                    overlaps = true;
+                    break;
+                }
+            }
+            if (!overlaps)
+                break;
+            at += QPointF(24.0, (tries % 2 == 0) ? 0.0 : 12.0);
+        }
+        positions.append({it.key(), order, at});
+    }
+
     p.save();
     p.resetTransform();
     p.setClipping(false);
     p.setRenderHint(QPainter::Antialiasing);
     const QRectF screen(rect());
     renderFocusedStep(p, QRectF(screenToWorld(screen.topLeft()), screenToWorld(screen.bottomRight())), screen);
+
+    // Guía discontinua con pequeña flecha entre paso k y k+1 para clarificar el orden.
+    if (positions.size() >= 2) {
+        QColor guide = kMarkBlue;
+        guide.setAlphaF(0.45f);
+        QPen dashPen(guide, 1.6, Qt::DashLine, Qt::RoundCap);
+        QPen headPen(guide, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+        for (int i = 1; i < positions.size(); ++i) {
+            const QPointF a = positions[i - 1].pos;
+            const QPointF b = positions[i].pos;
+            const double dx = b.x() - a.x();
+            const double dy = b.y() - a.y();
+            const double dist = std::hypot(dx, dy);
+            if (dist < 30.0)
+                continue;
+            const QPointF dir(dx / dist, dy / dist);
+            const double rA = positions[i - 1].step == m_focusStep ? 13.0 : 11.0;
+            const double rB = positions[i].step == m_focusStep ? 13.0 : 11.0;
+            const QPointF start = a + dir * (rA + 3.0);
+            const QPointF end = b - dir * (rB + 3.0);
+            p.setPen(dashPen);
+            p.drawLine(start, end);
+            const QPointF perp(-dir.y(), dir.x());
+            p.setPen(headPen);
+            p.drawLine(end, end - dir * 7.0 + perp * 4.5);
+            p.drawLine(end, end - dir * 7.0 - perp * 4.5);
+        }
+    }
+
     p.setFont(editorTabularFont(11.0, QFont::DemiBold));
-    for (auto it = steps.cbegin(); it != steps.cend(); ++it) {
-        ++order;
-        const QPointF at = spots.contains(it.key()) ? worldToScreen(spots.value(it.key()))
-                                                    : worldToScreen(it.value().topLeft()) - QPointF(8.0, 8.0);
-        const QRectF badge = QRectF(-9.0, -9.0, 18.0, 18.0).translated(at);
-        p.setPen(Qt::NoPen);
+    for (const auto& bp : std::as_const(positions)) {
+        const double radius = bp.step == m_focusStep ? 13.0 : 11.0;
+        const QRectF badge = QRectF(-radius, -radius, radius * 2.0, radius * 2.0).translated(bp.pos);
+        p.setPen(QPen(Qt::white, 2.0));
         p.setBrush(kMarkBlue);
         p.drawEllipse(badge);
         p.setPen(Qt::white);
-        p.drawText(badge, Qt::AlignCenter, QString::number(order));
+        p.drawText(badge, Qt::AlignCenter, QString::number(bp.order));
     }
     if (m_mode == InteractionMode::StepPick)
         drawMarquee(p);

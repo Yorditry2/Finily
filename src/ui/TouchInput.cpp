@@ -49,11 +49,11 @@ constexpr QPointF kOutside{-10000.0, -10000.0}; // soltar aquí no activa ningú
 double length(const QPointF& p) { return std::hypot(p.x(), p.y()); }
 
 // El lápiz escribe con estas; el dedo mueve la hoja.
+// Con rechazo de palma activo (modo lápiz en tableta), Seleccionar y Lazo también
+// mueven la hoja con 1 dedo para no seleccionar áreas por accidente: solo el lápiz traza áreas.
 bool fingerPans(const CanvasWidget& canvas) {
     switch (canvas.tool()) {
     case ToolType::Hand: return true;
-    case ToolType::Select:
-    case ToolType::Lasso:
     case ToolType::Text:
     case ToolType::Fill: return false;
     default: return canvas.palmRejectionEnabled();

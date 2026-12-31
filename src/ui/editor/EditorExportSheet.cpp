@@ -11,6 +11,7 @@
 #include "ui/UiIcons.h"
 #include "ui/home/HomeTheme.h"
 
+#include <QDate>
 #include <QDir>
 #include <QFileInfo>
 #include <QPainter>
@@ -542,7 +543,11 @@ QString EditorExportSheet::baseName() const {
     name = name.replace(bad, QStringLiteral(" ")).simplified();
     if (name.isEmpty() && m_canvas)
         name = QFileInfo(m_canvas->currentFilePath()).completeBaseName();
-    return name.isEmpty() ? QStringLiteral("Finily") : name;
+    if (name.isEmpty() && m_canvas)
+        name = m_canvas->pageTitle(m_canvas->currentPageIndex()).replace(bad, QStringLiteral(" ")).simplified();
+    if (name.isEmpty())
+        name = QStringLiteral("Nota rapida %1").arg(QDate::currentDate().toString(QStringLiteral("yyyy-MM-dd")));
+    return name;
 }
 
 QString EditorExportSheet::extension() const {

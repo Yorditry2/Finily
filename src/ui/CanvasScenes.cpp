@@ -75,6 +75,7 @@ void CanvasWidget::setPreparingScenes(bool on) {
     m_sceneFocus = -1;
     m_zoomGrip = ZoomGrip::None;
     clearSelection();
+    invalidateStaticCache();
     updateCursorShape();
     update();
     emit stateChanged();

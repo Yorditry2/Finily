@@ -46,6 +46,16 @@ private:
         e.setTimestamp(m_time += 5);
         QCoreApplication::sendEvent(m_root->windowHandle(), &e);
     }
+    void leavePen() {
+        static const QPointingDevice device(QStringLiteral("lápiz"), 77, QInputDevice::DeviceType::Stylus,
+                                            QPointingDevice::PointerType::Pen,
+                                            QInputDevice::Capability::Position | QInputDevice::Capability::Pressure, 1, 3);
+        QTabletEvent leave(QEvent::TabletLeaveProximity, &device, {500, 300}, {500, 300},
+                           0.0, 0, 0, 0, 0, 0, Qt::NoModifier, Qt::NoButton, Qt::NoButton);
+        leave.setTimestamp(m_time += 5);
+        QCoreApplication::sendEvent(m_root->windowHandle(), &leave);
+        QTest::qWait(600);
+    }
     void drag(QPoint from, QPoint to, int steps = 10) {
         QWindow* w = m_root->windowHandle();
         QTest::touchEvent(w, m_touch).press(0, from, w);
@@ -824,7 +834,7 @@ private slots:
                  qPrintable(QStringLiteral("fontSize before=%1 after=%2")
                                 .arg(fontBefore).arg(m_canvas->pageDataAt(0)->texts.first().fontSize)));
 
-        // 4) Arrastre libre de lazo encierra trazo + texto sin hacer pan.
+        // 4) Con rechazo de palma activo, arrastrar 1 dedo en vacío mueve la hoja y NO crea lazo de área.
         tapAt({560, 560}); // limpiar selección
         const QPointF tCenter = m_canvas->pageDataAt(0)->texts.first().bounds.center();
         const QVector<QPointF> loop = {
@@ -839,6 +849,19 @@ private slots:
         }
         QTest::qWait(80);
         QTest::touchEvent(w, m_touch).release(0, toWin(loop.last()), w);
+        QVERIFY(!m_canvas->hasLassoSelection());
+
+        // Con lápiz (QTabletEvent), el lazo sí encierra trazo + texto sin hacer pan.
+        m_canvas->setViewport(before);
+        pen(QEvent::TabletPress, toWin(loop.first()), Qt::LeftButton, 0.6);
+        for (int i = 1; i < loop.size(); ++i) {
+            const QPointF a = toWin(loop[i - 1]);
+            const QPointF b = toWin(loop[i]);
+            for (int k = 1; k <= 4; ++k)
+                pen(QEvent::TabletMove, a + (b - a) * k / 4.0, Qt::LeftButton, 0.6);
+        }
+        pen(QEvent::TabletRelease, toWin(loop.last()), Qt::NoButton, 0.0);
+        leavePen();
         QVERIFY(m_canvas->hasLassoSelection());
         QCOMPARE(m_canvas->viewport().x, before.x);
         QCOMPARE(m_canvas->viewport().y, before.y);
@@ -934,9 +957,22 @@ private slots:
         QCOMPARE(m_canvas->viewport().x, before.x);
         QCOMPARE(m_canvas->viewport().y, before.y);
 
-        // Marco de selección arrastrado sobre zona vacía.
+        // Arrastrar 1 dedo sobre zona vacía con rechazo de palma mueve la hoja y NO crea marco de área.
+        tapAt({560, 520});
+        m_canvas->setViewport(before);
         fingerDrag({50, 50}, {280, 380});
+        QVERIFY(!m_canvas->hasLassoSelection());
+        QVERIFY(m_canvas->viewport().x > before.x + 150.0);
+
+        // Con lápiz (QTabletEvent), el marco de selección sí encierra los elementos sin hacer pan.
+        m_canvas->setViewport(before);
+        pen(QEvent::TabletPress, toWin({50, 50}), Qt::LeftButton, 0.6);
+        pen(QEvent::TabletMove, toWin({280, 380}), Qt::LeftButton, 0.6);
+        pen(QEvent::TabletRelease, toWin({280, 380}), Qt::NoButton, 0.0);
+        leavePen();
         QVERIFY(m_canvas->hasLassoSelection());
+        QCOMPARE(m_canvas->viewport().x, before.x);
+        QCOMPARE(m_canvas->viewport().y, before.y);
         const double strokeBeforeX = m_canvas->pageDataAt(0)->strokes.first().points.first().x;
         fingerDrag({160, 100}, {210, 100});
         QVERIFY(m_canvas->pageDataAt(0)->strokes.first().points.first().x > strokeBeforeX + 30.0);
@@ -1246,6 +1282,67 @@ private slots:
         fingerDrag({560, 520}, {610, 540});
         QCOMPARE(m_canvas->viewport().x, 0.0);
         QCOMPARE(m_canvas->viewport().y, 0.0);
+        leavePen();
+    }
+
+    void fingerDoesNotAreaSelectWithPalmRejection() {
+        QWindow* w = m_root->windowHandle();
+        auto toWin = [this](const QPointF& canvasPos) {
+            return m_canvas->mapTo(m_root.get(), canvasPos.toPoint());
+        };
+        NotebookSession session;
+        session.pageFormat = PageFormat::Infinite;
+        PageData page;
+        page.id = QStringLiteral("page-lasso");
+        page.background = BackgroundTemplate::Blank;
+        Stroke s;
+        s.id = QStringLiteral("stroke-in-area");
+        s.tool = ToolType::Pen;
+        s.color = QColor(20, 20, 20);
+        s.size = 3.0;
+        s.points = {{200, 200, 0.8, 0}, {260, 200, 0.8, 20}, {260, 260, 0.8, 40}};
+        s.bounds = computeBounds(s.points, 5.0);
+        page.strokes.append(s);
+        session.pages.append(page);
+
+        m_canvas->importSession(session);
+        m_canvas->setViewport({0, 0, 1.0});
+        m_canvas->setPalmRejectionEnabled(true);
+
+        // Con rechazo de palma activo, arrastrar 1 dedo en Lazo o Seleccionar mueve la hoja y NO selecciona área.
+        for (const ToolType tool : {ToolType::Lasso, ToolType::Select}) {
+            m_canvas->setTool(tool);
+            m_canvas->clearSelection();
+            m_canvas->setViewport({0, 0, 1.0});
+            drag({500, 220}, {580, 260});
+            QVERIFY2(m_canvas->viewport().x > 40.0,
+                     qPrintable(QStringLiteral("Tool %1 no movió la hoja con el dedo (x=%2)")
+                                    .arg(int(tool)).arg(m_canvas->viewport().x)));
+            QVERIFY(!m_canvas->hasSelection());
+        }
+
+        // Con lápiz (QTabletEvent) sí se traza selección de área en Lazo.
+        m_canvas->setTool(ToolType::Lasso);
+        m_canvas->setViewport({0, 0, 1.0});
+        pen(QEvent::TabletPress, toWin({160, 160}), Qt::LeftButton, 0.6);
+        pen(QEvent::TabletMove, toWin({310, 160}), Qt::LeftButton, 0.6);
+        pen(QEvent::TabletMove, toWin({310, 310}), Qt::LeftButton, 0.6);
+        pen(QEvent::TabletMove, toWin({160, 310}), Qt::LeftButton, 0.6);
+        pen(QEvent::TabletRelease, toWin({160, 160}), Qt::NoButton, 0.0);
+        leavePen();
+        QVERIFY(m_canvas->hasSelection());
+
+        // Sin rechazo de palma (usuario sin lápiz), el dedo vuelve a poder seleccionar área en Lazo.
+        m_canvas->clearSelection();
+        m_canvas->setPalmRejectionEnabled(false);
+        m_canvas->setViewport({0, 0, 1.0});
+        QTest::touchEvent(w, m_touch).press(0, toWin({160, 160}), w);
+        QTest::touchEvent(w, m_touch).move(0, toWin({310, 160}), w);
+        QTest::touchEvent(w, m_touch).move(0, toWin({310, 310}), w);
+        QTest::touchEvent(w, m_touch).move(0, toWin({160, 310}), w);
+        QTest::touchEvent(w, m_touch).release(0, toWin({160, 160}), w);
+        QVERIFY(m_canvas->hasSelection());
+        QCOMPARE(m_canvas->viewport().x, 0.0);
     }
 
     void cleanup() { m_root.reset(); }
