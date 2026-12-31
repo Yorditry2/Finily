@@ -279,6 +279,7 @@ void OcrModelDownloader::cleanupActiveFile(bool removePart) {
         QFile::remove(m_partPath);
     m_partPath.clear();
     m_finalPath.clear();
+    m_fileReceivedBytes = 0;
     m_writeFailed = false;
     m_writeError.clear();
 }
@@ -350,13 +351,17 @@ void OcrModelDownloader::startNextFile() {
         return;
     }
     m_hasher = new QCryptographicHash(QCryptographicHash::Sha256);
+    m_fileReceivedBytes = 0;
     m_writeFailed = false;
     m_writeError.clear();
+    const qint64 maxBytes = spec.sizeBytes;
 
     QNetworkReply* reply = m_nam->get(makeModelRequest(url));
     m_reply = reply;
 
     connect(reply, &QNetworkReply::redirected, this, [this, reply](const QUrl& targetUrl) {
+        if (m_reply != reply)
+            return;
         const QUrl resolved = reply->url().resolved(targetUrl);
         if (!isTrustedModelUrl(resolved)) {
             m_writeFailed = true;
@@ -365,12 +370,18 @@ void OcrModelDownloader::startNextFile() {
         }
     });
 
-    connect(reply, &QNetworkReply::readyRead, this, [this, reply]() {
-        if (m_writeFailed || !m_partFile || !m_hasher)
+    connect(reply, &QNetworkReply::readyRead, this, [this, reply, maxBytes]() {
+        if (m_reply != reply || m_writeFailed || !m_partFile || !m_hasher)
             return;
         const QByteArray chunk = reply->readAll();
         if (chunk.isEmpty())
             return;
+        if (maxBytes > 0 && m_fileReceivedBytes + chunk.size() > maxBytes) {
+            m_writeFailed = true;
+            m_writeError = QStringLiteral("El archivo descargado excede el tamaño esperado.");
+            reply->abort();
+            return;
+        }
         if (m_partFile->write(chunk) != chunk.size()) {
             m_writeFailed = true;
             m_writeError = m_partFile->errorString();
@@ -378,11 +389,12 @@ void OcrModelDownloader::startNextFile() {
             return;
         }
         m_hasher->addData(chunk);
+        m_fileReceivedBytes += chunk.size();
     });
 
     connect(reply, &QNetworkReply::downloadProgress, this,
-            [this](qint64 received, qint64 /*total*/) {
-                if (m_packTotalBytes <= 0)
+            [this, reply](qint64 received, qint64 /*total*/) {
+                if (m_reply != reply || m_packTotalBytes <= 0)
                     return;
                 const qint64 overallReceived = std::min(m_packTotalBytes, m_packCompletedBytes + received);
                 const int pct = static_cast<int>((overallReceived * 100) / m_packTotalBytes);
@@ -394,20 +406,37 @@ void OcrModelDownloader::startNextFile() {
                 }
             });
 
-    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, maxBytes]() {
+        if (m_reply != reply) {
+            reply->deleteLater();
+            return;
+        }
         m_reply = nullptr;
+        if (m_fileIndex < 0 || m_fileIndex >= m_activeFiles.size()) {
+            reply->deleteLater();
+            cleanupActiveFile(true);
+            return;
+        }
         const OcrModelFileSpec spec = m_activeFiles[m_fileIndex];
 
         if (!m_writeFailed && m_partFile && m_hasher) {
             const QByteArray tail = reply->readAll();
             if (!tail.isEmpty()) {
-                if (m_partFile->write(tail) != tail.size()) {
+                if (maxBytes > 0 && m_fileReceivedBytes + tail.size() > maxBytes) {
+                    m_writeFailed = true;
+                    m_writeError = QStringLiteral("El archivo descargado excede el tamaño esperado.");
+                } else if (m_partFile->write(tail) != tail.size()) {
                     m_writeFailed = true;
                     m_writeError = m_partFile->errorString();
                 } else {
                     m_hasher->addData(tail);
+                    m_fileReceivedBytes += tail.size();
                 }
             }
+        }
+        if (!m_writeFailed && m_partFile && !m_partFile->flush()) {
+            m_writeFailed = true;
+            m_writeError = m_partFile->errorString();
         }
 
         const QNetworkReply::NetworkError netErr = reply->error();
@@ -431,10 +460,8 @@ void OcrModelDownloader::startNextFile() {
         }
 
         const QString gotSha = m_hasher ? QString::fromLatin1(m_hasher->result().toHex()).toLower() : QString();
-        if (m_partFile) {
-            m_partFile->flush();
+        if (m_partFile)
             m_partFile->close();
-        }
         const QString partPath = m_partPath;
         const QString finalPath = m_finalPath;
         cleanupActiveFile(false);

@@ -598,7 +598,7 @@ bool StoreCatalog::downloadPack(const QString& packId) {
 
     connect(reply, &QNetworkReply::redirected, this, [this, packId, reply](const QUrl& targetUrl) {
         ActiveDownload* cur = m_downloads.value(packId, nullptr);
-        if (!cur)
+        if (!cur || cur->reply != reply)
             return;
         if (!isTrustedStoreUrl(reply->url().resolved(targetUrl))) {
             cur->failed = true;
@@ -609,7 +609,7 @@ bool StoreCatalog::downloadPack(const QString& packId) {
 
     connect(reply, &QNetworkReply::readyRead, this, [this, packId, reply]() {
         ActiveDownload* cur = m_downloads.value(packId, nullptr);
-        if (!cur || cur->failed || !cur->partFile || !cur->hasher)
+        if (!cur || cur->reply != reply || cur->failed || !cur->partFile || !cur->hasher)
             return;
         const QByteArray chunk = reply->readAll();
         if (chunk.isEmpty())
@@ -637,7 +637,7 @@ bool StoreCatalog::downloadPack(const QString& packId) {
 
     connect(reply, &QNetworkReply::finished, this, [this, packId, reply]() {
         ActiveDownload* cur = m_downloads.value(packId, nullptr);
-        if (!cur) {
+        if (!cur || cur->reply != reply) {
             reply->deleteLater();
             return;
         }
@@ -645,7 +645,8 @@ bool StoreCatalog::downloadPack(const QString& packId) {
         if (!cur->failed && cur->partFile && cur->hasher) {
             const QByteArray tail = reply->readAll();
             if (!tail.isEmpty()) {
-                if (cur->receivedBytes + tail.size() > pack.sizeBytes) {
+                if (cur->receivedBytes + tail.size() > pack.sizeBytes
+                    || cur->receivedBytes + tail.size() > kMaxPackBytes) {
                     cur->failed = true;
                     cur->failReason = QStringLiteral("El paquete excede el tamaño esperado.");
                 } else if (cur->partFile->write(tail) != tail.size()) {
@@ -656,6 +657,10 @@ bool StoreCatalog::downloadPack(const QString& packId) {
                     cur->receivedBytes += tail.size();
                 }
             }
+        }
+        if (!cur->failed && cur->partFile && !cur->partFile->flush()) {
+            cur->failed = true;
+            cur->failReason = cur->partFile->errorString();
         }
         const QNetworkReply::NetworkError netErr = reply->error();
         const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();

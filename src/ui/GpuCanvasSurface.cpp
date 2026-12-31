@@ -149,8 +149,14 @@ GpuCanvasSurface::~GpuCanvasSurface() {
 void GpuCanvasSurface::releaseGl() {
     if (!m_program && !m_vbo && !m_frameTex)
         return;
-    if (!context() || !isValid())
+    if (!context() || !isValid()) {
+        delete m_program;
+        m_program = nullptr;
+        m_frameTex = m_vbo = 0;
+        m_frameTexSize = {};
+        m_frameStale = true;
         return;
+    }
     makeCurrent();
     if (m_frameTex)
         glDeleteTextures(1, &m_frameTex);

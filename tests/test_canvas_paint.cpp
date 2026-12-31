@@ -5661,6 +5661,38 @@ private slots:
         QVERIFY(ocrWorkerPool().waitForDone(3000));
         QVERIFY(ran.load(std::memory_order_acquire));
     }
+
+    void animatedPlayerTeardownAndUndoStaySafe() {
+        const ScopedTestPaths paths;
+        // Minimal valid 1x1 GIF89a image.
+        const QByteArray tinyGif = QByteArray::fromHex(
+            "47494638396101000100800000ffffff00000021f90401000000002c00000000010001000002024401003b");
+        {
+            CanvasWidget canvas;
+            canvas.resize(400, 300);
+            NotebookSession session;
+            session.pages.append(PageData{});
+            ImageItem img;
+            img.id = freshId();
+            img.rect = QRectF(40, 40, 64, 64);
+            img.image = QImage(16, 16, QImage::Format_ARGB32_Premultiplied);
+            img.image.fill(Qt::blue);
+            img.animatedBytes = tinyGif;
+            session.pages[0].images.append(img);
+            canvas.importSession(session);
+            canvas.repaint();
+            QCoreApplication::processEvents();
+
+            const QString layer2 = canvas.addLayer(QStringLiteral("Capa GIF"));
+            QCOMPARE(canvas.currentLayers().size(), 2);
+            QVERIFY(!layer2.isEmpty());
+            canvas.undo();
+            QCOMPARE(canvas.currentLayers().size(), 1);
+            canvas.redo();
+            QCOMPARE(canvas.currentLayers().size(), 2);
+            QCoreApplication::processEvents();
+        }
+    }
 };
 
 QTEST_MAIN(TestCanvasPaint)

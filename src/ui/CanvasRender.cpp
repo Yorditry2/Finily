@@ -130,7 +130,7 @@ void CanvasWidget::syncAnimatedImagePlayers() {
             pl.movie->setCacheMode(QMovie::CacheNone);
             const QString imgId = img.id;
             connect(pl.movie, &QMovie::frameChanged, this, [this, imgId](int) {
-                for (const ImageItem& cur : m_doc.images()) {
+                for (const ImageItem& cur : std::as_const(m_doc).images()) {
                     if (cur.id == imgId) {
                         const Viewport& vp = m_doc.viewport();
                         const QRect sr = QRectF(cur.rect.left() * vp.zoom + vp.x,
@@ -162,6 +162,7 @@ void CanvasWidget::syncAnimatedImagePlayers() {
         if (!alive.contains(it.key())) {
             if (it->movie) {
                 it->movie->stop();
+                it->movie->setDevice(nullptr);
                 it->movie->deleteLater();
             }
             if (it->buffer)

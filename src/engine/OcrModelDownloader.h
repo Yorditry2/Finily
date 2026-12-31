@@ -84,6 +84,7 @@ private:
     QCryptographicHash* m_hasher = nullptr;
     QString m_partPath;
     QString m_finalPath;
+    qint64 m_fileReceivedBytes = 0;
     bool m_writeFailed = false;
     QString m_writeError;
 };

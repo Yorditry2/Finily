@@ -1,4 +1,5 @@
 #include "engine/FormulaCatalog.h"
+#include "engine/OcrModelDownloader.h"
 #include "engine/StickerLibrary.h"
 #include "engine/StoreCatalog.h"
 #include "engine/UserTemplates.h"
@@ -175,6 +176,14 @@ private slots:
         tamper.write(" ");
         tamper.close();
         QVERIFY(!StoreCatalog::installVerifiedPackFile(*bioIt, badFile, &err));
+    }
+
+    void ocrDownloaderCancelWhenIdleIsSafe() {
+        auto& dl = OcrModelDownloader::instance();
+        QVERIFY(!dl.isDownloading());
+        dl.cancelAll();
+        dl.cancelAll();
+        QVERIFY(!dl.isDownloading());
     }
 };
 

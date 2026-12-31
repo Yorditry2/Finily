@@ -81,6 +81,13 @@ private slots:
         (void)QTest::qWaitFor([&] { return composes > before; }, 2000);
         QCOMPARE(lastDirty, QRect(4, 4, 8, 8));
     }
+
+    void releaseWithoutContextDoesNotCrash() {
+        QWidget host;
+        auto* surface = new GpuCanvasSurface([](QPainter&, const QRect&) {}, &host);
+        QVERIFY(surface != nullptr);
+        delete surface;
+    }
 };
 
 QTEST_MAIN(TestGpuCanvas)

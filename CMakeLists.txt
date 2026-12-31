@@ -55,6 +55,7 @@ add_library(finily_engine STATIC
     src/engine/GeometryEngine.h
     src/engine/GeometryInternal.h
     src/engine/GeometryEngine.cpp
+    src/engine/GeometryLinks.cpp
     src/engine/GeometryEditing.cpp
     src/engine/FigureRules.cpp
     src/engine/GeometrySnap.cpp
@@ -168,6 +169,7 @@ set(FINILY_APP_SOURCES
     src/ui/CanvasWidget.h
     src/ui/CanvasWidgetInternal.h
     src/ui/CanvasWidget.cpp
+    src/ui/CanvasEvents.cpp
     src/ui/CanvasLayers.cpp
     src/ui/CanvasToolBanks.cpp
     src/ui/PointerLibrary.cpp
@@ -185,6 +187,7 @@ set(FINILY_APP_SOURCES
     src/ui/CanvasOverlays.cpp
     src/ui/CanvasNotes.cpp
     src/ui/CanvasSelection.cpp
+    src/ui/CanvasInsertions.cpp
     src/ui/CanvasHandwriting.cpp
     src/ui/CanvasSteps.cpp
     src/ui/CanvasScenes.cpp
