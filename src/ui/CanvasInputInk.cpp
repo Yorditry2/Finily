@@ -76,8 +76,14 @@ void CanvasWidget::beginFreehandStroke(const QPointF& world,
         m_hwAutoTimer->stop();
     if (m_formulaAutoTimer)
         m_formulaAutoTimer->stop();
-    prewarmOcrIfNeeded(m_hwConfig.autoEnabled && m_hwConfig.mode == HandwritingMode::Font,
-                       m_formulaAutoEnabled || m_smartCalcEnabled);
+    const bool wantText = m_hwConfig.autoEnabled && m_hwConfig.mode == HandwritingMode::Font;
+    const bool wantMath = m_formulaAutoEnabled || m_smartCalcEnabled;
+    if (wantText || wantMath) {
+        // SmartCalc puede precargar el modelo aunque nunca se escriba un «=».
+        // En ese caso no habrá un reconocimiento que programe su descarga.
+        touchOcrIdleTimer();
+        prewarmOcrIfNeeded(wantText, wantMath);
+    }
     const double worldPerPx = 1.0 / std::max(0.2, m_doc.viewport().zoom);
     if (m_hwConfig.autoEnabled && !m_hwPendingStrokeIds.isEmpty()
         && m_hwPendingEpoch == m_doc.sessionEpoch()

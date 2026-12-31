@@ -894,6 +894,8 @@ struct TextOcrEngine::Impl {
     void resetLocked() {
         session.reset();
         vocab.clear();
+        vocab.squeeze();
+        std::vector<float>().swap(inputBuf);
         loaded = false;
         loadedAtomic.store(false, std::memory_order_release);
         loadedModelDir.clear();

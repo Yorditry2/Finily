@@ -768,6 +768,11 @@ struct MathOcrEngine::Impl {
         encoderSession.reset();
         cachedDecoder.clear();
         tokenizer.clear();
+        // Las sesiones no son dueñas de los tensores de trabajo reutilizables.
+        std::vector<float>().swap(inputDataBuf);
+        std::vector<float>().swap(encHiddenBatchBuf);
+        std::vector<int64_t>().swap(idsFlatBuf);
+        std::vector<float>().swap(stepLogitsBuf);
         loadedModelDir.clear();
         modelsLoaded = false;
         modelsLoadedAtomic.store(false, std::memory_order_release);
