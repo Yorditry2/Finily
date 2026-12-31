@@ -91,7 +91,6 @@ public:
 
 signals:
     void shapeCommitted();
-    void quickFiguresChanged();
 
 protected:
     void paintEvent(QPaintEvent* event) override;

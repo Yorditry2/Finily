@@ -126,111 +126,6 @@ void paintMenuChevron(QPainter& p, const QPointF& center, qreal size, const QCol
     p.restore();
 }
 
-void paintShapeVariantGlyph(QPainter& p, const QRectF& box, ShapeFamily family,
-                            int variant, const QColor& color) {
-    p.save();
-    p.setRenderHint(QPainter::Antialiasing, true);
-
-    QColor fillCol = color;
-    fillCol.setAlphaF(0.14);
-    QPen strokePen(color, 1.7, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
-
-    auto drawNormalizedPoly = [&](const QVector<QPointF>& pts) {
-        if (pts.isEmpty())
-            return;
-        qreal minX = pts[0].x(), maxX = pts[0].x();
-        qreal minY = pts[0].y(), maxY = pts[0].y();
-        for (const auto& pt : pts) {
-            minX = std::min(minX, pt.x());
-            maxX = std::max(maxX, pt.x());
-            minY = std::min(minY, pt.y());
-            maxY = std::max(maxY, pt.y());
-        }
-        const qreal w = std::max<qreal>(1e-4, maxX - minX);
-        const qreal h = std::max<qreal>(1e-4, maxY - minY);
-        const qreal avail = std::max<qreal>(4.0, std::min(box.width(), box.height()) - 5.0);
-        const qreal s = avail / std::max(w, h);
-        const qreal ox = box.center().x() - (w * s) * 0.5;
-        const qreal oy = box.center().y() - (h * s) * 0.5;
-
-        QPainterPath path;
-        for (int i = 0; i < pts.size(); ++i) {
-            const QPointF sp(ox + (pts[i].x() - minX) * s, oy + (pts[i].y() - minY) * s);
-            if (i == 0) path.moveTo(sp);
-            else path.lineTo(sp);
-        }
-        path.closeSubpath();
-        p.setPen(strokePen);
-        p.setBrush(fillCol);
-        p.drawPath(path);
-    };
-
-    if (family == ShapeFamily::Quad) {
-        switch (variant) {
-        case 1: // Cuadrado
-            drawNormalizedPoly({{380, 140}, {520, 140}, {520, 280}, {380, 280}});
-            break;
-        case 2: // Rombo
-            drawNormalizedPoly({{450, 125}, {565, 215}, {450, 305}, {335, 215}});
-            break;
-        case 3: // Paralelogramo
-            drawNormalizedPoly({{380, 150}, {590, 150}, {530, 290}, {320, 290}});
-            break;
-        case 4: // Trapecio isósceles
-            drawNormalizedPoly({{395, 150}, {505, 150}, {585, 290}, {315, 290}});
-            break;
-        case 5: // Trapecio rectángulo
-            drawNormalizedPoly({{330, 150}, {480, 150}, {580, 290}, {330, 290}});
-            break;
-        case 6: // Trapezoide
-            drawNormalizedPoly({{370, 160}, {545, 130}, {590, 290}, {330, 275}});
-            break;
-        default: // 0 Rectángulo
-            drawNormalizedPoly({{330, 150}, {570, 150}, {570, 290}, {330, 290}});
-            break;
-        }
-    } else if (family == ShapeFamily::Triangle) {
-        switch (variant) {
-        case 1: // Isósceles
-            drawNormalizedPoly({{340, 295}, {560, 295}, {450, 125}});
-            break;
-        case 2: // Rectángulo
-            drawNormalizedPoly({{360, 295}, {570, 295}, {360, 140}});
-            break;
-        case 3: // Equilátero
-            drawNormalizedPoly({{355, 300}, {545, 300}, {450, 135.5}});
-            break;
-        default: // 0 Libre
-            drawNormalizedPoly({{335, 290}, {575, 290}, {420, 135}});
-            break;
-        }
-    } else if (family == ShapeFamily::Polygon) {
-        const int n = std::clamp(variant, 3, 12);
-        QVector<QPointF> pts;
-        pts.reserve(n);
-        for (int i = 0; i < n; ++i) {
-            const double a = i * 2.0 * 3.14159265358979 / double(n);
-            pts.append(QPointF(std::sin(a) * 10.0, -std::cos(a) * 10.0));
-        }
-        drawNormalizedPoly(pts);
-    } else if (family == ShapeFamily::Circle) {
-        const qreal unit = std::min(box.width(), box.height()) / 24.0;
-        const QPointF c = box.center();
-        p.setPen(strokePen);
-        p.setBrush(fillCol);
-        if (variant == 3) {
-            p.drawEllipse(c, 10.0 * unit, 6.5 * unit);
-        } else {
-            p.drawEllipse(c, 8.5 * unit, 8.5 * unit);
-        }
-        p.setPen(Qt::NoPen);
-        p.setBrush(color);
-        p.drawEllipse(c, 1.3 * unit, 1.3 * unit);
-    }
-
-    p.restore();
-}
-
 void paintLineEndingGlyph(QPainter& p, const QRectF& box, int endingVariant, const QColor& color) {
     // 0 = Sin punta, 1 = Flecha, 2 = Doble flecha, 3 = Cota
     p.save();
@@ -302,21 +197,6 @@ void paintEditorKnob(QPainter& p, const QPointF& center, qreal radius) {
     p.setBrush(Qt::white);
     p.drawEllipse(center, radius, radius);
     p.restore();
-}
-
-QString editorScrollAreaStyle(bool dark) {
-    const QString thumb = dark ? QStringLiteral("rgba(255, 255, 255, 56)")
-                               : QStringLiteral("rgba(24, 24, 27, 48)");
-    const QString thumbHover = dark ? QStringLiteral("rgba(255, 255, 255, 102)")
-                                    : QStringLiteral("rgba(24, 24, 27, 92)");
-    return QStringLiteral(
-               "QScrollArea { background: transparent; border: none; }"
-               "QScrollBar:vertical { background: transparent; width: 6px; margin: 4px 1px 4px 1px; }"
-               "QScrollBar::handle:vertical { background: %1; min-height: 28px; border-radius: 3px; }"
-               "QScrollBar::handle:vertical:hover { background: %2; }"
-               "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical,"
-               "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: none; height: 0px; }")
-        .arg(thumb, thumbHover);
 }
 
 // ---------------- EditorGlassCard ----------------
@@ -595,8 +475,6 @@ void EditorIconButton::mousePressEvent(QMouseEvent* e) {
     if (e->button() == Qt::LeftButton) {
         m_pressed = true;
         update();
-    } else if (e->button() == Qt::RightButton) {
-        emit rightClicked(e->globalPosition().toPoint());
     }
 }
 
@@ -788,12 +666,6 @@ void EditorChipButton::setIcon(const QString& name, const QString& pack) {
     update();
 }
 
-void EditorChipButton::setDotColor(const QColor& color) {
-    m_dotColor = color;
-    updateGeometry();
-    update();
-}
-
 void EditorChipButton::setDanger(bool danger) {
     m_danger = danger;
     update();
@@ -807,8 +679,7 @@ void EditorChipButton::applyEditorTheme(bool dark) {
 
 QSize EditorChipButton::sizeHint() const {
     const QFontMetricsF fm(editorFont(14.0, m_checked ? QFont::DemiBold : QFont::Medium));
-    const qreal w = 26.0 + std::ceil(fm.horizontalAdvance(m_text)) + (m_iconName.isEmpty() ? 0.0 : 28.0)
-        + (m_dotColor.isValid() ? 22.0 : 0.0);
+    const qreal w = 26.0 + std::ceil(fm.horizontalAdvance(m_text)) + (m_iconName.isEmpty() ? 0.0 : 28.0);
     return {int(std::ceil(w)), 38};
 }
 
@@ -827,15 +698,9 @@ void EditorChipButton::paintEvent(QPaintEvent*) {
     }
     const QColor ink = m_checked ? m_pal.accentFg : (m_danger ? m_pal.danger : (m_hovered ? m_pal.text : m_pal.text2));
     p.setFont(editorFont(14.0, m_checked ? QFont::DemiBold : QFont::Medium));
-    const qreal lead = (m_dotColor.isValid() ? 22.0 : 0.0) + (m_iconName.isEmpty() ? 0.0 : 28.0);
+    const qreal lead = m_iconName.isEmpty() ? 0.0 : 28.0;
     // Icono y texto van juntos, centrados.
     qreal x = std::max(r.left() + 13.0, r.center().x() - (lead + QFontMetricsF(p.font()).horizontalAdvance(m_text)) * 0.5);
-    if (m_dotColor.isValid()) {
-        p.setPen(QPen(m_pal.sep, 1.0));
-        p.setBrush(m_dotColor);
-        p.drawEllipse(QRectF(x, r.center().y() - 7.0, 14.0, 14.0));
-        x += 22.0;
-    }
     if (!m_iconName.isEmpty()) {
         paintUiIcon(&p, QRectF(x, r.center().y() - 10.0, 20.0, 20.0), m_iconName, ink, m_iconPack);
         x += 28.0;

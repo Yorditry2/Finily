@@ -1297,8 +1297,11 @@ TextOcrEngine& TextOcrEngine::instance() {
     return engine;
 }
 
-TextOcrEngine::TextOcrEngine()
-    : m_impl(std::make_unique<Impl>()) {}
+TextOcrEngine::TextOcrEngine() {
+    // Garantiza que OnnxRuntimeLoader se construya antes y se destruya después que este singleton.
+    (void)OnnxRuntimeLoader::instance();
+    m_impl = std::make_unique<Impl>();
+}
 
 TextOcrEngine::~TextOcrEngine() = default;
 

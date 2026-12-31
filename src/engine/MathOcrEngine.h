@@ -71,15 +71,11 @@ public:
     // Encuadre de TexTeller: renglón entero, letra sin deformar y arriba a la izquierda.
     static QImage rasterizeStrokesForLines(const QVector<Stroke>& strokes,
                                            const QSet<QString>& selectedIds);
-    // Variante con trazo ligeramente más lleno y encuadre ajustado (reintento SmartCalc).
-    static QImage rasterizeStrokesForOcrTight(const QVector<Stroke>& strokes,
-                                              const QSet<QString>& selectedIds);
     // Variante 1:1 (sin estiramiento vertical) con trazo más lleno para reintentos SmartCalc.
     static QImage rasterizeStrokesForOcrBold(const QVector<Stroke>& strokes,
                                              const QSet<QString>& selectedIds);
 
     MathOcrResult recognizeImage(const QImage& image);
-    MathOcrResult recognizeImageFast(const QImage& image);
     MathOcrResult recognizeStrokes(const QVector<Stroke>& strokes,
                                    const QSet<QString>& selectedIds);
     MathOcrResult recognizeStrokesFast(const QVector<Stroke>& strokes,

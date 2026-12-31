@@ -778,25 +778,4 @@ bool saveCustomSticker(const QString& title,
     return true;
 }
 
-bool deleteCustomSticker(const QString& id) {
-    if (id.isEmpty())
-        return false;
-    CustomStickerCache& cache = customStickerCache();
-    QMutexLocker locker(&cache.mutex);
-    const QString path = customStickersFilePath();
-    QVector<StickerTemplate> customs = ensureCustomCacheLocked(cache, path);
-    const qsizetype before = customs.size();
-    customs.erase(std::remove_if(customs.begin(), customs.end(),
-                                 [&](const StickerTemplate& t) {
-                                     return t.id == id;
-                                 }),
-                  customs.end());
-    if (customs.size() == before)
-        return false;
-    if (!writeCustomTemplatesToFile(path, customs))
-        return false;
-    invalidateCustomCacheLocked(cache);
-    return true;
-}
-
 } // namespace finily

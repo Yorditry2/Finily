@@ -87,13 +87,10 @@ void paintEditorSwatch(QPainter& p, const QRectF& circleRect, const QColor& colo
 // Flechita de «se abre un menú», del grosor de la maqueta.
 void paintMenuChevron(QPainter& p, const QPointF& center, qreal size, const QColor& color);
 
-void paintShapeVariantGlyph(QPainter& p, const QRectF& box, ShapeFamily family,
-                            int variant, const QColor& color);
 void paintLineEndingGlyph(QPainter& p, const QRectF& box, int endingVariant, const QColor& color);
 // Muestra real del trazo del pincel con la fuerza elegida.
 void paintPenBrushSample(QPainter& p, const QRectF& box, int tipId, qreal mm, const QColor& color,
                          double pressureSensitivity);
-QString editorScrollAreaStyle(bool dark);
 void paintEditorKnob(QPainter& p, const QPointF& center, qreal radius); // bola blanca de los deslizadores
 
 // Superficie flotante / panel / cápsula pintada con QPainter (Wayland + Wacom safe).
@@ -220,7 +217,6 @@ public:
 
 signals:
     void clicked();
-    void rightClicked(const QPoint& globalPos);
 
 protected:
     void paintEvent(QPaintEvent*) override;
@@ -297,7 +293,6 @@ public:
     bool isChecked() const { return m_checked; }
     void setCheckable(bool checkable) { m_checkable = checkable; }
     void setIcon(const QString& name, const QString& pack = QStringLiteral("ui"));
-    void setDotColor(const QColor& color);
     void setDanger(bool danger);
     void applyEditorTheme(bool dark);
 
@@ -319,7 +314,6 @@ private:
     QString m_text;
     QString m_iconName;
     QString m_iconPack = QStringLiteral("ui");
-    QColor m_dotColor;
     bool m_checked = false;
     bool m_checkable = false;
     bool m_hovered = false;

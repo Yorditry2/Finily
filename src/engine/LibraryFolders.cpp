@@ -466,18 +466,6 @@ bool LibraryStore::moveFolderInDirectory(const QString& rootDir, const QString& 
     return true;
 }
 
-bool LibraryStore::deleteFolder(const QString& relativePath, QString* outAbsPath, QString* outError) {
-    const QString norm = normalizeRelativeFolder(relativePath);
-    if (norm.isEmpty())
-        return false;
-    for (const QString& root : libraryDirectories()) {
-        const QString abs = QDir(root).filePath(norm);
-        if (QFileInfo(abs).isDir())
-            return deleteFolderInDirectory(root, norm, outAbsPath, outError);
-    }
-    return false;
-}
-
 bool LibraryStore::deleteFolderInDirectory(const QString& rootDir, const QString& relativePath,
                                            QString* outAbsPath, QString* outError) {
     const QString norm = normalizeRelativeFolder(relativePath);

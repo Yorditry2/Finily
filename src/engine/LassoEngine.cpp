@@ -376,68 +376,6 @@ void flipSelection(QVector<Stroke>& strokes,
     }
 }
 
-bool shiftContentVertically(QVector<Stroke>& strokes,
-                            QVector<ShapeItem>& shapes,
-                            QVector<ImageItem>& images,
-                            QVector<TextItem>& texts,
-                            double yThreshold,
-                            double deltaY) {
-    if (!std::isfinite(yThreshold) || !std::isfinite(deltaY) || std::abs(deltaY) < 0.5) {
-        return false;
-    }
-    bool moved = false;
-    for (auto& s : strokes) {
-        if (s.points.isEmpty()) {
-            continue;
-        }
-        const QRectF b = s.bounds.isEmpty() ? computeBounds(s.points, s.size * 0.7) : s.bounds;
-        if (b.top() >= yThreshold) {
-            for (auto& p : s.points) {
-                p.y += deltaY;
-            }
-            invalidateStrokeCache(s);
-            s.bounds = b.translated(0.0, deltaY);
-            moved = true;
-        }
-    }
-    const QVector<ShapeItem> originalShapes = shapes;
-    QSet<QString> movedShapes;
-    for (auto& s : shapes) {
-        if (s.locked || s.vertices.isEmpty()) {
-            continue;
-        }
-        const QRectF b = s.bounds.isEmpty() ? computeShapeBounds(s) : s.bounds;
-        if (b.top() >= yThreshold) {
-            for (auto& v : s.vertices) {
-                v.ry() += deltaY;
-            }
-            if (!s.shadeBoundary.isEmpty() || s.kind == ShapeKind::ShadedRegion) {
-                s.shadeProbe.ry() += deltaY;
-            }
-            s.bounds = b.translated(0.0, deltaY);
-            movedShapes.insert(s.id);
-            moved = true;
-        }
-    }
-    if (!movedShapes.isEmpty()) {
-        updateShapeLinks(shapes, originalShapes, movedShapes);
-    }
-    for (auto& img : images) {
-        if (!img.isPdfPage && !img.locked && img.rect.top() >= yThreshold) {
-            img.rect.translate(0.0, deltaY);
-            moved = true;
-        }
-    }
-    for (auto& txt : texts) {
-        if (!txt.locked && txt.bounds.top() >= yThreshold) {
-            txt.pos.ry() += deltaY;
-            txt.bounds.translate(0.0, deltaY);
-            moved = true;
-        }
-    }
-    return moved;
-}
-
 bool straightenSelectedStrokes(QVector<Stroke>& strokes, const QSet<QString>& ids) {
     HandwritingRefinerOptions opts;
     opts.preserveNaturalSlant = false;

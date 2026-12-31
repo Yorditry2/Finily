@@ -130,18 +130,6 @@ void EditorForm::applyEditorTheme(bool dark) {
         s->applyEditorTheme(dark);
     for (EditorLineEdit* edit : std::as_const(m_fields))
         styleField(edit, m_pal);
-    for (EditorSlider* slider : std::as_const(m_sliders))
-        slider->applyEditorTheme(dark);
-}
-
-void EditorForm::setRowValue(const QString& id, const QString& value) {
-    for (EditorFormRow& row : m_rows) {
-        if (row.id == id && row.value != value) {
-            row.value = value;
-            update();
-            return;
-        }
-    }
 }
 
 void EditorForm::setRows(const QVector<EditorFormRow>& rows, bool keepScroll) {
@@ -150,8 +138,6 @@ void EditorForm::setRows(const QVector<EditorFormRow>& rows, bool keepScroll) {
     oldSegs.swap(m_segs);
     QHash<QString, EditorLineEdit*> oldFields;
     oldFields.swap(m_fields);
-    QHash<QString, EditorSlider*> oldSliders;
-    oldSliders.swap(m_sliders);
     for (const EditorFormRow& row : std::as_const(m_rows)) {
         const QString id = row.id;
         if (row.kind == EditorFormRow::Segments) {
@@ -181,21 +167,6 @@ void EditorForm::setRows(const QVector<EditorFormRow>& rows, bool keepScroll) {
                 edit->setCursorPosition(0);
             }
             m_fields.insert(id, edit);
-        } else if (row.kind == EditorFormRow::Slider) {
-            EditorSlider* slider = oldSliders.take(id);
-            if (!slider) {
-                slider = new EditorSlider(this);
-                slider->setFixedHeight(32);
-                connect(slider, &EditorSlider::valueChanged, this,
-                        [this, id](double v) { emit sliderChanged(id, v); });
-            }
-            const QSignalBlocker blocker(slider);
-            slider->setRange(row.sliderMin, row.sliderMax, row.sliderStep);
-            slider->setValue(row.sliderValue);
-            slider->applyEditorTheme(m_dark);
-            slider->setFillColor(m_pal.selectionBlue);
-            slider->setEnabled(row.enabled);
-            m_sliders.insert(id, slider);
         }
     }
     for (QWidget* w : std::as_const(oldSegs)) {
@@ -203,10 +174,6 @@ void EditorForm::setRows(const QVector<EditorFormRow>& rows, bool keepScroll) {
         w->deleteLater();
     }
     for (QWidget* w : std::as_const(oldFields)) {
-        w->hide();
-        w->deleteLater();
-    }
-    for (QWidget* w : std::as_const(oldSliders)) {
         w->hide();
         w->deleteLater();
     }
@@ -234,7 +201,6 @@ void EditorForm::relayout() {
         case EditorFormRow::Gap: h = 18.0; break;
         case EditorFormRow::Picture: h = 212.0; break;
         case EditorFormRow::Segments: h = row.text.isEmpty() ? 40.0 : 50.0; break;
-        case EditorFormRow::Slider: h = 74.0; break;
         case EditorFormRow::Tiles: {
             const int lines = (int(row.options.size()) + kTileCols - 1) / kTileCols;
             h = lines * (kTileH + kTileGap) - kTileGap;
@@ -283,12 +249,6 @@ void EditorForm::placeControls() {
             const qreal w = r.width() * 0.68;
             edit->setGeometry(QRectF(r.right() - w - 8.0, r.center().y() - 18.0, w, 36.0).toRect());
             edit->show();
-        } else if (row.kind == EditorFormRow::Slider) {
-            EditorSlider* slider = m_sliders.value(row.id);
-            if (slider) {
-                slider->setGeometry(QRectF(r.left() + 16.0, r.top() + 34.0, std::max(40.0, r.width() - 32.0), 32.0).toRect());
-                slider->show();
-            }
         }
     }
 }
@@ -464,17 +424,6 @@ void EditorForm::paintContent(QPainter& p, const QRectF& visible) {
             p.setPen(m_pal.selectionBlue);
             p.drawText(in, Qt::AlignLeft | Qt::AlignVCenter, row.text);
             break;
-        case EditorFormRow::Slider: {
-            const QRectF top(in.left(), r.top() + 8.0, in.width(), 24.0);
-            p.setFont(editorFont(15.0, QFont::Medium));
-            p.setPen(m_pal.text);
-            p.drawText(top.adjusted(0.0, 0.0, -76.0, 0.0), Qt::AlignLeft | Qt::AlignVCenter,
-                       p.fontMetrics().elidedText(row.text, Qt::ElideRight, int(std::max(10.0, top.width() - 76.0))));
-            p.setFont(editorTabularFont(15.0, QFont::Medium));
-            p.setPen(m_pal.text2);
-            p.drawText(top, Qt::AlignRight | Qt::AlignVCenter, row.value);
-            break;
-        }
         }
         p.setOpacity(1.0);
     }

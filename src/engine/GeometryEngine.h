@@ -84,10 +84,6 @@ std::optional<ShapeItem> trySnapAngleArcAtVertex(const Stroke& stroke, const QVe
                                                  bool allowAngleArc = true, bool allowRightAngle = true);
 ShapeFamily classifyShapeFamily(const ShapeItem& shape, int* outVariant = nullptr);
 bool morphShapeToVariant(ShapeItem& shape, ShapeFamily family, int variant);
-std::optional<ShapeItem> trySnapCongruenceStrokeOnEdge(const Stroke& stroke,
-                                                       const QVector<ShapeItem>& shapes,
-                                                       double zoom,
-                                                       bool allowSimpleMarks = false);
 bool stampOrCycleCongruenceMark(QVector<ShapeItem>& shapes,
                                 const QPointF& worldPos,
                                 const QString& markSpec,

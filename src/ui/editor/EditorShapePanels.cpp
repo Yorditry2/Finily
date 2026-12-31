@@ -192,7 +192,6 @@ void EditorShapesPanel::remember(int figure) {
             icons << figureIcon(i);
         writeAppSetting(kQuickFiguresKey, icons);
         m_list->setQuick(m_quick);
-        emit quickFiguresChanged();
     }
 }
 

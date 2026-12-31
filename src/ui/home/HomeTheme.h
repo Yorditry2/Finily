@@ -65,10 +65,8 @@ const QStringList& coverColorNames();
 const QStringList& symbolNames();
 
 QString relativeDateLabel(const QDateTime& when);
-QIcon homeGlyph(const QString& kind, const QColor& color);
 // Símbolo de portada (0 = ninguno): mismo orden que symbolNames(), con los dibujos de las carpetas.
 QString coverSymbol(int index);
-QIcon symbolGlyph(int index, const QColor& color);
 
 // Todo lo que flota: relleno liso y un borde fino que lo separa. Sin sombras.
 void paintSheetPanel(QPainter& painter, const QRectF& rect, qreal radius, const QColor& fill, bool dark);

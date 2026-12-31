@@ -62,6 +62,4 @@ bool saveCustomSticker(const QString& title,
                        const QVector<TextItem>& texts,
                        QString* outId = nullptr);
 
-bool deleteCustomSticker(const QString& id);
-
 } // namespace finily

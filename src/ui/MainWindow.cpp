@@ -977,7 +977,12 @@ void MainWindow::startUpdateInstall() {
     QDesktopServices::openUrl(QUrl(m_availableUpdate.releaseUrl));
 }
 
-MainWindow::~MainWindow() = default;
+MainWindow::~MainWindow() {
+    if (m_tabSaveTimer)
+        m_tabSaveTimer->stop();
+    if (m_tabSave.valid())
+        m_tabSave.wait();
+}
 
 void MainWindow::applyStartupPreference() {
 #ifdef FINILY_DEV_SNAPSHOTS

@@ -102,7 +102,9 @@ add_library(finily_engine STATIC
     src/engine/CachedFormulaDecoder.h
     src/engine/CachedFormulaDecoder.cpp
     src/engine/MathOcrEngine.h
+    src/engine/MathOcrInternal.h
     src/engine/MathOcrEngine.cpp
+    src/engine/MathOcrPostProcess.cpp
     src/engine/TextOcrEngine.h
     src/engine/TextOcrEngine.cpp
     src/engine/SpanishLineFusion.h
@@ -178,6 +180,7 @@ set(FINILY_APP_SOURCES
     src/ui/CanvasInputShapes.cpp
     src/ui/CanvasInputText.cpp
     src/ui/CanvasRender.cpp
+    src/ui/CanvasOverlays.cpp
     src/ui/CanvasNotes.cpp
     src/ui/CanvasSelection.cpp
     src/ui/CanvasHandwriting.cpp
@@ -263,7 +266,6 @@ set(FINILY_APP_SOURCES
     src/ui/home/HomeTheme.cpp
     src/ui/home/HomeMotion.h
     src/ui/home/HomeMotion.cpp
-    src/ui/home/HomeIcons.cpp
     src/ui/home/HomeSidebar.h
     src/ui/home/HomeSidebar.cpp
     src/ui/home/HomeHeader.h

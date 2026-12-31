@@ -274,10 +274,6 @@ bool UpdateManager::autoCheckEnabled() const {
     return readAppSetting(QStringLiteral("updates/autoCheck"), true).toBool();
 }
 
-void UpdateManager::setAutoCheckEnabled(bool enabled) {
-    writeAppSetting(QStringLiteral("updates/autoCheck"), enabled);
-}
-
 void UpdateManager::skipVersion(const QString& version) {
     writeAppSetting(QStringLiteral("updates/skippedVersion"), version.trimmed());
 }

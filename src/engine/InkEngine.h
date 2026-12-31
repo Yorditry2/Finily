@@ -81,8 +81,6 @@ int strokeDetailBucket(double zoom);
 void prepareStrokePaths(const QVector<const Stroke*>& strokes, double zoom);
 // Olvida el contorno guardado del trazo; drawStroke lo rehace igual cuando haga falta.
 void dropStrokePathCache(const Stroke& stroke);
-// Grosor relativo (0..~1.25) que da cada perfil a una presión cruda [0,1].
-double inkPressureFactor(double pressure, PressureProfile profile);
 void drawBackgroundTemplate(QPainter& painter, BackgroundTemplate tpl, const ThemeConfig& theme,
                             const Viewport& vp, const QRectF& visibleWorldRect,
                             double templateScale = 1.0, const QRectF& sheetRect = QRectF());

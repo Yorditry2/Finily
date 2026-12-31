@@ -47,7 +47,6 @@ public:
     static QString updatesCacheDir();
 
     bool autoCheckEnabled() const;
-    void setAutoCheckEnabled(bool enabled);
     void skipVersion(const QString& version);
 
     bool isDownloading() const;

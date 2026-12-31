@@ -154,8 +154,6 @@ public:
                                       QString* outOldAbsPath = nullptr,
                                       QString* outNewAbsPath = nullptr,
                                       QString* outError = nullptr);
-    static bool deleteFolder(const QString& relativePath, QString* outAbsPath = nullptr,
-                             QString* outError = nullptr);
     static bool deleteFolderInDirectory(const QString& rootDir, const QString& relativePath,
                                         QString* outAbsPath = nullptr, QString* outError = nullptr);
 

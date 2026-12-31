@@ -182,6 +182,11 @@ void paintMiniTemplate(QPainter& painter, const QRectF& area, const ThemeConfig&
     painter.restore();
 }
 
+QString coverSymbol(int index) {
+    static const char* const kIcons[] = {"", "book", "calc", "flask", "shape", "pencil", "star", "sun"};
+    return QString::fromLatin1(kIcons[std::clamp(index, 0, 7)]);
+}
+
 QPointF wheelScroll(const QWheelEvent& event) {
     return QPointF(event.pixelDelta().isNull() ? event.angleDelta() : event.pixelDelta()) * 1.5;
 }

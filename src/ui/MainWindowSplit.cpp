@@ -487,13 +487,17 @@ void MainWindow::saveNextLeftTab() {
                                                                 /*forceNotebook=*/true);
         job.autosaveFile.clear(); // la copia de recuperación es del documento que está en el lienzo
         m_tabSaveId = copy.id;
-        m_tabSave = std::async(std::launch::async, [this, job = std::move(job)]() mutable {
+        QPointer<MainWindow> guard(this);
+        m_tabSave = std::async(std::launch::async, [guard, job = std::move(job)]() mutable {
             const bool ok = NotebookDocument::executeAutosaveJob(std::move(job));
-            // Si la ventana se cierra, el destructor de m_tabSave espera a este hilo.
-            QMetaObject::invokeMethod(this, [this] {
-                if (m_tabSave.valid() && m_tabSave.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
-                    finishTabSave();
-                saveNextLeftTab();
+            if (!guard)
+                return ok;
+            QMetaObject::invokeMethod(guard.data(), [guard] {
+                if (!guard)
+                    return;
+                if (guard->m_tabSave.valid() && guard->m_tabSave.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+                    guard->finishTabSave();
+                guard->saveNextLeftTab();
             }, Qt::QueuedConnection);
             return ok;
         });

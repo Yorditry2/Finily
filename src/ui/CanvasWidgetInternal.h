@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/ShapeProtocols.h"
 #include "core/Utils.h"
 
 #include <QAbstractTextDocumentLayout>
@@ -465,6 +466,51 @@ inline int sanitizeUiPenTip(int tip) {
     if (tip == int(PenTip::Ballpoint) || tip == int(PenTip::Fountain) || tip == int(PenTip::Calligraphy))
         return tip;
     return int(PenTip::Fountain);
+}
+
+inline bool hasPdfBackground(const QVector<ImageItem>& images) {
+    return std::any_of(images.cbegin(), images.cend(), [](const ImageItem& img) {
+        return img.isPdfPage && !img.rect.isEmpty();
+    });
+}
+
+// Un relleno viaja con lo elegido si no está bloqueado y todo su contorno (también desbloqueado) lo está.
+inline bool shadeFollows(const ShapeItem& s, const QSet<QString>& selectedIds,
+                         const QVector<ShapeItem>& shapes) {
+    if (s.kind != ShapeKind::ShadedRegion || s.locked || s.shadeBoundary.isEmpty()
+        || selectedIds.isEmpty())
+        return false;
+    for (auto it = s.shadeBoundary.keyBegin(); it != s.shadeBoundary.keyEnd(); ++it) {
+        if (!selectedIds.contains(*it))
+            return false;
+        for (const auto& candidate : shapes) {
+            if (candidate.id == *it && candidate.locked)
+                return false;
+        }
+    }
+    return true;
+}
+
+inline bool isRigidlyAttachedToSelected(const ShapeItem& sh, const QSet<QString>& selectedIds) {
+    if (sh.locked || selectedIds.isEmpty() || sh.attachments.isEmpty())
+        return false;
+    const bool attachableKind = (sh.kind == ShapeKind::AngleMarker
+                                 || sh.kind == ShapeKind::RightAngle
+                                 || isEdgeMark(sh)
+                                 || isHighlightOverlay(sh));
+    if (!attachableKind)
+        return false;
+    return std::all_of(sh.attachments.cbegin(), sh.attachments.cend(),
+                       [&](const ShapeAttachment& att) {
+                           return !att.targetId.isEmpty() && selectedIds.contains(att.targetId);
+                       });
+}
+
+inline QSet<QString> effectiveSelectedShapes(const QSet<QString>& multiIds, const QString& singleId) {
+    QSet<QString> out = multiIds;
+    if (!singleId.isEmpty())
+        out.insert(singleId);
+    return out;
 }
 
 } // namespace finily
