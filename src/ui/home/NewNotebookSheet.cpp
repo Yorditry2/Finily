@@ -1239,7 +1239,7 @@ void NewNotebookSheet::openCreate(const QString& folderRelativePath, const HomeP
     m_spec.theme = themeForPaper(m_spec.customBackground);
     m_spec.tpl = BackgroundTemplate::Grid;
     m_spec.templateScale = 1.0;
-    m_spec.cover = CoverStyle{2, 0};
+    m_spec.cover = CoverStyle{2, 0, {}};
     m_spec.folderRelativePath = folderRelativePath;
 
     configureHeader(QStringLiteral("Nuevo cuaderno"), QStringLiteral("Crear"));

@@ -1803,7 +1803,6 @@ void FloatingToolbar::openMoreMenu(const QRect& anchor) {
                       {}, QStringLiteral("board")});
         items.append({Steps, tr("Orden de la clase"), {}, QStringLiteral("sort")});
         items.append({Audio, tr("Grabar clase"), {}, QStringLiteral("mic")});
-        items.append({Fit, tr("Centrar la hoja"), {}, QStringLiteral("view-part"), QStringLiteral("ui"), true});
     }
     openMenuAt(anchor, items, [this, anchor](int id) {
         switch (id) {

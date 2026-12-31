@@ -178,6 +178,7 @@ set(FINILY_APP_SOURCES
     src/ui/CanvasRender.cpp
     src/ui/CanvasNotes.cpp
     src/ui/CanvasSelection.cpp
+    src/ui/CanvasHandwriting.cpp
     src/ui/CanvasSteps.cpp
     src/ui/CanvasScenes.cpp
     src/ui/GpuCanvasSurface.h

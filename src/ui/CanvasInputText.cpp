@@ -257,29 +257,33 @@ void CanvasWidget::openInlineTextEditor(const TextItem& draft,
     editor->moveCursor(QTextCursor::End);
     editor->setFocus(Qt::MouseFocusReason);
     if (QInputMethod* im = QGuiApplication::inputMethod()) {
-        connect(im, &QInputMethod::keyboardRectangleChanged, editor, [this, editor, im] {
-            if (m_textEditor == editor && editor->isVisible() && im->isVisible())
-                keepTextEditorInView();
+        QPointer<CanvasWidget> self(this);
+        connect(im, &QInputMethod::keyboardRectangleChanged, editor, [self, editor, im] {
+            if (self && self->m_textEditor == editor && editor->isVisible() && im->isVisible())
+                self->keepTextEditorInView();
         });
-        connect(im, &QInputMethod::visibleChanged, editor, [this, editor, im] {
-            if (m_textEditor == editor && editor->isVisible() && im->isVisible()) {
-                keepTextEditorInView();
-                QTimer::singleShot(180, editor, [this, editor, im] {
-                    if (m_textEditor == editor && editor->isVisible() && im->isVisible())
-                        keepTextEditorInView();
+        connect(im, &QInputMethod::visibleChanged, editor, [self, editor, im] {
+            if (self && self->m_textEditor == editor && editor->isVisible() && im->isVisible()) {
+                self->keepTextEditorInView();
+                QTimer::singleShot(180, editor, [self, editor, im] {
+                    if (self && self->m_textEditor == editor && editor->isVisible() && im->isVisible())
+                        self->keepTextEditorInView();
                 });
-                QTimer::singleShot(360, editor, [this, editor, im] {
-                    if (m_textEditor == editor && editor->isVisible() && im->isVisible())
-                        keepTextEditorInView();
+                QTimer::singleShot(360, editor, [self, editor, im] {
+                    if (self && self->m_textEditor == editor && editor->isVisible() && im->isVisible())
+                        self->keepTextEditorInView();
                 });
             }
         });
     }
 #ifdef Q_OS_ANDROID
-    QTimer::singleShot(250, editor, [this, editor] {
-        if (m_textEditor == editor && editor->isVisible())
-            keepTextEditorInView();
-    });
+    {
+        QPointer<CanvasWidget> self(this);
+        QTimer::singleShot(250, editor, [self, editor] {
+            if (self && self->m_textEditor == editor && editor->isVisible())
+                self->keepTextEditorInView();
+        });
+    }
 #endif
     invalidateStaticCache();
     update();

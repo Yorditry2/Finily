@@ -375,8 +375,6 @@ struct PenSpec {
 inline constexpr PenSpec kPens[] = {
     {int(PenTip::Fountain), "Pluma"},
     {int(PenTip::Ballpoint), "Bolígrafo"},
-    {int(PenTip::Pencil), "Grafito"},
-    {int(PenTip::Chalk), "Tiza"},
     {int(PenTip::Calligraphy), "Caligrafía"},
 };
 

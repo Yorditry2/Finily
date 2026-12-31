@@ -225,7 +225,7 @@ void NewBoardSheet::openCreate(const QString& folderRelativePath, const HomePale
     m_spec.theme = themeForPaper(m_spec.customBackground);
     m_spec.tpl = BackgroundTemplate::Grid;
     m_spec.templateScale = 1.0;
-    m_spec.cover = CoverStyle{-1, 0};
+    m_spec.cover = CoverStyle{-1, 0, {}};
     m_spec.folderRelativePath = folderRelativePath;
 
     configureHeader(QStringLiteral("Nueva pizarra"), QStringLiteral("Crear"));

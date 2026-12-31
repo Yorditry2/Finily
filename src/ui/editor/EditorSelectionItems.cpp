@@ -60,7 +60,7 @@ EditorOptionsBar::Items EditorOptionsBar::selectionItems(bool roomy) {
         addGroup(items, {label(QStringLiteral("f(x) ="), 56.0, false), typed(m_function, 150.0, c->selectedAxesFunction())});
         addGroup(items, selectionColors(style.color.value_or(c->inkColor())));
     } else if (image) {
-        addGroup(items, imageSelection(roomy));
+        addGroup(items, imageSelection());
     } else if (shape) {
         addGroup(items, shapeSelection(roomy, style));
     } else if (text) {
@@ -231,15 +231,6 @@ EditorOptionsBar::Items EditorOptionsBar::selectionItems(bool roomy) {
         });
     };
     Items last{more, trash()};
-    if (!tabletUi()) {
-        const bool later = c->selectionHasStep();
-        last.prepend(icon(QStringLiteral("step"), QStringLiteral("clock"), later ? tr("Mostrar siempre") : tr("Mostrar después"),
-                          later, [this, c, later] {
-            if (!later) // en diferido: al marcar se rehace la barra, y con ella este botón
-                QMetaObject::invokeMethod(this, &EditorOptionsBar::stepMarked, Qt::QueuedConnection);
-            c->toggleSelectionStep();
-        }));
-    }
     addGroup(items, last);
     return items;
 }
@@ -368,16 +359,9 @@ EditorOptionsBar::Items EditorOptionsBar::shapeSelection(bool roomy, const Selec
     return items;
 }
 
-EditorOptionsBar::Items EditorOptionsBar::imageSelection(bool roomy) {
+EditorOptionsBar::Items EditorOptionsBar::imageSelection() {
     CanvasWidget* const c = m_canvas;
     Items items;
-    const double opPos = std::clamp((c->selectedImageOpacity() - 0.10) / 0.90, 0.0, 1.0);
-    auto addOpacity = [&] {
-        items.append(slider(QStringLiteral("imgOpacity"), tr("Opacidad"), roomy, false, opPos,
-                            [c](double v, bool finished) {
-                                c->setSelectedImageOpacity(0.10 + v * 0.90, !finished);
-                            }));
-    };
     if (c->selectedImageIsSticker()) {
         if (c->selectedImageIsAnimated()) {
             const bool paused = c->selectedImageAnimatedPaused();
@@ -399,14 +383,12 @@ EditorOptionsBar::Items EditorOptionsBar::imageSelection(bool roomy) {
             c->toggleSelectedImageFavoriteSticker();
             emit elementSaved();
         }));
-        addOpacity();
         return items;
     }
     items.append(chip(QStringLiteral("crop"), QStringLiteral("crop"), tr("Recortar"), false,
                       [c] { c->startImageCrop(); }, QStringLiteral("editor")));
     items.append(icon(QStringLiteral("round"), QStringLiteral("corner-round"), tr("Esquinas redondas"), c->selectedImageRounded(),
                       [c] { c->toggleSelectedImageRounded(); }, QStringLiteral("editor")));
-    addOpacity();
     return items;
 }
 

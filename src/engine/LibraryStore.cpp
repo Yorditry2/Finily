@@ -636,7 +636,7 @@ NewDocumentSpec LibraryStore::quickNoteSpec() {
     spec.tpl = isQuickNoteTemplate(tplInt, spec.format) ? static_cast<BackgroundTemplate>(tplInt) : BackgroundTemplate::Dots;
     spec.templateScale = clampTemplateScale(settings->value(from + QStringLiteral("TemplateScale"), 1.0).toDouble());
     spec.customBackground = QColor(settings->value(from + QStringLiteral("Paper")).toString());
-    spec.cover = CoverStyle{-1, 0};
+    spec.cover = CoverStyle{-1, 0, {}};
     spec.ephemeralIfEmpty = true;
     return spec;
 }

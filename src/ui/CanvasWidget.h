@@ -351,8 +351,6 @@ public:
     bool hasSelectedHighlighter() const;
     void toggleSelectedImageRounded();
     void toggleSelectedImageFavoriteSticker();
-    double selectedImageOpacity() const;
-    void setSelectedImageOpacity(double opacity, bool live = false);
     // Recortar: se tira de los bordes del marco y «Listo» se queda con lo de dentro.
     void startImageCrop();
     void finishImageCrop(bool apply);

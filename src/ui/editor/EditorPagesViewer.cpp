@@ -1229,7 +1229,7 @@ void EditorPagesViewer::layoutChildren() {
     const auto measure = [&](const HeadButton& b) {
         return std::ceil(fm.horizontalAdvance(b.label)) + 36.0 + (b.icon.isEmpty() ? 0.0 : 26.0);
     };
-    HeadButton back{QStringLiteral("back"), QStringLiteral("chevL"), QStringLiteral("Volver")};
+    HeadButton back{QStringLiteral("back"), QStringLiteral("chevL"), QStringLiteral("Volver"), HeadButton::Plain, true, {}};
     back.box = QRectF(pad, top, measure(back), 44.0);
     m_head.append(back);
 
@@ -1237,14 +1237,14 @@ void EditorPagesViewer::layoutChildren() {
     qreal right = width() - pad;
     QVector<HeadButton> tail;
     if (selecting)
-        tail = {{QStringLiteral("select"), {}, QStringLiteral("Listo"), HeadButton::Dark},
+        tail = {{QStringLiteral("select"), {}, QStringLiteral("Listo"), HeadButton::Dark, true, {}},
                 {QStringLiteral("del"), {}, QStringLiteral("Eliminar"), HeadButton::Danger,
-                 chosen > 0 && chosen < m_canvas->pageCount()},
-                {QStringLiteral("dup"), {}, QStringLiteral("Duplicar"), HeadButton::Plain, chosen > 0},
-                {QStringLiteral("mark"), {}, QStringLiteral("Marcar"), HeadButton::Plain, chosen > 0}};
+                 chosen > 0 && chosen < m_canvas->pageCount(), {}},
+                {QStringLiteral("dup"), {}, QStringLiteral("Duplicar"), HeadButton::Plain, chosen > 0, {}},
+                {QStringLiteral("mark"), {}, QStringLiteral("Marcar"), HeadButton::Plain, chosen > 0, {}}};
     else
-        tail = {{QStringLiteral("add"), QStringLiteral("plus"), QStringLiteral("Página"), HeadButton::Dark},
-                {QStringLiteral("select"), {}, QStringLiteral("Seleccionar")}};
+        tail = {{QStringLiteral("add"), QStringLiteral("plus"), QStringLiteral("Página"), HeadButton::Dark, true, {}},
+                {QStringLiteral("select"), {}, QStringLiteral("Seleccionar"), HeadButton::Plain, true, {}}};
     for (HeadButton& b : tail) {
         const qreal w = measure(b);
         b.box = QRectF(right - w, top, w, 44.0);

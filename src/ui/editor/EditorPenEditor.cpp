@@ -9,7 +9,7 @@
 namespace finily {
 
 namespace {
-constexpr int kPad = 8, kLeft = 396, kSampleH = 84, kTipY = kPad + kSampleH + 10, kRowsY = kTipY + 36 + 18, kRowH = 42;
+constexpr int kPad = 8, kLeft = 292, kSampleH = 84, kTipY = kPad + kSampleH + 10, kRowsY = kTipY + 36 + 18, kRowH = 42;
 constexpr int kColorsH = 247, kAddH = 44;
 } // namespace
 

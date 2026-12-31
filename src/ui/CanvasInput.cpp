@@ -524,6 +524,7 @@ void CanvasWidget::moveInput(const QPointF& screenPos,
                              bool isHardwarePen,
                              bool isEraserTip,
                              Qt::KeyboardModifiers mods) {
+    Q_UNUSED(isHardwarePen);
     const QPointF world = screenToWorld(screenPos);
     if (m_mode == InteractionMode::StepPick || m_mode == InteractionMode::ZoomMark) {
         m_pickTo = world;

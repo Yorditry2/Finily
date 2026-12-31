@@ -17,34 +17,13 @@
 namespace finily {
 namespace {
 
-constexpr int kPanelW = 340;
+constexpr int kPanelW = 312;
 constexpr int kPad = 10;
 constexpr int kRowH = 40;
-constexpr int kStyleRowH = 36;
-constexpr int kStyleCols = 2;
+constexpr int kStyleRowH = 38;
 constexpr int kSegY = kPad + kRowH + 8;
 constexpr int kSegH = 36;
 constexpr int kBodyY = kSegY + kSegH + 10;
-
-QVector<HandwritingStylePreset> availableStyles() {
-    QVector<HandwritingStylePreset> out;
-    out.reserve(bundledFonts().size());
-    // Primero las 5 manuscritas/limpias preferidas; luego el resto del catálogo embebido.
-    for (const auto& preset : kHandwritingStyles)
-        out.append(preset);
-    for (const BundledFontInfo& info : bundledFonts()) {
-        const bool already = std::any_of(out.cbegin(), out.cend(),
-                                         [&](const HandwritingStylePreset& p) { return p.fontIndex == info.index; });
-        if (!already)
-            out.append({info.index, info.displayName});
-    }
-    return out;
-}
-
-int styleRowsCount() {
-    const int n = int(availableStyles().size());
-    return (n + kStyleCols - 1) / kStyleCols;
-}
 
 void paintSwitch(QPainter& p, const QRectF& r, bool on, const EditorPalette& pal) {
     p.setPen(Qt::NoPen);
@@ -112,7 +91,7 @@ void EditorHandwritingPanel::updateLayout() {
     int h = kBodyY;
     if (m_config.mode == HandwritingMode::Font) {
         h += 22; // "Estilo de letra"
-        h += styleRowsCount() * kStyleRowH;
+        h += int(kHandwritingStyles.size()) * kStyleRowH;
         h += 12; // separador + espacio
         h += kRowH; // "Seguir mi tamaño y espacio"
         if (!m_config.followWriting)
@@ -136,15 +115,11 @@ QRectF EditorHandwritingPanel::autoRowRect() const {
 }
 
 QRectF EditorHandwritingPanel::styleRowRect(int index) const {
-    const int gap = 4;
-    const qreal colW = (width() - 2 * kPad - gap) / qreal(kStyleCols);
-    const int row = index / kStyleCols;
-    const int col = index % kStyleCols;
-    return QRectF(kPad + col * (colW + gap), kBodyY + 22 + row * kStyleRowH, colW, kStyleRowH - 3);
+    return QRectF(kPad, kBodyY + 22 + index * kStyleRowH, width() - 2 * kPad, kStyleRowH - 2);
 }
 
 QRectF EditorHandwritingPanel::followRowRect() const {
-    const int y = kBodyY + 22 + styleRowsCount() * kStyleRowH + 12;
+    const int y = kBodyY + 22 + int(kHandwritingStyles.size()) * kStyleRowH + 12;
     return QRectF(kPad, y, width() - 2 * kPad, kRowH);
 }
 
@@ -184,8 +159,7 @@ EditorHandwritingPanel::Zone EditorHandwritingPanel::zoneAt(const QPointF& pos) 
     if (autoRowRect().contains(pos))
         return Zone::AutoToggle;
     if (m_config.mode == HandwritingMode::Font) {
-        const int count = int(availableStyles().size());
-        for (int i = 0; i < count; ++i) {
+        for (int i = 0; i < int(kHandwritingStyles.size()); ++i) {
             if (styleRowRect(i).contains(pos))
                 return Zone(int(Zone::StyleBase) + i);
         }
@@ -261,24 +235,23 @@ void EditorHandwritingPanel::paintEvent(QPaintEvent* event) {
         p.drawText(QRectF(kPad + 8.0, kBodyY, width() - 2 * kPad, 18.0),
                    Qt::AlignLeft | Qt::AlignVCenter, tr("Estilo de letra"));
 
-        const auto styles = availableStyles();
-        for (int i = 0; i < int(styles.size()); ++i) {
-            const auto& preset = styles.at(i);
+        for (int i = 0; i < int(kHandwritingStyles.size()); ++i) {
+            const auto& preset = kHandwritingStyles[size_t(i)];
             const QRectF r = styleRowRect(i);
             const bool active = (m_config.fontIndex == preset.fontIndex);
             const bool hov = (int(m_hover) == int(Zone::StyleBase) + i);
             if (active || hov) {
                 p.setPen(Qt::NoPen);
                 p.setBrush(active ? m_pal.fill2 : m_pal.hover);
-                p.drawRoundedRect(r, 10.0, 10.0);
+                p.drawRoundedRect(r, 11.0, 11.0);
             }
             const BundledFontInfo& info = bundledFontAt(preset.fontIndex);
-            p.setFont(makeCatalogFont(preset.fontIndex, 14.5 * info.previewScale));
+            p.setFont(makeCatalogFont(preset.fontIndex, 18.0 * info.previewScale));
             p.setPen(m_pal.text);
-            p.drawText(r.adjusted(8.0, 0.0, -24.0, 0.0), Qt::AlignLeft | Qt::AlignVCenter,
+            p.drawText(r.adjusted(10.0, 0.0, -34.0, 0.0), Qt::AlignLeft | Qt::AlignVCenter,
                        QString::fromUtf8(preset.label));
             if (active) {
-                paintUiIcon(&p, QRectF(r.right() - 20.0, r.center().y() - 7.0, 14.0, 14.0),
+                paintUiIcon(&p, QRectF(r.right() - 26.0, r.center().y() - 8.5, 17.0, 17.0),
                             QStringLiteral("check"), m_pal.selectionBlue);
             }
         }
@@ -373,13 +346,10 @@ void EditorHandwritingPanel::mouseReleaseEvent(QMouseEvent* event) {
     } else if (z == Zone::LinePlus) {
         next.uniformLineHeight = std::min(2.0, std::round((next.uniformLineHeight + 0.1) * 10.0) / 10.0);
         setConfig(next);
-    } else if (int(z) >= int(Zone::StyleBase)) {
-        const auto styles = availableStyles();
+    } else if (int(z) >= int(Zone::StyleBase) && int(z) < int(Zone::StyleBase) + int(kHandwritingStyles.size())) {
         const int idx = int(z) - int(Zone::StyleBase);
-        if (idx >= 0 && idx < int(styles.size())) {
-            next.fontIndex = styles.at(idx).fontIndex;
-            setConfig(next);
-        }
+        next.fontIndex = kHandwritingStyles[size_t(idx)].fontIndex;
+        setConfig(next);
     }
 }
 

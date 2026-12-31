@@ -499,7 +499,7 @@ QJsonObject serializePage(const PageData& document, bool& valid) {
 }
 
 bool serializePages(const QVector<PageData>& pages, SerializedPages& out) {
-    out = {QByteArrayLiteral("["), 0};
+    out = {QByteArrayLiteral("["), 0, {}};
     auto append = [&out](const PageData& page) {
         bool valid = true;
         const QJsonObject object = serializePage(page, valid);

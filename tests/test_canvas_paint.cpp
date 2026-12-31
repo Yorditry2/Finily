@@ -5529,41 +5529,55 @@ private slots:
                  qPrintable(QStringLiteral("fixed=%1 step=%2").arg(fixedDarkAfter).arg(stepDarkAfter)));
     }
 
-    void pencilAndChalkTipsAndImageOpacity() {
+    void undoImageRoundedAndShapeEndingDoNotCorruptSnapshot() {
         CanvasWidget canvas;
         canvas.resize(600, 400);
-        canvas.newDocument();
-
-        canvas.setPenTip(int(PenTip::Pencil));
-        QCOMPARE(canvas.penTip(), int(PenTip::Pencil));
-        canvas.setPenTip(int(PenTip::Chalk));
-        QCOMPARE(canvas.penTip(), int(PenTip::Chalk));
-
         NotebookSession session;
         session.pageFormat = PageFormat::Infinite;
         PageData page;
-        page.id = QStringLiteral("page-img-op");
+        page.id = QStringLiteral("page-cow-undo");
+
         ImageItem img;
-        img.id = QStringLiteral("img-op-1");
+        img.id = QStringLiteral("img-cow-1");
         img.rect = QRectF(50, 50, 120, 80);
         img.image = QImage(40, 30, QImage::Format_ARGB32_Premultiplied);
         img.image.fill(Qt::red);
-        img.opacity = 1.0;
+        img.rounded = false;
         page.images.append(img);
-        session.pages.append(page);
 
+        ShapeItem line;
+        line.id = QStringLiteral("line-cow-1");
+        line.kind = ShapeKind::Line;
+        line.vertices = {QPointF(240, 80), QPointF(420, 80)};
+        line.size = 3.0;
+        line.lineEnding = LineEnding::None;
+        line.bounds = computeShapeBounds(line);
+        page.shapes.append(line);
+
+        session.pages.append(page);
         canvas.importSession(session);
         canvas.setViewport({0, 0, 1.0});
         canvas.setTool(ToolType::Select);
+
+        // 1) toggleSelectedImageRounded no debe corromper el snapshot del Historial (Qt COW).
         QTest::mouseClick(&canvas, Qt::LeftButton, Qt::NoModifier, QPoint(110, 90));
         QVERIFY(canvas.hasSelectedImage());
-        QCOMPARE(canvas.selectedImageOpacity(), 1.0);
-        canvas.setSelectedImageOpacity(0.45, false);
-        QVERIFY(qAbs(canvas.selectedImageOpacity() - 0.45) < 0.001);
+        canvas.toggleSelectedImageRounded();
+        QVERIFY(canvas.pageDataAt(0)->images.first().rounded);
         canvas.undo();
-        QVERIFY(qAbs(canvas.pageDataAt(0)->images.first().opacity - 1.0) < 0.001);
+        QVERIFY(!canvas.pageDataAt(0)->images.first().rounded);
         canvas.redo();
-        QVERIFY(qAbs(canvas.pageDataAt(0)->images.first().opacity - 0.45) < 0.001);
+        QVERIFY(canvas.pageDataAt(0)->images.first().rounded);
+
+        // 2) setSelectedLineEnding no debe corromper el snapshot del Historial (Qt COW).
+        QTest::mouseClick(&canvas, Qt::LeftButton, Qt::NoModifier, QPoint(330, 80));
+        QVERIFY(canvas.hasSelectedShape());
+        canvas.setSelectedLineEnding(LineEnding::Arrow, false);
+        QCOMPARE(canvas.pageDataAt(0)->shapes.first().lineEnding, LineEnding::Arrow);
+        canvas.undo();
+        QCOMPARE(canvas.pageDataAt(0)->shapes.first().lineEnding, LineEnding::None);
+        canvas.redo();
+        QCOMPARE(canvas.pageDataAt(0)->shapes.first().lineEnding, LineEnding::Arrow);
     }
 };
 
