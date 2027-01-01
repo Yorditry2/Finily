@@ -629,17 +629,6 @@ void CanvasWidget::setLineEnding(LineEnding ending) {
     emit stateChanged();
 }
 
-void CanvasWidget::setPressureSensitivity(double sensitivity) {
-    if (!isFinite(sensitivity))
-        return;
-    const double clamped = std::clamp(sensitivity, 0.0, 1.0);
-    if (std::abs(m_pressureSensitivity - clamped) < 1e-6)
-        return;
-    m_pressureSensitivity = clamped;
-    writeAppSetting(QStringLiteral("ink/pressureSensitivity"), clamped);
-    emit stateChanged();
-}
-
 void CanvasWidget::setPressureProfile(PressureProfile profile) {
     if (int(profile) < int(PressureProfile::Light) || int(profile) > int(PressureProfile::Firm))
         return; // Custom solo entra por setPressureCurve (necesita su curva)
@@ -996,6 +985,30 @@ void CanvasWidget::setStylusOnlyNavigation(bool enabled) {
     m_stylusOnlyNavigation = enabled;
     writeAppSetting(QStringLiteral("tablet/stylusOnly"), enabled);
     emit stateChanged();
+}
+
+void CanvasWidget::beginHeldTool(ToolType before) {
+    if (m_tool == before)
+        return;
+    m_heldTool.reset();
+    // Con Lazo y Seleccionar no se vuelve: se perdería lo que se acaba de elegir.
+    if (m_tool == ToolType::Lasso || m_tool == ToolType::Select)
+        return;
+    m_heldTool = HeldTool{before, m_tool, {}, false, Qt::NoButton};
+    m_heldTool->since.start();
+}
+
+void CanvasWidget::endHeldTool() {
+    if (!m_heldTool)
+        return;
+    if (m_mode != InteractionMode::None) { // se soltó a media línea: primero se termina
+        QTimer::singleShot(50, this, &CanvasWidget::endHeldTool);
+        return;
+    }
+    const HeldTool held = *m_heldTool;
+    m_heldTool.reset();
+    if (m_tool == held.now && (held.used || held.since.elapsed() >= 500))
+        setTool(held.before);
 }
 
 void CanvasWidget::setStylusLowerAction(TabletAction action) {

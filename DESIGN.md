@@ -140,6 +140,7 @@ Los demás (`hover`, `soft`, `border`, `text`, `muted`, `icon`, `accent`, `dange
 | **Inicio — Estados vacíos** | Etapas 1 y 2 | **APROBADO** (`08`) | Línea gris neutra, una sola salida, sin duplicar + Nuevo |
 | **Inicio — Buscar, filtrar, Favoritos, Etiquetas, Papelera, Actualización** | Etapa 1 | **APROBADO** (`09`) | Búsqueda en cabecera, cápsula de filtro, tarjeta de actualización en pie del sidebar |
 | **Inicio — `⚙ Ajustes` básicos** | Etapa 1 | **APROBADO** (`10`) | Apariencia, Inicio, Lápiz y tableta, Almacenamiento, Actualizaciones; avanzado «próximamente» |
+| **Ajustes › Lápiz y tableta** | 1 ene 2027 | **APROBADO** | Números en vez de dibujos (cada tableta es distinta), botón apretado en azul, acción en un menú corto; sin ajuste de presión |
 | **Inicio — Animaciones** | Etapa 3 | **APROBADO** | `11-animaciones-inicio.html`: 3 duraciones (120/200/320 ms), 3 curvas (salida/entrada/muelle), vidrio discreto |
 | **Editor — barra superior, iconos y menú de pluma** | Etapas 1 y 2 | **APROBADO PARA IMPLEMENTAR** (2026-11-27) | Ver §7. Resto del editor (radial, otros popovers) pendiente |
 

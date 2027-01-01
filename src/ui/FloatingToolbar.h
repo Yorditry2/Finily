@@ -166,7 +166,6 @@ signals:
     void pagesMenuRequested(const QRect& anchor);
     void tabDragged(int index, const QPoint& globalPos, bool dropped);
     void openPageInSplitRequested(int pageIndex);
-    void padActionsChanged();
 
 protected:
     void resizeEvent(QResizeEvent* event) override;

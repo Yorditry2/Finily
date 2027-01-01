@@ -143,7 +143,6 @@ private:
     bool tabHasPdf(int index) const;
     int tabIndexById(const QString& id) const;
     int tabIndexForDocumentPath(const QString& path) const;
-    void reloadPadActions();
     void executeTabletAction(TabletAction action, const QPointF& screenPos = {});
     void onWacomPadButton(int buttonNumber);
     void layoutChildren();
@@ -208,8 +207,6 @@ private:
     QString m_pendingInstallerPath;
     QShortcut* m_pagePrevAltShortcut = nullptr;
     QShortcut* m_pageNextAltShortcut = nullptr;
-    std::array<TabletAction, 4> m_padActions{
-        TabletAction::Undo, TabletAction::Redo, TabletAction::Lasso, TabletAction::LastWriteTool};
     WacomPadListener* m_padListener = nullptr;
     int m_imeLogicalInset = 0;
     QPointer<QWidget> m_imeShiftedPopover;

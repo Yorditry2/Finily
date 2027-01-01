@@ -56,7 +56,7 @@ void FloatingToolbar::probeSheets() {
         check(QStringLiteral("interruptor %1").arg(QString::fromLatin1(id)), once && state() == before);
     };
 
-    openSettingsModal(QStringLiteral("lapiz"));
+    openSettingsModal(QStringLiteral("guias"));
     flips("hold", [this] { return m_canvas->holdToShapeEnabled(); });
     EditorSegControl* seg = nullptr;
 
@@ -64,23 +64,17 @@ void FloatingToolbar::probeSheets() {
     m_settingsModal->pressedButton(QStringLiteral("eraserTip"));
     flips("eraserTip", [this] { return m_canvas->stylusEraserTipEnabled(); });
     m_settingsModal->pressedButton(QStringLiteral("upper"));
-    check("apretar un botón del lápiz abre su página", !form->rowRect(QStringLiteral("act18")).isEmpty());
-    closeOpenModal();
     m_settingsModal->pressedButton(QStringLiteral("pad2"));
+    check("los botones apretados salen", !form->rowRect(QStringLiteral("penButtons")).isEmpty() && !form->rowRect(QStringLiteral("padButtons")).isEmpty());
+    row(form, "action");
+    auto* menu = m_settingsModal->findChild<EditorDropdownMenu*>();
+    check("la acción abre su menú", menu->isVisible());
     closeOpenModal();
-    const TabletAction upper = m_canvas->stylusUpperAction();
-    row(form, "upper");
-    check("un botón abre su lista de acciones", !form->rowRect(QStringLiteral("act18")).isEmpty());
-    closeOpenModal();
-    check("Escape vuelve sin cerrar Ajustes", m_settingsModal->isVisible() && !form->rowRect(QStringLiteral("upper")).isEmpty());
-    row(form, "upper");
-    row(form, "act17");
-    check("elegir una acción la guarda y vuelve", m_canvas->stylusUpperAction() == TabletAction::NextPage
-          && !form->rowRect(QStringLiteral("upper")).isEmpty());
-    m_canvas->setStylusUpperAction(upper);
-    row(form, "pad2");
-    row(form, "act13");
-    check("botón de la tableta", readAppSetting(QStringLiteral("tablet/padButton2")).toInt() == int(TabletAction::Hand));
+    check("Escape cierra el menú y no Ajustes", m_settingsModal->isVisible() && !menu->isVisible());
+    row(form, "action");
+    QMouseEvent pick(QEvent::MouseButtonRelease, {60.0, 24.0}, menu->mapToGlobal(QPointF(60.0, 24.0)), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(menu, &pick);
+    check("botón de la tableta", padButtonAction(2) == TabletAction::Undo);
     m_settingsModal->openSection(QStringLiteral("puntero"));
     const QRectF tiles = form->rowRect(QStringLiteral("cursor"));
     tap(form, QPointF(tiles.left() + tiles.width() * 0.62, tiles.top() + 40.0));

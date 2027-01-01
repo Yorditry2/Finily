@@ -658,7 +658,6 @@ void FloatingToolbar::linkSettings(EditorSettingsModal* modal) {
         m_topBar->refreshLook();
         positionAll();
     });
-    connect(modal, &EditorSettingsModal::padActionsChanged, this, &FloatingToolbar::padActionsChanged);
     connect(modal, &EditorSettingsModal::toolKeysChanged, this, &FloatingToolbar::toolKeysChanged);
     connect(modal, &EditorSettingsModal::presentRequested, this, [this] { setPresentationMode(true); });
 }

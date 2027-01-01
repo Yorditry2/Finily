@@ -1289,9 +1289,6 @@ private slots:
 
     void penTipPresetsMapCleanly() {
         QCOMPARE(int(PenTip::Count), 5);
-        QCOMPARE(pressurePresetIndex(kPressurePresetValues[0]), 0);
-        QCOMPARE(pressurePresetIndex(kPressurePresetValues[1]), 1);
-        QCOMPARE(pressurePresetIndex(kPressurePresetValues[2]), 2);
         QCOMPARE(stabilizerPresetIndex(kStabilizerPresetValues[0]), 0);
         QCOMPARE(stabilizerPresetIndex(kStabilizerPresetValues[1]), 1);
         QCOMPARE(stabilizerPresetIndex(kStabilizerPresetValues[2]), 2);

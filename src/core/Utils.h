@@ -76,6 +76,24 @@ inline TabletAction tabletActionFrom(const QVariant& saved, TabletAction fallbac
     return ok && isTabletAction(raw) ? TabletAction(raw) : fallback;
 }
 
+// Lo que hace cada botón de la tableta (desde 0); a partir del quinto, nada hasta que se elija.
+inline TabletAction padButtonAction(int button) {
+    constexpr TabletAction kDefaults[] = {TabletAction::Undo, TabletAction::Redo, TabletAction::Lasso, TabletAction::LastWriteTool};
+    return tabletActionFrom(readAppSetting(QStringLiteral("tablet/padButton%1").arg(button)),
+                            button >= 0 && button < 4 ? kDefaults[button] : TabletAction::None);
+}
+
+// No hay forma de preguntar cuántos botones tiene un lápiz: se anotan al apretarlos (upper, lower, eraserTip).
+inline bool penButtonSeen(const QString& button) {
+    return readAppSetting(QStringLiteral("tablet/seen/") + button, false).toBool()
+        || readAppSetting(QStringLiteral("tablet/%1Action").arg(button)).isValid();
+}
+
+inline void notePenButton(const QString& button) {
+    if (!penButtonSeen(button))
+        writeAppSetting(QStringLiteral("tablet/seen/") + button, true);
+}
+
 inline void removeAppSetting(const QString& key) {
     appSettings()->remove(key);
 }

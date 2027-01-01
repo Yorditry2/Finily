@@ -286,6 +286,13 @@ QRectF EditorForm::tileRect(int row, int tile) const {
     return {r.left() + (tile % kTileCols) * (w + kTileGap), r.top() + (tile / kTileCols) * (kTileH + kTileGap), w, kTileH};
 }
 
+QRectF EditorForm::numberRect(int row, int number) const {
+    const QRectF r = m_rects.at(row);
+    const int count = int(m_rows.at(row).options.size());
+    const qreal step = std::min(44.0, (r.width() - 120.0) / std::max(1, count));
+    return {r.right() - 16.0 - (count - number) * step + (step - 36.0), r.center().y() - 17.0, 36.0, 34.0};
+}
+
 QRectF EditorForm::photoRect(int row, int part) const {
     const QRectF r = m_rects.at(row);
     const QFontMetricsF fm(editorFont(15.0, QFont::Medium));
@@ -345,7 +352,7 @@ void EditorForm::paintContent(QPainter& p, const QRectF& visible) {
         p.setOpacity(alpha);
         if (grouped(i)) {
             const bool tappable = row.kind == EditorFormRow::Check || row.kind == EditorFormRow::Link
-                || row.kind == EditorFormRow::Action
+                || row.kind == EditorFormRow::Action || row.kind == EditorFormRow::Pick
                 || row.kind == EditorFormRow::Switch;
             if (tappable && m_hover == i) {
                 QPainterPath path;
@@ -438,6 +445,28 @@ void EditorForm::paintContent(QPainter& p, const QRectF& visible) {
             paintUiIcon(&p, QRectF(in.right() - 13.0, r.center().y() - 6.5, 13.0, 13.0), QStringLiteral("chevR"),
                         m_pal.text2);
             break;
+        case EditorFormRow::Pick: {
+            rowText(in.adjusted(0.0, 0.0, -in.width() * 0.45, 0.0));
+            rightText(in.right() - 20.0);
+            p.setPen(QPen(m_pal.text2, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            p.setBrush(Qt::NoBrush);
+            const QPointF c(in.right() - 6.0, r.center().y());
+            for (const qreal way : {-1.0, 1.0})
+                p.drawPolyline(QPolygonF{c + QPointF(-3.5, way * 2.5), c + QPointF(0.0, way * 6.0), c + QPointF(3.5, way * 2.5)});
+            break;
+        }
+        case EditorFormRow::Numbers:
+            rowText(in.adjusted(0.0, 0.0, numberRect(i, 0).left() - in.right() - 12.0, 0.0));
+            p.setFont(editorTabularFont(14.0, QFont::DemiBold));
+            for (int n = 0; n < row.options.size(); ++n) {
+                const bool on = n == row.index;
+                p.setPen(Qt::NoPen);
+                p.setBrush(on ? m_pal.selectionBlue : (m_hover == i + kTileBase * (n + 1) ? m_pal.fill2 : m_pal.fill1));
+                p.drawRoundedRect(numberRect(i, n), 10.0, 10.0);
+                p.setPen(on ? QColor(Qt::white) : m_pal.text2);
+                p.drawText(numberRect(i, n), Qt::AlignCenter, row.options.at(n));
+            }
+            break;
         case EditorFormRow::Slider:
             rowText(in.adjusted(0.0, 0.0, -in.width() * 0.6, 0.0));
             rightText(in.right());
@@ -503,7 +532,13 @@ int EditorForm::itemAt(const QPointF& pos) const {
         case EditorFormRow::Switch:
         case EditorFormRow::Link:
         case EditorFormRow::Action:
+        case EditorFormRow::Pick:
             return i;
+        case EditorFormRow::Numbers:
+            for (int n = 0; n < row.options.size(); ++n)
+                if (numberRect(i, n).adjusted(-4.0, -8.0, 4.0, 8.0).contains(pos))
+                    return i + kTileBase * (n + 1);
+            return -1;
         case EditorFormRow::Key:
             return row.id.isEmpty() ? -1 : i;
         case EditorFormRow::Photo:

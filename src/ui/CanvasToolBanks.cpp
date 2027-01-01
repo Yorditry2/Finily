@@ -403,15 +403,6 @@ void CanvasWidget::loadToolBanksAndSettings() {
         m_pressureProfile = PressureProfile::Custom;
         m_pressureCurve = *custom;
     }
-    double loadedPressure =
-        settings->value(QStringLiteral("ink/pressureSensitivity"), kPressurePresetValues[1]).toDouble();
-    if (!isFinite(loadedPressure) || loadedPressure < kPressurePresetValues[0] - 1e-3) {
-        // Migración de versiones anteriores donde "Trazo uniforme" guardaba 0.0:
-        // el selector actual (Suave/Normal/Firme) ya no permite 0.0 y mostraba "Suave" con presión desactivada.
-        loadedPressure = kPressurePresetValues[1];
-        settings->setValue(QStringLiteral("ink/pressureSensitivity"), loadedPressure);
-    }
-    m_pressureSensitivity = std::clamp(loadedPressure, 0.0, 1.0);
     m_highlighterOpacity =
         std::clamp(settings->value(QStringLiteral("ink/highlighterOpacity"), 0.35).toDouble(), 0.15, 0.90);
 

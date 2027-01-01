@@ -94,13 +94,6 @@ enum class PenTip : int {
 inline constexpr std::array<double, 3> kPressurePresetValues = {0.45, 0.78, 1.0};
 inline constexpr std::array<double, 3> kStabilizerPresetValues = {0.15, 0.42, 0.78};
 
-inline int pressurePresetIndex(double sensitivity) {
-    if (sensitivity <= 0.60)
-        return 0;
-    if (sensitivity <= 0.90)
-        return 1;
-    return 2;
-}
 
 inline int stabilizerPresetIndex(double stabilizer) {
     if (stabilizer <= 0.28)

@@ -10,6 +10,7 @@
 #include "ui/home/HomeTheme.h"
 #include "ui/AudienceView.h"
 #include "ui/CanvasWidget.h"
+#include "ui/WacomPadListener.h"
 #include "ui/CanvasWidgetInternal.h"
 #include <QThreadPool>
 #include "ui/FloatingToolbar.h"
@@ -3668,7 +3669,7 @@ private slots:
         QVERIFY(!homephoto::exists() && !homephoto::active());
     }
 
-    // Con Ajustes abierto, apretar un botón del lápiz o de la tableta abre justo ese; los que no se tienen no salen.
+    // Con Ajustes abierto, apretar un botón del lápiz o de la tableta elige justo ese; los que no se tienen no salen.
     void settingsFindThePressedButton() {
         const ScopedTestPaths paths;
         CanvasWidget c;
@@ -3680,24 +3681,86 @@ private slots:
         window.show();
         settings.openSection(QStringLiteral("lapiz"));
         auto* form = settings.findChild<EditorForm*>();
-        QVERIFY(form && form->rowRect(QStringLiteral("upper")).isEmpty() && form->rowRect(QStringLiteral("pad1")).isEmpty());
+        const auto shown = [&](const char* id) { return !form->rowRect(QString::fromLatin1(id)).isEmpty(); };
+        QVERIFY(form && !shown("penButtons") && !shown("padButtons") && !shown("action") && shown("smooth"));
         const QPointingDevice pen(QStringLiteral("lápiz"), 77, QInputDevice::DeviceType::Stylus, QPointingDevice::PointerType::Pen,
                                   QInputDevice::Capability::Pressure, 1, 3);
-        const auto press = [&](Qt::MouseButton button) {
-            QTabletEvent down(QEvent::TabletPress, &pen, {50, 50}, {50, 50}, 0, 0, 0, 0, 0, 0, Qt::NoModifier, button, button);
-            QCoreApplication::sendEvent(form, &down);
-            QTabletEvent up(QEvent::TabletRelease, &pen, {50, 50}, {50, 50}, 0, 0, 0, 0, 0, 0, Qt::NoModifier, button, Qt::NoButton);
-            QCoreApplication::sendEvent(form, &up);
+        QTabletEvent down(QEvent::TabletPress, &pen, {50, 50}, {50, 50}, 0, 0, 0, 0, 0, 0, Qt::NoModifier, Qt::RightButton, Qt::RightButton);
+        QCoreApplication::sendEvent(form, &down);
+        QTabletEvent up(QEvent::TabletRelease, &pen, {50, 50}, {50, 50}, 0, 0, 0, 0, 0, 0, Qt::NoModifier, Qt::RightButton, Qt::NoButton);
+        QCoreApplication::sendEvent(form, &up);
+        QVERIFY(shown("penButtons") && shown("action") && !shown("padButtons"));
+
+        const auto choose = [&](TabletAction action) {
+            emit form->tapped(QStringLiteral("action"));
+            auto* menu = settings.findChild<EditorDropdownMenu*>();
+            QVERIFY(menu->isVisible());
+            const int at = action == TabletAction::Undo ? 0 : 1; // los dos primeros del menú
+            const QPointF pos(60.0, 7.0 + tokens::size::MenuRow * (at + 0.5));
+            QMouseEvent click(QEvent::MouseButtonRelease, pos, menu->mapToGlobal(pos), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(menu, &click);
+            QVERIFY(!menu->isVisible());
         };
-        const QString anAction = QStringLiteral("act%1").arg(int(TabletAction::Undo));
-        press(Qt::RightButton);
-        QVERIFY(!form->rowRect(anAction).isEmpty());
-        QVERIFY(settings.goBack());
-        QVERIFY(!form->rowRect(QStringLiteral("upper")).isEmpty() && form->rowRect(QStringLiteral("lower")).isEmpty());
-        settings.pressedButton(QStringLiteral("pad1"));
-        QVERIFY(!form->rowRect(anAction).isEmpty());
-        QVERIFY(settings.goBack());
-        QVERIFY(!form->rowRect(QStringLiteral("pad1")).isEmpty() && form->rowRect(QStringLiteral("pad0")).isEmpty());
+        choose(TabletAction::Undo);
+        QCOMPARE(c.stylusUpperAction(), TabletAction::Undo);
+        settings.pressedButton(QStringLiteral("pad5"));
+        QVERIFY(shown("padButtons"));
+        QCOMPARE(padButtonAction(5), TabletAction::None);
+        choose(TabletAction::Redo);
+        QCOMPARE(padButtonAction(5), TabletAction::Redo);
+        emit form->tapped(QStringLiteral("action"));
+        QVERIFY(settings.goBack() && !settings.goBack()); // Escape cierra antes el menú
+    }
+
+    // La Wacom Intuos BT anuncia primero un botón del lápiz: el 1 de la tableta salía como el 2 y el 4 no hacía nada.
+    void padButtonsSkipThePenOne() {
+        QCOMPARE(padButtonNumbers({0x14b, 0x100, 0x101, 0x102, 0x103}), (QVector<int>{-1, 0, 1, 2, 3}));
+        QCOMPARE(padButtonNumbers({0x130, 0x131, 0x100, 0x101}), (QVector<int>{2, 3, 0, 1}));
+    }
+
+    // Un toque cambia de herramienta; mantener el botón o usarla con él apretado la presta y al soltar vuelve la de antes.
+    void heldButtonLendsTheTool() {
+        const ScopedTestPaths paths;
+        CanvasWidget c;
+        c.resize(800, 600);
+        c.show();
+        c.newDocument();
+        c.setStylusUpperAction(TabletAction::Eraser);
+        static const QPointingDevice pen(QStringLiteral("pen"), 0xF8, QInputDevice::DeviceType::Stylus, QPointingDevice::PointerType::Pen,
+                                         QPointingDevice::Capability::Position | QInputDevice::Capability::Pressure, 1, 3);
+        const auto send = [&](QEvent::Type type, double pressure, Qt::MouseButton changed, Qt::MouseButtons down) {
+            QTabletEvent e(type, &pen, {300, 300}, {300, 300}, pressure, 0, 0, 0, 0, 0, Qt::NoModifier, changed, down);
+            QApplication::sendEvent(&c, &e);
+        };
+        const auto press = [&] { send(QEvent::TabletPress, 0.0, Qt::RightButton, Qt::RightButton); };
+        const auto release = [&] { send(QEvent::TabletRelease, 0.0, Qt::RightButton, Qt::NoButton); };
+        c.setTool(ToolType::Pen);
+        press();
+        release();
+        QCOMPARE(c.tool(), ToolType::Eraser); // un toque
+        c.setTool(ToolType::Pen);
+        press();
+        QTest::qWait(560);
+        QCOMPARE(c.tool(), ToolType::Eraser);
+        release();
+        QCOMPARE(c.tool(), ToolType::Pen); // mantenido
+        press();
+        send(QEvent::TabletPress, 0.6, Qt::LeftButton, Qt::LeftButton | Qt::RightButton);
+        send(QEvent::TabletMove, 0.6, Qt::NoButton, Qt::LeftButton | Qt::RightButton);
+        send(QEvent::TabletRelease, 0.0, Qt::LeftButton, Qt::RightButton);
+        QCOMPARE(c.tool(), ToolType::Eraser);
+        release();
+        QCOMPARE(c.tool(), ToolType::Pen); // usado
+
+        c.setTool(ToolType::Hand); // la tableta
+        c.beginHeldTool(ToolType::Pen);
+        c.endHeldTool();
+        QCOMPARE(c.tool(), ToolType::Hand);
+        c.setTool(ToolType::Lasso);
+        c.beginHeldTool(ToolType::Pen);
+        QTest::qWait(520);
+        c.endHeldTool();
+        QCOMPARE(c.tool(), ToolType::Lasso); // lo elegido no se pierde
     }
 
     void exportPicksPagesAndName() {

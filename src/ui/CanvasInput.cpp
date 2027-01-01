@@ -199,6 +199,8 @@ void CanvasWidget::beginInput(const QPointF& screenPos,
     if (m_mode != InteractionMode::None) {
         return;
     }
+    if (m_heldTool)
+        m_heldTool->used = true;
     if (m_pullBack && m_pullBack->state() == QAbstractAnimation::Running)
         m_pullBack->setCurrentTime(m_pullBack->duration()); // la hoja no se mueve bajo el lápiz
     if (m_zoomAnimation->state() == QAbstractAnimation::Running) {

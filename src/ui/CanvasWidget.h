@@ -332,6 +332,9 @@ public:
 
     TabletAction stylusLowerAction() const { return m_stylusLowerAction; }
     void setStylusLowerAction(TabletAction action);
+    // Un botón acaba de cambiar de herramienta: si se mantiene apretado o se usa así, al soltarlo vuelve la de antes.
+    void beginHeldTool(ToolType before);
+    void endHeldTool();
     TabletAction stylusUpperAction() const { return m_stylusUpperAction; }
     void setStylusUpperAction(TabletAction action);
     bool stylusEraserTipEnabled() const { return m_stylusEraserTipEnabled; }
@@ -514,7 +517,6 @@ public:
     void setRefineStrokeOnRelease(bool enabled);
     void setDownstrokeContrast(bool enabled);
     void setHighlighterOpacity(double opacity);     // [0.10, 0.70]
-    void setPressureSensitivity(double sensitivity);// [0.0, 1.0]
     void setPressureProfile(PressureProfile profile);
     // Aplica la curva de la calibración guiada y fija el perfil a Custom.
     void setPressureCurve(const PressureCurve& curve);
@@ -1001,6 +1003,14 @@ private:
     ToolType m_lastWriteTool = ToolType::Pen;
     bool m_swapPenButtons = false;
     Qt::MouseButtons m_lastTabletButtons = Qt::NoButton;
+    struct HeldTool {
+        ToolType before;
+        ToolType now;
+        QElapsedTimer since;
+        bool used = false;
+        Qt::MouseButton penButton = Qt::NoButton; // ninguno: es de la tableta
+    };
+    std::optional<HeldTool> m_heldTool;
     ShapeKind m_shapeKind = ShapeKind::Triangle;
     int m_triangleVariant = 0; // 0 libre, 1 isósceles, 2 rectángulo, 3 equilátero
     int m_polygonSides = 6;    // lados del polígono regular (herramienta Figuras > Polígono)

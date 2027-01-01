@@ -62,6 +62,8 @@ bool CanvasWidget::eventFilter(QObject* watched, QEvent* event) {
             m_holdEraseUpper = false;
             m_holdEraseLower = false;
             m_lastTabletButtons = Qt::NoButton;
+            if (m_heldTool && m_heldTool->penButton != Qt::NoButton)
+                endHeldTool();
             clearPenCursor();
             clearEraserCursor();
             updateCursorShape();
@@ -163,10 +165,21 @@ void CanvasWidget::tabletEvent(QTabletEvent* event) {
                 ? leftDown
                 : (allowPressStart || allowPendingStart || allowLiftRetouch));
 
-    auto handleButtonTrigger = [&](TabletAction action) -> bool {
+    if (newlyPressedUpper)
+        notePenButton(QStringLiteral("upper"));
+    if (newlyPressedLower)
+        notePenButton(QStringLiteral("lower"));
+    if (m_heldTool && m_heldTool->penButton != Qt::NoButton && !curTip && !prevTip
+        && !effectiveBtns.testFlag(m_heldTool->penButton))
+        endHeldTool();
+    auto handleButtonTrigger = [&](TabletAction action, Qt::MouseButton button) -> bool {
         if (action == TabletAction::None || action == TabletAction::HoldEraser)
             return false;
+        const ToolType before = m_tool;
         executeTabletAction(action, event->position());
+        beginHeldTool(before);
+        if (m_heldTool)
+            m_heldTool->penButton = button;
         return true;
     };
 
@@ -184,9 +197,9 @@ void CanvasWidget::tabletEvent(QTabletEvent* event) {
 
     if (!prevTip && !curTip) {
         if (event->type() != QEvent::TabletRelease) {
-            if (newlyPressedUpper && handleButtonTrigger(m_stylusUpperAction))
+            if (newlyPressedUpper && handleButtonTrigger(m_stylusUpperAction, upperBtn))
                 return;
-            if (newlyPressedLower && handleButtonTrigger(m_stylusLowerAction))
+            if (newlyPressedLower && handleButtonTrigger(m_stylusLowerAction, lowerBtn))
                 return;
         }
         if (inkTool && reportsPressure) {
@@ -926,6 +939,8 @@ void CanvasWidget::focusOutEvent(QFocusEvent* event) {
     m_holdEraseUpper = false;
     m_holdEraseLower = false;
     m_lastTabletButtons = Qt::NoButton;
+    if (m_heldTool && m_heldTool->penButton != Qt::NoButton)
+        endHeldTool();
     clearPenCursor();
     clearEraserCursor();
     updateCursorShape();
@@ -1020,6 +1035,8 @@ void CanvasWidget::leaveEvent(QEvent* event) {
     m_holdEraseUpper = false;
     m_holdEraseLower = false;
     m_lastTabletButtons = Qt::NoButton;
+    if (m_heldTool && m_heldTool->penButton != Qt::NoButton)
+        endHeldTool();
     clearPenCursor();
     clearEraserCursor();
     QWidget::leaveEvent(event);

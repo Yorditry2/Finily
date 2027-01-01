@@ -103,9 +103,9 @@ MainWindow::MainWindow() {
     setupHomeConnections();
     setupToolbarConnections();
     installShortcuts();
-    reloadPadActions();
     m_padListener = new WacomPadListener(this);
     connect(m_padListener, &WacomPadListener::buttonPressed, this, &MainWindow::onWacomPadButton);
+    connect(m_padListener, &WacomPadListener::buttonReleased, m_canvas, &CanvasWidget::endHeldTool);
     m_padListener->start();
     setupUpdateCallbacks();
 
@@ -303,7 +303,6 @@ void MainWindow::setupToolbarConnections() {
             m_homeScreen->recoverNotebooks();
     });
 #endif
-    connect(m_toolbar, &FloatingToolbar::padActionsChanged, this, &MainWindow::reloadPadActions);
 
     connect(m_toolbar, &FloatingToolbar::homeRequested, this, &MainWindow::saveAndShowHome);
 
@@ -1043,7 +1042,7 @@ void MainWindow::showHomePage() {
 }
 
 void MainWindow::onWacomPadButton(int buttonNumber) {
-    if (isActiveWindow() && buttonNumber >= 0 && buttonNumber < int(m_padActions.size()))
+    if (isActiveWindow())
         for (EditorSettingsModal* modal : findChildren<EditorSettingsModal*>())
             modal->pressedButton(QStringLiteral("pad%1").arg(buttonNumber));
     // Solo actúa en la página del editor (la biblioteca ignora el pad).
@@ -1053,20 +1052,9 @@ void MainWindow::onWacomPadButton(int buttonNumber) {
     if ((!isActiveWindow() && !(m_canvas && m_canvas->hasFocus()))
         || !m_canvas || !m_toolbar || m_toolbar->hasModalOpen())
         return;
-    if (buttonNumber >= 0 && buttonNumber < int(m_padActions.size()))
-        executeTabletAction(m_padActions[buttonNumber]);
-}
-
-void MainWindow::reloadPadActions() {
-    constexpr TabletAction defaults[4] = {
-        TabletAction::Undo,
-        TabletAction::Redo,
-        TabletAction::Lasso,
-        TabletAction::LastWriteTool,
-    };
-    for (int i = 0; i < 4; ++i) {
-        m_padActions[i] = tabletActionFrom(readAppSetting(QStringLiteral("tablet/padButton%1").arg(i)), defaults[i]);
-    }
+    const ToolType before = m_canvas->tool();
+    executeTabletAction(padButtonAction(buttonNumber));
+    m_canvas->beginHeldTool(before);
 }
 
 void MainWindow::executeTabletAction(TabletAction action, const QPointF& screenPos) {

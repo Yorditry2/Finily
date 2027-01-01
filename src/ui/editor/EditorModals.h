@@ -15,6 +15,7 @@ namespace finily {
 
 class CanvasWidget;
 class EditorColorPopover;
+class EditorDropdownMenu;
 class SettingsNav;
 
 bool calculatorInstalled(); // ¿está el componente que lee las operaciones?
@@ -28,12 +29,12 @@ public:
 
     // apariencia | lapiz | guias | puntero | rapida | marca | atajos | avanzado
     void openSection(const QString& section = QStringLiteral("apariencia"));
-    // Se apretó un botón del lápiz o de la tableta: queda anotado y, si se está en «Lápiz», se abre.
+    // Se apretó un botón del lápiz o de la tableta (lower, upper, eraserTip, pad0…): si se está en «Lápiz», queda elegido.
     void pressedButton(const QString& button);
     void syncFromCanvas(CanvasWidget* canvas);
     void setAtHome(bool atHome) { m_atHome = atHome; } // la de Inicio lleva sus colores
     void applyEditorTheme(bool dark) override;
-    bool goBack(); // sale de la lista de acciones de un botón; false si no estaba en ella
+    bool goBack(); // cierra lo que esté abierto encima o sale de una lista; false si no había nada
 
 signals:
     void openDocsModeChanged(int mode);
@@ -42,7 +43,6 @@ signals:
     void themeModeChanged(int mode); // 0 claro, 1 oscuro (ThemeLight/ThemeDark)
     void barDimmingChanged();
     void barsChanged(); // tamaño o fijadas
-    void padActionsChanged();
     void toolKeysChanged();
     void presentRequested();
     void message(const QString& text);
@@ -59,7 +59,8 @@ private:
     void rebuild(bool keepScroll = true);
     QVector<EditorFormRow> sectionRows() const;
     TabletAction buttonAction(const QString& button) const;
-    bool buttonSeen(const QString& button) const;
+    QString chosenButton() const; // el que se ve en la fila de abajo; vacío si no se conoce ninguno
+    void openActionMenu(bool others);
     void setButtonAction(const QString& button, TabletAction action);
     void onTapped(const QString& id);
     void onToggled(const QString& id, bool on);
@@ -71,13 +72,16 @@ private:
     QPointer<CanvasWidget> m_canvas;
     bool m_atHome = false;
     QString m_section = QStringLiteral("apariencia");
-    QString m_button; // botón del lápiz o de la tableta cuya acción se está eligiendo
+    QString m_button; // página abierta dentro de un tema
+    QString m_chosen; // botón del lápiz o de la tableta elegido
+    int m_padButtons = 0; // los que se sabe que tiene la tableta
     Qt::MouseButtons m_penButtons; // los del lápiz que siguen apretados
     int m_captureTool = -1; // herramienta que espera su tecla nueva
     SettingsNav* m_nav = nullptr;
     EditorForm* m_form = nullptr;
     EditorPillButton* m_backBtn = nullptr;
     EditorColorPopover* m_colors = nullptr;
+    EditorDropdownMenu* m_menu = nullptr;
 };
 
 } // namespace finily
