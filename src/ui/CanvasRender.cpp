@@ -1457,9 +1457,12 @@ void CanvasWidget::composeFrame(QPainter& p, const QRect& dirty) {
             m_liveInkPending = false;
         }
         // La predicción son solo 0..2 puntos extra: no se copia el trazo (O(1) por cuadro).
+        const QScreen* scr = screen();
+        const double rawHz = (scr && scr->refreshRate() > 20.0) ? scr->refreshRate() : 60.0;
+        const double predHorizonMs = tabletUi() ? 16.0 : std::clamp(900.0 / rawHz, 6.0, 14.0);
         const QVector<StrokePoint> predicted =
-            (m_tipPredictionEnabled && m_activeStroke.hasHardwarePressure && tabletUi())
-                ? predictedTipPoints(m_activeStroke, vp.zoom)
+            (m_tipPredictionEnabled && m_activeStroke.hasHardwarePressure)
+                ? predictedTipPoints(m_activeStroke, vp.zoom, predHorizonMs)
                 : QVector<StrokePoint>();
         if (m_activeStroke.tool == ToolType::Highlighter
             && (m_pdfHighlightLatched || !m_activePdfHighlightRects.isEmpty())) {

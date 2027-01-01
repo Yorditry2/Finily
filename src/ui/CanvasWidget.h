@@ -446,6 +446,7 @@ public:
     LineEnding lineEnding() const { return m_lineEnding; }
     double stabilizer() const { return m_stabilizer; }
     bool refineStrokeOnRelease() const { return m_refineStrokeOnRelease; }
+    bool lastStateChangeWasPlainStroke() const { return m_lastStateChangeWasPlainStroke; }
     bool downstrokeContrast() const { return m_downstrokeContrast; }
     double highlighterOpacity() const { return m_highlighterOpacity; }
     double pressureSensitivity() const { return m_pressureSensitivity; }
@@ -1271,6 +1272,7 @@ private:
     bool m_tabletPointerVisible = false;
     bool m_desktopPointerVisible = true;
     bool m_streamMode = false;
+    bool m_lastStateChangeWasPlainStroke = false;
     QRect m_lastShapeDirtyRect;
     QRect m_lastLassoDirtyRect;
 

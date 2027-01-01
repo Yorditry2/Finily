@@ -1850,6 +1850,20 @@ private slots:
         QVERIFY2(lightW < firmW * 0.65,
                  qPrintable(QString("fountain contrast too flat: light=%1 firm=%2").arg(lightW).arg(firmW)));
     }
+
+    void predictedTipScalesWithMonitorHorizon() {
+        Stroke pen;
+        pen.tool = ToolType::Pen;
+        pen.hasHardwarePressure = true;
+        for (int i = 0; i < 6; ++i)
+            pen.points.push_back({10.0 + i * 8.0, 30.0, 0.5, qint64(i) * 8, 0.0, 0.0});
+        const auto h9 = predictedTipPoints(pen, 1.0, 9.0);
+        const auto h16 = predictedTipPoints(pen, 1.0, 16.0);
+        QVERIFY(!h9.isEmpty() && !h16.isEmpty());
+        const double lastX = pen.points.back().x;
+        QVERIFY(h9.back().x > lastX);
+        QVERIFY(h9.back().x < h16.back().x);
+    }
 };
 
 QTEST_MAIN(TestInkAndLive)

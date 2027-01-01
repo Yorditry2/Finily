@@ -1033,8 +1033,7 @@ void CanvasWidget::updateCursorShape() {
     } else if (m_spaceHeld || m_tool == ToolType::Hand) {
         key.kind = 2;
     } else if (m_mode == InteractionMode::Draw && m_hasActiveStroke && m_tabletActive
-               && (m_cursorStyle == int(PointerStyle::Pencil)
-                   || m_cursorStyle == int(PointerStyle::Nib))) { // el dibujo de la punta taparía lo que se escribe
+               && m_cursorStyle == int(PointerStyle::Pencil)) { // el dibujo del lápiz taparía lo que se escribe
         key.kind = 8;
         key.color = m_color.rgba();
         key.darkSheet = isCurrentSheetDark();

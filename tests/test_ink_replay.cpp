@@ -509,7 +509,7 @@ ReplayResult replay(const QVector<StrokePoint>& raw, const ReplayOpts& o,
     res.live = stroke;
     res.lastFrame = frame;
     res.finalStroke = stroke;
-    if (res.finalStroke.tool == ToolType::Pen && res.finalStroke.tipStyle != int(PenTip::Ballpoint)
+    if (res.finalStroke.tool == ToolType::Pen
         && res.finalStroke.tipStyle != int(PenTip::Calligraphy))
         trimPenHooks(res.finalStroke, o.zoom);
     if (res.finalStroke.tool == ToolType::Pen && res.finalStroke.tipStyle == int(PenTip::Fountain))

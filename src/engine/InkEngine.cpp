@@ -332,13 +332,13 @@ LiquidShape liquidShapeRange(const Stroke& stroke, qsizetype startPoint,
         const double fast = sample.speed / (sample.speed + 0.7);
         double factor = 0.84;
         if (stroke.tool == ToolType::Ballpoint || stroke.tipStyle == int(PenTip::Ballpoint)) {
-            // Bolígrafo: monolínea 100% constante y pareja para ecuaciones, números y tablas.
-            factor = 0.84;
-            const double ballTaper = std::min(stroke.size * 0.75, total * 0.10);
+            // Bolígrafo: línea limpia y pareja con remates estilizados (sin puntas romas).
+            factor = 0.82;
+            const double ballTaper = std::min(stroke.size * 1.25, total * 0.14);
             if (ballTaper > 1e-6) {
                 const double edgeDist = std::min(distances[i], total - distances[i]);
                 const double t = std::clamp(edgeDist / ballTaper, 0.0, 1.0);
-                factor *= 0.88 + 0.12 * t * t * (3.0 - 2.0 * t);
+                factor *= 0.62 + 0.38 * t * t * (3.0 - 2.0 * t);
             }
         } else if (stroke.tipStyle == int(PenTip::Pencil)) {
             // Lápiz grafito: sensible a presión calibrada e inclinación (tilt).
@@ -384,9 +384,9 @@ LiquidShape liquidShapeRange(const Stroke& stroke, qsizetype startPoint,
                 const double rawP = std::clamp(
                     profiledPressure(sample.point.pressure, stroke.pressureProfile, stroke.pressureCurve),
                     0.0, 1.0);
-                const double speedFactor = 1.0 - 0.14 * fast;
-                // Rango expresivo real: entradas/subidas ligeras finas y nítidas, bajadas firmes.
-                const double dynamic = 0.24 + 1.00 * std::pow(rawP, 1.15);
+                const double speedFactor = 1.0 - 0.15 * fast;
+                // Ligera al rozar y firme al apoyar: ágil como pluma real / OpenBoard.
+                const double dynamic = 0.16 + 1.04 * std::pow(rawP, 1.35);
                 factor = pressureMix(0.94, dynamic,
                                      std::clamp(stroke.pressureSensitivity, 0.0, 1.0))
                        * speedFactor;
@@ -398,11 +398,11 @@ LiquidShape liquidShapeRange(const Stroke& stroke, qsizetype startPoint,
             double profileMul = 1.0;
             if (entryTaper > 1e-6) {
                 const double ts = std::clamp(distances[i] / entryTaper, 0.0, 1.0);
-                profileMul = std::min(profileMul, 0.38 + 0.62 * ts * ts * (3.0 - 2.0 * ts));
+                profileMul = std::min(profileMul, 0.32 + 0.68 * ts * ts * (3.0 - 2.0 * ts));
             }
             if (exitTaper > 1e-6) {
                 const double te = std::clamp((total - distances[i]) / exitTaper, 0.0, 1.0);
-                profileMul = std::min(profileMul, 0.28 + 0.72 * te * te * (3.0 - 2.0 * te));
+                profileMul = std::min(profileMul, 0.24 + 0.76 * te * te * (3.0 - 2.0 * te));
             }
             factor *= profileMul;
             if (hasFlickTail && (total - distances[i]) <= tailZone && sample.point.pressure < 0.22) {
@@ -434,7 +434,7 @@ LiquidShape liquidShapeRange(const Stroke& stroke, qsizetype startPoint,
     if (radii.size() > 2) {
         const bool isChalk = (stroke.tool == ToolType::Pen && stroke.tipStyle == int(PenTip::Chalk));
         const double sigma = isChalk ? std::clamp(stroke.size * 0.25, 0.2, 0.75)
-                                     : std::clamp(stroke.size * 0.65, 0.25, 3.0);
+                                     : std::clamp(stroke.size * 0.35, 0.18, 1.8);
         const double cutoff = sigma * 2.2;
         const double invTwoSigmaSq = 0.5 / (sigma * sigma);
         constexpr qsizetype kMaxHalfSteps = 48;
@@ -1108,7 +1108,7 @@ bool isUniformMouseInk(const Stroke& s) {
 
 QPen uniformMousePen(const Stroke& stroke, double zoom) {
     const double widthFactor =
-        (stroke.tool == ToolType::Ballpoint || stroke.tipStyle == int(PenTip::Ballpoint)) ? 0.84 : 0.94;
+        (stroke.tool == ToolType::Ballpoint || stroke.tipStyle == int(PenTip::Ballpoint)) ? 0.82 : 0.94;
     const double w = std::max(0.85 / std::max(zoom, 1e-4), stroke.size * widthFactor);
     return QPen(stroke.color, w, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
 }

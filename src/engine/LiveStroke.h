@@ -11,7 +11,7 @@ namespace finily {
 // paradas en seco con 1-2 muestras), reducido al 70% a velocidad alta y limitado a
 // clamp(velocidad*horizonte*1.25, 6, 24) px de pantalla. Solo se usa al
 // dibujar en pantalla; nunca se guarda en el trazo ni requiere copiarlo.
-QVector<StrokePoint> predictedTipPoints(const Stroke& stroke, double zoom);
+QVector<StrokePoint> predictedTipPoints(const Stroke& stroke, double zoom, double horizonMs = 16.0);
 // Último de los puntos anteriores (o nullopt si no se predice).
 std::optional<StrokePoint> predictTip(const Stroke& stroke, double zoom);
 // Región (en coordenadas del mundo) que cambia al llegar un punto nuevo:

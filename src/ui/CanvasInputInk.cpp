@@ -36,7 +36,7 @@
 namespace finily {
 namespace {
 
-constexpr std::array<double, 3> kSteadinessSigmaWorld = {0.85, 1.35, 2.25};
+constexpr std::array<double, 3> kSteadinessSigmaWorld = {0.42, 1.05, 2.00};
 constexpr std::array<double, 3> kMouseSteadinessSigmaPx = {2.4, 4.8, 8.0};
 constexpr double kMouseMinStepPx = 2.2;
 
@@ -133,10 +133,11 @@ void CanvasWidget::beginFreehandStroke(const QPointF& world,
     m_inkPendingDirty = {};
     m_holdSnappedToShape = false;
     m_stabilizerFilter->reset();
-    m_stabilizerFilter->setStrength(m_stabilizer > 0.0 ? VelocityGaussianStabilizer::kNoiseOnlyStrength : 0.0);
+    const int presetIdx = stabilizerPresetIndex(m_stabilizer);
+    const bool useOneEuro = m_stabilizer > 0.0 && (!hardware || presetIdx > 0);
+    m_stabilizerFilter->setStrength(useOneEuro ? VelocityGaussianStabilizer::kNoiseOnlyStrength : 0.0);
     m_liveInk.reset(m_liveInkLayer);
     const double zoom = m_doc.viewport().zoom;
-    const int presetIdx = stabilizerPresetIndex(m_stabilizer);
     const double sigmaScreen = hardware
         ? kSteadinessSigmaWorld[size_t(presetIdx)]
         : kMouseSteadinessSigmaPx[size_t(presetIdx)];

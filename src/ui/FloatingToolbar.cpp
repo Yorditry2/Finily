@@ -1134,6 +1134,15 @@ void FloatingToolbar::refreshFromCanvas() {
     if (!m_canvas)
         return;
 
+    if (m_canvas->lastStateChangeWasPlainStroke() && !m_presentMode
+        && m_optionsBar->tool() == m_canvas->tool()) {
+        if (m_stepsPanel && m_stepsPanel->isVisible())
+            m_stepsPanel->syncFromCanvas();
+        if (m_pagesViewer && m_pagesViewer->isVisible())
+            m_pagesViewer->syncActivePageOnly();
+        return;
+    }
+
     if (m_cachedThemeMode < 0 || !m_themeSettingTimer.isValid() || m_themeSettingTimer.elapsed() >= 1500) {
         m_cachedThemeMode = savedThemeMode();
         m_themeSettingTimer.restart();

@@ -194,11 +194,12 @@ qsizetype hookStart(const QVector<StrokePoint>& pts, double maxHook, double tota
 
 } // namespace
 
-QVector<StrokePoint> predictedTipPoints(const Stroke& stroke, double zoom) {
+QVector<StrokePoint> predictedTipPoints(const Stroke& stroke, double zoom, double horizonMs) {
     QVector<StrokePoint> out;
     if (!predictable(stroke) || zoom <= 0.0) {
         return out;
     }
+    const double horizon = std::clamp(horizonMs, 4.0, 20.0);
     const auto& pts = stroke.points;
     const qsizetype n = pts.size();
     const auto& last = pts.back();
@@ -273,7 +274,7 @@ QVector<StrokePoint> predictedTipPoints(const Stroke& stroke, double zoom) {
     // Aceleración sostenida (la velocidad crece a lo largo del horizonte): la velocidad reciente
     // y la fracción de horizonte van por detrás, así que se relajan (no hay riesgo de parada).
     const double accelAlong = (ax * vx + ay * vy) / std::max(speed, 1e-9);
-    const double accelGain = smooth01((accelAlong * kHorizonMs / std::max(speed, 1e-9) - 0.10) / 0.40);
+    const double accelGain = smooth01((accelAlong * horizon / std::max(speed, 1e-9) - 0.10) / 0.40);
     const double bound = kRecentSlack * (1.0 + kAccelBoundGain * accelGain)
                          * std::max(vRecent, std::min(vLastInt * 2.0, vRecent * 1.5));
     const double boundScale = std::clamp(bound / speed, 0.0, 1.0);
@@ -302,8 +303,8 @@ QVector<StrokePoint> predictedTipPoints(const Stroke& stroke, double zoom) {
         return out;
     }
     // Frenado: velocidad al final del horizonte frente a la actual (proyectada sobre la dirección).
-    const double hx = vx + ax * kHorizonMs;
-    const double hy = vy + ay * kHorizonMs;
+    const double hx = vx + ax * horizon;
+    const double hy = vy + ay * horizon;
     const double ratio = (hx * vx + hy * vy) / (speed * speed);
     if (ratio <= 0.5) {
         return out; // desacelera fuerte o invierte: no se predice (evita rebasar la parada)
@@ -312,14 +313,14 @@ QVector<StrokePoint> predictedTipPoints(const Stroke& stroke, double zoom) {
     // Poca velocidad: se desvanece la predicción para no temblar al arrancar/parar.
     damp *= smooth01((screenSpeed - kMinSpeedPxMs) / 0.20);
     // Curvas cerradas: giro previsto durante el horizonte (rad).
-    const double turn = std::abs(vx * ay - vy * ax) / (speed * speed) * kHorizonMs;
+    const double turn = std::abs(vx * ay - vy * ax) / (speed * speed) * horizon;
     damp *= 1.0 - smooth01((turn - 0.30) / 0.70);
     if (damp <= 0.0) {
         return out;
     }
     // Distancia máxima (mundo): escala con la velocidad (lo que recorre el lápiz en un horizonte,
     // con holgura) entre kCapMinPx y kCapMaxPx de pantalla; ya no depende del grosor.
-    const double cap = std::clamp(screenSpeed * kHorizonMs * 1.25, kCapMinPx, kCapMaxPx) / zoom;
+    const double cap = std::clamp(screenSpeed * horizon * 1.25, kCapMinPx, kCapMaxPx) / zoom;
     auto at = [&](double tau) {
         return QPointF(vx * tau + 0.5 * ax * tau * tau, vy * tau + 0.5 * ay * tau * tau);
     };
@@ -334,13 +335,13 @@ QVector<StrokePoint> predictedTipPoints(const Stroke& stroke, double zoom) {
         peak = std::max(peak, pts[i].pressure);
     if (peak > 0.0)
         damp *= smooth01((last.pressure / peak - kLiftLo) / (kLiftHi - kLiftLo));
-    QPointF end = at(kHorizonMs) * damp;
+    QPointF end = at(horizon) * damp;
     const double len = std::hypot(end.x(), end.y());
     if (len * zoom < 0.5) {
         return out;
     }
     const double scale = len > cap ? cap / len : 1.0;
-    for (const double tau : {kHorizonMs * 0.5, kHorizonMs}) {
+    for (const double tau : {horizon * 0.5, horizon}) {
         const QPointF d = at(tau) * (damp * scale);
         StrokePoint p = last;
         p.x += d.x();

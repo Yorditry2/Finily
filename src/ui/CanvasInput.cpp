@@ -700,6 +700,7 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
 
     bool documentChanged = false;
     bool skipFullRepaint = false;
+    bool plainStrokeCommit = false;
     const double zoom = m_doc.viewport().zoom;
     const QPointF world = screenToWorld(screenPos);
 
@@ -1067,7 +1068,6 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
             }
         }
         if ((m_activeStroke.tool == ToolType::Pen || m_activeStroke.tool == ToolType::Ballpoint)
-            && m_activeStroke.tipStyle != int(PenTip::Ballpoint)
             && m_activeStroke.tipStyle != int(PenTip::Calligraphy)) {
             trimPenHooks(m_activeStroke, zoom);
         }
@@ -1076,6 +1076,7 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
             taperPenFlick(m_activeStroke, zoom);
         }
         if (m_refineStrokeOnRelease && !m_holdSnappedToShape
+            && (!m_activeStroke.hasHardwarePressure || stabilizerPresetIndex(m_stabilizer) > 0)
             && (m_activeStroke.tool == ToolType::Pen || m_activeStroke.tool == ToolType::Ballpoint)) {
             refineStrokePreservingCorners(m_activeStroke, zoom);
         }
@@ -1121,6 +1122,8 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
             return;
         }
         documentChanged = true;
+        const bool hadUndo = m_doc.canUndo();
+        const bool hadRedo = m_doc.canRedo();
         m_doc.appendStrokeWithUndo(m_activeStroke);
         if (m_hwConfig.autoEnabled && !m_holdSnappedToShape && m_hwAutoTimer
             && (m_activeStroke.tool == ToolType::Pen || m_activeStroke.tool == ToolType::Ballpoint)) {
@@ -1157,6 +1160,9 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
         }
         m_hasActiveStroke = false;
         skipFullRepaint = appendStrokeToStaticCache(m_activeStroke);
+        plainStrokeCommit = skipFullRepaint && !m_holdSnappedToShape
+            && hadUndo == m_doc.canUndo() && hadRedo == m_doc.canRedo()
+            && !hasSelection() && !m_textEditor;
         m_lastLiveDirtyRect = {};
         if (!skipFullRepaint)
             invalidateStaticCache();
@@ -1175,7 +1181,9 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
     if (documentChanged) {
         saveAutosave();
     }
+    m_lastStateChangeWasPlainStroke = plainStrokeCommit;
     emit stateChanged();
+    m_lastStateChangeWasPlainStroke = false;
     if (!skipFullRepaint)
         update();
 }
