@@ -164,8 +164,7 @@ void CanvasWidget::updatePenCursor(const QPointF& world, bool visible) {
     }
     const Viewport& vp = m_doc.viewport();
     const QPointF tip = world * vp.zoom + QPointF(vp.x, vp.y);
-    static constexpr double kScale[3] = {0.75, 1.0, 1.5};
-    const double sc = kScale[std::clamp(m_cursorSize, 0, 2)];
+    const double sc = m_cursorSize / 100.0;
     const int pad = int(std::ceil(std::max(36.0 * sc, 16.0 * laserScale()))) + 6;
     const QRect dirty = QRectF(tip.x() - pad, tip.y() - pad, pad * 2.0, pad * 2.0)
         .toAlignedRect()

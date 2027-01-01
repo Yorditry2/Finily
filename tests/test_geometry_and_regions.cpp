@@ -780,11 +780,22 @@ private slots:
             const QPointF d = perp.point - QPointF(50, 50);
             QVERIFY(std::abs(d.x() * 100.0 + d.y() * 100.0) < 1e-4);
 
-            const SmartGuideOptions noOrtho{true, true, false, false};
+            SmartGuideOptions noOrtho{true, true, false, false};
+            noOrtho.parallelGuides = false;
             const SnapResult rawPerp =
                 snapPointWithGuides(QPointF(-18, 122), QPointF(50, 50), shapes, {}, 1.0, noOrtho);
             QCOMPARE(rawPerp.point, QPointF(-18, 122));
             QVERIFY(rawPerp.guides.isEmpty());
+
+            // «Enderezar» y «Paralelas y perpendiculares» se apagan por separado.
+            SmartGuideOptions onlyStraight{true, false, true, false};
+            onlyStraight.parallelGuides = false;
+            QCOMPARE(snapPointWithGuides(QPointF(-18, 119), QPointF(50, 50), shapes, {}, 1.0, onlyStraight).guides.size(), 1);
+            QCOMPARE(snapPointWithGuides(QPointF(150, 52), QPointF(50, 50), shapes, {}, 1.0, onlyStraight).point.y(), 50.0);
+            const SmartGuideOptions onlyParallel{true, false, false, false};
+            const ShapeItem tilted = test::makeShape(ShapeKind::Line, {QPointF(0, 0), QPointF(100, 30)});
+            QCOMPARE(snapPointWithGuides(QPointF(150, 202), QPointF(50, 200), {tilted}, {}, 1.0, onlyParallel).point, QPointF(150, 202));
+            QVERIFY(!snapPointWithGuides(QPointF(150, 231), QPointF(50, 200), {tilted}, {}, 1.0, onlyParallel).guides.isEmpty());
         }
 
         // 3. alignXY: aligns X/Y with distant vertices and self handles when enabled.
@@ -795,7 +806,8 @@ private slots:
             QVERIFY(!aligned.contact);
             QCOMPARE(aligned.point.x(), 200.0);
 
-            const SmartGuideOptions noAlign{true, false, false, false};
+            SmartGuideOptions noAlign{true, false, false, false};
+            noAlign.parallelGuides = false;
             const SnapResult raw =
                 snapPointWithGuides(QPointF(202, 300), std::nullopt, shapes, {}, 1.0, noAlign);
             QCOMPARE(raw.point, QPointF(202, 300));

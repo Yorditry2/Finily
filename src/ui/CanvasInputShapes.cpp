@@ -492,7 +492,7 @@ void CanvasWidget::moveShapeEdit(const QPointF& world, Qt::KeyboardModifiers mod
             const QPointF from = m_shapeDragStartWorld - center, to = world - center;
             double angle = std::atan2(to.y(), to.x()) - std::atan2(from.y(), from.x());
             m_activeGuides.clear();
-            if (m_smartGuidesEnabled && !bypass)
+            if (m_smartGuidesEnabled && m_smartGuideOptions.orthoPerpGuides && !bypass)
                 angle = steadyTurn(*shape, angle, std::numbers::pi / 12.0, qDegreesToRadians(2.5));
             QVector<Stroke> none;
             rotateSelection(none, shapes, {}, {shape->id}, center, angle);

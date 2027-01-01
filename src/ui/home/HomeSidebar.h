@@ -17,6 +17,7 @@ namespace finily {
 class SidebarBrandBadge;
 class SidebarNavRow;
 class SidebarSection;
+class SidebarGearButton;
 class SidebarUpdateButton;
 class UpdateBanner;
 
@@ -77,7 +78,6 @@ signals:
     void newFolderRequested();
     void newTagRequested();
     void continueDraftRequested();
-    void themeToggleRequested();
     void settingsRequested();
     void updateActionRequested();
     void updateRestartActionRequested();
@@ -118,9 +118,8 @@ private:
 
     UpdateBanner* m_updateBanner = nullptr;
     SidebarNavRow* m_draftRow = nullptr;
-    SidebarNavRow* m_themeRow = nullptr;
     SidebarNavRow* m_trashRow = nullptr;
-    SidebarNavRow* m_settingsRow = nullptr;
+    SidebarGearButton* m_settingsBtn = nullptr;
     SidebarUpdateButton* m_updateBtn = nullptr;
 };
 

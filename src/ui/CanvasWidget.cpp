@@ -395,11 +395,11 @@ void CanvasWidget::setCursorStyle(int style) {
 }
 
 void CanvasWidget::setCursorSize(int size) {
-    size = std::clamp(size, 0, 2);
+    size = std::clamp(size, kCursorMinPercent, kCursorMaxPercent);
     if (m_cursorSize == size)
         return;
     m_cursorSize = size;
-    writeAppSetting(QStringLiteral("ink/cursorSize"), size);
+    writeAppSetting(QStringLiteral("ink/cursorPercent"), size);
     updateCursorShape();
     emit stateChanged();
 }
@@ -772,6 +772,7 @@ void CanvasWidget::setSmartGuideOptions(const SmartGuideOptions& opts) {
     settings->setValue(QStringLiteral("smartGuide/enabled"), opts.enabled);
     settings->setValue(QStringLiteral("smartGuide/snapKeyPoints"), opts.snapKeyPoints);
     settings->setValue(QStringLiteral("smartGuide/orthoPerpGuides"), opts.orthoPerpGuides);
+    settings->setValue(QStringLiteral("smartGuide/parallelGuides"), opts.parallelGuides);
     settings->setValue(QStringLiteral("smartGuide/alignXY"), opts.alignXY);
     settings->setValue(QStringLiteral("smartGuide/restOnShapes"), opts.restOnShapes);
     settings->setValue(QStringLiteral("smartGuide/restStrength"), opts.restStrength);

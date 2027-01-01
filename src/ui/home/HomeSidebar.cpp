@@ -102,11 +102,6 @@ public:
         m_lidAnim->start();
     }
     QPoint iconCenter() const { return QPoint(26, height() / 2); }
-    void setAction(const QString& icon, const QString& label) {
-        m_icon = icon;
-        m_label = label;
-        update();
-    }
     void setDark(bool dark) {
         m_dark = dark;
         update();
@@ -314,6 +309,49 @@ private:
     QString m_label, m_tip;
     bool m_open = true;
     bool m_overAdd = false;
+    bool m_dark = false;
+};
+
+// Ajustes, junto al nombre: se usa poco y no compite con la biblioteca.
+class SidebarGearButton : public QWidget {
+    Q_OBJECT
+
+public:
+    explicit SidebarGearButton(QWidget* parent = nullptr)
+        : QWidget(parent) {
+        setFixedSize(34, 34);
+        setCursor(Qt::PointingHandCursor);
+        setFocusPolicy(Qt::NoFocus);
+        setAttribute(Qt::WA_Hover, true);
+        setToolTip(QStringLiteral("Ajustes"));
+        setAccessibleName(QStringLiteral("Ajustes"));
+    }
+    void setDark(bool dark) {
+        m_dark = dark;
+        update();
+    }
+
+signals:
+    void clicked();
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        const SheetColors c = sheetColors(m_dark);
+        if (underMouse()) {
+            p.setPen(Qt::NoPen);
+            p.setBrush(c.fill);
+            p.drawEllipse(QRectF(rect()));
+        }
+        paintUiIcon(&p, QRectF(rect()).adjusted(7, 7, -7, -7), QStringLiteral("gear"), underMouse() ? c.text : c.text2);
+    }
+    void mouseReleaseEvent(QMouseEvent* event) override {
+        if (event->button() == Qt::LeftButton && rect().contains(event->pos()))
+            emit clicked();
+    }
+
+private:
     bool m_dark = false;
 };
 
@@ -539,9 +577,12 @@ HomeSidebar::HomeSidebar(QWidget* parent)
     connect(m_updateBtn, &SidebarUpdateButton::downloadClicked, this, &HomeSidebar::updateActionRequested);
     connect(m_updateBtn, &SidebarUpdateButton::restartClicked, this, &HomeSidebar::updateRestartActionRequested);
     head->addWidget(m_updateBtn, 0, Qt::AlignVCenter);
+    m_settingsBtn = new SidebarGearButton(this);
+    connect(m_settingsBtn, &SidebarGearButton::clicked, this, &HomeSidebar::settingsRequested);
+    head->addWidget(m_settingsBtn, 0, Qt::AlignVCenter);
     col->addLayout(head);
 
-    // Todo lo del medio se desplaza junto; la papelera queda siempre a la vista.
+    // Todo lo de debajo se desplaza junto.
     m_scroll = new QScrollArea(this);
     m_scroll->verticalScrollBar()->setSingleStep(kScrollStep);
     m_scroll->setWidgetResizable(true);
@@ -576,6 +617,8 @@ HomeSidebar::HomeSidebar(QWidget* parent)
     m_listLayout->addWidget(m_favsRow);
     m_storeRow = nav(QStringLiteral("store"), QStringLiteral("Tienda"), NavStore);
     m_listLayout->addWidget(m_storeRow);
+    m_trashRow = nav(QStringLiteral("trash"), QStringLiteral("Papelera"), NavTrash);
+    m_listLayout->addWidget(m_trashRow);
 
     m_foldersHead = new SidebarSection(QStringLiteral("Carpetas"), QStringLiteral("Nueva carpeta"), this);
     connect(m_foldersHead, &SidebarSection::toggled, this, [this] { setTreeOpen(!m_treeOpen); });
@@ -607,18 +650,6 @@ HomeSidebar::HomeSidebar(QWidget* parent)
     m_draftRow->hide();
     connect(m_draftRow, &SidebarNavRow::clicked, this, &HomeSidebar::continueDraftRequested);
     col->addWidget(m_draftRow);
-
-    auto* themeRow = new SidebarNavRow(QStringLiteral("moon"), QStringLiteral("Modo oscuro"), this);
-    connect(themeRow, &SidebarNavRow::clicked, this, &HomeSidebar::themeToggleRequested);
-    col->addWidget(themeRow);
-    m_themeRow = themeRow;
-
-    m_trashRow = nav(QStringLiteral("trash"), QStringLiteral("Papelera"), NavTrash);
-    col->addWidget(m_trashRow);
-
-    m_settingsRow = new SidebarNavRow(QStringLiteral("gear"), QStringLiteral("Ajustes"), this);
-    connect(m_settingsRow, &SidebarNavRow::clicked, this, &HomeSidebar::settingsRequested);
-    col->addWidget(m_settingsRow);
 
     setTreeOpen(m_treeOpen);
     setTagsOpen(m_tagsOpen);
@@ -820,10 +851,9 @@ void HomeSidebar::applyTheme(const HomePalette& pal, bool dark) {
     m_pal = pal;
     m_dark = dark;
     m_brandBadge->setDark(dark);
-    for (SidebarNavRow* row : {m_docsRow, m_boardsRow, m_notebooksRow, m_pdfsRow, m_favsRow, m_storeRow, m_foldersRow, m_draftRow, m_themeRow, m_trashRow, m_settingsRow})
+    for (SidebarNavRow* row : {m_docsRow, m_boardsRow, m_notebooksRow, m_pdfsRow, m_favsRow, m_storeRow, m_foldersRow, m_draftRow, m_trashRow})
         row->setDark(dark);
-    m_themeRow->setAction(dark ? QStringLiteral("sun") : QStringLiteral("moon"),
-                          dark ? QStringLiteral("Modo claro") : QStringLiteral("Modo oscuro"));
+    m_settingsBtn->setDark(dark);
     for (SidebarNavRow* row : std::as_const(m_folderRows))
         row->setDark(dark);
     for (SidebarNavRow* row : std::as_const(m_tagRows))

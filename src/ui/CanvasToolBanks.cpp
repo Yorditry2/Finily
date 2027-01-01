@@ -361,7 +361,9 @@ void CanvasWidget::loadToolBanksAndSettings() {
 
     m_showAutoMeasurements = settings->value(QStringLiteral("ink/showAutoMeasurements"), false).toBool();
     m_cursorStyle = std::clamp(settings->value(QStringLiteral("ink/cursorStyle"), 0).toInt(), 0, kPointerCount - 1);
-    m_cursorSize = std::clamp(settings->value(QStringLiteral("ink/cursorSize"), 1).toInt(), 0, 2);
+    m_cursorSize = std::clamp(settings->value(QStringLiteral("ink/cursorPercent"),
+        std::array{75, 100, 150}[size_t(std::clamp(settings->value(QStringLiteral("ink/cursorSize"), 1).toInt(), 0, 2))]).toInt(),
+        kCursorMinPercent, kCursorMaxPercent);
     m_penTip = sanitizeUiPenTip(settings->value(QStringLiteral("ink/penTip"), 1).toInt());
     m_shadeOpacity = std::clamp(settings->value(QStringLiteral("fill/opacity"), 0.70).toDouble(), 0.05, 1.0);
     m_lastTextFontSize = std::clamp(settings->value(QStringLiteral("text/fontSize"), 22.0).toDouble(), 10.0, 180.0);
@@ -458,6 +460,8 @@ void CanvasWidget::loadToolBanksAndSettings() {
     m_smartGuideOptions.enabled = settings->value(QStringLiteral("smartGuide/enabled"), true).toBool();
     m_smartGuideOptions.snapKeyPoints = settings->value(QStringLiteral("smartGuide/snapKeyPoints"), true).toBool();
     m_smartGuideOptions.orthoPerpGuides = settings->value(QStringLiteral("smartGuide/orthoPerpGuides"), true).toBool();
+    m_smartGuideOptions.parallelGuides = settings->value(QStringLiteral("smartGuide/parallelGuides"),
+                                                         m_smartGuideOptions.orthoPerpGuides).toBool();
     m_smartGuideOptions.alignXY = settings->value(QStringLiteral("smartGuide/alignXY"), true).toBool();
     m_smartGuideOptions.restOnShapes = settings->value(QStringLiteral("smartGuide/restOnShapes"), false).toBool();
     m_smartGuideOptions.restStrength = std::clamp(settings->value(QStringLiteral("smartGuide/restStrength"), 1).toInt(), 0, 2);

@@ -3598,12 +3598,44 @@ private slots:
             QVERIFY2(!seen.contains(now), qPrintable(pointerName(PointerStyle(i))));
             seen.append(now);
         }
-        c.setCursorSize(0);
+        c.setCursorSize(CanvasWidget::kCursorMinPercent);
         const QImage small = c.cursor().pixmap().toImage();
-        c.setCursorSize(2);
+        c.setCursorSize(CanvasWidget::kCursorMaxPercent);
         QVERIFY(c.cursor().pixmap().toImage() != small);
         c.setCursorStyle(0);
-        c.setCursorSize(1);
+        c.setCursorSize(100);
+    }
+
+    // Con Ajustes abierto, apretar un botón del lápiz o de la tableta abre justo ese; los que no se tienen no salen.
+    void settingsFindThePressedButton() {
+        const ScopedTestPaths paths;
+        CanvasWidget c;
+        QWidget window;
+        window.resize(1280, 800);
+        EditorSettingsModal settings(&window);
+        settings.syncFromCanvas(&c);
+        settings.setGeometry(window.rect());
+        window.show();
+        settings.openSection(QStringLiteral("lapiz"));
+        auto* form = settings.findChild<EditorForm*>();
+        QVERIFY(form && form->rowRect(QStringLiteral("upper")).isEmpty() && form->rowRect(QStringLiteral("pad1")).isEmpty());
+        const QPointingDevice pen(QStringLiteral("lápiz"), 77, QInputDevice::DeviceType::Stylus, QPointingDevice::PointerType::Pen,
+                                  QInputDevice::Capability::Pressure, 1, 3);
+        const auto press = [&](Qt::MouseButton button) {
+            QTabletEvent down(QEvent::TabletPress, &pen, {50, 50}, {50, 50}, 0, 0, 0, 0, 0, 0, Qt::NoModifier, button, button);
+            QCoreApplication::sendEvent(form, &down);
+            QTabletEvent up(QEvent::TabletRelease, &pen, {50, 50}, {50, 50}, 0, 0, 0, 0, 0, 0, Qt::NoModifier, button, Qt::NoButton);
+            QCoreApplication::sendEvent(form, &up);
+        };
+        const QString anAction = QStringLiteral("act%1").arg(int(TabletAction::Undo));
+        press(Qt::RightButton);
+        QVERIFY(!form->rowRect(anAction).isEmpty());
+        QVERIFY(settings.goBack());
+        QVERIFY(!form->rowRect(QStringLiteral("upper")).isEmpty() && form->rowRect(QStringLiteral("lower")).isEmpty());
+        settings.pressedButton(QStringLiteral("pad1"));
+        QVERIFY(!form->rowRect(anAction).isEmpty());
+        QVERIFY(settings.goBack());
+        QVERIFY(!form->rowRect(QStringLiteral("pad1")).isEmpty() && form->rowRect(QStringLiteral("pad0")).isEmpty());
     }
 
     void exportPicksPagesAndName() {

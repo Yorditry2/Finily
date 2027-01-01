@@ -52,7 +52,7 @@ private:
 
 // Una fila de un formulario. Las seguidas del mismo tipo de grupo comparten tarjeta con separadores finos.
 struct EditorFormRow {
-    enum Kind { Title, Note, Gap, Check, Switch, Link, Segments, Info, Key, Action, Field, Tiles, Picture };
+    enum Kind { Title, Note, Gap, Check, Switch, Link, Segments, Info, Key, Action, Field, Tiles, Picture, Slider };
     Kind kind = Title;
     QString id = {};
     QString text = {};
@@ -64,6 +64,7 @@ struct EditorFormRow {
     // Tiles: qué se ve en cada casilla; Picture: un solo dibujo a todo el ancho. `value` de Field es lo escrito y `hint`, lo que se lee vacío.
     std::function<void(QPainter&, const QRectF&, int, const EditorPalette&)> tile = {};
     QString hint = {};
+    double min = 0.0, max = 100.0, step = 1.0; // Slider: `index` es su valor y `value`, lo que se lee a la derecha
 };
 
 // Lista de filas estilo iOS pintada de una vez; solo los segmentados, deslizadores y campos son controles aparte.
@@ -81,6 +82,7 @@ signals:
     void tapped(const QString& id);                 // Check, Link, Key y Action
     void toggled(const QString& id, bool on);       // Switch
     void segmentPicked(const QString& id, int index); // Segments y Tiles
+    void slid(const QString& id, double value);          // Slider, mientras se mueve
     void edited(const QString& id, const QString& text); // Field, a cada letra
     void editDone(const QString& id);                    // Field, al salir o con Intro
 
@@ -102,6 +104,7 @@ private:
     QVector<QRectF> m_rects;
     QHash<QString, EditorSegControl*> m_segs;
     QHash<QString, EditorLineEdit*> m_fields;
+    QHash<QString, EditorSlider*> m_sliders;
     QString m_flipId; // interruptor que se está moviendo
     qreal m_flip = 1.0;
     QVariantAnimation* m_flipAnim = nullptr;

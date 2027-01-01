@@ -786,7 +786,7 @@ void CanvasWidget::moveImageTransform(const QPointF& world, Qt::KeyboardModifier
                 degrees -= 360.0;
             while (degrees < -180.0)
                 degrees += 360.0;
-            if (m_smartGuidesEnabled && !bypass) {
+            if (m_smartGuidesEnabled && m_smartGuideOptions.orthoPerpGuides && !bypass) {
                 constexpr double step = 15.0;
                 const double snapped = std::round(degrees / step) * step;
                 if (std::abs(degrees - snapped) <= 3.0) {

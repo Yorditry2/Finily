@@ -145,7 +145,8 @@ public:
     bool holdToShapeEnabled() const { return m_holdToShapeEnabled; }
     bool smartGuidesEnabled() const { return m_smartGuidesEnabled; }
     int cursorStyle() const { return m_cursorStyle; } // un PointerStyle
-    int cursorSize() const { return m_cursorSize; }   // 0 pequeño, 1 normal, 2 grande
+    int cursorSize() const { return m_cursorSize; }   // en %, 100 = normal
+    static constexpr int kCursorMinPercent = 50, kCursorMaxPercent = 300;
     bool swapPenButtons() const { return m_swapPenButtons; }
     bool hasSelectedShape() const { return !m_selectedShapeId.isEmpty(); }
     bool hasAnySelectedShape() const { return !m_selectedShapeId.isEmpty() || !m_selectedShapeIds.isEmpty(); }
@@ -1012,7 +1013,7 @@ private:
     bool m_smartGuidesEnabled = true;
     bool m_showAutoMeasurements = false;
     int m_cursorStyle = 0;      // un PointerStyle
-    int m_cursorSize = 1;
+    int m_cursorSize = 100;
     int m_penTip = 1;           // 0 = Bolígrafo, 1 = Pluma, 2 = Lápiz, 3 = Tiza, 4 = Caligrafía
     double m_shadeOpacity = 0.70;
     QString m_lastFillId; // la última zona pintada, mientras se siga con el bote

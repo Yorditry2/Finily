@@ -1767,8 +1767,7 @@ void CanvasWidget::composeFrame(QPainter& p, const QRect& dirty) {
         p.translate(tip);
         const ThemeConfig curTheme = effectiveThemeConfig(m_doc.themeId(), m_doc.customBackground());
         const QColor rim = curTheme.isDark ? QColor(15, 23, 42, 220) : QColor(255, 255, 255, 235);
-        static constexpr double kScale[3] = {0.75, 1.0, 1.5};
-        const double sc = kScale[std::clamp(m_cursorSize, 0, 2)];
+        const double sc = m_cursorSize / 100.0;
         if (m_tool == ToolType::Laser) {
             const double r = std::clamp(6.0 * laserScale(), 3.0, 18.0);
             QColor glow = m_laserColor;

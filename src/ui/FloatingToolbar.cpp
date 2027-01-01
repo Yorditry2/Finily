@@ -205,7 +205,7 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
     connect(m_topBar, &EditorTopBar::exportRequested, this, &FloatingToolbar::exportPdfDialog);
     connect(m_topBar, &EditorTopBar::splitViewToggled, this, &FloatingToolbar::splitViewToggled);
     connect(m_topBar, &EditorTopBar::gearRequested, this, [this] {
-        openSettingsModal(QStringLiteral("lapiz"));
+        openSettingsModal(QStringLiteral("apariencia"));
     });
     connect(m_topBar, &EditorTopBar::pagesRequested, this, &FloatingToolbar::pagesMenuRequested);
     connect(m_topBar, &EditorTopBar::magnifierRequested, this, &FloatingToolbar::toggleMagnifier);
@@ -1458,7 +1458,7 @@ void FloatingToolbar::setTopHidden(bool hidden) {
 }
 
 void FloatingToolbar::openMoreMenu(const QRect& anchor) {
-    enum { Photo, Audio, Present, Audience, Steps, Paper, Export, OneSide, Settings };
+    enum { Photo, Audio, Calc, Present, Audience, Steps, Paper, Export, OneSide, Settings };
     QVector<EditorDropdownItem> items;
     if (tabletUi()) {
 #ifdef Q_OS_ANDROID
@@ -1478,6 +1478,11 @@ void FloatingToolbar::openMoreMenu(const QRect& anchor) {
         items.append({Steps, tr("Orden de la clase"), {}, QStringLiteral("sort")});
         items.append({Audio, tr("Grabar clase"), {}, QStringLiteral("mic")});
     }
+    if (m_canvas && (calculatorInstalled() || m_canvas->smartCalcEnabled())) {
+        EditorDropdownItem calc{Calc, tr("Calculadora"), {}, QStringLiteral("calc"), QStringLiteral("folder")};
+        calc.checked = m_canvas->smartCalcEnabled();
+        items.insert(tabletUi() ? items.size() - 1 : items.size(), calc);
+    }
     openMenuAt(anchor, items, [this, anchor](int id) {
         switch (id) {
         case Photo: takePhotoAction(); break;
@@ -1488,7 +1493,12 @@ void FloatingToolbar::openMoreMenu(const QRect& anchor) {
         case Paper: openPaperPanel(anchor); break;
         case Export: exportPdfDialog(); break;
         case OneSide: emit splitViewToggled(); break;
-        default: openSettingsModal(QStringLiteral("lapiz")); break;
+        case Calc:
+            m_canvas->setSmartCalcEnabled(!m_canvas->smartCalcEnabled());
+            if (m_canvas->smartCalcEnabled())
+                showToast(tr("Escribe una operación y termina con ="));
+            break;
+        default: openSettingsModal(QStringLiteral("apariencia")); break;
         }
     });
 }

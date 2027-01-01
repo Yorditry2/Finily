@@ -62,8 +62,7 @@ void paintPencil(QPainter& p, const QColor& ink, const QColor& outline, const QC
 
 QCursor makeToolCursor(ToolType tool, PointerStyle style, const QColor& ink, bool darkSheet, int size) {
     const bool laser = tool == ToolType::Laser;
-    constexpr double kScale[3] = {0.75, 1.0, 1.5};
-    const double scale = laser ? 1.0 : kScale[std::clamp(size, 0, 2)];
+    const double scale = laser ? 1.0 : size / 100.0;
     const int kSz = laser ? std::max(32, 5 * size + 4) : int(std::ceil(32 * scale));
     QPixmap pm(kSz, kSz);
     pm.fill(Qt::transparent);

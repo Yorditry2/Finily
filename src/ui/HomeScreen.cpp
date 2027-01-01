@@ -357,11 +357,6 @@ void HomeScreen::buildLayout() {
             &HomeScreen::continueDraftRequested);
     connect(m_sidebar, &HomeSidebar::settingsRequested, this, &HomeScreen::settingsRequested);
     // Un clic cambia entre claro y oscuro.
-    connect(m_sidebar, &HomeSidebar::themeToggleRequested, this, [this] {
-        const bool dark = !m_dark;
-        saveThemeMode(dark ? ThemeDark : ThemeLight);
-        setDarkMode(dark);
-    });
     connect(m_sidebar, &HomeSidebar::updateActionRequested, this, [this] {
         m_updateDismissed = false;
         if (m_updateBanner && !m_updateVersion.isEmpty() && !m_updateBanner->isVisible())

@@ -392,7 +392,7 @@ SnapResult snapPointWithGuides(const QPointF& raw, const std::optional<QPointF>&
         }
     }
 
-    const QVector<StraightEdge> straightEdges = (guideOpts.snapKeyPoints || (align && guideOpts.orthoPerpGuides))
+    const QVector<StraightEdge> straightEdges = (guideOpts.snapKeyPoints || (align && guideOpts.parallelGuides))
         ? collectStraightEdges(shapes, excluded)
         : QVector<StraightEdge>{};
 
@@ -518,7 +518,7 @@ SnapResult snapPointWithGuides(const QPointF& raw, const std::optional<QPointF>&
     // 3. Guías direccionales: Paralelas (∥ / ∥ =), Perpendiculares (⊥ 90°), Cardinales (0°/90°) y Diagonales (45°/135°).
     bool angleSnapped = false;
     bool equalLenSnapped = false;
-    if (guideOpts.orthoPerpGuides && anchor && length(raw - *anchor) > 10.0 / zoom) {
+    if ((guideOpts.orthoPerpGuides || guideOpts.parallelGuides || fineAngleStep) && anchor && length(raw - *anchor) > 10.0 / zoom) {
         const QPointF delta = raw - *anchor;
         const double deltaLen = length(delta);
         const QPointF dirUnit = delta / deltaLen;
@@ -568,6 +568,8 @@ SnapResult snapPointWithGuides(const QPointF& raw, const std::optional<QPointF>&
 
             // A) Cardinales (0°, 90°, 180°, 270°, ±3.0°)
             for (double angle : {0.0, 90.0, 180.0, 270.0}) {
+                if (!guideOpts.orthoPerpGuides)
+                    break;
                 const double diff = std::abs(std::remainder(headingDeg - angle, 360.0));
                 if (diff <= 3.0) {
                     const double rad = angle * std::numbers::pi / 180.0;
@@ -582,6 +584,8 @@ SnapResult snapPointWithGuides(const QPointF& raw, const std::optional<QPointF>&
 
             // B) Diagonales estándar (45°, 135°, -45°, -135°, ±2.5°)
             for (double angle : {45.0, 135.0, -45.0, -135.0}) {
+                if (!guideOpts.orthoPerpGuides)
+                    break;
                 const double diff = std::abs(std::remainder(headingDeg - angle, 360.0));
                 if (diff <= 2.5) {
                     const double rad = angle * std::numbers::pi / 180.0;
@@ -597,7 +601,7 @@ SnapResult snapPointWithGuides(const QPointF& raw, const std::optional<QPointF>&
 
             // C) Paralelas (∥ / ∥ =) y D) Perpendiculares (⊥ 90°) a aristas rectas existentes
             for (const auto& edge : straightEdges) {
-                if (edge.len < 10.0)
+                if (!guideOpts.parallelGuides || edge.len < 10.0)
                     continue;
                 const QPointF u = (edge.b - edge.a) / edge.len;
                 const QPointF n(-u.y(), u.x());
@@ -666,7 +670,7 @@ SnapResult snapPointWithGuides(const QPointF& raw, const std::optional<QPointF>&
     // 4. Prolongación colineal de aristas existentes (SmartGuideKind::Extension)
     bool extensionSnapped = false;
     std::optional<QPointF> extensionOrigin;
-    if (!angleSnapped && guideOpts.orthoPerpGuides) {
+    if (!angleSnapped && guideOpts.parallelGuides) {
         double bestPerpDist = 6.0 / zoom;
         double bestEndDist = std::numeric_limits<double>::infinity();
         std::optional<QPointF> bestProj;

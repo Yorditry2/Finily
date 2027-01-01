@@ -130,6 +130,8 @@ void EditorForm::applyEditorTheme(bool dark) {
         s->applyEditorTheme(dark);
     for (EditorLineEdit* edit : std::as_const(m_fields))
         styleField(edit, m_pal);
+    for (EditorSlider* s : std::as_const(m_sliders))
+        s->applyEditorTheme(dark);
 }
 
 void EditorForm::setRows(const QVector<EditorFormRow>& rows, bool keepScroll) {
@@ -138,6 +140,8 @@ void EditorForm::setRows(const QVector<EditorFormRow>& rows, bool keepScroll) {
     oldSegs.swap(m_segs);
     QHash<QString, EditorLineEdit*> oldFields;
     oldFields.swap(m_fields);
+    QHash<QString, EditorSlider*> oldSliders;
+    oldSliders.swap(m_sliders);
     for (const EditorFormRow& row : std::as_const(m_rows)) {
         const QString id = row.id;
         if (row.kind == EditorFormRow::Segments) {
@@ -152,6 +156,19 @@ void EditorForm::setRows(const QVector<EditorFormRow>& rows, bool keepScroll) {
             s->applyEditorTheme(m_dark);
             s->setCurrentIndex(row.index);
             m_segs.insert(id, s);
+        } else if (row.kind == EditorFormRow::Slider) {
+            EditorSlider* s = oldSliders.take(id);
+            if (!s) {
+                s = new EditorSlider(this);
+                connect(s, &EditorSlider::valueChanged, this, [this, id](double v) { emit slid(id, v); });
+            }
+            s->applyEditorTheme(m_dark);
+            if (!s->isDragging()) {
+                const QSignalBlocker quiet(s);
+                s->setRange(row.min, row.max, row.step);
+                s->setValue(row.index);
+            }
+            m_sliders.insert(id, s);
         } else if (row.kind == EditorFormRow::Field) {
             EditorLineEdit* edit = oldFields.take(id);
             if (!edit) {
@@ -170,6 +187,10 @@ void EditorForm::setRows(const QVector<EditorFormRow>& rows, bool keepScroll) {
         }
     }
     for (QWidget* w : std::as_const(oldSegs)) {
+        w->hide();
+        w->deleteLater();
+    }
+    for (QWidget* w : std::as_const(oldSliders)) {
         w->hide();
         w->deleteLater();
     }
@@ -243,6 +264,11 @@ void EditorForm::placeControls() {
             const qreal w = segmentsWidth(row, r.width());
             s->setGeometry(QRectF(r.right() - w - (bare ? 0.0 : 16.0), r.center().y() - (bare ? 20.0 : 18.0),
                                   w, bare ? 40.0 : 36.0).toRect());
+            s->show();
+        } else if (row.kind == EditorFormRow::Slider) {
+            EditorSlider* s = m_sliders.value(row.id);
+            const qreal w = r.width() * 0.45;
+            s->setGeometry(QRectF(r.right() - w - 72.0, r.center().y() - s->height() * 0.5, w, s->height()).toRect());
             s->show();
         } else if (row.kind == EditorFormRow::Field) {
             EditorLineEdit* edit = m_fields.value(row.id);
@@ -400,6 +426,10 @@ void EditorForm::paintContent(QPainter& p, const QRectF& visible) {
             rightText(in.right() - 20.0);
             paintUiIcon(&p, QRectF(in.right() - 13.0, r.center().y() - 6.5, 13.0, 13.0), QStringLiteral("chevR"),
                         m_pal.text2);
+            break;
+        case EditorFormRow::Slider:
+            rowText(in.adjusted(0.0, 0.0, -in.width() * 0.6, 0.0));
+            rightText(in.right());
             break;
         case EditorFormRow::Segments: {
             rowText(in.adjusted(0.0, 0.0, -segmentsWidth(row, r.width()) - 14.0, 0.0));

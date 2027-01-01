@@ -591,7 +591,7 @@ void MainWindow::openHomeSettings() {
     }
     m_homeSettings->setGeometry(m_homeScreen->rect());
     m_homeSettings->applyEditorTheme(savedThemeMode() == ThemeDark);
-    m_homeSettings->openSection(QStringLiteral("rapida"));
+    m_homeSettings->openSection();
 }
 
 void MainWindow::launchNewDocument(const NewDocumentSpec& spec) {
@@ -1039,6 +1039,9 @@ void MainWindow::showHomePage() {
 }
 
 void MainWindow::onWacomPadButton(int buttonNumber) {
+    if (isActiveWindow() && buttonNumber >= 0 && buttonNumber < int(m_padActions.size()))
+        for (EditorSettingsModal* modal : findChildren<EditorSettingsModal*>())
+            modal->pressedButton(QStringLiteral("pad%1").arg(buttonNumber));
     // Solo actúa en la página del editor (la biblioteca ignora el pad).
     if (!m_stack || m_stack->currentWidget() != m_container)
         return;

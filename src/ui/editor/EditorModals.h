@@ -17,6 +17,8 @@ class CanvasWidget;
 class EditorColorPopover;
 class SettingsNav;
 
+bool calculatorInstalled(); // ¿está el componente que lee las operaciones?
+
 // ⚙ Ajustes: una sola hoja con los temas a la izquierda y sus opciones a la derecha.
 class EditorSettingsModal : public EditorSheet {
     Q_OBJECT
@@ -24,8 +26,10 @@ class EditorSettingsModal : public EditorSheet {
 public:
     explicit EditorSettingsModal(QWidget* parent = nullptr);
 
-    // lapiz | puntero | rapida | calculadora | apariencia | atajos | avanzado
-    void openSection(const QString& section = QStringLiteral("lapiz"));
+    // apariencia | lapiz | guias | puntero | rapida | marca | atajos | avanzado
+    void openSection(const QString& section = QStringLiteral("apariencia"));
+    // Se apretó un botón del lápiz o de la tableta: queda anotado y, si se está en «Lápiz», se abre.
+    void pressedButton(const QString& button);
     void syncFromCanvas(CanvasWidget* canvas);
     void applyEditorTheme(bool dark) override;
     bool goBack(); // sale de la lista de acciones de un botón; false si no estaba en ella
@@ -46,6 +50,7 @@ protected:
     void layoutBody(const QRect& body) override;
     bool event(QEvent* event) override;
     bool eventFilter(QObject* watched, QEvent* event) override;
+    void showEvent(QShowEvent* event) override;
     void hideEvent(QHideEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
 
@@ -53,6 +58,7 @@ private:
     void rebuild(bool keepScroll = true);
     QVector<EditorFormRow> sectionRows() const;
     TabletAction buttonAction(const QString& button) const;
+    bool buttonSeen(const QString& button) const;
     void setButtonAction(const QString& button, TabletAction action);
     void onTapped(const QString& id);
     void onToggled(const QString& id, bool on);
@@ -62,8 +68,9 @@ private:
     void pickQuickPaper(); // abre el selector de color sobre la hoja
 
     QPointer<CanvasWidget> m_canvas;
-    QString m_section = QStringLiteral("lapiz");
+    QString m_section = QStringLiteral("apariencia");
     QString m_button; // botón del lápiz o de la tableta cuya acción se está eligiendo
+    Qt::MouseButtons m_penButtons; // los del lápiz que siguen apretados
     int m_captureTool = -1; // herramienta que espera su tecla nueva
     SettingsNav* m_nav = nullptr;
     EditorForm* m_form = nullptr;

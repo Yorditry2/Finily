@@ -58,12 +58,16 @@ void FloatingToolbar::probeSheets() {
 
     openSettingsModal(QStringLiteral("lapiz"));
     flips("hold", [this] { return m_canvas->holdToShapeEnabled(); });
-    flips("guides", [this] { return m_canvas->smartGuidesEnabled(); });
     EditorSegControl* seg = nullptr;
 
     m_settingsModal->openSection(QStringLiteral("lapiz"));
+    m_settingsModal->pressedButton(QStringLiteral("eraserTip"));
     flips("eraserTip", [this] { return m_canvas->stylusEraserTipEnabled(); });
-    flips("palm", [this] { return m_canvas->palmRejectionEnabled(); });
+    m_settingsModal->pressedButton(QStringLiteral("upper"));
+    check("apretar un botón del lápiz abre su página", !form->rowRect(QStringLiteral("act18")).isEmpty());
+    closeOpenModal();
+    m_settingsModal->pressedButton(QStringLiteral("pad2"));
+    closeOpenModal();
     const TabletAction upper = m_canvas->stylusUpperAction();
     row(form, "upper");
     check("un botón abre su lista de acciones", !form->rowRect(QStringLiteral("act18")).isEmpty());
@@ -83,11 +87,11 @@ void FloatingToolbar::probeSheets() {
     check("puntero de aro", m_canvas->cursorStyle() == int(PointerStyle::Ring));
     m_canvas->setCursorStyle(0);
 
-    m_settingsModal->openSection(QStringLiteral("calculadora"));
-    if (!form->rowRect(QStringLiteral("calc")).isEmpty()) {
-        flips("calc", [this] { return m_canvas->smartCalcEnabled(); });
-        flips("calc", [this] { return m_canvas->smartCalcEnabled(); });
-    }
+    m_settingsModal->openSection(QStringLiteral("guias"));
+    flips("guideOrtho", [this] { return m_canvas->smartGuideOptions().orthoPerpGuides; });
+    flips("guideParallel", [this] { return m_canvas->smartGuideOptions().parallelGuides; });
+    flips("guideAlign", [this] { return m_canvas->smartGuideOptions().alignXY; });
+    flips("guidePoints", [this] { return m_canvas->smartGuideOptions().snapKeyPoints; });
     m_settingsModal->openSection(QStringLiteral("apariencia"));
     for (EditorSegControl* now : form->findChildren<EditorSegControl*>())
         if (now->isVisible() && (!seg || now->y() > seg->y()))
