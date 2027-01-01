@@ -815,7 +815,12 @@ private slots:
                         for (auto* dock : std::initializer_list<EditorBar*>{tools, options}) {
                             QVERIFY(!pages->geometry().intersects(dock->geometry()));
                             if (dock->width() > dock->height())
-                                QVERIFY(std::abs(dock->geometry().center().x() - bar.rect().center().x()) <= 1);
+                                QVERIFY(std::abs(dock->geometry().center().x() - bar.rect().center().x()) <= 1
+                                        // abajo se corre lo justo para dejar sitio a la cápsula de páginas
+                                        || (dock->y() > bar.height() / 2 && dock->geometry().center().x() < bar.rect().center().x()
+                                            && pages->x() - 1 - dock->geometry().right() == 10));
+                            if (size.width() == 1440) // y la cápsula no salta hacia la hoja
+                                QCOMPARE(bar.height() - 1 - pages->geometry().bottom(), 14);
                             for (auto island : top->islands())
                                 QVERIFY(!dock->geometry().intersects(island.translated(top->pos())));
                         }

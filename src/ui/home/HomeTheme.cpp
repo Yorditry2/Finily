@@ -77,8 +77,8 @@ QToolButton { background: transparent; border: none; color: %2; font-size: 14px;
 QToolButton#finilyCrumbBtn { color: %3; font-size: 16px; font-weight: 500; padding: 4px 2px; }
 QToolButton#finilyCrumbBtn:hover { color: %5; }
 QScrollArea, QWidget#finilyHomeGrid, QWidget#finilySidebarTree { background: transparent; border: none; }
-QScrollBar:vertical { background: transparent; width: 9px; margin: 4px 2px 4px 0px; }
-QScrollBar::handle:vertical { background: %4; border-radius: 4px; min-height: 28px; }
+QScrollBar:vertical { background: transparent; width: 8px; margin: 4px 2px 4px 0px; }
+QScrollBar::handle:vertical { background: %4; border-radius: 3px; min-height: 28px; }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }
 QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
 QScrollBar:horizontal { background: transparent; height: 8px; margin: 0px 4px 2px 4px; }

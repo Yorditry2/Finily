@@ -315,7 +315,7 @@ void ObjectCard::paintEvent(QPaintEvent*) {
     if (m_picking) {
         const QRectF v = tile();
         const QRectF mark(v.right() - 38.0, v.top() + 10.0, 28.0, 28.0);
-        const QColor blue = kMarkBlue;
+        const QColor blue = tokens::paletteFor(m_dark).accent;
         painter.setPen(m_selected ? QPen(Qt::white, 2.0) : QPen(QColor(0, 0, 0, 70), 1.0));
         painter.setBrush(m_selected ? blue : QColor(255, 255, 255, 225));
         painter.drawEllipse(mark.adjusted(1, 1, -1, -1));
@@ -475,7 +475,7 @@ void ObjectCard::updateRenameStyle() {
     if (!m_renameEdit)
         return;
     const tokens::Palette tk = tokens::paletteFor(m_dark);
-    const QColor borderCol = m_renameError.isEmpty() ? kMarkBlue : tk.danger;
+    const QColor borderCol = m_renameError.isEmpty() ? tk.accent : tk.danger;
     m_renameEdit->setStyleSheet(QStringLiteral(
         "QLineEdit { background: %1; color: %2; border: 1.5px solid %3; border-radius: 9px;"
         " padding: 0 4px; selection-background-color: rgba(10,132,255,0.24); selection-color: %2; }")

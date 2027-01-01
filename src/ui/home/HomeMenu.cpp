@@ -461,7 +461,7 @@ void HomeMenu::paintPanel(QPainter& painter, const Panel& p) {
         if (check) {
             if (it.checked)
                 paintUiIcon(&painter, QRectF(right - 18, r.center().y() - 9, 18, 18),
-                            QStringLiteral("check"), kMarkBlue);
+                            QStringLiteral("check"), c.accent);
             right -= 24;
         } else if (!it.children.isEmpty()) {
             paintUiIcon(&painter, QRectF(right - 16, r.center().y() - 8, 16, 16),

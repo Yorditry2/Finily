@@ -187,6 +187,9 @@ void FloatingToolbar::positionAll() {
                 y = edgeGap() + (tokens::size::Bar - dock->height()) / 2;
             }
         }
+        if (!top && !tabletUi() && showPgCap) // se corre lo justo para no empujar la cápsula de páginas hacia la hoja
+            if (const int free = W - edgeGap() - m_pageCapsule->width() - 10 - dock->width(); free >= left)
+                x = std::min(x, free);
         dock->move(x, y);
         if (top) sideTop = std::max(start, y + dock->height() + space);
         dock->show();

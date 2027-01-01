@@ -122,7 +122,7 @@ protected:
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing, true);
         const SheetColors c = sheetColors(m_dark);
-        const QColor dropBg = kMarkBlue;
+        const QColor dropBg = c.accent;
         const QRectF pill = QRectF(rect()).adjusted(4.0, 0.0, -4.0, -1.0);
         if (m_drop) {
             p.setPen(Qt::NoPen);

@@ -408,7 +408,7 @@ void TemplateTiles::paintEvent(QPaintEvent*) {
         p.setPen(QPen(m_dark ? QColor(255, 255, 255, 40) : QColor(0, 0, 0, 26), 1.0));
         p.drawPath(shape);
         if (on > 0.01) {
-            QColor a = kMarkBlue;
+            QColor a = tokens::paletteFor(m_dark).accent;
             a.setAlphaF(float(std::clamp(on, 0.0, 1.0)));
             p.setPen(QPen(a, 3.0)); // por dentro: el control llega justo al borde de la columna
             p.drawRoundedRect(c.adjusted(1.5, 1.5, -1.5, -1.5), 12.5, 12.5);
@@ -726,8 +726,8 @@ void refreshSheetWidgetsTheme(QWidget* root, bool dark) {
         e->setStyleSheet(QStringLiteral(
             "QLineEdit{background:%1;border:2px solid transparent;border-radius:13px;color:%2;padding:0 14px;"
             "selection-background-color:rgba(10,132,255,0.24);selection-color:%2;}"
-            "QLineEdit:focus{border:2px solid #0a84ff;}QLineEdit:disabled{color:%3;}")
-                             .arg(rgba(c.group), rgba(c.text), rgba(c.text2)));
+            "QLineEdit:focus{border:2px solid %4;}QLineEdit:disabled{color:%3;}")
+                             .arg(rgba(c.group), rgba(c.text), rgba(c.text2), rgba(c.accent)));
     for (QScrollArea* a : root->findChildren<QScrollArea*>(QStringLiteral("finilySheetScroll")))
         a->setStyleSheet(QStringLiteral(
             "QScrollArea{background:transparent;border:none;}"

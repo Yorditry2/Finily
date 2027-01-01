@@ -363,6 +363,11 @@ private:
             p.setClipPath(shape);
             p.setOpacity(isPageTemplate(m_spec.tpl) ? 1.0 : 0.45); // en pequeño la trama se ve más cerrada
             paintPattern(p, box, m_spec.tpl, 32.0 * m_spec.templateScale * box.width() / (box.width() > box.height() ? 1123.0 : 794.0), isDarkPaper(paper));
+            p.setOpacity(1.0);
+            p.setClipping(false);
+            p.setPen(QPen(isDarkPaper(paper) ? QColor(255, 255, 255, 40) : QColor(0, 0, 0, 30), 1.0)); // papel blanco sobre ventana blanca
+            p.setBrush(Qt::NoBrush);
+            p.drawPath(shape);
         }
 
         m_cover = layer(kEdge);
@@ -745,7 +750,7 @@ protected:
         }
 
         if (m_selected) {
-            p.setPen(QPen(kMarkBlue, 3.0));
+            p.setPen(QPen(m_c.accent, 3.0));
             p.setBrush(Qt::NoBrush);
             p.drawRoundedRect(thumb.adjusted(-4.5, -4.5, 4.5, 4.5), m_isCover ? 12.0 : 9.0, m_isCover ? 12.0 : 9.0);
         }

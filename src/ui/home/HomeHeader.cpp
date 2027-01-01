@@ -319,7 +319,7 @@ void LibraryTop::paintEvent(QPaintEvent*) {
     const QRectF sr = QRectF(searchRect());
     const bool focused = m_edit && m_edit->hasFocus();
     p.setBrush(c.menu);
-    p.setPen(focused ? QPen(kMarkBlue, 2.0) : QPen(c.edge, 0.75));
+    p.setPen(focused ? QPen(c.accent, 2.0) : QPen(c.edge, 0.75));
     p.drawRoundedRect(sr.adjusted(focused ? 1.0 : 0.5, focused ? 1.0 : 0.5,
                                   focused ? -1.0 : -0.5, focused ? -1.0 : -0.5), 22, 22);
     paintUiIcon(&p, QRectF(sr.left() + 18, kSearchTop + 12.5, 19, 19), QStringLiteral("search"), c.text2);

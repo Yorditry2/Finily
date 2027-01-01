@@ -436,7 +436,8 @@ protected:
         } else if (tpl != BackgroundTemplate::Blank) {
             const QRectF rawSheet = sheetRectForPageFormat(m_format);
             const QRectF sheetWorld = rawSheet.isEmpty() ? QRectF(0.0, 0.0, 880.0, 560.0) : rawSheet;
-            const double previewZoom = sheetBox.width() / std::max(1.0, sheetWorld.width());
+            const double previewZoom = std::max(sheetBox.width() / std::max(1.0, sheetWorld.width()),
+                                                sheetBox.height() / std::max(1.0, sheetWorld.height())); // sin franja vacía abajo
             p.save();
             p.translate(sheetBox.topLeft());
             p.scale(previewZoom, previewZoom);
