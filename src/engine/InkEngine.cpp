@@ -398,10 +398,10 @@ LiquidShape liquidShapeRange(const Stroke& stroke, qsizetype startPoint,
                     pNorm = std::pow(rawLinear, 1.25);
                 else if (stroke.pressureProfile == PressureProfile::Firm)
                     pNorm = std::pow(rawLinear, 1.50);
-                const double curved = 1.0 - std::pow(1.0 - pNorm, 1.55);
+                const double curved = 1.0 - std::pow(1.0 - pNorm, 1.80);
                 const double speedFactor = 1.0 - 0.05 * fast;
-                const double dynamic = 0.12 + 0.98 * curved;
-                const double effSens = std::min(1.0, std::clamp(stroke.pressureSensitivity, 0.0, 1.0) * 1.15);
+                const double dynamic = 0.16 + 0.92 * curved;
+                const double effSens = std::min(1.0, std::clamp(stroke.pressureSensitivity, 0.0, 1.0) * 1.10);
                 factor = pressureMix(0.90, dynamic, effSens) * speedFactor;
             } else {
                 factor = 0.90;
@@ -447,7 +447,7 @@ LiquidShape liquidShapeRange(const Stroke& stroke, qsizetype startPoint,
     if (radii.size() > 2) {
         const bool isChalk = (stroke.tool == ToolType::Pen && stroke.tipStyle == int(PenTip::Chalk));
         const double sigma = isChalk ? std::clamp(stroke.size * 0.25, 0.2, 0.75)
-                                     : std::clamp(stroke.size * 0.52, 0.22, 2.2);
+                                     : std::clamp(stroke.size * 0.65, 0.24, 2.5);
         const double cutoff = sigma * 2.4;
         const double invTwoSigmaSq = 0.5 / (sigma * sigma);
         constexpr qsizetype kMaxHalfSteps = 96;

@@ -268,6 +268,64 @@ private slots:
         QCOMPARE(c.pageDataAt(0)->strokes.size(), 1);
     }
 
+    // Reproducir los micro-toques fantasma reales del log de la Wacom Intuos BT S (sin puntos espurios).
+    void wacomHoverGlitchDotsAreBlocked() {
+        ScopedTestPaths paths;
+        CanvasWidget c;
+        c.resize(900, 700);
+        c.newDocument();
+        c.setPageFormat(PageFormat::Infinite);
+        c.setViewport({0.0, 0.0, 1.0});
+        c.setTool(ToolType::Pen);
+        ulong ms = 5000;
+        // Glitch #147: p=0.0587, 8 ms, 0 px
+        penBtns(&c, QEvent::TabletPress, {ms, {465.2, 541.1}, 0.0587}, Qt::LeftButton, Qt::LeftButton);
+        penBtns(&c, QEvent::TabletRelease, {ms += 8, {465.2, 541.1}, 0.0}, Qt::LeftButton, Qt::NoButton);
+        // Glitch #152: p=0.0614 -> 0.0587, 12 ms
+        penBtns(&c, QEvent::TabletPress, {ms += 50, {129.2, 464.3}, 0.0614}, Qt::LeftButton, Qt::LeftButton);
+        penBtns(&c, QEvent::TabletMove, {ms += 4, {127.2, 462.0}, 0.0587}, Qt::NoButton, Qt::LeftButton);
+        penBtns(&c, QEvent::TabletRelease, {ms += 8, {121.2, 455.3}, 0.0}, Qt::LeftButton, Qt::NoButton);
+        // Glitch #7: p=0.1226, 8 ms, 0 px
+        penBtns(&c, QEvent::TabletPress, {ms += 50, {364.9, 694.5}, 0.1226}, Qt::LeftButton, Qt::LeftButton);
+        penBtns(&c, QEvent::TabletRelease, {ms += 8, {364.9, 694.5}, 0.0}, Qt::LeftButton, Qt::NoButton);
+        QCOMPARE(c.pageDataAt(0)->strokes.size(), 0);
+
+        // Un punto real firme (p=0.26, 8 ms) sí debe dibujarse.
+        penBtns(&c, QEvent::TabletPress, {ms += 50, {250.0, 250.0}, 0.2624}, Qt::LeftButton, Qt::LeftButton);
+        penBtns(&c, QEvent::TabletRelease, {ms += 8, {250.0, 250.0}, 0.0}, Qt::LeftButton, Qt::NoButton);
+        QCOMPARE(c.pageDataAt(0)->strokes.size(), 1);
+    }
+
+    // Cola diagonal de aire real (Gesto #51 del log: presión cae a 0.054–0.068 avanzando ~30 px).
+    void wacomTrailingAirSlashIsCutCleanly() {
+        ScopedTestPaths paths;
+        CanvasWidget c;
+        c.resize(1200, 1000);
+        c.newDocument();
+        c.setPageFormat(PageFormat::Infinite);
+        c.setViewport({0.0, 0.0, 1.0});
+        c.setTool(ToolType::Pen);
+        ulong ms = 6000;
+        penBtns(&c, QEvent::TabletPress, {ms, {730.0, 810.0}, 0.45}, Qt::LeftButton, Qt::LeftButton);
+        for (int i = 1; i <= 5; ++i)
+            penBtns(&c, QEvent::TabletMove, {ms += 8, {730.0 - i * 5.0, 810.0 + i * 3.0}, 0.45},
+                    Qt::NoButton, Qt::LeftButton);
+        penBtns(&c, QEvent::TabletMove, {ms += 8, {701.7, 827.2}, 0.1719}, Qt::NoButton, Qt::LeftButton);
+        penBtns(&c, QEvent::TabletMove, {ms += 6, {699.7, 830.4}, 0.1240}, Qt::NoButton, Qt::LeftButton);
+        penBtns(&c, QEvent::TabletMove, {ms += 8, {697.3, 832.8}, 0.1018}, Qt::NoButton, Qt::LeftButton);
+        penBtns(&c, QEvent::TabletMove, {ms += 8, {694.7, 834.6}, 0.0782}, Qt::NoButton, Qt::LeftButton);
+        penBtns(&c, QEvent::TabletMove, {ms += 8, {691.6, 836.1}, 0.0683}, Qt::NoButton, Qt::LeftButton);
+        penBtns(&c, QEvent::TabletMove, {ms += 6, {688.0, 837.2}, 0.0604}, Qt::NoButton, Qt::LeftButton);
+        penBtns(&c, QEvent::TabletMove, {ms += 8, {682.5, 838.9}, 0.0572}, Qt::NoButton, Qt::LeftButton);
+        penBtns(&c, QEvent::TabletMove, {ms += 8, {672.8, 842.2}, 0.0542}, Qt::NoButton, Qt::LeftButton);
+        penBtns(&c, QEvent::TabletRelease, {ms += 8, {651.7, 849.6}, 0.0}, Qt::LeftButton, Qt::NoButton);
+
+        QCOMPARE(c.pageDataAt(0)->strokes.size(), 1);
+        const auto& s = c.pageDataAt(0)->strokes.first();
+        QVERIFY2(s.points.back().x >= 690.0,
+                 qPrintable(QStringLiteral("trailing air slash leaked: endX=%1").arg(s.points.back().x)));
+    }
+
     // FINILY_PEN_LOG=grabación.log ./test_pen_release replay -> cuánto cambia la punta de cada trazo real al soltar.
     void replay() {
         const QString path = qEnvironmentVariable("FINILY_PEN_LOG");

@@ -663,12 +663,10 @@ void InkSmoother::push(Stroke& stroke) {
         const double lIn = std::hypot(vIn.x(), vIn.y());
         const double lOut = std::hypot(vOut.x(), vOut.y());
         double cornerCos = 1.0;
-        bool shrinkCorner = false;
         if (!stroke.hasHardwarePressure) {
             const double minCornerStep = m_minStep > 0.0 ? m_minStep * 2.5 : 2.2;
             if (lIn > minCornerStep && lOut > minCornerStep)
                 cornerCos = (vIn.x() * vOut.x() + vIn.y() * vOut.y()) / (lIn * lOut);
-            shrinkCorner = (cornerCos < 0.30);
         } else {
             const double smallStep = (m_minStep > 0.0) ? (m_minStep * 2.5) : 1.8;
             const bool hasAdj = (lIn > 1e-6 && lOut > 1e-6);
@@ -709,13 +707,9 @@ void InkSmoother::push(Stroke& stroke) {
             } else if (lIn > smallStep && lOut > smallStep) {
                 cornerCos = cosAdj;
             }
-            shrinkCorner = (cornerCos < -0.15)
-                || (hasAdj && hasChord && cosAdj < 0.25 && cosChord < 0.25);
         }
-        if (shrinkCorner) {
-            const double sharpness = stroke.hasHardwarePressure
-                ? std::clamp((0.25 - cornerCos) / 0.55, 0.0, 1.0)
-                : std::clamp((0.30 - cornerCos) / 0.35, 0.0, 1.0);
+        if (cornerCos < 0.30) {
+            const double sharpness = std::clamp((0.30 - cornerCos) / 0.35, 0.0, 1.0);
             localSigma *= (1.0 - 0.92 * sharpness);
         }
         if (!stroke.hasHardwarePressure && m_minStep > 0.0) {
@@ -811,7 +805,7 @@ bool refineStrokePreservingCorners(Stroke& stroke, double zoom) {
     // Solo fijar esquinas reales (>110° en 4 px o vértice agudo ~90° localizado en 2 px),
     // nunca curvas suaves de letras pequeñas ('e', 'o', 's', 'a').
     auto isTrueCorner = [&](qsizetype idx) {
-        return cosChord4[idx] < -0.35 || (cosChord4[idx] < 0.25 && cosChord2[idx] < 0.20);
+        return cosChord4[idx] < -0.20 || (cosChord4[idx] < 0.25 && cosChord2[idx] < 0.35);
     };
     for (qsizetype i = 1; i + 1 < n; ++i) {
         if (!isTrueCorner(i))
@@ -844,9 +838,9 @@ bool refineStrokePreservingCorners(Stroke& stroke, double zoom) {
     };
 
     QVector<StrokePoint> work = pts;
-    for (int pass = 0; pass < 4; ++pass) {
-        work = taubinStep(work, 0.38);
-        work = taubinStep(work, -0.39);
+    for (int pass = 0; pass < 2; ++pass) {
+        work = taubinStep(work, 0.33);
+        work = taubinStep(work, -0.34);
     }
 
     pts = std::move(work);

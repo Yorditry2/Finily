@@ -36,7 +36,7 @@
 namespace finily {
 namespace {
 
-constexpr std::array<double, 3> kSteadinessSigmaWorld = {1.55, 2.25, 3.20};
+constexpr std::array<double, 3> kSteadinessSigmaWorld = {0.95, 1.85, 2.90};
 constexpr std::array<double, 3> kMouseSteadinessSigmaPx = {2.4, 4.8, 8.0};
 constexpr double kMouseMinStepPx = 2.2;
 

@@ -1957,9 +1957,9 @@ private slots:
         const double midW = columnWidth(renderFountain(makeStrokeWithPressure(0.50)), 70);
         const double firmW = columnWidth(renderFountain(makeStrokeWithPressure(0.85)), 70);
         QVERIFY2(lightW > 0.8, qPrintable(QString("lightW too faint: %1").arg(lightW)));
-        QVERIFY2(lightW < firmW * 0.42,
+        QVERIFY2(lightW < firmW * 0.48,
                  qPrintable(QString("light release too blunt: light=%1 firm=%2").arg(lightW).arg(firmW)));
-        QVERIFY2(midW >= firmW * 0.70,
+        QVERIFY2(midW >= firmW * 0.78,
                  qPrintable(QString("mid pressure feels too heavy: mid=%1 firm=%2").arg(midW).arg(firmW)));
     }
 

@@ -230,7 +230,9 @@ void CanvasWidget::tabletEvent(QTabletEvent* event) {
                     const qint64 duration = (event->timestamp() >= first.timestamp)
                         ? qint64(event->timestamp() - first.timestamp)
                         : (std::numeric_limits<qint64>::max() / 2);
-                    if (maxTravel <= 18.0 && maxP >= kTipLift && duration <= 90) {
+                    const bool isRealTap = maxTravel <= 18.0 && duration <= 90
+                        && (maxP >= 0.18 || (maxP >= kTipRetouch && duration >= 14));
+                    if (isRealTap) {
                         const bool eraser = pendEraser || eraserTip || m_holdEraseUpper || m_holdEraseLower;
                         m_tabletTipDown = true;
                         m_tabletActive = true;
@@ -276,22 +278,36 @@ void CanvasWidget::tabletEvent(QTabletEvent* event) {
             m_tabletTipDown = true;
             m_tabletActive = true;
             m_tabletLiftRun = 0;
-            const auto& prev = buffered.back();
-            const bool keepPrev = prev.pressure >= kTipLift
-                && pointDistance(prev.screenPos, event->position()) <= 2.5
-                && event->timestamp() >= prev.timestamp
-                && (event->timestamp() - prev.timestamp) <= 16;
-            m_tabletPeakPressure = keepPrev ? std::max(event->pressure(), prev.pressure) : event->pressure();
+            QVector<PendingTabletSample> replay;
+            for (const auto& s : buffered) {
+                if (event->timestamp() >= s.timestamp
+                    && (event->timestamp() - s.timestamp) <= 24
+                    && pointDistance(s.screenPos, event->position()) <= 8.0) {
+                    replay.append(s);
+                }
+            }
+            m_tabletPeakPressure = event->pressure();
+            for (const auto& s : replay)
+                m_tabletPeakPressure = std::max(m_tabletPeakPressure, s.pressure);
             m_lastTipScreenPos = event->position();
-            if (keepPrev) {
-                m_penLift.press(prev.screenPos, prev.pressure, prev.timestamp);
-                m_inputEventTs = prev.timestamp;
-                beginInput(prev.screenPos, prev.pressure, prev.tiltX, prev.tiltY,
-                           true, pendEraser || useEraser, Qt::LeftButton, prev.mods);
+            if (!replay.isEmpty()) {
+                const auto& s0 = replay.front();
+                m_tabletPressTs = s0.timestamp;
+                m_penLift.press(s0.screenPos, s0.pressure, s0.timestamp);
+                m_inputEventTs = s0.timestamp;
+                beginInput(s0.screenPos, s0.pressure, s0.tiltX, s0.tiltY,
+                           true, pendEraser || useEraser, Qt::LeftButton, s0.mods);
+                for (qsizetype i = 1; i < replay.size(); ++i) {
+                    const auto& si = replay[i];
+                    m_inputEventTs = si.timestamp;
+                    moveInput(si.screenPos, si.pressure, si.tiltX, si.tiltY,
+                              true, pendEraser || useEraser, si.mods);
+                }
                 m_inputEventTs = event->timestamp();
                 moveInput(event->position(), event->pressure(), event->xTilt(), event->yTilt(),
                           true, useEraser, event->modifiers());
             } else {
+                m_tabletPressTs = event->timestamp();
                 m_penLift.press(event->position(), event->pressure(), event->timestamp());
                 m_inputEventTs = event->timestamp();
                 beginInput(event->position(), event->pressure(), event->xTilt(), event->yTilt(),
@@ -326,6 +342,7 @@ void CanvasWidget::tabletEvent(QTabletEvent* event) {
         m_tabletActive = true;
         m_tabletLiftRun = 0;
         m_tabletPeakPressure = event->pressure();
+        m_tabletPressTs = event->timestamp();
         m_lastTipScreenPos = event->position();
         m_penLift.press(event->position(), event->pressure(), event->timestamp());
         beginInput(event->position(), event->pressure(), event->xTilt(), event->yTilt(),
@@ -345,7 +362,7 @@ void CanvasWidget::tabletEvent(QTabletEvent* event) {
     if (prevTip && curTip && reportsPressure && liftSensitiveMode
         && event->type() == QEvent::TabletMove && m_tabletPeakPressure >= 2.0 * kTipLift) {
         if (event->pressure() < kTipLift) {
-            if (++m_tabletLiftRun < 3) // 3 muestras (~15 ms): tolera caídas sueltas de presión del driver
+            if (++m_tabletLiftRun < 2) // 2 muestras (~16 ms): corta estelas en el aire y tolera una caída suelta
                 return;
             m_tabletLiftRun = 0;
             endInput(m_lastTipScreenPos, event->modifiers());
@@ -400,6 +417,20 @@ void CanvasWidget::tabletEvent(QTabletEvent* event) {
     }
 
     if (prevTip && !curTip) {
+        const bool singleFrameBlip = reportsPressure
+            && m_mode == InteractionMode::Draw
+            && m_hasActiveStroke
+            && m_activeStroke.points.size() <= 1
+            && m_tabletPeakPressure < 0.18
+            && event->timestamp() >= m_tabletPressTs
+            && (event->timestamp() - m_tabletPressTs) <= 14;
+        if (singleFrameBlip) {
+            cancelInteraction();
+            m_tabletLatch = TabletLatch::None;
+            updateHoverCursors(screenToWorld(event->position()), useEraser);
+            updateCursorShape();
+            return;
+        }
         // El TabletRelease llega al final de la cola en el aire: cerrar en el último contacto real.
         const QPointF endPos = reportsPressure ? m_lastTipScreenPos : event->position();
         if (!reportsPressure)

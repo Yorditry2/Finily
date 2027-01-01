@@ -1090,6 +1090,7 @@ private:
     QPointF m_lastTipScreenPos;       // última posición con contacto real
     PenLift m_penLift;
     double m_tabletPeakPressure = 0.0; // presión máxima del trazo en curso
+    quint64 m_tabletPressTs = 0;       // instante (ms) del inicio real del trazo activo
     bool m_inTabletProximity = false;
     bool m_hasHoverScreenPos = false;
     QPointF m_lastHoverScreenPos;
