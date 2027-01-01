@@ -1461,7 +1461,7 @@ void CanvasWidget::composeFrame(QPainter& p, const QRect& dirty) {
         const double rawHz = (scr && scr->refreshRate() > 20.0) ? scr->refreshRate() : 60.0;
         const double predHorizonMs = tabletUi() ? 16.0 : std::clamp(900.0 / rawHz, 6.0, 14.0);
         const QVector<StrokePoint> predicted =
-            (m_tipPredictionEnabled && m_activeStroke.hasHardwarePressure)
+            (m_tipPredictionEnabled && m_activeStroke.hasHardwarePressure && !m_activeStroke.fluid)
                 ? predictedTipPoints(m_activeStroke, vp.zoom, predHorizonMs)
                 : QVector<StrokePoint>();
         if (m_activeStroke.tool == ToolType::Highlighter

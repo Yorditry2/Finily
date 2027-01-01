@@ -573,6 +573,7 @@ private slots:
         Stroke custom = test::makeLineStroke(QPointF(0, 0), QPointF(50, 0), 6);
         custom.pressureProfile = PressureProfile::Custom;
         custom.pressureCurve = PressureCurve{0.12f, 0.80f, 1.4f};
+        custom.fluid = true;
         Stroke plain = test::makeLineStroke(QPointF(0, 10), QPointF(50, 10), 6);
         plain.pressureProfile = PressureProfile::Firm;
         page.strokes = {custom, plain};
@@ -583,6 +584,8 @@ private slots:
         QCOMPARE(loaded.strokes.size(), 2);
         QCOMPARE(loaded.strokes[0].pressureProfile, PressureProfile::Custom);
         QVERIFY(loaded.strokes[0].pressureCurve == custom.pressureCurve);
+        QVERIFY(loaded.strokes[0].fluid);
+        QVERIFY(!loaded.strokes[1].fluid);
         QCOMPARE(loaded.strokes[1].pressureProfile, PressureProfile::Firm);
         QVERIFY(!json.value("strokes").toArray()[1].toObject().contains("pressureCurve"));
 

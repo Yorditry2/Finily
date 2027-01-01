@@ -97,6 +97,8 @@ QJsonObject serializeStroke(const Stroke& s) {
     o[QStringLiteral("pressureSensitivity")] = s.pressureSensitivity;
     o[QStringLiteral("hasHardwarePressure")] = s.hasHardwarePressure;
     o[QStringLiteral("tipStyle")] = s.tipStyle;
+    if (s.fluid)
+        o[QStringLiteral("fluid")] = true;
     QJsonArray pts;
     for (const auto& p : s.points) {
         QJsonArray pa;
@@ -140,6 +142,7 @@ Stroke deserializeStroke(const QJsonObject& o) {
     s.pressureSensitivity =
         std::isfinite(rawSensitivity) ? std::clamp(rawSensitivity, 0.0, 1.0) : 0.5;
     s.hasHardwarePressure = o[QStringLiteral("hasHardwarePressure")].toBool(false);
+    s.fluid = o[QStringLiteral("fluid")].toBool(false);
     if (s.tool == ToolType::Ballpoint) {
         s.tool = ToolType::Pen;
         s.tipStyle = int(PenTip::Ballpoint);

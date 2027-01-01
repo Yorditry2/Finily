@@ -847,4 +847,54 @@ bool refineStrokePreservingCorners(Stroke& stroke, double zoom) {
     return true;
 }
 
+
+void FluidPen::reset(double spacingWorld) {
+    *this = {};
+    m_spacing = spacingWorld;
+}
+
+void FluidPen::add(Stroke& stroke, const StrokePoint& pt) {
+    auto& pts = stroke.points;
+    if (m_received == 0 || pts.isEmpty()) {
+        pts = {pt};
+        m_control = pt;
+        m_received = 1;
+        return;
+    }
+    if (m_hasTip)
+        pts.removeLast();
+    const StrokePoint from = pts.back();
+    const auto blend = [](const StrokePoint& a, const StrokePoint& b, double t) {
+        return StrokePoint{std::lerp(a.x, b.x, t), std::lerp(a.y, b.y, t), std::lerp(a.pressure, b.pressure, t),
+                           a.timestampMs + qint64(std::llround(double(b.timestampMs - a.timestampMs) * t)),
+                           std::lerp(a.tiltX, b.tiltX, t), std::lerp(a.tiltY, b.tiltY, t)};
+    };
+    // Suma la distancia de cada aviso, no el avance: escribiendo despacio se toman más puntos.
+    m_travel += segLen(from, pt);
+    if (m_travel > m_spacing) {
+        m_travel = 0.0;
+        StrokePoint end = blend(m_control, pt, 0.5);
+        if (m_received == 1) {
+            pts.append(end);
+        } else {
+            end.pressure = pt.pressure;
+            const StrokePoint start = blend(m_before, m_control, 0.5);
+            const double len = segLen(start, m_control) + segLen(m_control, end);
+            const int steps = std::clamp(int(std::ceil(len / (m_spacing * 0.3))), 2, 12);
+            for (int i = 1; i <= steps; ++i) {
+                const double t = double(i) / steps;
+                const double u = 1.0 - t;
+                StrokePoint p = blend(from, end, t);
+                p.x = u * u * start.x + 2.0 * u * t * m_control.x + t * t * end.x;
+                p.y = u * u * start.y + 2.0 * u * t * m_control.y + t * t * end.y;
+                pts.append(p);
+            }
+        }
+        m_before = m_control;
+        m_control = pt;
+        m_received = 2;
+    }
+    pts.append(pt);
+    m_hasTip = true;
+}
 } // namespace finily

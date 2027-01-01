@@ -29,6 +29,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 #include <limits>
 
 namespace finily {
@@ -56,6 +57,7 @@ bool CanvasWidget::eventFilter(QObject* watched, QEvent* event) {
             m_tabletTipDown = false;
             m_tabletActive = false;
             m_tabletLiftRun = 0;
+            m_tabletLiftSamples.clear();
             m_tabletLatch = TabletLatch::None;
             m_holdEraseUpper = false;
             m_holdEraseLower = false;
@@ -278,6 +280,7 @@ void CanvasWidget::tabletEvent(QTabletEvent* event) {
             m_tabletTipDown = true;
             m_tabletActive = true;
             m_tabletLiftRun = 0;
+            m_tabletLiftSamples.clear();
             QVector<PendingTabletSample> replay;
             for (const auto& s : buffered) {
                 if (event->timestamp() >= s.timestamp
@@ -341,6 +344,7 @@ void CanvasWidget::tabletEvent(QTabletEvent* event) {
         m_tabletTipDown = true;
         m_tabletActive = true;
         m_tabletLiftRun = 0;
+        m_tabletLiftSamples.clear();
         m_tabletPeakPressure = event->pressure();
         m_tabletPressTs = event->timestamp();
         m_lastTipScreenPos = event->position();
@@ -361,10 +365,23 @@ void CanvasWidget::tabletEvent(QTabletEvent* event) {
         m_tabletPeakPressure = std::max(m_tabletPeakPressure, event->pressure());
     if (prevTip && curTip && reportsPressure && liftSensitiveMode
         && event->type() == QEvent::TabletMove && m_tabletPeakPressure >= 2.0 * kTipLift) {
-        if (event->pressure() < kTipLift) {
+        // Tras varios avisos sin presión solo cuenta como vuelta un apoyo de verdad, no el ruido del aire.
+        if (event->pressure() < (m_tabletLiftSamples.size() > 1 ? kTipRetouch : kTipLift)) {
+            if (m_mode == InteractionMode::Draw && m_activeStroke.fluid) {
+                // Escribiendo suelto la presión cae a media letra y vuelve (medido: 20 de 154 trazos). Se
+                // espera un poco antes de cortar; si no vuelve, el trazo acaba donde hubo contacto.
+                constexpr quint64 kBridgeMs = 60;
+                m_tabletLiftSamples.append({event->position(), event->pressure(), event->xTilt(), event->yTilt(),
+                                            event->timestamp(), event->modifiers()});
+                if (event->timestamp() - m_tabletLiftSamples.front().timestamp <= kBridgeMs)
+                    return;
+                m_tabletLiftSamples.clear();
+                m_tabletLiftRun = 1;
+            }
             if (++m_tabletLiftRun < 2) // 2 muestras (~16 ms): corta estelas en el aire y tolera una caída suelta
                 return;
             m_tabletLiftRun = 0;
+            m_tabletLiftSamples.clear();
             endInput(m_lastTipScreenPos, event->modifiers());
             m_tabletTipDown = false;
             m_tabletActive = false;
@@ -374,6 +391,14 @@ void CanvasWidget::tabletEvent(QTabletEvent* event) {
             return;
         }
         m_tabletLiftRun = 0;
+        if (!m_tabletLiftSamples.isEmpty()) {
+            const quint64 now = m_inputEventTs;
+            for (const auto& s : std::exchange(m_tabletLiftSamples, {})) {
+                m_inputEventTs = s.timestamp;
+                moveInput(s.screenPos, s.pressure, s.tiltX, s.tiltY, true, useEraser, s.mods);
+            }
+            m_inputEventTs = now;
+        }
     }
     const bool dragging = m_mode != InteractionMode::None && m_mode != InteractionMode::Draw
         && m_mode != InteractionMode::Erase && m_mode != InteractionMode::LaserTrail;
@@ -440,6 +465,7 @@ void CanvasWidget::tabletEvent(QTabletEvent* event) {
         m_tabletTipDown = false;
         m_tabletActive = false;
         m_tabletLiftRun = 0;
+        m_tabletLiftSamples.clear();
         m_tabletLatch = TabletLatch::None;
         updateHoverCursors(screenToWorld(event->position()), useEraser);
         updateCursorShape();
@@ -893,6 +919,7 @@ void CanvasWidget::focusOutEvent(QFocusEvent* event) {
     m_tabletActive = false;
     m_tabletTipDown = false;
     m_tabletLiftRun = 0;
+    m_tabletLiftSamples.clear();
     m_tabletLatch = TabletLatch::None;
     m_tabletPendingPress = false;
     m_tabletPendingSamples.clear();

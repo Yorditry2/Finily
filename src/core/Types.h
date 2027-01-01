@@ -413,6 +413,7 @@ struct Stroke {
     double pressureSensitivity = 0.5; // 0.0 (sin presión) .. 1.0 (máxima intensidad)
     bool hasHardwarePressure = false;
     bool downstrokeContrast = false;
+    bool fluid = false; // Pluma actual: curva por puntos medios y grosor directo (FluidPen). false = pluma antigua
     int tipStyle = 0; // Lápiz: 0=Bolígrafo, 1=Pluma, 2=Lápiz grafito, 3=Tiza | Resaltador: 0=Biselado, 1=Redondo, 2=Recto
     QVector<StrokePoint> points;
     // Resaltado recortado con el borrador: `points` es su borde y aquí empieza cada contorno (el

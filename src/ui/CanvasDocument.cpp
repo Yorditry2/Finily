@@ -130,6 +130,7 @@ void CanvasWidget::afterPageLoaded(bool structureChanged) {
     m_tabletActive = false;
     m_tabletTipDown = false;
     m_tabletLiftRun = 0;
+    m_tabletLiftSamples.clear();
     m_tabletPendingPress = false;
     m_tabletPendingSamples.clear();
     m_hasActiveStroke = false;

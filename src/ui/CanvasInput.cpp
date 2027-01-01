@@ -159,6 +159,7 @@ void CanvasWidget::cancelInteraction() {
     m_tabletTipDown = false;
     m_tabletActive = false;
     m_tabletLiftRun = 0;
+    m_tabletLiftSamples.clear();
     m_tabletResumeFrom.reset();
     m_tabletPendingPress = false;
     m_tabletPendingSamples.clear();
@@ -1064,18 +1065,23 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
                 m_activeStroke.points = {m_rawStartPoint, straightHighlightEnd(end)};
             } else if ((!m_activeStroke.hasHardwarePressure || m_activeStroke.points.size() == 1)
                        && pointDistance({last.x, last.y}, {end.x, end.y}) > 0.001) {
-                m_inkSmoother.add(m_activeStroke, m_stabilizerFilter->filter(end));
+                if (m_activeStroke.fluid)
+                    m_fluidPen.add(m_activeStroke, end);
+                else
+                    m_inkSmoother.add(m_activeStroke, m_stabilizerFilter->filter(end));
             }
         }
-        if ((m_activeStroke.tool == ToolType::Pen || m_activeStroke.tool == ToolType::Ballpoint)
+        // La Pluma queda exactamente como se vio al escribir: nada se corrige al soltar.
+        if (!m_activeStroke.fluid
+            && (m_activeStroke.tool == ToolType::Pen || m_activeStroke.tool == ToolType::Ballpoint)
             && m_activeStroke.tipStyle != int(PenTip::Calligraphy)) {
             trimPenHooks(m_activeStroke, zoom);
         }
-        if (m_fountainFlickEnabled && m_activeStroke.tool == ToolType::Pen
+        if (m_fountainFlickEnabled && !m_activeStroke.fluid && m_activeStroke.tool == ToolType::Pen
             && m_activeStroke.tipStyle == int(PenTip::Fountain)) {
             taperPenFlick(m_activeStroke, zoom);
         }
-        if (m_refineStrokeOnRelease && !m_holdSnappedToShape
+        if (m_refineStrokeOnRelease && !m_activeStroke.fluid && !m_holdSnappedToShape
             && (m_activeStroke.tool == ToolType::Pen || m_activeStroke.tool == ToolType::Ballpoint)) {
             refineStrokePreservingCorners(m_activeStroke, zoom);
         }

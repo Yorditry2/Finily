@@ -326,6 +326,54 @@ private slots:
                  qPrintable(QStringLiteral("trailing air slash leaked: endX=%1").arg(s.points.back().x)));
     }
 
+    static void prepareFluid(CanvasWidget& c) {
+        c.resize(900, 700);
+        c.newDocument();
+        c.setPageFormat(PageFormat::Infinite);
+        c.setViewport({0.0, 0.0, 1.0});
+        c.setTool(ToolType::Pen);
+        c.setPenTip(int(PenTip::Fountain));
+    }
+
+    // Raya de x=200 a x=500 a 10 px cada 8 ms; desde x=350 la presión cae durante `dip` avisos.
+    static void drawDip(CanvasWidget& c, ulong ms, int dip) {
+        QPointF at(200, 300);
+        pen(&c, QEvent::TabletPress, {ms += 8, at, 0.5});
+        const auto move = [&](int n, double p) {
+            for (int i = 0; i < n; ++i)
+                pen(&c, QEvent::TabletMove, {ms += 8, at += QPointF(10, 0), p});
+        };
+        move(15, 0.6);
+        move(dip, 0.01);
+        move(15, 0.6);
+        pen(&c, QEvent::TabletRelease, {ms += 8, at, 0.0});
+    }
+
+    // La presión cae 30 ms a media letra y vuelve: un solo trazo que pasa por lo escrito sin presión.
+    void fluidPenBridgesShortPressureDip() {
+        CanvasWidget c;
+        prepareFluid(c);
+        ulong ms = 1000;
+        drawDip(c, ms, 4);
+        QCOMPARE(c.pageDataAt(0)->strokes.size(), 1);
+        const auto& s = c.pageDataAt(0)->strokes.first();
+        QVERIFY(s.fluid);
+        QVERIFY(std::any_of(s.points.begin(), s.points.end(), [](const StrokePoint& p) { return p.pressure < 0.05; }));
+        QVERIFY(s.points.back().x > 480.0);
+    }
+
+    // Si no vuelve pronto, el lápiz se levantó: sin raya en el aire.
+    void fluidPenEndsAfterLongDip() {
+        CanvasWidget c;
+        prepareFluid(c);
+        ulong ms = 1000;
+        drawDip(c, ms, 20);
+        const auto& all = c.pageDataAt(0)->strokes;
+        QCOMPARE(all.size(), 2);
+        QVERIFY(all.first().points.back().x <= 351.0);
+        QVERIFY(all.last().points.front().x >= 400.0);
+    }
+
     // FINILY_PEN_LOG=grabación.log ./test_pen_release replay -> cuánto cambia la punta de cada trazo real al soltar.
     void replay() {
         const QString path = qEnvironmentVariable("FINILY_PEN_LOG");

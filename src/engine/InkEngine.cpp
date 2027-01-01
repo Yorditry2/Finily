@@ -321,7 +321,9 @@ LiquidShape liquidShapeRange(const Stroke& stroke, qsizetype startPoint,
         distances[i] = distances[i - 1] + length(pos(samples[i].point) - pos(samples[i - 1].point));
     const double total = distances.back();
     const double taperLength = std::min(stroke.size * 2.0, total * 0.30);
-    const bool hasFlickTail = (stroke.hasHardwarePressure
+    const bool fluid = stroke.fluid && stroke.hasHardwarePressure && stroke.tool == ToolType::Pen
+        && stroke.tipStyle == int(PenTip::Fountain);
+    const bool hasFlickTail = (!fluid && stroke.hasHardwarePressure
                                && stroke.tool == ToolType::Pen
                                && stroke.tipStyle == int(PenTip::Fountain)
                                && stroke.points.size() >= 6
@@ -386,8 +388,17 @@ LiquidShape liquidShapeRange(const Stroke& stroke, qsizetype startPoint,
                 const double t = std::clamp(edgeDist / taperLength, 0.0, 1.0);
                 factor *= 0.55 + 0.45 * t * t * (3.0 - 2.0 * t);
             }
+        } else if (fluid) {
+            // Pluma: grosor proporcional a la presión, sin remates añadidos. Con la presión habitual
+            // (~0.70) sale el grosor elegido; «Suave» y «Firme» acercan o alejan el contraste.
+            const double p = stroke.pressureProfile == PressureProfile::Custom
+                ? applyPressureCurve(sample.point.pressure, stroke.pressureCurve)
+                : sample.point.pressure;
+            const double direct = 1.40 * std::clamp(p, 0.20, 1.0);
+            const double contrast = std::clamp(stroke.pressureSensitivity, 0.0, 1.0) / kPressurePresetValues[1];
+            factor = std::max(0.12, std::lerp(0.98, direct, contrast));
         } else {
-            // Pluma estilográfica: respuesta natural estilo OpenBoard —
+            // Pluma anterior (apuntes ya guardados y ratón): respuesta natural estilo OpenBoard —
             // fluida en presiones medias y afilada de verdad al apoyar/soltar suave.
             if (stroke.hasHardwarePressure) {
                 const double rawLinear = std::clamp((sample.point.pressure - 0.02) / 0.84, 0.0, 1.0);
@@ -440,6 +451,8 @@ LiquidShape liquidShapeRange(const Stroke& stroke, qsizetype startPoint,
                 factor *= (proj >= 0.0) ? (1.0 + 0.22 * proj) : (1.0 + 0.16 * proj);
             }
         }
+        if (fluid)
+            factor = std::min(factor, 1.36); // dentro de strokeBoundsPadding
         radii[i] = std::max(0.0005, stroke.size * factor / 2.0);
     }
     // Suavizado gaussiano invariante al zoom (en unidades de mundo) para quitar el temblor
@@ -846,6 +859,7 @@ quint64 computeRelativeStrokeHash(const Stroke& s) {
     mixInt(safeRound(s.pressureSensitivity * 100.0));
     mixInt(quint64(s.hasHardwarePressure));
     mixInt(quint64(s.downstrokeContrast));
+    mixInt(quint64(s.fluid));
     mixInt(safeRound(s.size * 1000.0));
     mixInt(quint64(s.points.size()));
     for (const int start : s.contours)

@@ -167,6 +167,7 @@ void paintPenBrushSample(QPainter& p, const QRectF& box, int tipId, qreal mm, co
     sample.id = QStringLiteral("preview");
     sample.tool = ToolType::Pen;
     sample.tipStyle = tipId;
+    sample.fluid = tipId == int(PenTip::Fountain);
     sample.color = color;
     sample.size = std::clamp<double>(mm * 1.35, 1.3, 14.0);
     sample.linePattern = LinePattern::Solid;

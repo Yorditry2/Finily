@@ -106,3 +106,5 @@ El instalador se genera en `build-windows\Finily-Setup-x64.exe`.
 ## Licencia
 
 Finily es software libre publicado bajo la licencia **GNU General Public License v3.0** (GPL-3.0). Consulta el archivo [LICENSE](LICENSE) para más detalles.
+
+La curva de la Pluma está adaptada de [OpenBoard](https://github.com/OpenBoard-org/OpenBoard) (GPL-3.0, © Département de l’Instruction Publique, DIP-SEM).

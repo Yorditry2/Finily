@@ -169,8 +169,14 @@ void CanvasWidget::beginFreehandStroke(const QPointF& world,
     m_lastPointTimeMs = 0;
     m_rawStartPoint = makeInputPoint(world, pressure, tiltX, tiltY);
     const StrokePoint filteredStart = m_stabilizerFilter->filter(m_rawStartPoint);
-    m_activeStroke.points.append(filteredStart);
-    m_inkSmoother.push(m_activeStroke);
+    m_activeStroke.fluid = hardware && m_tool == ToolType::Pen && m_penTip == int(PenTip::Fountain);
+    if (m_activeStroke.fluid) {
+        m_fluidPen.reset(FluidPen::kSpacingPx * (1.0 + 0.5 * presetIdx) / zoom);
+        m_fluidPen.add(m_activeStroke, filteredStart);
+    } else {
+        m_activeStroke.points.append(filteredStart);
+        m_inkSmoother.push(m_activeStroke);
+    }
     m_liveStrokeBounds =
         QRectF(m_activeStroke.points.front().x, m_activeStroke.points.front().y, 0.0, 0.0);
     m_liveInkPending = false;
@@ -316,7 +322,10 @@ void CanvasWidget::moveFreehandStroke(const QPointF& world,
             m_liveInkPending = false;
             m_activeStroke.points = {m_rawStartPoint, straightHighlightEnd(point)};
         } else {
-            m_inkSmoother.add(m_activeStroke, point);
+            if (m_activeStroke.fluid)
+                m_fluidPen.add(m_activeStroke, point);
+            else
+                m_inkSmoother.add(m_activeStroke, point);
             // Qt agrupa los update(): prepara la capa de tinta una vez al pintar.
             m_liveInkPending = true;
         }

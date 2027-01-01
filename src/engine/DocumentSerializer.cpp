@@ -60,6 +60,8 @@ QJsonObject strokeJson(const Stroke& s) {
             {"points", points}};
     if (s.pressureProfile == PressureProfile::Custom)
         o.insert(QStringLiteral("pressureCurve"), pressureCurveToJson(s.pressureCurve));
+    if (s.fluid)
+        o.insert(QStringLiteral("fluid"), true);
     if (s.downstrokeContrast)
         o.insert(QStringLiteral("downstrokeContrast"), true);
     if (!s.contours.isEmpty()) {
@@ -714,6 +716,7 @@ PageData deserializePage(const QJsonObject& root,
         }
         s.pressureSensitivity = std::clamp(o.value("pressureSensitivity").toDouble(0.5), 0.0, 1.0);
         s.downstrokeContrast = o.value("downstrokeContrast").toBool(false);
+        s.fluid = o.value("fluid").toBool(false);
         s.tool = ToolType(tool);
         s.linePattern = LinePattern(pattern);
         s.id = o.value("id").toString();

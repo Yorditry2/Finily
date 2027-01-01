@@ -1084,6 +1084,7 @@ private:
     bool m_tabletPendingPress = false;
     bool m_tabletPendingEraser = false;
     QVector<PendingTabletSample> m_tabletPendingSamples;
+    QVector<PendingTabletSample> m_tabletLiftSamples; // Pluma: avisos sin presión que aún pueden ser parte de la letra
     int m_tabletLiftRun = 0;          // muestras seguidas sin presión con la punta "apoyada"
     enum class TabletLatch { None, AfterEarlyLift, UntilRelease };
     TabletLatch m_tabletLatch = TabletLatch::None;
@@ -1402,6 +1403,7 @@ private:
     QImage m_hlInk;
     LiveInkRenderer m_liveInk;
     InkSmoother m_inkSmoother;
+    FluidPen m_fluidPen; // la Pluma
     QImage m_liveInkLayer;
     bool m_staticCacheDirty = true;
     // Al arrastrar una selección su tinta no cambia: se dibuja una vez en esta capa y luego
