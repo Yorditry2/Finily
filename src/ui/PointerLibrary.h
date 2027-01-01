@@ -9,14 +9,17 @@
 #include <QString>
 #include <QVector>
 
+#include <algorithm>
+#include <array>
+
 class QPainter;
 
 namespace finily {
 
-// Los punteros con que se puede escribir. El número es lo que se guarda: los nuevos van al final.
-// Los de después de la Pluma son propios de una herramienta: resaltar, construir figuras y borrar.
-enum class PointerStyle { Pencil = 0, Ring, Cross, Dot, Arrow, Target, Halo, Nib, Marker, Drafting, Rubber };
-inline constexpr int kPointerCount = 8; // con los que se puede escribir
+// El número es lo que se guarda: los que faltan son de punteros retirados.
+// Marker, Drafting y Rubber son propios de una herramienta: resaltar, construir figuras y borrar. Cross, la mira del sistema.
+enum class PointerStyle { Pencil = 0, Cross = 2, Dot = 3, Arrow = 4, Nib = 7, Marker = 8, Drafting = 9, Rubber = 10 };
+inline constexpr std::array kWritingPointers{PointerStyle::Pencil, PointerStyle::Nib, PointerStyle::Dot, PointerStyle::Arrow};
 
 // Ajuste donde se guarda el puntero de resaltar, de hacer figuras y de borrar.
 inline constexpr const char* kToolPointerKeys[] = {"ink/cursorMarker", "ink/cursorShape", "ink/cursorEraser"};
@@ -34,7 +37,9 @@ const OwnPointer* ownPointer(int style);
 int addOwnPointer(const QString& file); // su estilo, o -1 si no se pudo leer
 void saveOwnPointer(const OwnPointer& pointer); // nombre o punta nuevos
 void removeOwnPointer(int style);
-inline bool isWritingPointer(int style) { return (style >= 0 && style < kPointerCount) || ownPointer(style); }
+inline bool isWritingPointer(int style) {
+    return std::find(kWritingPointers.begin(), kWritingPointers.end(), PointerStyle(style)) != kWritingPointers.end() || ownPointer(style);
+}
 
 QString pointerName(PointerStyle style);
 // La punta que escribe cae en el origen del pintor.

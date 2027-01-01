@@ -417,7 +417,7 @@ void AudienceView::drawPointer(QPainter& p) const {
 void AudienceView::drawMark(QPainter& p, const QRectF& target) {
     const Watermark mark = watermark();
     const bool dark = m_canvas->isCurrentSheetDark();
-    if (!mark.isVisible() || mark.place != Watermark::Repeated) {
+    if (!mark.isVisible() || !mark.repeated) {
         m_markLayer = {};
         drawWatermark(p, target, dark, mark);
         return;

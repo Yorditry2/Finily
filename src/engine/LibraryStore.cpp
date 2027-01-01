@@ -620,7 +620,7 @@ bool LibraryStore::exportNotebookToPdf(const QString& finilyPath, const QString&
 
 NewDocumentSpec LibraryStore::quickNoteSpec() {
     const auto settings = appSettings();
-    const QString from = quickNoteFollowsLast() ? QStringLiteral("home/last") : QStringLiteral("home/quick");
+    const QString from = settings->value(QStringLiteral("home/quickLikeLast"), true).toBool() ? QStringLiteral("home/last") : QStringLiteral("home/quick");
     const int themeInt = std::clamp(settings->value(QStringLiteral("home/lastTheme"),
                                                     int(ThemeId::DarkBoard)).toInt(),
                                     0, int(ThemeId::PaperCream));
@@ -641,14 +641,6 @@ NewDocumentSpec LibraryStore::quickNoteSpec() {
     return spec;
 }
 
-bool LibraryStore::quickNoteFollowsLast() {
-    return appSettings()->value(QStringLiteral("home/quickLikeLast"), true).toBool();
-}
-
-void LibraryStore::setQuickNoteFollowsLast(bool on) {
-    appSettings()->setValue(QStringLiteral("home/quickLikeLast"), on);
-}
-
 void LibraryStore::setQuickNoteFormat(PageFormat format) {
     appSettings()->setValue(QStringLiteral("home/quickFormat"), int(format));
 }
@@ -656,6 +648,7 @@ void LibraryStore::setQuickNoteFormat(PageFormat format) {
 void LibraryStore::setQuickNoteStyle(const QColor& paper, BackgroundTemplate tpl, double scale) {
     const auto settings = appSettings();
     settings->setValue(QStringLiteral("home/quickPaper"), paper.name());
+    settings->setValue(QStringLiteral("home/quickLikeLast"), false); // desde ahora, el elegido
     settings->setValue(QStringLiteral("home/quickTemplate"), int(tpl));
     settings->setValue(QStringLiteral("home/quickTemplateScale"), clampTemplateScale(scale));
 }

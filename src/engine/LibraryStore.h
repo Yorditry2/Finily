@@ -191,10 +191,8 @@ public:
     static int purgeExpiredTrash(int days = -1);
 
     // Preferencias y borradores
-    // Cómo nace la nota de «Escribe algo nuevo»: pizarra o cuaderno, con el papel elegido en Ajustes o el último usado.
+    // Cómo nace la nota de «Escribe algo nuevo»: pizarra o cuaderno, con el papel de Ajustes (el último usado hasta que se elija uno).
     static NewDocumentSpec quickNoteSpec();
-    static bool quickNoteFollowsLast();
-    static void setQuickNoteFollowsLast(bool on);
     static void setQuickNoteFormat(PageFormat format); // Infinite es pizarra; lo demás, la hoja del cuaderno
     static void setQuickNoteStyle(const QColor& paper, BackgroundTemplate tpl, double scale);
     static void saveLastUsedSpec(const NewDocumentSpec& spec);

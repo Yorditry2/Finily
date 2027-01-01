@@ -361,8 +361,8 @@ void CanvasWidget::loadToolBanksAndSettings() {
 
     m_showAutoMeasurements = settings->value(QStringLiteral("ink/showAutoMeasurements"), false).toBool();
     m_cursorStyle = settings->value(QStringLiteral("ink/cursorStyle"), 0).toInt();
-    if (!isWritingPointer(m_cursorStyle))
-        m_cursorStyle = 0;
+    if (!isWritingPointer(m_cursorStyle)) // uno retirado (aro, cruz, mira o halo) o una imagen que ya no está
+        m_cursorStyle = m_cursorStyle < kOwnPointerFirst ? int(PointerStyle::Dot) : 0;
     for (size_t i = 0; i < kOwnToolPointer.size(); ++i) {
         const int style = settings->value(QLatin1String(kToolPointerKeys[i]), kOwnToolPointer[i]).toInt();
         m_toolPointers[i] = style == kPointerAsWriting || style == kPointerPlain || ownPointer(style) ? style : kOwnToolPointer[i];

@@ -768,21 +768,21 @@ private slots:
         QVERIFY(QFileInfo::exists(newPath));
     }
 
-    // «Escribe algo nuevo» sale como se eligió en Ajustes, o como la última creada.
+    // «Escribe algo nuevo» sale como se eligió en Ajustes; sin elegir nada, como la última creada.
     void quickNoteFollowsSettings() {
         const ScopedTestPaths paths;
+        NewDocumentSpec last;
+        last.tpl = BackgroundTemplate::Grid;
+        LibraryStore::saveLastUsedSpec(last);
+        QCOMPARE(LibraryStore::quickNoteSpec().tpl, BackgroundTemplate::Grid);
         LibraryStore::setQuickNoteStyle(QColor("#fbcfe8"), BackgroundTemplate::Ruled, 1.5);
-        LibraryStore::setQuickNoteFollowsLast(false);
         const NewDocumentSpec mine = LibraryStore::quickNoteSpec();
         QCOMPARE(mine.tpl, BackgroundTemplate::Ruled);
         QCOMPARE(mine.templateScale, 1.5);
         QCOMPARE(effectiveThemeConfig(mine.theme, mine.customBackground).background, QColor("#fbcfe8"));
         QVERIFY(mine.kind == DocumentKind::QuickNote);
-        LibraryStore::setQuickNoteFollowsLast(true);
-        QVERIFY(LibraryStore::quickNoteSpec().tpl != BackgroundTemplate::Ruled);
 
         // Como cuaderno admite plantillas de hoja; al volver a pizarra, solo tramas.
-        LibraryStore::setQuickNoteFollowsLast(false);
         LibraryStore::setQuickNoteFormat(PageFormat::LetterLandscape);
         LibraryStore::setQuickNoteStyle(QColor("#ffffff"), BackgroundTemplate::Schedule, 1.0);
         QCOMPARE(LibraryStore::quickNoteSpec().format, PageFormat::LetterLandscape);

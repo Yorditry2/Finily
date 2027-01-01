@@ -65,15 +65,29 @@ private:
     void onTapped(const QString& id);
     void onToggled(const QString& id, bool on);
     void onPicked(const QString& id, int index);
-    void changeWatermark(const Watermark& mark);
+    void openChoices(const QString& id);
+    void placeBack();
+    void changeWatermark(const Watermark& mark, bool store = true);
+    void dragMark(const QPointF& at, EditorForm::DragPhase phase);
+    void paintMark(QPainter& p, const QRectF& r, QPixmap& page, const EditorPalette& pal) const;
     void addPointer(int tool);
     void editPointer(int style);
     void setQuickPaper(const QColor& color);
-    void pickQuickPaper(); // abre el selector de color sobre la hoja
+    void pickColor(const QColor& now); // abre el selector; lo elegido va al papel o a la marca, según la página
+
+    struct MarkDrag {
+        enum What { Nothing, Move, Grow, Turn };
+        What what = Nothing;
+        QPointF from, center, pivot;
+        int size = 0;
+        double spinSide = -1.0;
+    };
+    MarkDrag m_markDrag;
 
     QPointer<CanvasWidget> m_canvas;
     bool m_atHome = false;
     QString m_section = QStringLiteral("apariencia");
+    QString m_sectionName;
     QString m_button; // página abierta dentro de un tema
     QString m_chosen; // botón del lápiz o de la tableta elegido
     int m_pointerTool = 0; // 0 escribir, 1 resaltar, 2 figuras, 3 borrar

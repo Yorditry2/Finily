@@ -110,11 +110,12 @@ Los demás (`hover`, `soft`, `border`, `text`, `muted`, `icon`, `accent`, `dange
 - **Un toque basta (2026-12-26):** lo que se elige de una vez (un color, una paleta, una figura) cierra su panel; se queda abierto lo que admite varios ajustes. El gotero solo sale en «A tu gusto», donde hay hoja de donde copiar.
 - **Figuras con nombre:** al mover un vértice siguen siendo lo que son (`FigureRules.cpp`); para moverlo suelto están «Escaleno» y «Libre». Todas las cerradas se giran.
 - **Apuntes de un PDF:** cada uno en su hoja, salvo que quepa en otra y quede sitio para escribir. En su hoja, la cápsula de páginas lleva siempre «↩ Pág. N».
-- **Ajustes › Avanzado:** lo que casi nadie cambia (la hoja de los apuntes y si la barra de abajo se atenúa).
+- **Ajustes:** cada pantalla muestra solo lo principal (2 a 4 filas, sin deslizar); el resto va detrás de una fila o de un menú corto. Arriba de esa página, un botón dice adónde vuelve («‹ Marca de agua»); Escape hace lo mismo.
+- **Ajustes › Avanzado:** lo que casi nadie cambia (compartir pantalla, ejercicios recortados, resultados de la calculadora).
 - **Páginas:** siempre se pueden agregar, también en una pizarra de una sola hoja («Nueva página» y «Varias»).
 - **Inicio en el PC (2027-01-01):** barra lateral con Documentos, Favoritos, Tienda y carpetas, sin cifras y con iconos grises; Papelera sola abajo. El tipo se elige en las pestañas de Documentos; «Etiquetas» y «Carpetas» salen solo si hay alguna. La tableta conserva la suya.
 - **Imagen de fondo (solo Inicio, solo PC):** `HomePhoto` la desenfoca, la aclara u oscurece y saca de ella los colores de Inicio (`homeTokens`). El editor no cambia. Descartados: temas, vidrio, granulado, deslizadores y selector de color.
-- **Puntero:** ocho del color de la tinta más los que agregue cada uno (una imagen, su nombre y la punta que escribe), en Ajustes (`PointerLibrary`), con tres tamaños y el exacto en Avanzado.
+- **Puntero:** cuatro del color de la tinta (Lápiz, Pluma, Punto, Flecha) más los que agregue cada uno (una imagen, su nombre y la punta que escribe), en Ajustes (`PointerLibrary`), con tres tamaños y el exacto en Avanzado.
 - **Ajustes desde el Inicio:** la misma ventana, abierta en «Pizarra rápida» (cómo nace «Escribe algo nuevo»).
 - **Láser:** tres tamaños, como los demás. Cada trazo se apaga por su cuenta; empezar otro no borra el anterior.
 - **Imágenes:** recortar se hace sobre la hoja («Listo» o tocar fuera lo aplica, Esc lo deja igual). Sin opacidad ni vectorizar.
@@ -142,6 +143,7 @@ Los demás (`hover`, `soft`, `border`, `text`, `muted`, `icon`, `accent`, `dange
 | **Inicio — `⚙ Ajustes` básicos** | Etapa 1 | **APROBADO** (`10`) | Apariencia, Inicio, Lápiz y tableta, Almacenamiento, Actualizaciones; avanzado «próximamente» |
 | **Ajustes › Lápiz y tableta** | 1 ene 2027 | **APROBADO** | Números en vez de dibujos (cada tableta es distinta), botón apretado en azul, acción en un menú corto; sin ajuste de presión |
 | **Ajustes › Apariencia, Guías y Puntero** | 1 ene 2027 | **APROBADO** | Sin notas bajo las opciones; barras flotantes o fijas en PC; apoyar en otra figura es sí/no y luego la fuerza; sin imán a 45° (queda con Mayús); puntero por herramienta y «Agregar» |
+| **Ajustes › Nota rápida, Marca de agua, Atajos y Avanzado** | 1 ene 2027 | **APROBADO** | Papel y Hoja en su propia página, separación en mm solo en Cuaderno, color propio; la marca (texto o imagen) se mueve, agranda y gira con la mano sobre la muestra; «Más de las barras» guarda lo secundario |
 | **Inicio — Animaciones** | Etapa 3 | **APROBADO** | `11-animaciones-inicio.html`: 3 duraciones (120/200/320 ms), 3 curvas (salida/entrada/muelle), vidrio discreto |
 | **Editor — barra superior, iconos y menú de pluma** | Etapas 1 y 2 | **APROBADO PARA IMPLEMENTAR** (2026-11-27) | Ver §7. Resto del editor (radial, otros popovers) pendiente |
 

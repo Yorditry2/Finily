@@ -275,7 +275,7 @@ int addOwnPointer(const QString& file) {
 QString pointerName(PointerStyle style) {
     if (const OwnPointer* own = ownPointer(int(style)))
         return own->name;
-    static constexpr const char* kNames[] = {"Lápiz", "Aro", "Cruz", "Punto", "Flecha", "Mira", "Halo", "Pluma",
+    static constexpr const char* kNames[] = {"Lápiz", "", "Cruz", "Punto", "Flecha", "", "", "Pluma",
                                              "Plumón", "Lápiz y regla", "Goma"};
     return QString::fromUtf8(kNames[std::clamp(int(style), 0, int(std::size(kNames)) - 1)]);
 }
@@ -295,35 +295,16 @@ void paintPointer(QPainter& p, PointerStyle style, const QColor& ink, bool darkS
     case PointerStyle::Pencil:
         paintPencil(p, ink, outline, body);
         break;
-    case PointerStyle::Ring:
-        path.addEllipse(QPointF(), 7.5, 7.5);
-        strokeBoth(p, path, ink, darkSheet, 1.8);
-        break;
     case PointerStyle::Cross:
-    case PointerStyle::Target:
         for (const QPointF& d : {QPointF(1, 0), QPointF(-1, 0), QPointF(0, 1), QPointF(0, -1)}) {
-            const bool target = style == PointerStyle::Target;
-            path.moveTo(d * (target ? 6.5 : 3.5));
-            path.lineTo(d * (target ? 12.0 : 11.0));
+            path.moveTo(d * 3.5);
+            path.lineTo(d * 11.0);
         }
-        if (style == PointerStyle::Target)
-            path.addEllipse(QPointF(), 6.5, 6.5);
         strokeBoth(p, path, ink, darkSheet, 1.6);
-        if (style == PointerStyle::Target)
-            paintDot(p, ink, darkSheet, 1.8);
         break;
     case PointerStyle::Dot:
         paintDot(p, ink, darkSheet, 4.0);
         break;
-    case PointerStyle::Halo: {
-        QColor glow = ink;
-        glow.setAlpha(70);
-        p.setPen(Qt::NoPen);
-        p.setBrush(glow);
-        p.drawEllipse(QPointF(), 12.0, 12.0);
-        paintDot(p, ink, darkSheet, 3.0);
-        break;
-    }
     case PointerStyle::Arrow:
         path.moveTo(0, 0);
         path.lineTo(0.8, 19.0);

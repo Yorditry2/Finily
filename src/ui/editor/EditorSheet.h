@@ -53,21 +53,23 @@ private:
 
 // Una fila de un formulario. Las seguidas del mismo tipo de grupo comparten tarjeta con separadores finos.
 struct EditorFormRow {
-    enum Kind { Title, Note, Gap, Check, Switch, Link, Segments, Info, Key, Action, Field, Tiles, Picture, Slider, Photo, Numbers, Pick };
+    enum Kind { Title, Note, Gap, Check, Switch, Link, Segments, Info, Key, Action, Field, Tiles, Picture, Slider, Photo, Numbers, Swatches, Pick };
     Kind kind = Title;
     QString id = {};
     QString text = {};
     QString value = {};         // texto gris a la derecha o tecla (Key)
-    bool on = false;       // Check elegido, Switch encendido, Key esperando la tecla, Link desplegado o Picture que se toca
+    bool on = false;       // Check elegido, Switch encendido, Key esperando la tecla, Link desplegado o Picture que se arrastra
     bool enabled = true;
     QStringList options = {}; // Segments y Tiles
     int index = 0;         // lo elegido en Segments y Tiles
     int columns = 4;       // Tiles: por línea
-    qreal tileH = 92.0;    // y su alto
+    qreal height = 0.0;    // Tiles (cada casilla) y Picture; 0, el de siempre
+    bool half = false;     // Key: a media línea, junto a la siguiente
     // Tiles: qué se ve en cada casilla; Picture: un solo dibujo a todo el ancho. `value` de Field es lo escrito y `hint`, lo que se lee vacío.
     std::function<void(QPainter&, const QRectF&, int, const EditorPalette&)> tile = {};
     QString hint = {};
-    // Numbers: un cuadrito por cada opción, con el elegido en azul (`index`, o -1). Pick: su valor se cambia en un menú.
+    // Numbers: un cuadrito por cada opción, con el elegido en azul (`index`, o -1). Swatches: lo mismo, pero cada uno lo pinta `tile`.
+    // Pick: su valor se cambia en un menú (el de `options`, si las tiene). Link con `tile`: un dibujito junto al valor.
     QPixmap picture = {}; // Photo: la elegida (con `on`), que se cambia tocándola o se quita
     double min = 0.0, max = 100.0, step = 1.0; // Slider: `index` es su valor y `value`, lo que se lee a la derecha
 };
@@ -77,6 +79,8 @@ class EditorForm : public EditorScrollView {
     Q_OBJECT
 
 public:
+    enum class DragPhase { Begin, Move, End };
+
     explicit EditorForm(QWidget* parent = nullptr);
 
     void setRows(const QVector<EditorFormRow>& rows, bool keepScroll = true);
@@ -84,10 +88,10 @@ public:
     QRectF rowRect(const QString& id) const; // en coordenadas del contenido
 
 signals:
-    void pictureTapped(const QString& id, const QPointF& at); // Picture con `on`; en coordenadas del dibujo
+    void pictureDragged(const QString& id, const QPointF& at, DragPhase phase); // Picture con `on`; en coordenadas del dibujo
     void tapped(const QString& id);                 // Check, Link, Key, Action y Pick
     void toggled(const QString& id, bool on);       // Switch
-    void segmentPicked(const QString& id, int index); // Segments, Tiles, Numbers y Photo (0 elegir, 1 quitar)
+    void segmentPicked(const QString& id, int index); // Segments, Tiles, Numbers, Swatches y Photo (0 elegir, 1 quitar)
     void slid(const QString& id, double value);          // Slider, mientras se mueve
     void edited(const QString& id, const QString& text); // Field, a cada letra
     void editDone(const QString& id);                    // Field, al salir o con Intro
@@ -96,6 +100,8 @@ protected:
     void paintContent(QPainter& p, const QRectF& visible) override;
     int itemAt(const QPointF& pos) const override;
     void itemTapped(int index) override;
+    void mousePressEvent(QMouseEvent* e) override;
+    void mouseMoveEvent(QMouseEvent* e) override;
     void mouseReleaseEvent(QMouseEvent* e) override;
     void resizeEvent(QResizeEvent* e) override;
 
@@ -110,7 +116,7 @@ private:
     qreal segmentsWidth(const EditorFormRow& row, qreal rowWidth) const;
 
     QVector<EditorFormRow> m_rows;
-    QPointF m_tapAt;
+    QString m_dragId; // dibujo que se está arrastrando
     QVector<QRectF> m_rects;
     QHash<QString, EditorSegControl*> m_segs;
     QHash<QString, EditorLineEdit*> m_fields;
@@ -140,6 +146,7 @@ signals:
 protected:
     virtual void layoutBody(const QRect& body) = 0; // zona bajo la cabecera, en coordenadas de la tarjeta
     void setSheetTitle(const QString& title);
+    void setTitleCenter(int x);
 
     void paintEvent(QPaintEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;

@@ -32,6 +32,7 @@
 #include "ui/editor/EditorExportSheet.h"
 #include "ui/editor/EditorLayersPopover.h"
 #include <QPdfDocument>
+#include "engine/LibraryStore.h"
 #include "engine/Watermark.h"
 #include "engine/UserTemplates.h"
 #include "engine/SealLibrary.h"
@@ -949,7 +950,10 @@ private slots:
         for (EditorSegControl* s : settings->findChildren<EditorSegControl*>())
             if (s->isVisible())
                 visibleSegs.append(s);
-        QCOMPARE(visibleSegs.size(), 3); // modo, tamaño de la barra y documentos
+        QCOMPARE(visibleSegs.size(), 2); // modo y barras; lo demás, en «Más de las barras»
+        auto* settingsForm = settings->findChild<EditorForm*>();
+        emit settingsForm->tapped(QStringLiteral("barras"));
+        QVERIFY(!settingsForm->rowRect(QStringLiteral("barSize")).isEmpty() && !settingsForm->rowRect(QStringLiteral("openDocs")).isEmpty());
         bar.closeOpenModal();
 
         // Elementos se abre y se cierra con su botón, y elegir una herramienta también lo cierra.
@@ -2179,8 +2183,8 @@ private slots:
         };
         const QImage teacher = c.grab().toImage(), pupils = view.grab().toImage(), file = exported();
         QVERIFY(!file.isNull());
-        for (const int place : {int(Watermark::Corner), int(Watermark::Repeated)}) {
-            setWatermark({true, QStringLiteral("Academia Ejemplo"), place, 1});
+        for (const int place : {0, 1}) {
+            setWatermark({.on = true, .text = QStringLiteral("Academia Ejemplo"), .repeated = place == 1});
             QCOMPARE(c.grab().toImage(), teacher);
             const QImage marked = view.grab().toImage(), print = exported();
             QVERIFY(marked != pupils);
@@ -2193,9 +2197,40 @@ private slots:
                 paper.save(QString::fromLocal8Bit(dir) + QStringLiteral("/marca-pdf-%1.png").arg(place));
             }
         }
-        setWatermark({true, QStringLiteral("  "), 0, 1}); // sin texto no hay marca
+        setWatermark({.on = true, .text = QStringLiteral("  ")}); // sin texto no hay marca
         QCOMPARE(view.grab().toImage(), pupils);
-        setWatermark({true, QStringLiteral("Academia Ejemplo"), 1, 1});
+        // Una imagen sobre blanco: se guarda, su fondo desaparece y sale en clase y en el PDF.
+        QImage logo(1400, 700, QImage::Format_RGB32);
+        logo.fill(Qt::white);
+        QPainter(&logo).fillRect(500, 200, 400, 300, QColor(200, 30, 30));
+        const QString logoPath = paths.path(QStringLiteral("logo.png"));
+        QVERIFY(logo.save(logoPath));
+        QVERIFY(!setWatermarkImage(paths.path(QStringLiteral("no-existe.png"))));
+        QVERIFY(setWatermarkImage(logoPath));
+        Watermark mark = watermark();
+        mark.useImage = true;
+        mark.opacity = 100;
+        QVERIFY(watermarkImageHasWhite(mark));
+        for (const bool drop : {true, false}) {
+            mark.dropWhite = drop;
+            QImage sheet(1000, 500, QImage::Format_RGB32);
+            sheet.fill(QColor("#f8f4e8"));
+            QPainter p(&sheet);
+            drawWatermark(p, sheet.rect(), false, mark);
+            p.end();
+            int red = 0, white = 0;
+            for (int y = 0; y < sheet.height(); ++y)
+                for (int x = 0; x < sheet.width(); ++x) {
+                    red += qRed(sheet.pixel(x, y)) > 190 && qGreen(sheet.pixel(x, y)) < 50;
+                    white += sheet.pixel(x, y) == qRgb(255, 255, 255);
+                }
+            QVERIFY(red > 300);
+            QCOMPARE(white > 300, !drop);
+        }
+        setWatermark(mark);
+        QVERIFY(view.grab().toImage() != pupils);
+        QVERIFY(exported() != file);
+        setWatermark({.on = true, .text = QStringLiteral("Academia Ejemplo"), .repeated = true});
         for (int line = 0; line < 3; ++line) { // algo escrito, para la muestra de Ajustes
             const QPointF a(220, 220 + line * 110);
             mouse(c, QEvent::MouseButtonPress, a);
@@ -3594,13 +3629,16 @@ private slots:
         c.show();
         c.setTool(ToolType::Pen);
         QVector<QImage> seen;
-        for (int i = 0; i < kPointerCount; ++i) {
-            c.setCursorStyle(i);
+        for (const PointerStyle style : kWritingPointers) {
+            c.setCursorStyle(int(style));
             const QImage now = c.cursor().pixmap().toImage();
             QVERIFY(!now.isNull());
-            QVERIFY2(!seen.contains(now), qPrintable(pointerName(PointerStyle(i))));
+            QVERIFY2(!seen.contains(now), qPrintable(pointerName(style)));
             seen.append(now);
         }
+        // Quien usaba uno de los retirados se queda con el punto.
+        writeAppSetting(QStringLiteral("ink/cursorStyle"), 6);
+        QCOMPARE(CanvasWidget().cursorStyle(), int(PointerStyle::Dot));
         c.setCursorSize(CanvasWidget::kCursorMinPercent);
         const QImage small = c.cursor().pixmap().toImage();
         c.setCursorSize(CanvasWidget::kCursorMaxPercent);
@@ -3660,7 +3698,7 @@ private slots:
         emit form->tapped(QStringLiteral("pointerEdit"));
         const QRectF look = form->rowRect(QStringLiteral("pointerTip"));
         QVERIFY(!look.isEmpty());
-        emit form->pictureTapped(QStringLiteral("pointerTip"), QPointF(look.width(), look.height()) * 0.5);
+        emit form->pictureDragged(QStringLiteral("pointerTip"), QPointF(look.width(), look.height()) * 0.5, EditorForm::DragPhase::End);
         QCOMPARE(ownPointer(style)->tip, QPointF(0.5, 0.5));
         QVERIFY(c.cursor().hotSpot().x() > 10); // y el lienzo lo usa en el acto
         emit form->edited(QStringLiteral("pointerName"), QStringLiteral("Cohete"));
@@ -3674,6 +3712,101 @@ private slots:
         QCOMPARE(c.toolPointer(CanvasWidget::PointerUse::Shape), 9);
         QVERIFY(!form->rowRect(QStringLiteral("pointer")).isEmpty());
         c.setCursorStyle(0);
+    }
+
+    // La marca se mueve, se agranda y se gira con la mano sobre su muestra, sin salirse de la hoja.
+    void watermarkMovesByHand() {
+        const ScopedTestPaths paths;
+        const auto off = qScopeGuard([] { setWatermark({}); });
+        setWatermark({.on = true, .text = QStringLiteral("Academia Ejemplo")});
+        QWidget window;
+        window.resize(1280, 800);
+        EditorSettingsModal settings(&window);
+        settings.setGeometry(window.rect());
+        window.show();
+        settings.openSection(QStringLiteral("marca"));
+        auto* form = settings.findChild<EditorForm*>();
+        const QRectF row = form->rowRect(QStringLiteral("markLook"));
+        QVERIFY(!row.isEmpty());
+        // La hoja de la muestra: A4 de pie, con 14 de aire.
+        QRectF sheet(QPointF(), sheetRectForPageFormat(PageFormat::A4).size().scaled(row.size() - QSizeF(28, 28), Qt::KeepAspectRatio));
+        sheet.moveCenter(row.center());
+        const auto drag = [&](const QPointF& from, const QPointF& to) {
+            for (const auto& [type, at] : {std::pair{QEvent::MouseButtonPress, from}, std::pair{QEvent::MouseMove, (from + to) / 2},
+                                           std::pair{QEvent::MouseMove, to}, std::pair{QEvent::MouseButtonRelease, to}}) {
+                QMouseEvent e(type, at, form->mapToGlobal(at), type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton,
+                              type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton, Qt::NoModifier);
+                QCoreApplication::sendEvent(form, &e);
+            }
+        };
+        const auto spot = [&] { return watermarkSpot(sheet, watermark()); };
+        QVERIFY(spot().center.x() > sheet.center().x() && spot().center.y() > sheet.center().y()); // nace abajo a la derecha
+        drag(spot().center, sheet.center() + QPointF(3, -3)); // cerca del centro se pega a él
+        QCOMPARE(watermark().x, 0.5);
+        QCOMPARE(watermark().y, 0.5);
+        const auto corner = [&] { return spot().center + QPointF(spot().box.width() / 2 + 5, spot().box.height() / 2 + 5); };
+        drag(corner(), corner() + QPointF(30, 2));
+        QVERIFY(watermark().size > 150);
+        drag(corner(), corner() + QPointF(900, 20)); // más grande que la hoja, no
+        QVERIFY(spot().box.width() < sheet.width());
+        QCOMPARE(watermark().size, spot().size);
+        const QPointF spin = spot().center - QPointF(0, spot().box.height() / 2 + 25);
+        drag(spin, spot().center + QPointF(60, 1));
+        QCOMPARE(watermark().angle, 90);
+        drag(spot().center, sheet.topLeft() - QPointF(400, 400));
+        QCOMPARE(watermark().x, 0.0);
+        QCOMPARE(watermark().y, 0.0);
+        QCOMPARE(appSettings()->value(QStringLiteral("watermark/angle")).toInt(), 90); // y queda guardada
+
+        // «Estilo» abre encima y el botón dice adónde vuelve.
+        emit form->tapped(QStringLiteral("estilo"));
+        QVERIFY(!form->rowRect(QStringLiteral("markOpacity")).isEmpty() && form->rowRect(QStringLiteral("markText")).isEmpty());
+        emit form->toggled(QStringLiteral("markRepeat"), true);
+        QVERIFY(watermark().repeated && watermark().opacity == Watermark::kRepeatedOpacity);
+        QKeyEvent esc(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+        QCoreApplication::sendEvent(&settings, &esc);
+        QVERIFY(settings.isVisible() && !form->rowRect(QStringLiteral("markText")).isEmpty());
+    }
+
+    // Lo principal a la vista; el resto, una página adentro o en un menú corto. En la pizarra no hay medidas.
+    void quickNotePages() {
+        const ScopedTestPaths paths;
+        QWidget window;
+        window.resize(1280, 800);
+        EditorSettingsModal settings(&window);
+        settings.setGeometry(window.rect());
+        window.show();
+        settings.openSection(QStringLiteral("rapida"));
+        auto* form = settings.findChild<EditorForm*>();
+        const auto shown = [&](const char* id) { return !form->rowRect(QString::fromLatin1(id)).isEmpty(); };
+        QVERIFY(shown("papel") && !shown("hoja"));
+        emit form->tapped(QStringLiteral("papel"));
+        emit form->segmentPicked(QStringLiteral("quickTpl"), 0);
+        QVERIFY(shown("quickPaper") && !shown("quickScale"));
+        emit form->segmentPicked(QStringLiteral("quickPaper"), 2);
+        QVERIFY(settings.goBack() && shown("quickKind"));
+        emit form->segmentPicked(QStringLiteral("quickKind"), 1);
+        emit form->tapped(QStringLiteral("papel"));
+        QVERIFY(shown("quickScale"));
+        emit form->tapped(QStringLiteral("quickScale"));
+        auto* menu = settings.findChild<EditorDropdownMenu*>();
+        QVERIFY(menu->isVisible());
+        const QPointF pos(60.0, 7.0 + tokens::size::MenuRow * 2.5); // 7 mm
+        QMouseEvent click(QEvent::MouseButtonRelease, pos, menu->mapToGlobal(pos), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(menu, &click);
+        settings.goBack();
+        emit form->tapped(QStringLiteral("hoja"));
+        emit form->segmentPicked(QStringLiteral("quickSide"), 1);
+        emit form->segmentPicked(QStringLiteral("quickSheet"), 1);
+        NewDocumentSpec made = LibraryStore::quickNoteSpec();
+        QCOMPARE(made.format, PageFormat::LetterLandscape);
+        QCOMPARE(made.templateScale, 1.4);
+        QCOMPARE(made.tpl, BackgroundTemplate::Grid);
+        QCOMPARE(made.customBackground, QColor("#fbcfe8"));
+        settings.goBack();
+        emit form->segmentPicked(QStringLiteral("quickKind"), 0);
+        made = LibraryStore::quickNoteSpec();
+        QVERIFY(made.format == PageFormat::Infinite && made.templateScale == 1.0);
     }
 
     // La imagen de fondo da sus colores a Inicio, siempre legibles, y el editor sigue como estaba.
