@@ -394,6 +394,15 @@ void CanvasWidget::setCursorStyle(int style) {
     emit stateChanged();
 }
 
+void CanvasWidget::setToolPointer(PointerUse use, int style) {
+    if (toolPointer(use) == style)
+        return;
+    m_toolPointers[size_t(use)] = style;
+    writeAppSetting(QLatin1String(kToolPointerKeys[size_t(use)]), style);
+    updateCursorShape();
+    emit stateChanged();
+}
+
 void CanvasWidget::setCursorSize(int size) {
     size = std::clamp(size, kCursorMinPercent, kCursorMaxPercent);
     if (m_cursorSize == size)

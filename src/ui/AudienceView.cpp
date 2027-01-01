@@ -400,11 +400,12 @@ void AudienceView::drawPointer(QPainter& p) const {
     p.translate(pointerTip());
     if (const QPixmap drawn = cursor.pixmap(); !drawn.isNull()) {
         p.drawPixmap(-cursor.hotSpot(), drawn);
-    } else if (cursor.shape() == Qt::BlankCursor) { // el borrador
+    }
+    if (cursor.shape() == Qt::BlankCursor || m_canvas->tool() == ToolType::Eraser) {
         const double radius = m_canvas->eraserSize() * targetRect(shownWorld()).width() / shownWorld().width() / 2.0;
         p.setPen(QPen(kMarkBlue, 1.3));
         p.drawEllipse(QPointF(), radius, radius);
-    } else {
+    } else if (cursor.pixmap().isNull()) {
         const bool dark = m_canvas->isCurrentSheetDark();
         paintPointer(p, cursor.shape() == Qt::CrossCursor ? PointerStyle::Cross : PointerStyle::Arrow,
                      dark ? Qt::white : Qt::black, dark);

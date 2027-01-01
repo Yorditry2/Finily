@@ -11,8 +11,12 @@ class QPainter;
 namespace finily {
 
 // Los punteros con que se puede escribir. El número es lo que se guarda: los nuevos van al final.
-enum class PointerStyle { Pencil = 0, Ring, Cross, Dot, Arrow, Target, Halo, Nib };
-inline constexpr int kPointerCount = 8;
+// Los de después de la Pluma son propios de una herramienta: resaltar, construir figuras y borrar.
+enum class PointerStyle { Pencil = 0, Ring, Cross, Dot, Arrow, Target, Halo, Nib, Marker, Drafting, Rubber };
+inline constexpr int kPointerCount = 8; // con los que se puede escribir
+
+// Ajuste donde se guarda el puntero de resaltar, de hacer figuras y de borrar.
+inline constexpr const char* kToolPointerKeys[] = {"ink/cursorMarker", "ink/cursorShape", "ink/cursorEraser"};
 
 QString pointerName(PointerStyle style);
 // La punta que escribe cae en el origen del pintor.

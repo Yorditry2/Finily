@@ -1112,7 +1112,16 @@ void CanvasWidget::updateCursorShape() {
         key.darkSheet = isCurrentSheetDark();
     } else if (m_tool == ToolType::Eraser || m_mode == InteractionMode::Erase
                || m_holdEraseUpper || m_holdEraseLower) {
+        // Borrando se ve solo el círculo: la goma taparía lo que queda.
+        const int own = toolPointer(PointerUse::Erase);
         key.kind = 3;
+        if (own >= 0 && m_mode == InteractionMode::None && m_desktopPointerVisible && !tabletUi()) {
+            key.kind = 7;
+            key.tool = int(ToolType::Eraser);
+            key.darkSheet = isCurrentSheetDark();
+            key.size = m_cursorSize;
+            key.style = own;
+        }
     } else if (m_tool == ToolType::Pen || m_tool == ToolType::Ballpoint
                || m_tool == ToolType::Highlighter || m_tool == ToolType::Fill
                || m_tool == ToolType::Laser) {
@@ -1126,7 +1135,20 @@ void CanvasWidget::updateCursorShape() {
             key.darkSheet = isCurrentSheetDark();
             key.size = m_tool == ToolType::Laser ? std::clamp(int(std::lround(5.0 * laserScale())), 3, 24) : m_cursorSize;
             key.style = m_cursorStyle;
+            if (const int own = toolPointer(PointerUse::Mark); m_tool == ToolType::Highlighter && own >= 0)
+                key.style = own;
         }
+    } else if ((m_tool == ToolType::Shape || m_tool == ToolType::Polyline) && m_mode == InteractionMode::None
+               && !m_polylineActive && m_desktopPointerVisible && !tabletUi()
+               && toolPointer(PointerUse::Shape) != kPointerPlain) {
+        // Solo al apuntar: mientras se traza, la cruz fina deja ver las guías y las medidas.
+        const int own = toolPointer(PointerUse::Shape);
+        key.kind = 7;
+        key.tool = int(ToolType::Shape);
+        key.color = m_color.rgba();
+        key.darkSheet = isCurrentSheetDark();
+        key.size = m_cursorSize;
+        key.style = own >= 0 ? own : m_cursorStyle;
     } else if (m_tool == ToolType::Select) {
         key.kind = 0;
     } else if (m_tool == ToolType::Show) {

@@ -3602,6 +3602,19 @@ private slots:
         const QImage small = c.cursor().pixmap().toImage();
         c.setCursorSize(CanvasWidget::kCursorMaxPercent);
         QVERIFY(c.cursor().pixmap().toImage() != small);
+        c.setCursorSize(100);
+        // Cada herramienta tiene el suyo, y se puede volver al de escribir o a la cruz fina.
+        for (const ToolType tool : {ToolType::Highlighter, ToolType::Shape, ToolType::Eraser}) {
+            c.setTool(tool);
+            const QImage own = c.cursor().pixmap().toImage();
+            QVERIFY(!own.isNull() && !seen.contains(own));
+            seen.append(own);
+        }
+        c.setToolPointer(CanvasWidget::PointerUse::Erase, CanvasWidget::kPointerPlain);
+        QCOMPARE(c.cursor().shape(), Qt::BlankCursor);
+        c.setTool(ToolType::Shape);
+        c.setToolPointer(CanvasWidget::PointerUse::Shape, CanvasWidget::kPointerPlain);
+        QCOMPARE(c.cursor().shape(), Qt::CrossCursor);
         c.setCursorStyle(0);
         c.setCursorSize(100);
     }

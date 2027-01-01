@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 
 namespace finily {
 
@@ -63,13 +64,11 @@ void paintPencil(QPainter& p, const QColor& ink, const QColor& outline, const QC
 QCursor makeToolCursor(ToolType tool, PointerStyle style, const QColor& ink, bool darkSheet, int size) {
     const bool laser = tool == ToolType::Laser;
     const double scale = laser ? 1.0 : size / 100.0;
-    const int kSz = laser ? std::max(32, 5 * size + 4) : int(std::ceil(32 * scale));
+    const int kSz = laser ? std::max(32, 5 * size + 4) : int(std::ceil((style == PointerStyle::Drafting || style == PointerStyle::Rubber ? 44 : 32) * scale));
     QPixmap pm(kSz, kSz);
     pm.fill(Qt::transparent);
     QPainter p(&pm);
     p.setRenderHint(QPainter::Antialiasing, true);
-    const QColor outline = outlineFor(darkSheet);
-    const QColor bodyCol = bodyFor(darkSheet);
 
     if (tool == ToolType::Laser) {
         QColor glow = ink;
@@ -85,32 +84,13 @@ QCursor makeToolCursor(ToolType tool, PointerStyle style, const QColor& ink, boo
         return QCursor(pm, kSz / 2, kSz / 2);
     }
 
-    if (tool == ToolType::Fill || (tool == ToolType::Highlighter && style == PointerStyle::Pencil))
-        p.scale(scale, scale);
-    if (tool == ToolType::Highlighter && style == PointerStyle::Pencil) {
-        p.translate(3, 28);
-        p.rotate(-45.0);
-        QPainterPath tip;
-        tip.moveTo(0, 0);
-        tip.lineTo(7, -4.5);
-        tip.lineTo(7, 4.5);
-        tip.closeSubpath();
-        p.setPen(QPen(outline, 1.2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-        p.setBrush(ink);
-        p.drawPath(tip);
-        p.setBrush(bodyCol);
-        p.drawRoundedRect(QRectF(7, -5.0, 18, 10.0), 2.2, 2.2);
-        p.setPen(Qt::NoPen);
-        p.setBrush(ink);
-        p.drawRect(QRectF(10, -4.2, 4.5, 8.4));
-        return QCursor(pm, int(std::lround(3 * scale)), int(std::lround(28 * scale)));
-    }
-
     if (tool == ToolType::Fill) {
+        p.scale(scale, scale);
         QPainterPath drop;
         drop.moveTo(6, 20);
         drop.cubicTo(2, 25, 2, 29, 6, 29);
         drop.cubicTo(10, 29, 10, 25, 6, 20);
+        const QColor outline = outlineFor(darkSheet), bodyCol = bodyFor(darkSheet);
         p.setPen(QPen(outline, 1.1));
         p.setBrush(ink);
         p.drawPath(drop);
@@ -128,12 +108,15 @@ QCursor makeToolCursor(ToolType tool, PointerStyle style, const QColor& ink, boo
     }
 
     // Los que apuntan con una esquina nacen en ella; los demás, en el centro.
-    const bool corner = style == PointerStyle::Pencil || style == PointerStyle::Arrow || style == PointerStyle::Nib;
-    const int hot = corner ? 2 : kSz / 2;
-    p.translate(hot, hot);
+    const bool corner = style == PointerStyle::Pencil || style == PointerStyle::Arrow || style == PointerStyle::Nib
+        || style == PointerStyle::Drafting;
+    const bool up = style == PointerStyle::Marker; // el plumón sube desde la punta: no tapa el renglón
+    const QPoint hot = up ? QPoint(int(std::lround(3 * scale)), kSz - int(std::lround(4 * scale)))
+                     : corner ? QPoint(2, 2) : QPoint(kSz / 2, kSz / 2);
+    p.translate(hot);
     p.scale(scale, scale);
     paintPointer(p, style, ink, darkSheet);
-    return QCursor(pm, hot, hot);
+    return QCursor(pm, hot.x(), hot.y());
 }
 
 QCursor makeDrawingDotCursor(const QColor& ink, bool darkSheet) {
@@ -156,8 +139,9 @@ QCursor makeDrawingDotCursor(const QColor& ink, bool darkSheet) {
 } // namespace
 
 QString pointerName(PointerStyle style) {
-    static constexpr const char* kNames[kPointerCount] = {"Lápiz", "Aro", "Cruz", "Punto", "Flecha", "Mira", "Halo", "Pluma"};
-    return QString::fromUtf8(kNames[std::clamp(int(style), 0, kPointerCount - 1)]);
+    static constexpr const char* kNames[] = {"Lápiz", "Aro", "Cruz", "Punto", "Flecha", "Mira", "Halo", "Pluma",
+                                             "Plumón", "Lápiz y regla", "Goma"};
+    return QString::fromUtf8(kNames[std::clamp(int(style), 0, int(std::size(kNames)) - 1)]);
 }
 
 void paintPointer(QPainter& p, PointerStyle style, const QColor& ink, bool darkSheet) {
@@ -224,6 +208,53 @@ void paintPointer(QPainter& p, PointerStyle style, const QColor& ink, bool darkS
         p.drawEllipse(QPointF(9.6, 0), 1.1, 1.1);
         p.setBrush(ink);
         p.drawRoundedRect(QRectF(15.0, -4.0, 12.0, 8.0), 2.0, 2.0);
+        break;
+    case PointerStyle::Marker:
+        p.rotate(-45.0);
+        path.moveTo(0, 0);
+        path.lineTo(7, -4.5);
+        path.lineTo(7, 4.5);
+        path.closeSubpath();
+        p.setPen(QPen(outline, 1.2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.setBrush(ink);
+        p.drawPath(path);
+        p.setBrush(body);
+        p.drawRoundedRect(QRectF(7, -5.0, 18, 10.0), 2.2, 2.2);
+        p.setPen(Qt::NoPen);
+        p.setBrush(ink);
+        p.drawRect(QRectF(10, -4.2, 4.5, 8.4));
+        break;
+    case PointerStyle::Drafting: {
+        // Transportador detrás y lápiz delante: la punta queda libre para apuntar.
+        const QPointF base(22.0, 37.0);
+        constexpr double kOuter = 17.0, kInner = 8.0;
+        path.moveTo(base + QPointF(kOuter, 0));
+        path.arcTo(QRectF(base - QPointF(kOuter, kOuter), QSizeF(2 * kOuter, 2 * kOuter)), 0, 180);
+        path.lineTo(base - QPointF(kInner, 0));
+        path.arcTo(QRectF(base - QPointF(kInner, kInner), QSizeF(2 * kInner, 2 * kInner)), 180, -180);
+        path.closeSubpath();
+        QColor glass = body;
+        glass.setAlpha(225);
+        p.setPen(QPen(outline, 1.2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.setBrush(glass);
+        p.drawPath(path);
+        for (int deg = 22; deg < 180; deg += 27) {
+            const double a = deg * 3.14159265358979 / 180.0;
+            const QPointF dir(std::cos(a), -std::sin(a));
+            p.drawLine(base + dir * (kOuter - 4.0), base + dir * (kOuter - 1.0));
+        }
+        paintPencil(p, ink, outline, body);
+        break;
+    }
+    case PointerStyle::Rubber:
+        // Cuelga del centro del círculo que marca cuánto borra.
+        p.translate(3.0, 3.0);
+        p.rotate(45.0);
+        p.setPen(QPen(outline, 1.2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.setBrush(QColor("#f4a6b5"));
+        p.drawRoundedRect(QRectF(0, -5.0, 12.0, 10.0), 2.5, 2.5);
+        p.setBrush(body);
+        p.drawRoundedRect(QRectF(8.0, -5.0, 14.0, 10.0), 1.5, 1.5);
         break;
     }
     p.restore();

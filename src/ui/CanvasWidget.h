@@ -145,6 +145,10 @@ public:
     bool holdToShapeEnabled() const { return m_holdToShapeEnabled; }
     bool smartGuidesEnabled() const { return m_smartGuidesEnabled; }
     int cursorStyle() const { return m_cursorStyle; } // un PointerStyle
+    // Puntero propio de una herramienta: un PointerStyle, o uno de estos dos.
+    enum class PointerUse { Mark, Shape, Erase };
+    static constexpr int kPointerAsWriting = -1, kPointerPlain = -2; // el de escribir; cruz fina o solo el círculo
+    int toolPointer(PointerUse use) const { return m_toolPointers[size_t(use)]; }
     int cursorSize() const { return m_cursorSize; }   // en %, 100 = normal
     static constexpr int kCursorMinPercent = 50, kCursorMaxPercent = 300;
     bool swapPenButtons() const { return m_swapPenButtons; }
@@ -489,6 +493,7 @@ public:
     void setHoldToShapeEnabled(bool enabled);
     void setSmartGuidesEnabled(bool enabled);
     void setCursorStyle(int style);
+    void setToolPointer(PointerUse use, int style);
     void setCursorSize(int size);
     void setPenTip(int tip);
     void setPenColor(const QColor& color);
@@ -1013,6 +1018,7 @@ private:
     bool m_smartGuidesEnabled = true;
     bool m_showAutoMeasurements = false;
     int m_cursorStyle = 0;      // un PointerStyle
+    std::array<int, 3> m_toolPointers{}; // por PointerUse
     int m_cursorSize = 100;
     int m_penTip = 1;           // 0 = Bolígrafo, 1 = Pluma, 2 = Lápiz, 3 = Tiza, 4 = Caligrafía
     double m_shadeOpacity = 0.70;

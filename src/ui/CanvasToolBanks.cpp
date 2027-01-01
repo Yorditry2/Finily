@@ -361,6 +361,11 @@ void CanvasWidget::loadToolBanksAndSettings() {
 
     m_showAutoMeasurements = settings->value(QStringLiteral("ink/showAutoMeasurements"), false).toBool();
     m_cursorStyle = std::clamp(settings->value(QStringLiteral("ink/cursorStyle"), 0).toInt(), 0, kPointerCount - 1);
+    constexpr std::array kOwn{PointerStyle::Marker, PointerStyle::Drafting, PointerStyle::Rubber};
+    for (size_t i = 0; i < kOwn.size(); ++i) {
+        const int style = settings->value(QLatin1String(kToolPointerKeys[i]), int(kOwn[i])).toInt();
+        m_toolPointers[i] = style == kPointerAsWriting || style == kPointerPlain ? style : int(kOwn[i]);
+    }
     m_cursorSize = std::clamp(settings->value(QStringLiteral("ink/cursorPercent"),
         std::array{75, 100, 150}[size_t(std::clamp(settings->value(QStringLiteral("ink/cursorSize"), 1).toInt(), 0, 2))]).toInt(),
         kCursorMinPercent, kCursorMaxPercent);

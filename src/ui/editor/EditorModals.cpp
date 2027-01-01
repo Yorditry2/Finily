@@ -88,6 +88,29 @@ constexpr std::array<PointerStyle, kPointerCount> kPointerOrder = {
     PointerStyle::Pencil, PointerStyle::Dot, PointerStyle::Ring, PointerStyle::Cross,
     PointerStyle::Target, PointerStyle::Halo, PointerStyle::Nib, PointerStyle::Arrow};
 
+// El puntero propio de cada herramienta; `plain` es lo que se ve sin dibujo.
+struct ToolPointerRow {
+    const char* id;
+    const char* title;
+    CanvasWidget::PointerUse use;
+    PointerStyle own;
+    const char* plain;
+    bool asWriting;
+    QVector<int> styles() const {
+        QVector<int> out{int(own)};
+        if (plain)
+            out.append(CanvasWidget::kPointerPlain);
+        if (asWriting)
+            out.append(CanvasWidget::kPointerAsWriting);
+        return out;
+    }
+};
+constexpr ToolPointerRow kToolPointers[] = {
+    {"cursorMark", "Al resaltar", CanvasWidget::PointerUse::Mark, PointerStyle::Marker, nullptr, true},
+    {"cursorShape", "Al hacer figuras", CanvasWidget::PointerUse::Shape, PointerStyle::Drafting, "Cruz fina", true},
+    {"cursorErase", "Al borrar", CanvasWidget::PointerUse::Erase, PointerStyle::Rubber, "Solo círculo", false},
+};
+
 struct QuickPaper { const char* hex; const char* name; };
 constexpr std::array<QuickPaper, 7> kQuickPapers = {{
     {"#ffffff", "Blanco"}, {"#f8f4e8", "Crema"}, {"#eff1f5", "Gris"}, {"#fbcfe8", "Rosa"},
@@ -373,6 +396,10 @@ void EditorSettingsModal::onPicked(const QString& id, int index) {
         m_canvas->setSmartGuideOptions(options);
     } else if (id == QLatin1String("cursor")) {
         m_canvas->setCursorStyle(int(kPointerOrder[size_t(index)]));
+    } else if (const auto own = std::find_if(std::begin(kToolPointers), std::end(kToolPointers),
+                                             [&](const ToolPointerRow& r) { return id == QLatin1String(r.id); });
+               own != std::end(kToolPointers)) {
+        m_canvas->setToolPointer(own->use, own->styles().value(index));
     } else if (id == QLatin1String("smooth")) {
         m_canvas->setStabilizer(kStabilizerPresetValues[size_t(index)]);
     } else if (id == QLatin1String("pressure")) {
@@ -635,7 +662,7 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
         if (shortcuts::kKeyboard)
             note(QStringLiteral("Mantén Alt para mover sin guías un momento."));
     } else if (m_section == QLatin1String("puntero") && m_canvas) {
-        title(QStringLiteral("Con qué se ve que escribes"));
+        title(QStringLiteral("Al escribir"));
         Row row{Row::Tiles, QStringLiteral("cursor")};
         const QColor ink = inkOnPanel(m_canvas->inkColor(), m_pal);
         for (const PointerStyle style : kPointerOrder)
@@ -657,16 +684,52 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
         size.index = m_canvas->cursorSize();
         size.value = QStringLiteral("%1 %").arg(size.index);
         rows.append(size);
-        note(QStringLiteral("Se ve al escribir y al resaltar, siempre del color que uses."));
+        note(QStringLiteral("Vale para todos los punteros. Siempre del color que uses."));
+        if (!tabletUi()) {
+            for (const ToolPointerRow& own : kToolPointers) {
+                title(QString::fromUtf8(own.title));
+                const QVector<int> styles = own.styles();
+                Row tiles{Row::Tiles, QLatin1String(own.id)};
+                for (const int style : styles)
+                    tiles.options.append(style >= 0 ? pointerName(PointerStyle(style))
+                                         : style == CanvasWidget::kPointerPlain ? QString::fromUtf8(own.plain)
+                                                                                : QStringLiteral("Como al escribir"));
+                tiles.index = int(styles.indexOf(m_canvas->toolPointer(own.use)));
+                tiles.tile = [styles, ink, dark = m_dark, writing = PointerStyle(m_canvas->cursorStyle()),
+                              erasing = own.use == CanvasWidget::PointerUse::Erase](QPainter& p, const QRectF& r, int i, const EditorPalette& pal) {
+                    const int style = styles[i];
+                    p.translate(r.center());
+                    if (erasing || style == CanvasWidget::kPointerPlain) {
+                        p.setPen(QPen(erasing ? pal.accent : pal.text, 1.3));
+                        p.setBrush(Qt::NoBrush);
+                        if (erasing) {
+                            p.drawEllipse(QPointF(), 11.0, 11.0);
+                        } else {
+                            p.drawLine(QPointF(-9, 0), QPointF(9, 0));
+                            p.drawLine(QPointF(0, -9), QPointF(0, 9));
+                        }
+                        if (style == CanvasWidget::kPointerPlain)
+                            return;
+                    }
+                    const PointerStyle shown = style >= 0 ? PointerStyle(style) : writing;
+                    p.translate(shown == PointerStyle::Marker ? QPointF(-9, 9)
+                                : shown == PointerStyle::Drafting ? QPointF(-20, -19)
+                                : shown == PointerStyle::Arrow ? QPointF(-8, -11)
+                                : shown == PointerStyle::Pencil || shown == PointerStyle::Nib ? QPointF(-11, -11) : QPointF());
+                    paintPointer(p, shown, ink, dark);
+                };
+                rows.append(tiles);
+            }
+        }
         if (tabletUi()) {
             rows.append(Row{Row::Gap});
             toggle(QStringLiteral("tabletPointer"), QStringLiteral("Mostrar puntero al escribir"),
                    m_canvas->tabletPointerVisible());
         } else {
             rows.append(Row{Row::Gap});
-            toggle(QStringLiteral("desktopPointer"), QStringLiteral("Usar este puntero"),
+            toggle(QStringLiteral("desktopPointer"), QStringLiteral("Usar punteros con dibujo"),
                    m_canvas->desktopPointerVisible());
-            note(QStringLiteral("Apagado, al escribir se ve solo una cruz fina."));
+            note(QStringLiteral("Apagado, se ve una cruz fina en todas las herramientas."));
         }
         if (tabletUi()) {
             rows.append(Row{Row::Gap});

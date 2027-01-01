@@ -287,6 +287,7 @@ void CanvasWidget::beginInput(const QPointF& screenPos,
         }
         m_activeGuides.clear();
         m_mode = InteractionMode::Erase;
+        updateCursorShape();
         m_snapshotBeforeErase = currentSnapshot();
         m_erasedAnything = false;
         m_eraserWorldPos = world;

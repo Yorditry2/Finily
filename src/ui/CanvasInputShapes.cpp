@@ -366,6 +366,7 @@ void CanvasWidget::beginShapeInput(const QPointF& world) {
     clearSelection();
     m_snapshotBeforeShapeEdit = currentSnapshot();
     m_mode = InteractionMode::ShapeCreate;
+    updateCursorShape();
     m_holdSnappedToShape = false;
     const ShapeKind activeKind = spring ? ShapeKind::Line : m_shapeKind;
     // Solo las líneas imantan su punto inicial a vértices cercanos; las figuras cerradas empiezan en el clic.
