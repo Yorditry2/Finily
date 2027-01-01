@@ -114,7 +114,7 @@ Los demás (`hover`, `soft`, `border`, `text`, `muted`, `icon`, `accent`, `dange
 - **Páginas:** siempre se pueden agregar, también en una pizarra de una sola hoja («Nueva página» y «Varias»).
 - **Inicio en el PC (2027-01-01):** barra lateral con Documentos, Favoritos, Tienda y carpetas, sin cifras y con iconos grises; Papelera sola abajo. El tipo se elige en las pestañas de Documentos; «Etiquetas» y «Carpetas» salen solo si hay alguna. La tableta conserva la suya.
 - **Imagen de fondo (solo Inicio, solo PC):** `HomePhoto` la desenfoca, la aclara u oscurece y saca de ella los colores de Inicio (`homeTokens`). El editor no cambia. Descartados: temas, vidrio, granulado, deslizadores y selector de color.
-- **Puntero:** ocho, en Ajustes (`PointerLibrary`), con tres tamaños y del color de la tinta.
+- **Puntero:** ocho del color de la tinta más los que agregue cada uno (una imagen, su nombre y la punta que escribe), en Ajustes (`PointerLibrary`), con tres tamaños y el exacto en Avanzado.
 - **Ajustes desde el Inicio:** la misma ventana, abierta en «Pizarra rápida» (cómo nace «Escribe algo nuevo»).
 - **Láser:** tres tamaños, como los demás. Cada trazo se apaga por su cuenta; empezar otro no borra el anterior.
 - **Imágenes:** recortar se hace sobre la hoja («Listo» o tocar fuera lo aplica, Esc lo deja igual). Sin opacidad ni vectorizar.
@@ -141,6 +141,7 @@ Los demás (`hover`, `soft`, `border`, `text`, `muted`, `icon`, `accent`, `dange
 | **Inicio — Buscar, filtrar, Favoritos, Etiquetas, Papelera, Actualización** | Etapa 1 | **APROBADO** (`09`) | Búsqueda en cabecera, cápsula de filtro, tarjeta de actualización en pie del sidebar |
 | **Inicio — `⚙ Ajustes` básicos** | Etapa 1 | **APROBADO** (`10`) | Apariencia, Inicio, Lápiz y tableta, Almacenamiento, Actualizaciones; avanzado «próximamente» |
 | **Ajustes › Lápiz y tableta** | 1 ene 2027 | **APROBADO** | Números en vez de dibujos (cada tableta es distinta), botón apretado en azul, acción en un menú corto; sin ajuste de presión |
+| **Ajustes › Apariencia, Guías y Puntero** | 1 ene 2027 | **APROBADO** | Sin notas bajo las opciones; barras flotantes o fijas en PC; apoyar en otra figura es sí/no y luego la fuerza; sin imán a 45° (queda con Mayús); puntero por herramienta y «Agregar» |
 | **Inicio — Animaciones** | Etapa 3 | **APROBADO** | `11-animaciones-inicio.html`: 3 duraciones (120/200/320 ms), 3 curvas (salida/entrada/muelle), vidrio discreto |
 | **Editor — barra superior, iconos y menú de pluma** | Etapas 1 y 2 | **APROBADO PARA IMPLEMENTAR** (2026-11-27) | Ver §7. Resto del editor (radial, otros popovers) pendiente |
 

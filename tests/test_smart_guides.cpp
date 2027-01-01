@@ -117,17 +117,17 @@ private slots:
         QVERIFY(hasGuideKind(snap.guides, SmartGuideKind::Align));
     }
 
-    void standard45AndFineAngleStep30And60() {
+    void fineAngleStep30And45And60() {
         const QPointF anchor(100.0, 100.0);
 
-        // 45° estándar (sin fineAngleStep)
+        // Sin Mayús, una diagonal cercana a 45° queda donde se puso
         {
             const double rad = 46.5 * std::numbers::pi / 180.0;
             const QPointF raw = anchor + QPointF(std::cos(rad), std::sin(rad)) * 120.0;
             const SnapResult snap = snapPointWithGuides(raw, anchor, {}, {}, 1.0, true);
-            const QPointF d = snap.point - anchor;
+            QCOMPARE(snap.point, raw);
+            const QPointF d = snapPointWithGuides(raw, anchor, {}, {}, 1.0, true, {}, true).point - anchor;
             QVERIFY(std::abs(d.x() - d.y()) < 1e-6);
-            QVERIFY(hasGuideKind(snap.guides, SmartGuideKind::Angle, QStringLiteral("45°")));
         }
 
         // Shift (fineAngleStep = true): múltiplos de 15°, probamos 30° y 60°

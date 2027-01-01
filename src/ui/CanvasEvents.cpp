@@ -1103,7 +1103,7 @@ void CanvasWidget::dropEvent(QDropEvent* event) {
 // escribe y el sitio de la letra siguiente. Al escribir, y entre letra y letra, se ve solo un punto.
 bool CanvasWidget::pointerHidesWriting() const {
     const auto style = PointerStyle(m_cursorStyle);
-    if (style != PointerStyle::Pencil && style != PointerStyle::Arrow && style != PointerStyle::Nib)
+    if (!ownPointer(m_cursorStyle) && style != PointerStyle::Pencil && style != PointerStyle::Arrow && style != PointerStyle::Nib)
         return false;
     if (m_mode == InteractionMode::Draw && m_hasActiveStroke && m_tabletActive)
         return true;
@@ -1132,7 +1132,7 @@ void CanvasWidget::updateCursorShape() {
         // Borrando se ve solo el círculo: la goma taparía lo que queda.
         const int own = toolPointer(PointerUse::Erase);
         key.kind = 3;
-        if (own >= 0 && m_mode == InteractionMode::None && m_desktopPointerVisible && !tabletUi()) {
+        if (own >= 0 && m_mode == InteractionMode::None && !tabletUi()) {
             key.kind = 7;
             key.tool = int(ToolType::Eraser);
             key.darkSheet = isCurrentSheetDark();
@@ -1142,21 +1142,17 @@ void CanvasWidget::updateCursorShape() {
     } else if (m_tool == ToolType::Pen || m_tool == ToolType::Ballpoint
                || m_tool == ToolType::Highlighter || m_tool == ToolType::Fill
                || m_tool == ToolType::Laser) {
-        if (!tabletUi() && !m_desktopPointerVisible && !m_presentationMode && m_tool != ToolType::Laser) {
-            key.kind = 5;
-        } else {
-            const QColor col = (m_tool == ToolType::Laser) ? m_laserColor : m_color;
-            key.kind = 7;
-            key.tool = int(m_tool);
-            key.color = col.rgba();
-            key.darkSheet = isCurrentSheetDark();
-            key.size = m_tool == ToolType::Laser ? std::clamp(int(std::lround(5.0 * laserScale())), 3, 24) : m_cursorSize;
-            key.style = m_cursorStyle;
-            if (const int own = toolPointer(PointerUse::Mark); m_tool == ToolType::Highlighter && own >= 0)
-                key.style = own;
-        }
+        const QColor col = (m_tool == ToolType::Laser) ? m_laserColor : m_color;
+        key.kind = 7;
+        key.tool = int(m_tool);
+        key.color = col.rgba();
+        key.darkSheet = isCurrentSheetDark();
+        key.size = m_tool == ToolType::Laser ? std::clamp(int(std::lround(5.0 * laserScale())), 3, 24) : m_cursorSize;
+        key.style = m_cursorStyle;
+        if (const int own = toolPointer(PointerUse::Mark); m_tool == ToolType::Highlighter && own >= 0)
+            key.style = own;
     } else if ((m_tool == ToolType::Shape || m_tool == ToolType::Polyline) && m_mode == InteractionMode::None
-               && !m_polylineActive && m_desktopPointerVisible && !tabletUi()
+               && !m_polylineActive && !tabletUi()
                && toolPointer(PointerUse::Shape) != kPointerPlain) {
         // Solo al apuntar: mientras se traza, la cruz fina deja ver las guías y las medidas.
         const int own = toolPointer(PointerUse::Shape);

@@ -66,6 +66,8 @@ private:
     void onToggled(const QString& id, bool on);
     void onPicked(const QString& id, int index);
     void changeWatermark(const Watermark& mark);
+    void addPointer(int tool);
+    void editPointer(int style);
     void setQuickPaper(const QColor& color);
     void pickQuickPaper(); // abre el selector de color sobre la hoja
 
@@ -74,6 +76,9 @@ private:
     QString m_section = QStringLiteral("apariencia");
     QString m_button; // página abierta dentro de un tema
     QString m_chosen; // botón del lápiz o de la tableta elegido
+    int m_pointerTool = 0; // 0 escribir, 1 resaltar, 2 figuras, 3 borrar
+    bool m_pointerMore = false; // se ve el tamaño exacto
+    int m_ownPointer = -1; // el que se está editando
     int m_padButtons = 0; // los que se sabe que tiene la tableta
     Qt::MouseButtons m_penButtons; // los del lápiz que siguen apretados
     int m_captureTool = -1; // herramienta que espera su tecla nueva

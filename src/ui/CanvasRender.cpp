@@ -1816,7 +1816,7 @@ void CanvasWidget::composeFrame(QPainter& p, const QRect& dirty) {
         } else {
             p.scale(sc, sc);
             const QColor ink = resolveAdaptableInkColor(m_color, curTheme.isDark);
-            paintPointer(p, PointerStyle(std::clamp(m_cursorStyle, 0, kPointerCount - 1)), ink, curTheme.isDark);
+            paintPointer(p, PointerStyle(m_cursorStyle), ink, curTheme.isDark);
         }
         p.restore();
     }

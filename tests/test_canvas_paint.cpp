@@ -3622,6 +3622,60 @@ private slots:
         c.setCursorSize(100);
     }
 
+    // Un puntero propio: entra desde una imagen cualquiera, se le marca la punta, se nombra y se quita.
+    void ownPointersCanBeAdded() {
+        const ScopedTestPaths paths;
+        QTemporaryDir dir;
+        QImage art(200, 120, QImage::Format_RGB32);
+        art.fill(Qt::white);
+        QPainter p(&art);
+        p.fillRect(QRect(50, 20, 100, 80), Qt::red);
+        p.fillRect(QRect(90, 50, 20, 20), Qt::white); // un blanco de adentro no es fondo
+        p.end();
+        const QString file = dir.filePath(QStringLiteral("Mi cohete.png"));
+        QVERIFY(art.save(file));
+        QCOMPARE(addOwnPointer(dir.filePath(QStringLiteral("no-existe.png"))), -1);
+        const int style = addOwnPointer(file);
+        QVERIFY(style >= kOwnPointerFirst);
+        const OwnPointer own = *ownPointer(style);
+        QCOMPARE(own.name, QStringLiteral("Mi cohete"));
+        QCOMPARE(own.image.size(), QSize(100, 80)); // sin el fondo blanco
+        QCOMPARE(own.image.toImage().pixelColor(50, 40), QColor(Qt::white));
+        QVERIFY(own.tip.x() < 0.05 && own.tip.y() < 0.05);
+
+        CanvasWidget c;
+        c.resize(400, 300);
+        c.show();
+        c.setTool(ToolType::Pen);
+        c.setCursorSize(100);
+        c.setCursorStyle(style);
+        c.setToolPointer(CanvasWidget::PointerUse::Shape, style);
+        QCOMPARE(c.cursor().hotSpot(), QPoint(0, 0));
+
+        EditorSettingsModal settings(&c);
+        settings.syncFromCanvas(&c);
+        settings.setGeometry(0, 0, 1280, 800);
+        settings.openSection(QStringLiteral("puntero"));
+        auto* form = settings.findChild<EditorForm*>();
+        emit form->tapped(QStringLiteral("pointerEdit"));
+        const QRectF look = form->rowRect(QStringLiteral("pointerTip"));
+        QVERIFY(!look.isEmpty());
+        emit form->pictureTapped(QStringLiteral("pointerTip"), QPointF(look.width(), look.height()) * 0.5);
+        QCOMPARE(ownPointer(style)->tip, QPointF(0.5, 0.5));
+        QVERIFY(c.cursor().hotSpot().x() > 10); // y el lienzo lo usa en el acto
+        emit form->edited(QStringLiteral("pointerName"), QStringLiteral("Cohete"));
+        QCOMPARE(pointerName(PointerStyle(style)), QStringLiteral("Cohete"));
+        CanvasWidget reopened;
+        QCOMPARE(reopened.cursorStyle(), style);
+
+        emit form->tapped(QStringLiteral("pointerRemove"));
+        QVERIFY(!ownPointer(style));
+        QCOMPARE(c.cursorStyle(), 0);
+        QCOMPARE(c.toolPointer(CanvasWidget::PointerUse::Shape), 9);
+        QVERIFY(!form->rowRect(QStringLiteral("pointer")).isEmpty());
+        c.setCursorStyle(0);
+    }
+
     // La imagen de fondo da sus colores a Inicio, siempre legibles, y el editor sigue como estaba.
     void homePhotoStaysReadable() {
         const ScopedTestPaths paths;
@@ -5279,14 +5333,6 @@ private slots:
         bar.setPresentationMode(false);
         QVERIFY(!bar.presentationMode());
         QVERIFY(top->isVisible());
-
-        // Puntero adaptable desactivable y persistente en PC.
-        QVERIFY(c.desktopPointerVisible());
-        c.setDesktopPointerVisible(false);
-        QVERIFY(!c.desktopPointerVisible());
-        QVERIFY(!readAppSetting(QStringLiteral("cursor/customEnabled"), true).toBool());
-        c.setDesktopPointerVisible(true);
-        QVERIFY(c.desktopPointerVisible());
     }
 
     void phase1UndoThemeAndLayers() {

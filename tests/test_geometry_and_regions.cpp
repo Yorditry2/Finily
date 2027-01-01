@@ -790,7 +790,7 @@ private slots:
             // «Enderezar» y «Paralelas y perpendiculares» se apagan por separado.
             SmartGuideOptions onlyStraight{true, false, true, false};
             onlyStraight.parallelGuides = false;
-            QCOMPARE(snapPointWithGuides(QPointF(-18, 119), QPointF(50, 50), shapes, {}, 1.0, onlyStraight).guides.size(), 1);
+            QCOMPARE(snapPointWithGuides(QPointF(-18, 119), QPointF(50, 50), shapes, {}, 1.0, onlyStraight).point, QPointF(-18, 119));
             QCOMPARE(snapPointWithGuides(QPointF(150, 52), QPointF(50, 50), shapes, {}, 1.0, onlyStraight).point.y(), 50.0);
             const SmartGuideOptions onlyParallel{true, false, false, false};
             const ShapeItem tilted = test::makeShape(ShapeKind::Line, {QPointF(0, 0), QPointF(100, 30)});

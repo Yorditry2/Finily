@@ -101,8 +101,7 @@ void EditorPillButton::tabletEvent(QTabletEvent* e) {
 // ---------------- EditorForm ----------------
 
 namespace {
-constexpr int kTileCols = 4;
-constexpr qreal kTileH = 92.0, kTileGap = 8.0;
+constexpr qreal kTileGap = 8.0;
 const QString kPhotoPick = QStringLiteral("Elegir"), kPhotoRemove = QStringLiteral("Quitar");
 constexpr int kTileBase = 1000; // las casillas se cuentan aparte de las filas: fila + 1000 × (casilla + 1)
 
@@ -224,8 +223,8 @@ void EditorForm::relayout() {
         case EditorFormRow::Picture: h = 212.0; break;
         case EditorFormRow::Segments: h = row.text.isEmpty() ? 40.0 : 50.0; break;
         case EditorFormRow::Tiles: {
-            const int lines = (int(row.options.size()) + kTileCols - 1) / kTileCols;
-            h = lines * (kTileH + kTileGap) - kTileGap;
+            const int lines = (int(row.options.size()) + row.columns - 1) / row.columns;
+            h = lines * (row.tileH + kTileGap) - kTileGap;
             break;
         }
         default: break;
@@ -282,8 +281,9 @@ void EditorForm::placeControls() {
 
 QRectF EditorForm::tileRect(int row, int tile) const {
     const QRectF r = m_rects.at(row);
-    const qreal w = (r.width() - (kTileCols - 1) * kTileGap) / kTileCols;
-    return {r.left() + (tile % kTileCols) * (w + kTileGap), r.top() + (tile / kTileCols) * (kTileH + kTileGap), w, kTileH};
+    const int cols = m_rows.at(row).columns;
+    const qreal w = (r.width() - (cols - 1) * kTileGap) / cols, h = m_rows.at(row).tileH;
+    return {r.left() + (tile % cols) * (w + kTileGap), r.top() + (tile / cols) * (h + kTileGap), w, h};
 }
 
 QRectF EditorForm::numberRect(int row, int number) const {
@@ -321,7 +321,8 @@ void EditorForm::paintTiles(QPainter& p, int index) {
         p.restore();
         p.setFont(editorFont(13.0, on ? QFont::DemiBold : QFont::Medium));
         p.setPen(on ? m_pal.text : m_pal.text2);
-        p.drawText(QRectF(r.left(), r.bottom() - 26.0, r.width(), 20.0), Qt::AlignCenter, row.options.at(i));
+        p.drawText(QRectF(r.left(), r.bottom() - 26.0, r.width(), 20.0), Qt::AlignCenter,
+                   p.fontMetrics().elidedText(row.options.at(i), Qt::ElideRight, int(r.width()) - 12));
     }
 }
 
@@ -442,7 +443,7 @@ void EditorForm::paintContent(QPainter& p, const QRectF& visible) {
         case EditorFormRow::Link:
             rowText(in.adjusted(0.0, 0.0, -in.width() * 0.45, 0.0));
             rightText(in.right() - 20.0);
-            paintUiIcon(&p, QRectF(in.right() - 13.0, r.center().y() - 6.5, 13.0, 13.0), QStringLiteral("chevR"),
+            paintUiIcon(&p, QRectF(in.right() - 13.0, r.center().y() - 6.5, 13.0, 13.0), row.on ? QStringLiteral("chevD") : QStringLiteral("chevR"),
                         m_pal.text2);
             break;
         case EditorFormRow::Pick: {
@@ -539,6 +540,8 @@ int EditorForm::itemAt(const QPointF& pos) const {
                 if (numberRect(i, n).adjusted(-4.0, -8.0, 4.0, 8.0).contains(pos))
                     return i + kTileBase * (n + 1);
             return -1;
+        case EditorFormRow::Picture:
+            return row.on ? i : -1;
         case EditorFormRow::Key:
             return row.id.isEmpty() ? -1 : i;
         case EditorFormRow::Photo:
@@ -558,6 +561,11 @@ int EditorForm::itemAt(const QPointF& pos) const {
     return -1;
 }
 
+void EditorForm::mouseReleaseEvent(QMouseEvent* e) {
+    m_tapAt = e->position() + QPointF(0.0, offset());
+    EditorScrollView::mouseReleaseEvent(e);
+}
+
 void EditorForm::itemTapped(int index) {
     if (index >= kTileBase) {
         const QString id = m_rows.at(index % kTileBase).id;
@@ -566,6 +574,10 @@ void EditorForm::itemTapped(int index) {
     }
     EditorFormRow& row = m_rows[index];
     const QString id = row.id; // quien recibe la señal puede cambiar las filas
+    if (row.kind == EditorFormRow::Picture) {
+        emit pictureTapped(id, m_tapAt - m_rects.at(index).topLeft());
+        return;
+    }
     if (row.kind != EditorFormRow::Switch) {
         emit tapped(id);
         return;

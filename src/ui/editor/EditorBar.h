@@ -30,7 +30,7 @@ public:
     static int thick(); // en pantalla
     static bool isLocked(); // sin asa: no se arrastra
     static void setLocked(bool locked);
-    static bool isFixed(); // tableta: pegadas al borde en vez de separadas
+    static bool isFixed(); // pegadas al borde en vez de separadas
     static void setFixed(bool fixed);
     // Suelta; pegada a su borde; o encima de una franja que ya pinta el fondo.
     enum class Seat { Loose, Edge, Strip };

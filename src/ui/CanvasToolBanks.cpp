@@ -360,11 +360,12 @@ void CanvasWidget::loadToolBanksAndSettings() {
     m_laserBank = loadBankFromSettings(*settings, BankKey::Laser);
 
     m_showAutoMeasurements = settings->value(QStringLiteral("ink/showAutoMeasurements"), false).toBool();
-    m_cursorStyle = std::clamp(settings->value(QStringLiteral("ink/cursorStyle"), 0).toInt(), 0, kPointerCount - 1);
-    constexpr std::array kOwn{PointerStyle::Marker, PointerStyle::Drafting, PointerStyle::Rubber};
-    for (size_t i = 0; i < kOwn.size(); ++i) {
-        const int style = settings->value(QLatin1String(kToolPointerKeys[i]), int(kOwn[i])).toInt();
-        m_toolPointers[i] = style == kPointerAsWriting || style == kPointerPlain ? style : int(kOwn[i]);
+    m_cursorStyle = settings->value(QStringLiteral("ink/cursorStyle"), 0).toInt();
+    if (!isWritingPointer(m_cursorStyle))
+        m_cursorStyle = 0;
+    for (size_t i = 0; i < kOwnToolPointer.size(); ++i) {
+        const int style = settings->value(QLatin1String(kToolPointerKeys[i]), kOwnToolPointer[i]).toInt();
+        m_toolPointers[i] = style == kPointerAsWriting || style == kPointerPlain || ownPointer(style) ? style : kOwnToolPointer[i];
     }
     m_cursorSize = std::clamp(settings->value(QStringLiteral("ink/cursorPercent"),
         std::array{75, 100, 150}[size_t(std::clamp(settings->value(QStringLiteral("ink/cursorSize"), 1).toInt(), 0, 2))]).toInt(),
@@ -482,7 +483,6 @@ void CanvasWidget::loadToolBanksAndSettings() {
         : settings->value(QStringLiteral("ink/palmRejection"), true).toBool();
     m_palmRejectionEnabled = palmDef;
     m_tabletPointerVisible = settings->value(QStringLiteral("tablet/showPointer"), false).toBool();
-    m_desktopPointerVisible = settings->value(QStringLiteral("cursor/customEnabled"), true).toBool();
     m_streamMode = settings->value(QStringLiteral("render/streamMode"), false).toBool();
     if (qgetenv("FINILY_INK_PACING").isEmpty())
         m_inkFramePacing = tabletUi();

@@ -4,7 +4,10 @@
 
 #include <QColor>
 #include <QCursor>
+#include <QPixmap>
+#include <QPointF>
 #include <QString>
+#include <QVector>
 
 class QPainter;
 
@@ -17,6 +20,21 @@ inline constexpr int kPointerCount = 8; // con los que se puede escribir
 
 // Ajuste donde se guarda el puntero de resaltar, de hacer figuras y de borrar.
 inline constexpr const char* kToolPointerKeys[] = {"ink/cursorMarker", "ink/cursorShape", "ink/cursorEraser"};
+
+// Los que agrega cada uno desde una imagen. Su estilo es kOwnPointerFirst + n y sirve en cualquier herramienta.
+inline constexpr int kOwnPointerFirst = 100;
+struct OwnPointer {
+    int style = 0;
+    QString name;
+    QPixmap image;
+    QPointF tip; // el punto que escribe, de 0 a 1 en cada lado
+};
+const QVector<OwnPointer>& ownPointers();
+const OwnPointer* ownPointer(int style);
+int addOwnPointer(const QString& file); // su estilo, o -1 si no se pudo leer
+void saveOwnPointer(const OwnPointer& pointer); // nombre o punta nuevos
+void removeOwnPointer(int style);
+inline bool isWritingPointer(int style) { return (style >= 0 && style < kPointerCount) || ownPointer(style); }
 
 QString pointerName(PointerStyle style);
 // La punta que escribe cae en el origen del pintor.

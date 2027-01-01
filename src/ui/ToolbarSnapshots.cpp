@@ -76,7 +76,7 @@ void FloatingToolbar::probeSheets() {
     QApplication::sendEvent(menu, &pick);
     check("botón de la tableta", padButtonAction(2) == TabletAction::Undo);
     m_settingsModal->openSection(QStringLiteral("puntero"));
-    const QRectF tiles = form->rowRect(QStringLiteral("cursor"));
+    const QRectF tiles = form->rowRect(QStringLiteral("pointer"));
     tap(form, QPointF(tiles.left() + tiles.width() * 0.62, tiles.top() + 40.0));
     check("puntero de aro", m_canvas->cursorStyle() == int(PointerStyle::Ring));
     m_canvas->setCursorStyle(0);
@@ -88,7 +88,7 @@ void FloatingToolbar::probeSheets() {
     flips("guidePoints", [this] { return m_canvas->smartGuideOptions().snapKeyPoints; });
     m_settingsModal->openSection(QStringLiteral("apariencia"));
     for (EditorSegControl* now : form->findChildren<EditorSegControl*>())
-        if (now->isVisible() && (!seg || now->y() > seg->y()))
+        if (now->isVisible() && (!seg || now->y() > seg->y())) // «Documentos abiertos» es el último
             seg = now;
     tap(seg, QPointF(seg->width() - 12.0, 17.0));
     check("documentos abiertos: todos", m_openDocsMode == 1);

@@ -58,10 +58,12 @@ struct EditorFormRow {
     QString id = {};
     QString text = {};
     QString value = {};         // texto gris a la derecha o tecla (Key)
-    bool on = false;       // Check elegido, Switch encendido o Key esperando la tecla
+    bool on = false;       // Check elegido, Switch encendido, Key esperando la tecla, Link desplegado o Picture que se toca
     bool enabled = true;
     QStringList options = {}; // Segments y Tiles
     int index = 0;         // lo elegido en Segments y Tiles
+    int columns = 4;       // Tiles: por línea
+    qreal tileH = 92.0;    // y su alto
     // Tiles: qué se ve en cada casilla; Picture: un solo dibujo a todo el ancho. `value` de Field es lo escrito y `hint`, lo que se lee vacío.
     std::function<void(QPainter&, const QRectF&, int, const EditorPalette&)> tile = {};
     QString hint = {};
@@ -82,6 +84,7 @@ public:
     QRectF rowRect(const QString& id) const; // en coordenadas del contenido
 
 signals:
+    void pictureTapped(const QString& id, const QPointF& at); // Picture con `on`; en coordenadas del dibujo
     void tapped(const QString& id);                 // Check, Link, Key, Action y Pick
     void toggled(const QString& id, bool on);       // Switch
     void segmentPicked(const QString& id, int index); // Segments, Tiles, Numbers y Photo (0 elegir, 1 quitar)
@@ -93,6 +96,7 @@ protected:
     void paintContent(QPainter& p, const QRectF& visible) override;
     int itemAt(const QPointF& pos) const override;
     void itemTapped(int index) override;
+    void mouseReleaseEvent(QMouseEvent* e) override;
     void resizeEvent(QResizeEvent* e) override;
 
 private:
@@ -106,6 +110,7 @@ private:
     qreal segmentsWidth(const EditorFormRow& row, qreal rowWidth) const;
 
     QVector<EditorFormRow> m_rows;
+    QPointF m_tapAt;
     QVector<QRectF> m_rects;
     QHash<QString, EditorSegControl*> m_segs;
     QHash<QString, EditorLineEdit*> m_fields;

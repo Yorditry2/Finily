@@ -515,7 +515,7 @@ SnapResult snapPointWithGuides(const QPointF& raw, const std::optional<QPointF>&
     if (!align)
         return result;
 
-    // 3. Guías direccionales: Paralelas (∥ / ∥ =), Perpendiculares (⊥ 90°), Cardinales (0°/90°) y Diagonales (45°/135°).
+    // 3. Guías direccionales: Paralelas (∥ / ∥ =), Perpendiculares (⊥ 90°) y Cardinales (0°/90°). Las diagonales, con Mayús.
     bool angleSnapped = false;
     bool equalLenSnapped = false;
     if ((guideOpts.orthoPerpGuides || guideOpts.parallelGuides || fineAngleStep) && anchor && length(raw - *anchor) > 10.0 / zoom) {
@@ -538,7 +538,7 @@ SnapResult snapPointWithGuides(const QPointF& raw, const std::optional<QPointF>&
                 angleSnapped = true;
             }
         } else {
-            enum class DirSnapKind { None, Cardinal, Diagonal, Parallel, Perpendicular };
+            enum class DirSnapKind { None, Cardinal, Parallel, Perpendicular };
             struct DirCandidate {
                 DirSnapKind kind = DirSnapKind::None;
                 double angleErrDeg = std::numeric_limits<double>::infinity();
@@ -582,24 +582,7 @@ SnapResult snapPointWithGuides(const QPointF& raw, const std::optional<QPointF>&
                 }
             }
 
-            // B) Diagonales estándar (45°, 135°, -45°, -135°, ±2.5°)
-            for (double angle : {45.0, 135.0, -45.0, -135.0}) {
-                if (!guideOpts.orthoPerpGuides)
-                    break;
-                const double diff = std::abs(std::remainder(headingDeg - angle, 360.0));
-                if (diff <= 2.5) {
-                    const double rad = angle * std::numbers::pi / 180.0;
-                    const bool is45 = (angle == 45.0 || angle == -135.0);
-                    const QString lbl = is45 ? QStringLiteral("45°") : QStringLiteral("135°");
-                    DirCandidate c{DirSnapKind::Diagonal, diff, 2, 0.0, false,
-                                   *anchor + QPointF(std::cos(rad), std::sin(rad)) * deltaLen,
-                                   lbl, {}, {}, {}};
-                    if (isBetter(c, best))
-                        best = c;
-                }
-            }
-
-            // C) Paralelas (∥ / ∥ =) y D) Perpendiculares (⊥ 90°) a aristas rectas existentes
+            // B) Paralelas (∥ / ∥ =) y C) Perpendiculares (⊥ 90°) a aristas rectas existentes
             for (const auto& edge : straightEdges) {
                 if (!guideOpts.parallelGuides || edge.len < 10.0)
                     continue;

@@ -215,7 +215,7 @@ struct GeometryGestureOptions {
 struct SmartGuideOptions {
     bool enabled = true;
     bool snapKeyPoints = true;
-    bool orthoPerpGuides = true; // horizontal, vertical y 45°
+    bool orthoPerpGuides = true; // horizontal y vertical
     bool alignXY = true;
     bool restOnShapes = false; // una figura se apoya en los lados de otra y toma su inclinación
     int restStrength = 1;      // 0 suave, 1 normal, 2 fuerte

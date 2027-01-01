@@ -276,6 +276,7 @@ class EditorPageCapsule : public EditorGlassCard {
     Q_OBJECT
 
 public:
+    void setBare(bool bare); // dentro de una barra fija no lleva su propia pastilla
     explicit EditorPageCapsule(QWidget* parent = nullptr);
 
     void setPageInfo(int current, int count, bool splitView = false);
@@ -317,6 +318,7 @@ private:
     bool m_splitView = false;
     int m_returnPage = -1; // >= 0: «↩ Pág. N», en una hoja de apuntes o tras seguir un enlace
     QVector<Zone> m_zones;
+    bool m_bare = false;
     qreal m_sepX = -1.0;
     int m_hoverIdx = -1;
 };

@@ -205,8 +205,14 @@ inline SheetMargins& tabletSheetMargins() {
     static SheetMargins margins{0.0, 50.0, 52.0};
     return margins;
 }
+// En PC, las de siempre; crecen si dos barras fijas comparten un borde.
+inline constexpr SheetMargins kPcSheetMargins{72.0, 108.0, 72.0};
+inline SheetMargins& pcSheetMargins() {
+    static SheetMargins margins = kPcSheetMargins;
+    return margins;
+}
 inline SheetMargins sheetMargins() {
-    return tabletUi() ? tabletSheetMargins() : SheetMargins{72.0, 108.0, 72.0};
+    return tabletUi() ? tabletSheetMargins() : pcSheetMargins();
 }
 
 inline Viewport fittedSheetViewport(PageFormat format, const QSize& size) {

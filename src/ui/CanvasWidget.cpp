@@ -385,7 +385,8 @@ void CanvasWidget::setSmartGuidesEnabled(bool enabled) {
 }
 
 void CanvasWidget::setCursorStyle(int style) {
-    style = std::clamp(style, 0, kPointerCount - 1);
+    if (!isWritingPointer(style))
+        style = 0;
     if (m_cursorStyle == style)
         return;
     m_cursorStyle = style;
@@ -401,6 +402,16 @@ void CanvasWidget::setToolPointer(PointerUse use, int style) {
     writeAppSetting(QLatin1String(kToolPointerKeys[size_t(use)]), style);
     updateCursorShape();
     emit stateChanged();
+}
+
+void CanvasWidget::ownPointersChanged() {
+    if (!isWritingPointer(m_cursorStyle))
+        setCursorStyle(0);
+    for (size_t i = 0; i < m_toolPointers.size(); ++i)
+        if (m_toolPointers[i] >= kOwnPointerFirst && !ownPointer(m_toolPointers[i]))
+            setToolPointer(PointerUse(i), kOwnToolPointer[i]);
+    m_lastCursorKey = {};
+    updateCursorShape();
 }
 
 void CanvasWidget::setCursorSize(int size) {
@@ -947,15 +958,6 @@ void CanvasWidget::setTabletPointerVisible(bool visible) {
         clearPenCursor();
     updateCursorShape();
     update();
-    emit stateChanged();
-}
-
-void CanvasWidget::setDesktopPointerVisible(bool visible) {
-    if (m_desktopPointerVisible == visible)
-        return;
-    m_desktopPointerVisible = visible;
-    writeAppSetting(QStringLiteral("cursor/customEnabled"), visible);
-    updateCursorShape();
     emit stateChanged();
 }
 

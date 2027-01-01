@@ -208,6 +208,7 @@ private:
     QRect sideHint(ToolbarDockMode side) const;
     void positionAll();
     void seatBars();
+    int barsOn(ToolbarDockMode side) const;
     void setTopHidden(bool hidden);
     void openMoreMenu(const QRect& anchor);
     QVector<QRect> m_strips; // fondo de borde a borde bajo las barras pegadas

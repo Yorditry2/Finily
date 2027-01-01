@@ -63,7 +63,7 @@ namespace finily {
 
 // Todo lo que flota deja el mismo hueco hasta el borde.
 int edgeGap() {
-    return !tabletUi() ? 14 : EditorBar::isFixed() ? 0 : 20; // la tableta reserva el borde para sus gestos
+    return EditorBar::isFixed() ? 0 : !tabletUi() ? 14 : 20; // la tableta reserva el borde para sus gestos
 }
 int cardGap() { return std::max(edgeGap(), 10); } // lo que se abre encima nunca toca el borde
 

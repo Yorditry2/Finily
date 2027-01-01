@@ -93,28 +93,65 @@ constexpr std::array<PointerStyle, kPointerCount> kPointerOrder = {
     PointerStyle::Pencil, PointerStyle::Dot, PointerStyle::Ring, PointerStyle::Cross,
     PointerStyle::Target, PointerStyle::Halo, PointerStyle::Nib, PointerStyle::Arrow};
 
-// El puntero propio de cada herramienta; `plain` es lo que se ve sin dibujo.
-struct ToolPointerRow {
-    const char* id;
-    const char* title;
-    CanvasWidget::PointerUse use;
-    PointerStyle own;
-    const char* plain;
-    bool asWriting;
-    QVector<int> styles() const {
-        QVector<int> out{int(own)};
-        if (plain)
-            out.append(CanvasWidget::kPointerPlain);
-        if (asWriting)
-            out.append(CanvasWidget::kPointerAsWriting);
-        return out;
+constexpr std::array<int, 3> kPointerSizes = {75, 100, 150};
+
+// Los punteros que ofrece cada herramienta (0 escribir, 1 resaltar, 2 figuras, 3 borrar), con los propios al final.
+QVector<int> pointersFor(int tool) {
+    QVector<int> out;
+    if (tool == 0)
+        for (const PointerStyle style : kPointerOrder)
+            out.append(int(style));
+    else
+        out.append(CanvasWidget::kOwnToolPointer[size_t(tool - 1)]);
+    if (tool >= 2)
+        out.append(CanvasWidget::kPointerPlain);
+    if (tool == 1 || tool == 2)
+        out.append(CanvasWidget::kPointerAsWriting);
+    for (const OwnPointer& own : ownPointers())
+        out.append(own.style);
+    return out;
+}
+
+int chosenPointer(const CanvasWidget* canvas, int tool) {
+    return tool == 0 ? canvas->cursorStyle() : canvas->toolPointer(CanvasWidget::PointerUse(tool - 1));
+}
+
+void choosePointer(CanvasWidget* canvas, int tool, int style) {
+    if (tool == 0)
+        canvas->setCursorStyle(style);
+    else
+        canvas->setToolPointer(CanvasWidget::PointerUse(tool - 1), style);
+}
+
+// Dónde cae el dibujo de un puntero propio en la página donde se marca su punta.
+QRectF ownPointerBox(const QSizeF& area, const QSizeF& image) {
+    QRectF box(QPointF(), image.scaled(160.0, 160.0, Qt::KeepAspectRatio));
+    box.moveCenter(QPointF(area.width() * 0.5, area.height() * 0.5));
+    return box;
+}
+
+// Una ventana en pequeño con sus barras sueltas o pegadas al borde.
+void paintBarsSample(QPainter& p, const QRectF& area, bool fixed, const EditorPalette& pal) {
+    QRectF win(0.0, 0.0, 142.0, 80.0);
+    win.moveCenter(area.center());
+    QPainterPath shape;
+    shape.addRoundedRect(win, 8.0, 8.0);
+    p.fillPath(shape, pal.bg);
+    p.setPen(Qt::NoPen);
+    p.setBrush(pal.muted);
+    if (fixed) {
+        QPainterPath sheet;
+        sheet.addRect(win.adjusted(14.0, 13.0, 0.0, -14.0));
+        p.fillPath(shape.subtracted(sheet), pal.muted);
+    } else {
+        p.drawRoundedRect(QRectF(win.left() + 5.0, win.top() + 5.0, 132.0, 9.0), 4.5, 4.5);
+        p.drawRoundedRect(QRectF(win.left() + 5.0, win.top() + 21.0, 9.0, 40.0), 4.5, 4.5);
+        p.drawRoundedRect(QRectF(win.left() + 37.0, win.bottom() - 14.0, 68.0, 9.0), 4.5, 4.5);
     }
-};
-constexpr ToolPointerRow kToolPointers[] = {
-    {"cursorMark", "Al resaltar", CanvasWidget::PointerUse::Mark, PointerStyle::Marker, nullptr, true},
-    {"cursorShape", "Al hacer figuras", CanvasWidget::PointerUse::Shape, PointerStyle::Drafting, "Cruz fina", true},
-    {"cursorErase", "Al borrar", CanvasWidget::PointerUse::Erase, PointerStyle::Rubber, "Solo círculo", false},
-};
+    p.setPen(QPen(pal.sep, 1.0));
+    p.setBrush(Qt::NoBrush);
+    p.drawPath(shape);
+}
 
 struct QuickPaper { const char* hex; const char* name; };
 constexpr std::array<QuickPaper, 7> kQuickPapers = {{
@@ -295,11 +332,30 @@ EditorSettingsModal::EditorSettingsModal(QWidget* parent)
         rebuild();
     });
     connect(m_form, &EditorForm::edited, this, [this](const QString& id, const QString& text) {
+        if (id == QLatin1String("pointerName")) {
+            if (const OwnPointer* own = ownPointer(m_ownPointer); own && !text.trimmed().isEmpty()) {
+                OwnPointer next = *own;
+                next.name = text.trimmed().left(24);
+                saveOwnPointer(next);
+            }
+            return;
+        }
         if (id != QLatin1String("markText"))
             return;
         Watermark mark = watermark();
         mark.text = text.left(60);
         changeWatermark(mark);
+    });
+    connect(m_form, &EditorForm::pictureTapped, this, [this](const QString& id, const QPointF& at) {
+        const OwnPointer* own = ownPointer(m_ownPointer);
+        if (id != QLatin1String("pointerTip") || !own)
+            return;
+        const QRectF box = ownPointerBox(m_form->rowRect(id).size(), own->image.size());
+        OwnPointer next = *own;
+        next.tip = {std::clamp((at.x() - box.left()) / box.width(), 0.0, 1.0), std::clamp((at.y() - box.top()) / box.height(), 0.0, 1.0)};
+        saveOwnPointer(next);
+        m_canvas->ownPointersChanged();
+        rebuild();
     });
     m_menu = new EditorDropdownMenu(this);
     m_colors = new EditorColorPopover(m_card);
@@ -403,8 +459,9 @@ void EditorSettingsModal::onPicked(const QString& id, int index) {
     } else if (id == QLatin1String("notePlacement")) {
         CanvasWidget::setNotePlacement(NotePlacement(index));
     } else if (id == QLatin1String("barSeat")) {
-        EditorBar::setFixed(index == 0);
+        EditorBar::setFixed(tabletUi() ? index == 0 : index == 1);
         emit barsChanged();
+        emit barDimmingChanged(); // fijas no se atenúan
     } else if (id == QLatin1String("barSize")) {
         EditorBar::setSizeIndex(index);
         emit barsChanged();
@@ -416,19 +473,45 @@ void EditorSettingsModal::onPicked(const QString& id, int index) {
         return;
     } else if (id == QLatin1String("rest")) {
         SmartGuideOptions options = m_canvas->smartGuideOptions();
-        options.restOnShapes = index > 0;
-        options.restStrength = std::max(0, index - 1);
+        options.restStrength = index;
         m_canvas->setSmartGuideOptions(options);
-    } else if (id == QLatin1String("cursor")) {
-        m_canvas->setCursorStyle(int(kPointerOrder[size_t(index)]));
-    } else if (const auto own = std::find_if(std::begin(kToolPointers), std::end(kToolPointers),
-                                             [&](const ToolPointerRow& r) { return id == QLatin1String(r.id); });
-               own != std::end(kToolPointers)) {
-        m_canvas->setToolPointer(own->use, own->styles().value(index));
+    } else if (id == QLatin1String("pointerTool")) {
+        m_pointerTool = index;
+    } else if (id == QLatin1String("pointerSize")) {
+        m_canvas->setCursorSize(kPointerSizes[size_t(index)]);
+    } else if (id == QLatin1String("pointer")) {
+        const int tool = tabletUi() ? 0 : m_pointerTool;
+        const QVector<int> styles = pointersFor(tool);
+        if (index >= styles.size()) {
+            addPointer(tool);
+            return;
+        }
+        choosePointer(m_canvas, tool, styles.at(index));
     } else if (id == QLatin1String("smooth")) {
         m_canvas->setStabilizer(kStabilizerPresetValues[size_t(index)]);
     }
     rebuild();
+}
+
+void EditorSettingsModal::addPointer(int tool) {
+    const QString file = files::open(this, QStringLiteral("Agregar puntero"),
+                                     QStandardPaths::writableLocation(QStandardPaths::PicturesLocation),
+                                     QStringLiteral("Imágenes (*.png *.svg *.webp *.jpg *.jpeg *.gif *.ico *.cur)"));
+    if (file.isEmpty() || !m_canvas)
+        return;
+    const int style = addOwnPointer(file);
+    if (style < 0) {
+        emit message(QStringLiteral("No se pudo abrir esa imagen"));
+        return;
+    }
+    choosePointer(m_canvas, tool, style);
+    editPointer(style);
+}
+
+void EditorSettingsModal::editPointer(int style) {
+    m_ownPointer = style;
+    m_button = QStringLiteral("pointer");
+    rebuild(false);
 }
 
 void EditorSettingsModal::setQuickPaper(const QColor& color) {
@@ -468,6 +551,7 @@ void EditorSettingsModal::openSection(const QString& section) {
     m_captureTool = -1;
     m_button.clear();
     m_chosen.clear();
+    m_pointerMore = m_canvas && std::find(kPointerSizes.begin(), kPointerSizes.end(), m_canvas->cursorSize()) == kPointerSizes.end();
     m_padButtons = WacomPadListener::buttonCount();
     rebuild(false);
     openSheet();
@@ -671,6 +755,35 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
         }
         return rows;
     }
+    if (m_button == QLatin1String("pointer")) {
+        const OwnPointer* own = ownPointer(m_ownPointer);
+        if (!own)
+            return rows;
+        title(QStringLiteral("Toca la punta que escribe"));
+        Row look{Row::Picture, QStringLiteral("pointerTip")};
+        look.on = true;
+        look.tile = [own = *own](QPainter& p, const QRectF& r, int, const EditorPalette& pal) {
+            p.setPen(Qt::NoPen);
+            p.setBrush(pal.subtle);
+            p.drawRoundedRect(r, 18.0, 18.0);
+            const QRectF box = ownPointerBox(r.size(), own.image.size()).translated(r.topLeft());
+            p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+            p.drawPixmap(box, own.image, QRectF(own.image.rect()));
+            const QPointF tip = box.topLeft() + QPointF(own.tip.x() * box.width(), own.tip.y() * box.height());
+            p.setBrush(Qt::NoBrush);
+            p.setPen(QPen(Qt::white, 5.0));
+            p.drawEllipse(tip, 8.0, 8.0);
+            p.setPen(QPen(pal.selectionBlue, 2.5));
+            p.drawEllipse(tip, 8.0, 8.0);
+        };
+        rows.append(look);
+        rows.append(Row{Row::Gap});
+        Row name{Row::Field, QStringLiteral("pointerName"), QStringLiteral("Nombre")};
+        name.value = own->name;
+        rows.append(name);
+        rows.append({Row::Action, QStringLiteral("pointerRemove"), QStringLiteral("Quitar puntero")});
+        return rows;
+    }
     if (m_section == QLatin1String("lapiz")) {
         const QString chosen = chosenButton();
         const auto pick = [&](const QString& text) {
@@ -727,91 +840,87 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
         const SmartGuideOptions guides = m_canvas ? m_canvas->smartGuideOptions() : SmartGuideOptions{};
         title(QStringLiteral("Al dibujar"));
         toggle(QStringLiteral("hold"), QStringLiteral("Figura perfecta al mantener"), m_canvas && m_canvas->holdToShapeEnabled());
-        note(QStringLiteral("Deja quieto el lápiz al final y tu trazo se vuelve recta, círculo, triángulo o cuadrado."));
-        title(QStringLiteral("Al trazar una línea"));
-        toggle(QStringLiteral("guideOrtho"), QStringLiteral("Enderezar"), guides.enabled && guides.orthoPerpGuides);
-        note(QStringLiteral("Si casi está recta, queda horizontal, vertical o a 45°."));
+        toggle(QStringLiteral("guideOrtho"), QStringLiteral("Enderezar horizontal y vertical"), guides.enabled && guides.orthoPerpGuides);
         toggle(QStringLiteral("guideParallel"), QStringLiteral("Paralelas y perpendiculares"), guides.enabled && guides.parallelGuides);
-        note(QStringLiteral("Sigue la inclinación de otra línea que ya esté en la hoja."));
-        title(QStringLiteral("Al mover o cambiar de tamaño"));
+        title(QStringLiteral("Al mover"));
         toggle(QStringLiteral("guideAlign"), QStringLiteral("Alinear con lo demás"), guides.enabled && guides.alignXY);
-        toggle(QStringLiteral("guidePoints"), QStringLiteral("Pegarse a puntas y centros"), guides.enabled && guides.snapKeyPoints);
-        rows.append(Row{Row::Gap});
-        segments(QStringLiteral("rest"), QStringLiteral("Apoyar en otra figura"),
-                 {QStringLiteral("No"), QStringLiteral("Suave"), QStringLiteral("Normal"), QStringLiteral("Fuerte")},
-                 guides.restOnShapes ? guides.restStrength + 1 : 0);
-        note(QStringLiteral("La figura que mueves se pega al lado de otra y toma su inclinación."));
-        if (shortcuts::kKeyboard)
-            note(QStringLiteral("Mantén Alt para mover sin guías un momento."));
+        toggle(QStringLiteral("guidePoints"), QStringLiteral("Unir puntas y centros"), guides.enabled && guides.snapKeyPoints);
+        toggle(QStringLiteral("restOn"), QStringLiteral("Apoyar en otra figura"), guides.restOnShapes);
+        if (guides.restOnShapes)
+            segments(QStringLiteral("rest"), QStringLiteral("Fuerza"),
+                     {QStringLiteral("Suave"), QStringLiteral("Normal"), QStringLiteral("Fuerte")}, guides.restStrength);
     } else if (m_section == QLatin1String("puntero") && m_canvas) {
-        title(QStringLiteral("Al escribir"));
-        Row row{Row::Tiles, QStringLiteral("cursor")};
-        const QColor ink = inkOnPanel(m_canvas->inkColor(), m_pal);
-        for (const PointerStyle style : kPointerOrder)
-            row.options.append(pointerName(style));
-        row.index = int(std::find(kPointerOrder.begin(), kPointerOrder.end(), PointerStyle(m_canvas->cursorStyle())) - kPointerOrder.begin());
-        row.tile = [ink, dark = m_dark](QPainter& p, const QRectF& r, int i, const EditorPalette&) {
-            const PointerStyle style = kPointerOrder[size_t(i)];
-            const bool corner = style == PointerStyle::Pencil || style == PointerStyle::Nib || style == PointerStyle::Arrow;
-            p.translate(r.center() - (corner ? QPointF(style == PointerStyle::Arrow ? 8.0 : 11.0, 11.0) : QPointF()));
-            p.scale(1.15, 1.15);
-            paintPointer(p, style, ink, dark);
-        };
-        rows.append(row);
-        rows.append(Row{Row::Gap});
-        Row size{Row::Slider, QStringLiteral("cursorSize"), QStringLiteral("Tamaño")};
-        size.min = CanvasWidget::kCursorMinPercent;
-        size.max = CanvasWidget::kCursorMaxPercent;
-        size.step = 5.0;
-        size.index = m_canvas->cursorSize();
-        size.value = QStringLiteral("%1 %").arg(size.index);
-        rows.append(size);
-        note(QStringLiteral("Vale para todos los punteros. Siempre del color que uses."));
+        const int tool = tabletUi() ? 0 : m_pointerTool;
         if (!tabletUi()) {
-            for (const ToolPointerRow& own : kToolPointers) {
-                title(QString::fromUtf8(own.title));
-                const QVector<int> styles = own.styles();
-                Row tiles{Row::Tiles, QLatin1String(own.id)};
-                for (const int style : styles)
-                    tiles.options.append(style >= 0 ? pointerName(PointerStyle(style))
-                                         : style == CanvasWidget::kPointerPlain ? QString::fromUtf8(own.plain)
-                                                                                : QStringLiteral("Como al escribir"));
-                tiles.index = int(styles.indexOf(m_canvas->toolPointer(own.use)));
-                tiles.tile = [styles, ink, dark = m_dark, writing = PointerStyle(m_canvas->cursorStyle()),
-                              erasing = own.use == CanvasWidget::PointerUse::Erase](QPainter& p, const QRectF& r, int i, const EditorPalette& pal) {
-                    const int style = styles[i];
-                    p.translate(r.center());
-                    if (erasing || style == CanvasWidget::kPointerPlain) {
-                        p.setPen(QPen(erasing ? pal.accent : pal.text, 1.3));
-                        p.setBrush(Qt::NoBrush);
-                        if (erasing) {
-                            p.drawEllipse(QPointF(), 11.0, 11.0);
-                        } else {
-                            p.drawLine(QPointF(-9, 0), QPointF(9, 0));
-                            p.drawLine(QPointF(0, -9), QPointF(0, 9));
-                        }
-                        if (style == CanvasWidget::kPointerPlain)
-                            return;
-                    }
-                    const PointerStyle shown = style >= 0 ? PointerStyle(style) : writing;
-                    p.translate(shown == PointerStyle::Marker ? QPointF(-9, 9)
-                                : shown == PointerStyle::Drafting ? QPointF(-20, -19)
-                                : shown == PointerStyle::Arrow ? QPointF(-8, -11)
-                                : shown == PointerStyle::Pencil || shown == PointerStyle::Nib ? QPointF(-11, -11) : QPointF());
-                    paintPointer(p, shown, ink, dark);
-                };
-                rows.append(tiles);
+            segments(QStringLiteral("pointerTool"), {}, {QStringLiteral("Escribir"), QStringLiteral("Resaltar"), QStringLiteral("Figuras"), QStringLiteral("Borrar")}, tool);
+            rows.append(Row{Row::Gap});
+        }
+        const QVector<int> styles = pointersFor(tool);
+        const int chosen = chosenPointer(m_canvas, tool);
+        Row tiles{Row::Tiles, QStringLiteral("pointer")};
+        if (!tabletUi())
+            tiles.tileH = 80.0; // tres líneas y todo lo demás caben sin deslizar
+        for (const int style : styles)
+            tiles.options.append(style >= 0 ? pointerName(PointerStyle(style))
+                                 : style == CanvasWidget::kPointerAsWriting ? QStringLiteral("Como al escribir")
+                                 : tool == 3 ? QStringLiteral("Solo círculo") : QStringLiteral("Cruz fina"));
+        tiles.options.append(QStringLiteral("Agregar"));
+        tiles.index = int(styles.indexOf(chosen));
+        tiles.tile = [styles, tool, ink = inkOnPanel(m_canvas->inkColor(), m_pal), dark = m_dark,
+                      writing = m_canvas->cursorStyle()](QPainter& p, const QRectF& r, int i, const EditorPalette& pal) {
+            if (i >= styles.size()) {
+                paintUiIcon(&p, QRectF(r.center() - QPointF(12.0, 12.0), QSizeF(24.0, 24.0)), QStringLiteral("plus"), pal.text2);
+                return;
             }
+            const int style = styles[i] == CanvasWidget::kPointerAsWriting ? writing : styles[i];
+            p.translate(r.center());
+            const OwnPointer* own = ownPointer(style);
+            if (tool == 3 && !own) {
+                p.setPen(QPen(pal.accent, 1.3));
+                p.setBrush(Qt::NoBrush);
+                p.drawEllipse(QPointF(), 11.0, 11.0);
+            } else if (style == CanvasWidget::kPointerPlain) {
+                p.setPen(QPen(pal.text, 1.3));
+                p.drawLine(QPointF(-9, 0), QPointF(9, 0));
+                p.drawLine(QPointF(0, -9), QPointF(0, 9));
+            }
+            if (style == CanvasWidget::kPointerPlain)
+                return;
+            const PointerStyle shown = PointerStyle(style);
+            if (own) {
+                const QSizeF box = QSizeF(own->image.size()).scaled(34.0, 34.0, Qt::KeepAspectRatio);
+                p.translate((own->tip.x() - 0.5) * box.width(), (own->tip.y() - 0.5) * box.height());
+            } else {
+                p.translate(shown == PointerStyle::Marker ? QPointF(-9, 9)
+                            : shown == PointerStyle::Drafting ? QPointF(-20, -19)
+                            : shown == PointerStyle::Arrow ? QPointF(-8, -11)
+                            : shown == PointerStyle::Pencil || shown == PointerStyle::Nib ? QPointF(-11, -11) : QPointF());
+            }
+            paintPointer(p, shown, ink, dark);
+        };
+        rows.append(tiles);
+        rows.append(Row{Row::Gap});
+        if (const OwnPointer* own = ownPointer(chosen))
+            rows.append({Row::Link, QStringLiteral("pointerEdit"), QStringLiteral("Editar «%1»").arg(own->name)});
+        const auto preset = std::find(kPointerSizes.begin(), kPointerSizes.end(), m_canvas->cursorSize());
+        segments(QStringLiteral("pointerSize"), QStringLiteral("Tamaño"), {QStringLiteral("Pequeño"), QStringLiteral("Normal"), QStringLiteral("Grande")},
+                 preset == kPointerSizes.end() ? -1 : int(preset - kPointerSizes.begin()));
+        Row more{Row::Link, QStringLiteral("pointerMore"), QStringLiteral("Avanzado")};
+        more.on = m_pointerMore;
+        rows.append(more);
+        if (m_pointerMore) {
+            Row size{Row::Slider, QStringLiteral("cursorSize"), QStringLiteral("Tamaño exacto")};
+            size.min = CanvasWidget::kCursorMinPercent;
+            size.max = CanvasWidget::kCursorMaxPercent;
+            size.step = 5.0;
+            size.index = m_canvas->cursorSize();
+            size.value = QStringLiteral("%1 %").arg(size.index);
+            rows.append(size);
         }
         if (tabletUi()) {
             rows.append(Row{Row::Gap});
             toggle(QStringLiteral("tabletPointer"), QStringLiteral("Mostrar puntero al escribir"),
                    m_canvas->tabletPointerVisible());
-        } else {
-            rows.append(Row{Row::Gap});
-            toggle(QStringLiteral("desktopPointer"), QStringLiteral("Usar punteros con dibujo"),
-                   m_canvas->desktopPointerVisible());
-            note(QStringLiteral("Apagado, se ve una cruz fina en todas las herramientas."));
         }
         if (tabletUi()) {
             rows.append(Row{Row::Gap});
@@ -865,18 +974,34 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
         const bool pc = !tabletUi();
         title(pc ? QStringLiteral("Colores") : QStringLiteral("Tema"));
         segments(QStringLiteral("theme"), QStringLiteral("Modo"), {QStringLiteral("Claro"), QStringLiteral("Oscuro")}, savedThemeMode());
+        const QStringList sizes{QStringLiteral("Pequeña"), QStringLiteral("Normal"), QStringLiteral("Grande")};
+        const auto openDocs = [&] {
+            segments(QStringLiteral("openDocs"), QStringLiteral("Documentos abiertos"),
+                     {QStringLiteral("Solo el actual"), QStringLiteral("Todos")},
+                     std::clamp(readAppSetting(QStringLiteral("toolbar/openDocsMode"), 0).toInt(), 0, 1));
+        };
         if (pc) {
-            Row photo{Row::Photo, QStringLiteral("photo"), QStringLiteral("Imagen de fondo")};
+            Row photo{Row::Photo, QStringLiteral("photo"), QStringLiteral("Imagen de fondo en Inicio")};
             photo.on = homephoto::exists();
             photo.picture = homephoto::thumbnail();
             rows.append(photo);
-            note(QStringLiteral("Se ve en Inicio. Los botones toman el color de tu imagen."));
-        }
-        title(QStringLiteral("Barra de abajo"));
-        const QStringList sizes{QStringLiteral("Pequeña"), QStringLiteral("Normal"), QStringLiteral("Grande")};
-        if (pc)
+            title(QStringLiteral("Barras"));
+            Row seat{Row::Tiles, QStringLiteral("barSeat")};
+            seat.columns = 2;
+            seat.tileH = 128.0;
+            seat.options = {QStringLiteral("Flotantes"), QStringLiteral("Fijas")};
+            seat.index = EditorBar::isFixed();
+            seat.tile = [](QPainter& p, const QRectF& r, int i, const EditorPalette& pal) { paintBarsSample(p, r, i == 1, pal); };
+            rows.append(seat);
+            rows.append(Row{Row::Gap});
             segments(QStringLiteral("barSize"), QStringLiteral("Tamaño"), sizes, EditorBar::sizeIndex());
-        toggle(QStringLiteral("dimBars"), QStringLiteral("Atenuar cuando no la uses"), EditorBar::dimsWhenIdle());
+            if (!EditorBar::isFixed())
+                toggle(QStringLiteral("dimBars"), QStringLiteral("Atenuar cuando no la uses"), EditorBar::dimsWhenIdle());
+            openDocs();
+        } else {
+            title(QStringLiteral("Barra de abajo"));
+            toggle(QStringLiteral("dimBars"), QStringLiteral("Atenuar cuando no la uses"), EditorBar::dimsWhenIdle());
+        }
         if (tabletUi()) {
             title(QStringLiteral("Barras"));
             segments(QStringLiteral("barSize"), QStringLiteral("Tamaño"), sizes, EditorBar::sizeIndex());
@@ -894,12 +1019,10 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
                    readAppSetting(QStringLiteral("android/lockTask"), false).toBool());
             note(QStringLiteral("Fijar app bloquea la barra de notificaciones y gestos de salida hasta que desactives esta opción."));
         }
-        title(QStringLiteral("Documentos abiertos"));
-        segments(QStringLiteral("openDocs"), QStringLiteral("Mostrar arriba"),
-                 {QStringLiteral("Solo el actual"), QStringLiteral("Todos")},
-                 std::clamp(readAppSetting(QStringLiteral("toolbar/openDocsMode"), 0).toInt(), 0, 1));
-        note(shortcuts::kKeyboard ? QStringLiteral("Con «Solo el actual», toca el nombre para cambiar de documento. Con doble clic le pones otro nombre.")
-                                  : QStringLiteral("Con «Solo el actual», toca el nombre para cambiar de documento. Con dos toques le pones otro nombre."));
+        if (!pc) {
+            rows.append(Row{Row::Gap});
+            openDocs();
+        }
     } else if (m_section == QLatin1String("marca")) {
         const Watermark mark = watermark();
         title(QStringLiteral("Marca de agua"));
@@ -1008,7 +1131,9 @@ void EditorSettingsModal::rebuild(bool keepScroll) {
     m_nav->setEntries(entries, m_section, m_pal);
     m_backBtn->setVisible(!m_button.isEmpty());
     QString name = QStringLiteral("Ajustes");
-    if (m_button == QLatin1String("quickSheets"))
+    if (m_button == QLatin1String("pointer"))
+        name = QStringLiteral("Mi puntero");
+    else if (m_button == QLatin1String("quickSheets"))
         name = QStringLiteral("Tamaño");
     else if (m_button == QLatin1String("quickColors"))
         name = QStringLiteral("Color");
@@ -1030,6 +1155,15 @@ void EditorSettingsModal::onTapped(const QString& id) {
         emit presentRequested();
     } else if (id == QLatin1String("action")) {
         openActionMenu(false);
+    } else if (id == QLatin1String("pointerMore")) {
+        m_pointerMore = !m_pointerMore;
+        rebuild();
+    } else if (id == QLatin1String("pointerEdit")) {
+        editPointer(chosenPointer(m_canvas, tabletUi() ? 0 : m_pointerTool));
+    } else if (id == QLatin1String("pointerRemove")) {
+        removeOwnPointer(m_ownPointer);
+        m_canvas->ownPointersChanged();
+        goBack();
     } else if (id == QLatin1String("keysReset")) {
         for (int i = 0; i < shortcuts::kToolCount; ++i)
             shortcuts::setToolKey(i, QString::fromLatin1(shortcuts::kTools[i].key));
@@ -1094,7 +1228,12 @@ void EditorSettingsModal::onToggled(const QString& id, bool on) {
     if (id == QLatin1String("hold")) m_canvas->setHoldToShapeEnabled(on);
     else if (id == QLatin1String("streamMode")) m_canvas->setStreamMode(on);
     else if (id == QLatin1String("tabletPointer")) m_canvas->setTabletPointerVisible(on);
-    else if (id == QLatin1String("desktopPointer")) m_canvas->setDesktopPointerVisible(on);
+    else if (id == QLatin1String("restOn")) {
+        SmartGuideOptions options = m_canvas->smartGuideOptions();
+        options.restOnShapes = on;
+        m_canvas->setSmartGuideOptions(options);
+        rebuild();
+    }
     else if (id.startsWith(QLatin1String("guide"))) {
         SmartGuideOptions options = m_canvas->smartGuideOptions();
         if (!options.enabled) // venían todas apagadas: se enciende solo la que se toca

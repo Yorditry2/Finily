@@ -1,17 +1,70 @@
 #include "ui/PointerLibrary.h"
 
+#include <QDir>
+#include <QFileInfo>
+#include <QImageReader>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPixmap>
+#include <QStandardPaths>
 #include <QVector>
 
 #include <algorithm>
 #include <cmath>
 #include <iterator>
+#include <optional>
 
 namespace finily {
 
 namespace {
+
+constexpr int kOwnStored = 128;  // lado mayor de la imagen guardada
+constexpr double kOwnSide = 34.0; // y de cómo se ve al 100 %
+
+struct CachedCursor {
+    ToolType tool;
+    PointerStyle style;
+    int size;
+    QRgb rgba;
+    bool dark;
+    QCursor cursor;
+};
+QVector<CachedCursor> g_cursors;
+std::optional<QVector<OwnPointer>> g_own;
+
+QString ownFolder() { return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/pointers"); }
+QString ownFile(int style) { return QStringLiteral("%1/%2.png").arg(ownFolder()).arg(style); }
+
+// Un dibujo sobre fondo liso pierde ese fondo: se borra lo que toca las esquinas y es de su color.
+void clearPlainBackground(QImage& image) {
+    const int w = image.width(), h = image.height();
+    const QRgb back = image.pixel(0, 0);
+    const auto alike = [back](QRgb c) {
+        return qAlpha(c) == 255 && std::abs(qRed(c) - qRed(back)) <= 24 && std::abs(qGreen(c) - qGreen(back)) <= 24
+            && std::abs(qBlue(c) - qBlue(back)) <= 24;
+    };
+    QVector<QPoint> todo{{0, 0}, {w - 1, 0}, {0, h - 1}, {w - 1, h - 1}};
+    if (!std::all_of(todo.cbegin(), todo.cend(), [&](const QPoint& p) { return alike(image.pixel(p)); }))
+        return;
+    while (!todo.isEmpty()) {
+        const QPoint p = todo.takeLast();
+        if (!image.rect().contains(p) || !alike(image.pixel(p)))
+            continue;
+        image.setPixel(p, qRgba(0, 0, 0, 0));
+        todo << p + QPoint(1, 0) << p - QPoint(1, 0) << p + QPoint(0, 1) << p - QPoint(0, 1);
+    }
+}
+
+QRect visiblePart(const QImage& image) {
+    QRect box;
+    for (int y = 0; y < image.height(); ++y)
+        for (int x = 0; x < image.width(); ++x)
+            if (qAlpha(image.pixel(x, y)) > 16)
+                box |= QRect(x, y, 1, 1);
+    return box;
+}
+
+QSizeF ownSize(const OwnPointer& own) { return QSizeF(own.image.size()).scaled(kOwnSide, kOwnSide, Qt::KeepAspectRatio); }
 
 QColor outlineFor(bool darkSheet) { return darkSheet ? QColor("#0f172a") : QColor("#18181b"); }
 QColor bodyFor(bool darkSheet) { return darkSheet ? QColor("#f8fafc") : QColor("#ffffff"); }
@@ -107,6 +160,18 @@ QCursor makeToolCursor(ToolType tool, PointerStyle style, const QColor& ink, boo
         return QCursor(pm, int(std::lround(6 * scale)), int(std::lround(27 * scale)));
     }
 
+    if (const OwnPointer* own = ownPointer(int(style))) {
+        const QSizeF box = ownSize(*own) * scale;
+        QPixmap mine(std::max(1, int(std::ceil(box.width()))), std::max(1, int(std::ceil(box.height()))));
+        mine.fill(Qt::transparent);
+        QPainter q(&mine);
+        q.setRenderHint(QPainter::SmoothPixmapTransform, true);
+        q.drawPixmap(QRectF(QPointF(), box), own->image, QRectF(own->image.rect()));
+        q.end();
+        return QCursor(mine, std::clamp(int(own->tip.x() * box.width()), 0, mine.width() - 1),
+                       std::clamp(int(own->tip.y() * box.height()), 0, mine.height() - 1));
+    }
+
     // Los que apuntan con una esquina nacen en ella; los demás, en el centro.
     const bool corner = style == PointerStyle::Pencil || style == PointerStyle::Arrow || style == PointerStyle::Nib
         || style == PointerStyle::Drafting;
@@ -138,13 +203,91 @@ QCursor makeDrawingDotCursor(const QColor& ink, bool darkSheet) {
 
 } // namespace
 
+const QVector<OwnPointer>& ownPointers() {
+    if (!g_own) {
+        g_own.emplace();
+        for (const QFileInfo& file : QDir(ownFolder()).entryInfoList({QStringLiteral("*.png")}, QDir::Files)) {
+            const QImage image(file.filePath());
+            const int style = file.completeBaseName().toInt();
+            if (image.isNull() || style < kOwnPointerFirst)
+                continue;
+            g_own->append({style, image.text(QStringLiteral("name")), QPixmap::fromImage(image),
+                           {std::clamp(image.text(QStringLiteral("tipX")).toDouble(), 0.0, 1.0),
+                            std::clamp(image.text(QStringLiteral("tipY")).toDouble(), 0.0, 1.0)}});
+        }
+        std::sort(g_own->begin(), g_own->end(), [](const OwnPointer& a, const OwnPointer& b) { return a.style < b.style; });
+    }
+    return *g_own;
+}
+
+const OwnPointer* ownPointer(int style) {
+    if (style < kOwnPointerFirst)
+        return nullptr;
+    const QVector<OwnPointer>& all = ownPointers();
+    const auto it = std::find_if(all.cbegin(), all.cend(), [style](const OwnPointer& p) { return p.style == style; });
+    return it == all.cend() ? nullptr : &*it;
+}
+
+void saveOwnPointer(const OwnPointer& pointer) {
+    QImage image = pointer.image.toImage();
+    image.setText(QStringLiteral("name"), pointer.name);
+    image.setText(QStringLiteral("tipX"), QString::number(pointer.tip.x()));
+    image.setText(QStringLiteral("tipY"), QString::number(pointer.tip.y()));
+    QDir().mkpath(ownFolder());
+    image.save(ownFile(pointer.style), "PNG");
+    g_own.reset();
+    g_cursors.clear();
+}
+
+void removeOwnPointer(int style) {
+    QFile::remove(ownFile(style));
+    g_own.reset();
+    g_cursors.clear();
+}
+
+int addOwnPointer(const QString& file) {
+    QImageReader reader(file);
+    reader.setAutoTransform(true);
+    if (const QSize size = reader.size(); reader.format() == "svg" || std::max(size.width(), size.height()) > 1024)
+        reader.setScaledSize(size.scaled(512, 512, Qt::KeepAspectRatio));
+    QImage image = reader.read().convertToFormat(QImage::Format_ARGB32);
+    if (image.isNull())
+        return -1;
+    clearPlainBackground(image);
+    const QRect box = visiblePart(image);
+    if (box.isEmpty())
+        return -1;
+    image = image.copy(box);
+    if (std::max(image.width(), image.height()) > kOwnStored)
+        image = image.scaled(kOwnStored, kOwnStored, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    // De entrada apunta con lo que esté más arriba a la izquierda, como casi todos los punteros.
+    QPoint tip(image.width() - 1, image.height() - 1);
+    for (int y = 0; y < image.height(); ++y)
+        for (int x = 0; x < image.width(); ++x)
+            if (x + y < tip.x() + tip.y() && qAlpha(image.pixel(x, y)) > 64)
+                tip = {x, y};
+    const int style = ownPointers().isEmpty() ? kOwnPointerFirst : ownPointers().constLast().style + 1;
+    saveOwnPointer({style, QFileInfo(file).completeBaseName().left(24), QPixmap::fromImage(image),
+                    {(tip.x() + 0.5) / image.width(), (tip.y() + 0.5) / image.height()}});
+    return ownPointer(style) ? style : -1;
+}
+
 QString pointerName(PointerStyle style) {
+    if (const OwnPointer* own = ownPointer(int(style)))
+        return own->name;
     static constexpr const char* kNames[] = {"Lápiz", "Aro", "Cruz", "Punto", "Flecha", "Mira", "Halo", "Pluma",
                                              "Plumón", "Lápiz y regla", "Goma"};
     return QString::fromUtf8(kNames[std::clamp(int(style), 0, int(std::size(kNames)) - 1)]);
 }
 
 void paintPointer(QPainter& p, PointerStyle style, const QColor& ink, bool darkSheet) {
+    if (const OwnPointer* own = ownPointer(int(style))) {
+        const QSizeF box = ownSize(*own);
+        p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+        p.drawPixmap(QRectF(QPointF(-own->tip.x() * box.width(), -own->tip.y() * box.height()), box), own->image,
+                     QRectF(own->image.rect()));
+        return;
+    }
     p.save();
     const QColor outline = outlineFor(darkSheet), body = bodyFor(darkSheet);
     QPainterPath path;
@@ -261,23 +404,14 @@ void paintPointer(QPainter& p, PointerStyle style, const QColor& ink, bool darkS
 }
 
 QCursor toolCursor(ToolType tool, PointerStyle style, const QColor& ink, bool darkSheet, int size) {
-    struct Entry {
-        ToolType tool;
-        PointerStyle style;
-        int size;
-        QRgb rgba;
-        bool dark;
-        QCursor cursor;
-    };
-    static QVector<Entry> cache;
     const QRgb rgba = ink.rgba();
-    for (const Entry& e : std::as_const(cache))
+    for (const CachedCursor& e : std::as_const(g_cursors))
         if (e.tool == tool && e.style == style && e.size == size && e.rgba == rgba && e.dark == darkSheet)
             return e.cursor;
-    if (cache.size() >= 32)
-        cache.removeFirst();
-    cache.append({tool, style, size, rgba, darkSheet, makeToolCursor(tool, style, ink, darkSheet, size)});
-    return cache.constLast().cursor;
+    if (g_cursors.size() >= 32)
+        g_cursors.removeFirst();
+    g_cursors.append({tool, style, size, rgba, darkSheet, makeToolCursor(tool, style, ink, darkSheet, size)});
+    return g_cursors.constLast().cursor;
 }
 
 QCursor drawingDotCursor(const QColor& ink, bool darkSheet) {

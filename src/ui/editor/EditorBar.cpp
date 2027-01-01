@@ -89,6 +89,8 @@ EditorBar::EditorBar(QWidget* parent)
 }
 
 bool EditorBar::dimsWhenIdle() {
+    if (isFixed() && !tabletUi()) // no tapa la hoja
+        return false;
     return readAppSetting(QStringLiteral("toolbar/dimWhenIdle"), !tabletUi()).toBool();
 }
 
@@ -106,7 +108,7 @@ bool& cachedLock() {
     return value;
 }
 bool& cachedFixed() {
-    static bool value = tabletUi() && readAppSetting(QStringLiteral("toolbar/fixed"), true).toBool();
+    static bool value = readAppSetting(QStringLiteral("toolbar/fixed"), tabletUi()).toBool();
     return value;
 }
 } // namespace

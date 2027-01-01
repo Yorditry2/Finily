@@ -54,10 +54,35 @@ QPointF pointerPos(const QEvent* event) {
 }
 } // namespace
 
+int FloatingToolbar::barsOn(ToolbarDockMode side) const { return int(m_dockMode == side) + int(m_optionsMode == side); }
+
 // Pegadas al borde: cada una con las esquinas de su lado, o las dos sobre una franja si van arriba o apiladas.
 void FloatingToolbar::seatBars() {
     m_strips.clear();
     const bool fixed = EditorBar::isFixed(), stacked = m_dockMode == ToolbarDockMode::Float && m_optionsMode == ToolbarDockMode::Float;
+    pcSheetMargins() = kPcSheetMargins;
+    m_pageCapsule->setBare(fixed && !tabletUi() && barsOn(ToolbarDockMode::Float) > 0);
+    if (fixed && !tabletUi()) { // en PC, un marco entero: cada borde con barra es una franja de lado a lado
+        for (EditorBar* bar : {static_cast<EditorBar*>(m_toolsBar), static_cast<EditorBar*>(m_optionsBar)}) {
+            bar->setSeat(EditorBar::Seat::Strip);
+            if ((bar == m_toolsBar ? m_dockMode : m_optionsMode) == ToolbarDockMode::Top && bar->isVisible() && bar->y() >= topBarHeight())
+                m_strips.append(QRect(0, bar->y(), width(), bar->height()));
+        }
+        const int top = topBarHeight(), thick = EditorBar::thick();
+        if (const int n = barsOn(ToolbarDockMode::Left))
+            m_strips.append(QRect(0, top, n * thick, height() - top));
+        if (const int n = barsOn(ToolbarDockMode::Right))
+            m_strips.append(QRect(width() - n * thick, top, n * thick, height() - top));
+        if (const int n = barsOn(ToolbarDockMode::Float))
+            m_strips.append(QRect(0, height() - n * thick, width(), n * thick));
+        SheetMargins& room = pcSheetMargins();
+        room.side = std::max(room.side, std::max(barsOn(ToolbarDockMode::Left), barsOn(ToolbarDockMode::Right)) * thick + 12.0);
+        room.bottom = std::max(room.bottom, barsOn(ToolbarDockMode::Float) * thick + 12.0);
+        for (const QRect& strip : std::as_const(m_strips))
+            if (strip.y() < height() / 2 && strip.height() <= thick)
+                room.top = std::max(room.top, strip.bottom() + 13.0);
+        return;
+    }
     for (EditorBar* bar : {static_cast<EditorBar*>(m_toolsBar), static_cast<EditorBar*>(m_optionsBar)}) {
         const ToolbarDockMode mode = bar == m_toolsBar ? m_dockMode : m_optionsMode;
         const bool strip = fixed && (mode == ToolbarDockMode::Top || (stacked && mode == ToolbarDockMode::Float));
@@ -79,6 +104,19 @@ void FloatingToolbar::paintEvent(QPaintEvent*) {
         return;
     QPainter p(this);
     const EditorPalette& pal = m_topBar->palette();
+    if (!tabletUi()) {
+        QRegion frame;
+        for (const QRect& strip : std::as_const(m_strips))
+            frame += strip;
+        for (const QRect& r : frame)
+            p.fillRect(r, pal.surfaceSolid);
+        // El filo, solo donde toca la hoja.
+        const QRect sheet = (QRegion(rect().adjusted(0, topBarHeight(), 0, 0)) - frame).boundingRect();
+        for (const QRect& line : {QRect(sheet.left() - 1, sheet.top(), 1, sheet.height()), QRect(sheet.right() + 1, sheet.top(), 1, sheet.height()),
+                                  QRect(sheet.left() - 1, sheet.bottom() + 1, sheet.width() + 2, 1)})
+            p.fillRect(line, pal.border);
+        return;
+    }
     for (const QRect& strip : std::as_const(m_strips)) {
         p.fillRect(strip, pal.surfaceSolid);
         p.fillRect(QRect(0, strip.y() > height() / 2 ? strip.top() : strip.bottom(), width(), 1), pal.border);
@@ -149,6 +187,7 @@ void FloatingToolbar::positionAll() {
     m_optionsBar->setToolButton(toolsAway);
     const bool stepping = tabletUi() && m_stepsPanel->isVisible(); // al animar no hacen falta opciones, y el panel va en su sitio
     const int space = fixed ? 0 : 10; // entre una barra y otra
+    const int capGap = std::max(edgeGap(), tabletUi() ? 0 : 10);
     const int activeLeft = m_splitLeftOffset;
     const int activeRight = std::max(activeLeft + 260, W - m_splitRightWidth);
     // Reservar el lateral configurado aunque se oculte la segunda pieza.
@@ -188,7 +227,7 @@ void FloatingToolbar::positionAll() {
             }
         }
         if (!top && !tabletUi() && showPgCap) // se corre lo justo para no empujar la cápsula de páginas hacia la hoja
-            if (const int free = W - edgeGap() - m_pageCapsule->width() - 10 - dock->width(); free >= left)
+            if (const int free = W - capGap - m_pageCapsule->width() - 10 - dock->width(); free >= left)
                 x = std::min(x, free);
         dock->move(x, y);
         if (top) sideTop = std::max(start, y + dock->height() + space);
@@ -206,8 +245,10 @@ void FloatingToolbar::positionAll() {
 
     // 2) Colocar la cápsula inferior derecha (páginas + zoom), subiéndola si tocaría una pieza en Abajo.
     if (showPgCap) {
-        const int px = std::max(edgeGap(), W - edgeGap() - m_pageCapsule->width());
-        int py = H - edgeGap() - m_pageCapsule->height();
+        const int px = std::max(edgeGap(), W - capGap - m_pageCapsule->width());
+        int py = H - capGap - m_pageCapsule->height();
+        if (fixed && !tabletUi() && barsOn(ToolbarDockMode::Float) == 1) // centrada en la franja de abajo
+            py = H - (EditorBar::thick() + m_pageCapsule->height()) / 2;
         for (int pass = 0; pass < 3; ++pass) {
             bool moved = false;
             for (EditorBar* dock : {static_cast<EditorBar*>(m_toolsBar), static_cast<EditorBar*>(m_optionsBar)}) {
@@ -231,7 +272,7 @@ void FloatingToolbar::positionAll() {
 
     // 3) Colocar las piezas verticales (Izquierda / Derecha) respetando siempre la cápsula inferior derecha
     //    con una cota independiente de si la segunda pieza está oculta en la herramienta actual.
-    const int capPx = std::max(edgeGap(), W - edgeGap() - m_pageCapsule->width());
+    const int capPx = std::max(edgeGap(), W - capGap - m_pageCapsule->width());
     const bool bottomMayLiftCap = showPgCap
         && (m_dockMode == ToolbarDockMode::Float || m_optionsMode == ToolbarDockMode::Float)
         && (W / 2 + 550 > capPx); // media barra de las más largas

@@ -1508,8 +1508,14 @@ void EditorPageCapsule::setZoomPercent(int percent) {
     update();
 }
 
+void EditorPageCapsule::setBare(bool bare) {
+    if (std::exchange(m_bare, bare) != bare)
+        update();
+}
+
 void EditorPageCapsule::paintEvent(QPaintEvent* event) {
-    EditorGlassCard::paintEvent(event);
+    if (!m_bare)
+        EditorGlassCard::paintEvent(event);
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
 

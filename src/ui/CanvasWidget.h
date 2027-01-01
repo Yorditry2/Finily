@@ -147,6 +147,7 @@ public:
     int cursorStyle() const { return m_cursorStyle; } // un PointerStyle
     // Puntero propio de una herramienta: un PointerStyle, o uno de estos dos.
     enum class PointerUse { Mark, Shape, Erase };
+    static constexpr std::array kOwnToolPointer{8, 9, 10}; // por PointerUse: Marker, Drafting y Rubber
     static constexpr int kPointerAsWriting = -1, kPointerPlain = -2; // el de escribir; cruz fina o solo el círculo
     int toolPointer(PointerUse use) const { return m_toolPointers[size_t(use)]; }
     int cursorSize() const { return m_cursorSize; }   // en %, 100 = normal
@@ -251,8 +252,6 @@ public:
     void setPresentationMode(bool enabled);
     bool tabletPointerVisible() const { return m_tabletPointerVisible; }
     void setTabletPointerVisible(bool visible);
-    bool desktopPointerVisible() const { return m_desktopPointerVisible; }
-    void setDesktopPointerVisible(bool visible);
     bool streamMode() const { return m_streamMode; }
     void setStreamMode(bool enabled);
 
@@ -497,6 +496,7 @@ public:
     void setSmartGuidesEnabled(bool enabled);
     void setCursorStyle(int style);
     void setToolPointer(PointerUse use, int style);
+    void ownPointersChanged(); // se editó o quitó uno: se vuelve a dibujar, o al de siempre si era el elegido
     void setCursorSize(int size);
     void setPenTip(int tip);
     void setPenColor(const QColor& color);
@@ -1292,7 +1292,6 @@ private:
     bool m_touchSelectionActive = false;
     bool m_presentationMode = false;
     bool m_tabletPointerVisible = false;
-    bool m_desktopPointerVisible = true;
     bool m_streamMode = false;
     bool m_lastStateChangeWasPlainStroke = false;
     QRect m_lastShapeDirtyRect;
