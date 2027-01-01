@@ -1064,7 +1064,7 @@ private slots:
         QCOMPARE(qAlpha(roundImg.pixel(13, 23)), 0);
     }
 
-    void ballpointIsConstantWidthAndNoFlick() {
+    void ballpointHasControlledSubtlePressureAndNoFlick() {
         auto renderBall = [](double pressure, bool fast) {
             Stroke s;
             s.tool = ToolType::Pen;
@@ -1098,7 +1098,10 @@ private slots:
         const int lowP = litCount(renderBall(0.10, false));
         const int highP = litCount(renderBall(0.95, true));
         QVERIFY(lowP > 150);
-        QVERIFY(std::abs(lowP - highP) <= 10);
+        QVERIFY2(highP > lowP,
+                 qPrintable(QString("Expected subtle pressure response: low=%1 high=%2").arg(lowP).arg(highP)));
+        QVERIFY2(highP <= lowP * 1.30,
+                 qPrintable(QString("Ballpoint too pressure-sensitive: low=%1 high=%2").arg(lowP).arg(highP)));
     }
 
     void fountainPenFlickTapersAndPreservesShortDots() {
@@ -1863,6 +1866,78 @@ private slots:
         const double lastX = pen.points.back().x;
         QVERIFY(h9.back().x > lastX);
         QVERIFY(h9.back().x < h16.back().x);
+    }
+
+    void fountainHasCleanCapsAndNoTurnaroundBlob() {
+        const Stroke mid = straightFountain(0.4, 0.4);
+        const QImage midImg = renderFountain(mid);
+        const double startW = columnWidth(midImg, qRound(mid.points.front().x));
+        const double midW = columnWidth(midImg, 70);
+        const double endW = columnWidth(midImg, qRound(mid.points.back().x));
+        QVERIFY2(startW >= midW * 0.50,
+                 qPrintable(QString("Entry cap too needle-like: start=%1 mid=%2").arg(startW).arg(midW)));
+        QVERIFY2(endW >= midW * 0.50,
+                 qPrintable(QString("Exit cap too needle-like: end=%1 mid=%2").arg(endW).arg(midW)));
+
+        const double slowW = columnWidth(renderFountain(straightFountain(0.05, 0.05)), 70);
+        const double fastW = columnWidth(renderFountain(straightFountain(2.5, 2.5)), 70);
+        QVERIFY2(slowW <= fastW * 1.08,
+                 qPrintable(QString("Turnaround speed blob too big: slow=%1 fast=%2").arg(slowW).arg(fastW)));
+    }
+
+    void trimPenHooksCatchesSixPxHighAngleLiftHook() {
+        Stroke hook;
+        hook.tool = ToolType::Pen;
+        hook.hasHardwarePressure = true;
+        for (int i = 0; i <= 12; ++i)
+            hook.points.push_back({10.0, double(i) * 4.0, 0.85, i * 8, 0.0, 0.0});
+        // Real ~6 px ~150 deg Wacom lift hook: p drops 0.75 -> 0.57 -> 0.33 in 16 ms.
+        hook.points.back().pressure = 0.75;
+        hook.points.push_back({11.5, 45.4, 0.57, 104, 0.0, 0.0});
+        hook.points.push_back({13.0, 42.8, 0.33, 112, 0.0, 0.0});
+        const qsizetype beforeHook = hook.points.size();
+        QVERIFY(trimPenHooks(hook, 1.0));
+        QVERIFY(hook.points.size() < beforeHook);
+        QCOMPARE(hook.points.back().y, 48.0);
+
+        // Steady-pressure 150 deg corner must NOT be trimmed.
+        Stroke corner = hook;
+        corner.points.clear();
+        for (int i = 0; i <= 12; ++i)
+            corner.points.push_back({10.0, double(i) * 4.0, 0.85, i * 8, 0.0, 0.0});
+        corner.points.push_back({11.5, 45.4, 0.84, 104, 0.0, 0.0});
+        corner.points.push_back({13.0, 42.8, 0.82, 112, 0.0, 0.0});
+        const qsizetype beforeCorner = corner.points.size();
+        QVERIFY(!trimPenHooks(corner, 1.0));
+        QCOMPARE(corner.points.size(), beforeCorner);
+    }
+
+    void inkSmootherPressureSmoothsFastStems() {
+        InkSmoother smoother;
+        smoother.reset(1.15, 3);
+        Stroke live;
+        live.tool = ToolType::Pen;
+        live.hasHardwarePressure = true;
+        double rawVarSum = 0.0;
+        for (int i = 0; i < 20; ++i) {
+            const double p = (i % 2 == 0) ? 0.62 : 0.78;
+            rawVarSum += (p - 0.70) * (p - 0.70);
+            live.points.push_back({10.0, double(i) * 30.0, p, i * 8, 0.0, 0.0});
+            smoother.push(live);
+        }
+        double smoothVarSum = 0.0;
+        int cnt = 0;
+        for (qsizetype i = 3; i + 3 < live.points.size(); ++i) {
+            const double d = live.points[i].pressure - 0.70;
+            smoothVarSum += d * d;
+            ++cnt;
+        }
+        const double rawVar = rawVarSum / 20.0;
+        const double smoothVar = smoothVarSum / double(cnt);
+        QVERIFY2(smoothVar < rawVar * 0.50,
+                 qPrintable(QString("Fast stem pressure variance not reduced enough: raw=%1 smooth=%2")
+                                .arg(rawVar).arg(smoothVar)));
+        QCOMPARE(live.points.back().pressure, 0.78);
     }
 };
 

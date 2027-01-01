@@ -1076,7 +1076,6 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
             taperPenFlick(m_activeStroke, zoom);
         }
         if (m_refineStrokeOnRelease && !m_holdSnappedToShape
-            && (!m_activeStroke.hasHardwarePressure || stabilizerPresetIndex(m_stabilizer) > 0)
             && (m_activeStroke.tool == ToolType::Pen || m_activeStroke.tool == ToolType::Ballpoint)) {
             refineStrokePreservingCorners(m_activeStroke, zoom);
         }

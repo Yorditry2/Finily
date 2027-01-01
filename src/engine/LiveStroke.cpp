@@ -140,7 +140,7 @@ qsizetype hookStart(const QVector<StrokePoint>& pts, double maxHook, double tota
     double hook = 0.0;
     for (qsizetype k = n - 2; k >= 1; --k) {
         hook += segLen(pts[k], pts[k + 1]);
-        if (hook > maxHook || hook > total * 0.2) {
+        if (hook > maxHook || hook > total * 0.18) {
             break;
         }
         // Con tiempos fiables, un gancho real dura pocos ms: un tramo de > 60 ms es escritura
@@ -183,8 +183,12 @@ qsizetype hookStart(const QVector<StrokePoint>& pts, double maxHook, double tota
         pressure /= double(n - k - 1);
         const double inChord = std::hypot(pts[k].x - pts[j].x, pts[k].y - pts[j].y);
         const bool sharp =
-            corner > 1.30 && bend < corner * 0.32 && inChord > walked * 0.9;
-        if (sharp && chord > hook * 0.8 && pressure < typical * 0.50 && corner > bestAngle) {
+            corner > 1.35 && bend < corner * 0.32 && inChord > walked * 0.9;
+        const bool pressureFalling = (pressure < typical * 0.50)
+            || (pts.back().pressure < typical * 0.50
+                && pressure < typical * 0.65
+                && pts.back().pressure < pts[k].pressure * 0.72);
+        if (sharp && chord > hook * 0.8 && pressureFalling && corner > bestAngle) {
             best = k;
             bestAngle = corner;
         }
@@ -380,7 +384,7 @@ QRectF liveDirtyRect(const Stroke& stroke, double zoom) {
     // real que puede cambiar en el extremo final del trazo.
     const bool isCalligraphy =
         (stroke.tool == ToolType::Pen && stroke.tipStyle == int(PenTip::Calligraphy));
-    const double minTailWorld = isCalligraphy ? 26.0 : std::max(12.0, stroke.size * 3.2);
+    const double minTailWorld = isCalligraphy ? 26.0 : std::max(12.0, stroke.size * 3.5);
     const double tailLength = std::max(minTailWorld, kTailLength / std::max(1.0, zoom));
     double walked = 0.0;
     for (qsizetype i = stroke.points.size() - 1; i >= 0; --i) {
@@ -420,8 +424,8 @@ bool trimPenHooks(Stroke& stroke, double zoom) {
     for (qsizetype i = 1; i < stroke.points.size(); ++i) {
         total += segLen(stroke.points[i - 1], stroke.points[i]);
     }
-    const double maxHook = 4.5 / std::max(zoom, 1e-6); // ~4.5 px de pantalla
-    if (total * zoom < 8.0 || total < maxHook * 5.0) { // puntos y tildes no se recortan
+    const double maxHook = 7.0 / std::max(zoom, 1e-6); // ~7 px de pantalla
+    if (total * zoom < 8.0 || total < maxHook * 3.5) { // puntos y tildes no se recortan
         return false;
     }
     bool trimmed = false;
@@ -436,7 +440,7 @@ bool trimPenHooks(Stroke& stroke, double zoom) {
         double postTotal = 0.0;
         for (qsizetype i = 1; i < stroke.points.size(); ++i)
             postTotal += segLen(stroke.points[i - 1], stroke.points[i]);
-        if (postTotal * zoom >= 8.0 && postTotal >= maxHook * 5.0) {
+        if (postTotal * zoom >= 8.0 && postTotal >= maxHook * 3.5) {
             if (const qsizetype cut = hookStart(stroke.points, maxHook, postTotal); cut > 0) {
                 stroke.points.resize(cut);
                 trimmed = true;
@@ -554,7 +558,8 @@ void InkSmoother::reset(double sigmaWorld, int radius, double minStepWorld) {
 void InkSmoother::smoothPressure(QVector<StrokePoint>& pts) {
     const qsizetype n = m_raw.size();
     const bool light = m_sigma <= 0.0;
-    const int radius = light ? std::min(2, m_radius) : m_radius;
+    const int radius = std::min(m_radius, light ? 2 : 4);
+    const double idxSigma = light ? 1.0 : std::clamp(1.15 + 0.22 * double(radius), 1.25, 2.0);
     for (qsizetype i = std::max<qsizetype>(1, n - 1 - radius); i < n; ++i) {
         const qsizetype r = std::min<qsizetype>({qsizetype(radius), i, n - 1 - i});
         if (r <= 0) {
@@ -568,13 +573,8 @@ void InkSmoother::smoothPressure(QVector<StrokePoint>& pts) {
         double sty = m_rawTilt[i].y();
         double sw = 1.0;
         for (int side : {-1, 1}) {
-            double s = 0.0;
             for (qsizetype d = 1; d <= r; ++d) {
-                const QPointF a = m_raw[i + side * (d - 1)];
-                const QPointF b = m_raw[i + side * d];
-                s += light ? 1.0 : std::hypot(b.x() - a.x(), b.y() - a.y());
-                const double sg = light ? 1.0 : m_sigma;
-                const double w = std::exp(-0.5 * s * s / (sg * sg));
+                const double w = std::exp(-0.5 * double(d * d) / (idxSigma * idxSigma));
                 sp += m_rawPressure[i + side * d] * w;
                 stx += m_rawTilt[i + side * d].x() * w;
                 sty += m_rawTilt[i + side * d].y() * w;

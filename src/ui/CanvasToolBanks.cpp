@@ -365,8 +365,8 @@ void CanvasWidget::loadToolBanksAndSettings() {
     m_penTip = sanitizeUiPenTip(settings->value(QStringLiteral("ink/penTip"), 1).toInt());
     m_shadeOpacity = std::clamp(settings->value(QStringLiteral("fill/opacity"), 0.70).toDouble(), 0.05, 1.0);
     m_lastTextFontSize = std::clamp(settings->value(QStringLiteral("text/fontSize"), 22.0).toDouble(), 10.0, 180.0);
-    m_tipPredictionEnabled = true;
-    m_fountainFlickEnabled = true;
+    m_tipPredictionEnabled = settings->value(QStringLiteral("ink/tipPrediction"), tabletUi()).toBool();
+    m_fountainFlickEnabled = settings->value(QStringLiteral("ink/fountainFlick"), false).toBool();
     m_smartCalcEnabled = settings->value(QStringLiteral("ink/smartCalc"), false).toBool();
     m_formulaAutoEnabled = settings->value(QStringLiteral("ink/formulaAuto"), false).toBool();
     m_hwConfig.autoEnabled = settings->value(QStringLiteral("handwriting/autoEnabled"), false).toBool();

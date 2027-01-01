@@ -36,7 +36,7 @@
 namespace finily {
 namespace {
 
-constexpr std::array<double, 3> kSteadinessSigmaWorld = {0.42, 1.05, 2.00};
+constexpr std::array<double, 3> kSteadinessSigmaWorld = {1.15, 1.85, 2.90};
 constexpr std::array<double, 3> kMouseSteadinessSigmaPx = {2.4, 4.8, 8.0};
 constexpr double kMouseMinStepPx = 2.2;
 
@@ -143,7 +143,7 @@ void CanvasWidget::beginFreehandStroke(const QPointF& world,
         : kMouseSteadinessSigmaPx[size_t(presetIdx)];
     const double minStepPx = hardware ? InkSmoother::kMinStepPx : kMouseMinStepPx;
     const int radius = hardware
-        ? std::min(InkSmoother::kMaxRadius, 2 + qRound(3.0 * m_stabilizer))
+        ? std::min(InkSmoother::kMaxRadius, 3 + qRound(3.0 * m_stabilizer))
         : std::min(InkSmoother::kMaxRadius, 4 + qRound(4.0 * m_stabilizer));
     m_inkSmoother.reset(sigmaScreen / zoom, radius, minStepPx / zoom);
     m_activeStroke = {};

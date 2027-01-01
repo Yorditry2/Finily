@@ -170,7 +170,7 @@ void LiveInkRenderer::advance(const Stroke& stroke, QImage& layer, const Viewpor
     const double minTailWorld = isCalligraphy(stroke)
         ? 24.0
         : (isFreehandHighlighter(stroke) ? std::max(12.0, stroke.size * 0.75)
-                                         : std::max(10.0, stroke.size * 3.0));
+                                         : std::max(10.0, stroke.size * 3.2));
     const double kTail = std::max(minTailWorld, 30.0 / z);
     const double kChunk = std::max(6.0, 40.0 / z);
     if (!eligible(stroke) || pixels.isEmpty())
