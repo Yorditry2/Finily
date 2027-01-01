@@ -10,13 +10,13 @@ Finily is an offline-first desktop application for Linux and Windows licensed un
 - **No accounts or cloud storage:** Finily does not require an account and does not upload your notebooks, drawings, PDFs, or images to any remote server. All user files (`.finily` notebooks, imported PDFs, exported files, and application preferences) remain strictly on your local computer.
 - **Offline ink & geometry processing:** Ink smoothing, shape recognition and LaTeX formula rendering run 100% locally on your device.
 
-## Optional Update Checks
+## Network Activity
 
-The only optional network activity in Finily is checking for software updates via GitHub Releases (`api.github.com/repos/Yorditry2/Finily/releases` and `github.com/Yorditry2/Finily/releases`):
+Finily works offline. It connects to the internet only in these cases, always over HTTPS. None of them sends your notebooks, handwriting or any personal content. As with any download, the server receives your IP address and the app version.
 
-- When checking for updates (manually or via the optional update check), Finily requests public release metadata over HTTPS from GitHub Releases. No personal information or user content is sent.
-- If a newer version is available and you choose to install it, Finily downloads the release installer from GitHub Releases and verifies its SHA-256 checksum locally before launching it.
-- Automatic update checks can be disabled at any time in Finily's Settings.
+- **Update checks** (versions downloaded from GitHub, not from the Microsoft Store): shortly after starting, Finily asks GitHub Releases whether a newer version exists. If you choose to install it, the installer is downloaded from GitHub and its SHA-256 checksum is verified before it runs. The Microsoft Store version does not do this; the Store handles its updates.
+- **Finily's add-on shop:** the catalog and the items you pick are downloaded from GitHub.
+- **Handwriting and formula recognition:** the first time you use it, the recognition models are downloaded from GitHub or Hugging Face. Recognition itself runs on your device.
 
 ## Contact
 

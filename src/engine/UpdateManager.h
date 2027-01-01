@@ -24,6 +24,7 @@ struct UpdateInfo {
     bool valid = false;
 };
 
+bool installedFromStore();
 bool isTrustedUpdateUrl(const QUrl& url);
 bool isSafeInstallerAssetName(const QString& asset);
 bool isNewerVersion(const QString& candidateVersion, const QString& currentVersion);

@@ -19,6 +19,11 @@
 #include <algorithm>
 #include <utility>
 
+#ifdef Q_OS_WIN
+#include <windows.h>
+#include <appmodel.h>
+#endif
+
 namespace finily {
 namespace {
 
@@ -125,6 +130,15 @@ QNetworkRequest makeGitHubRequest(const QUrl& url) {
 }
 
 } // namespace
+
+bool installedFromStore() {
+#ifdef Q_OS_WIN
+    UINT32 length = 0; // solo un paquete MSIX tiene nombre de paquete
+    return GetCurrentPackageFullName(&length, nullptr) != APPMODEL_ERROR_NO_PACKAGE;
+#else
+    return false;
+#endif
+}
 
 bool isTrustedUpdateUrl(const QUrl& url) {
     if (!url.isValid() || url.scheme().compare(QLatin1String("https"), Qt::CaseInsensitive) != 0)
@@ -316,6 +330,8 @@ void UpdateManager::cleanupActiveDownload() {
 }
 
 void UpdateManager::checkForUpdates(bool manual) {
+    if (installedFromStore()) // la Microsoft Store actualiza el paquete ella sola
+        return;
     if (m_checkReply)
         return;
 

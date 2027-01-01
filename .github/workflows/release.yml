@@ -159,6 +159,18 @@ jobs:
           FINILY_WIN_ORT_DIR: ${{ github.workspace }}\ort-windows
         run: windows\Build-Installer.cmd "${{ steps.msys2.outputs.msys2-location }}\ucrt64"
 
+      # Paquete para la Microsoft Store. Va aparte: no entra en la release de GitHub.
+      - name: Build Store package (MSIX)
+        continue-on-error: true
+        shell: pwsh
+        run: windows\store\Build-Msix.ps1
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-store-package
+          path: build-windows/*.msix
+          if-no-files-found: ignore
+
       - name: Package Windows checksum and manifest fragment
         shell: pwsh
         run: |
