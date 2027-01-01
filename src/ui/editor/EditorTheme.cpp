@@ -21,11 +21,19 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace finily {
 
+static bool g_homeLook = false;
+
+HomeLook::HomeLook(bool on)
+    : m_before(std::exchange(g_homeLook, on)) {}
+
+HomeLook::~HomeLook() { g_homeLook = m_before; }
+
 EditorPalette editorPaletteFor(bool dark) {
-    const tokens::Palette t = tokens::paletteFor(dark);
+    const tokens::Palette t = g_homeLook ? homeTokens(dark) : tokens::paletteFor(dark);
     EditorPalette pal;
     pal.bg = t.bg;
     pal.surfaceSolid = pal.panel = t.surface;

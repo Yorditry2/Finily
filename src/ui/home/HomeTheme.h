@@ -36,6 +36,8 @@ struct HomePalette {
     QColor faint;
 };
 
+// Los colores de Inicio: los de siempre, o los de su imagen de fondo mientras se ve.
+tokens::Palette homeTokens(bool dark);
 HomePalette homePaletteFor(bool dark);
 
 // Los mismos tokens, con los nombres que usan las ventanas y los menús.

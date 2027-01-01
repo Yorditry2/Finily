@@ -1,6 +1,8 @@
 #include "ui/editor/EditorModals.h"
 
+#include "ui/FileDialogs.h"
 #include "ui/ToolShortcuts.h"
+#include "ui/home/HomePhoto.h"
 #include "ui/home/HomeTheme.h"
 
 #include "core/Utils.h"
@@ -36,6 +38,7 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSignalBlocker>
+#include <QStandardPaths>
 #include <QTabletEvent>
 #include <QVBoxLayout>
 
@@ -377,6 +380,21 @@ void EditorSettingsModal::onPicked(const QString& id, int index) {
     } else if (id == QLatin1String("theme")) {
         saveThemeMode(std::clamp(index, 0, 1));
         emit themeModeChanged(std::clamp(index, 0, 1));
+    } else if (id == QLatin1String("photo")) {
+        if (index == 1) {
+            homephoto::remove();
+        } else {
+            const QString file = files::open(this, QStringLiteral("Imagen de fondo"),
+                                             QStandardPaths::writableLocation(QStandardPaths::PicturesLocation),
+                                             QStringLiteral("Imágenes (*.png *.jpg *.jpeg *.webp *.bmp)"));
+            if (file.isEmpty())
+                return;
+            if (!homephoto::choose(file)) {
+                emit message(QStringLiteral("No se pudo abrir esa imagen"));
+                return;
+            }
+        }
+        emit themeModeChanged(savedThemeMode()); // cambian los colores de Inicio
     } else if (id == QLatin1String("openDocs")) {
         emit openDocsModeChanged(std::clamp(index, 0, 1));
     } else if (id == QLatin1String("notePlacement")) {
@@ -416,6 +434,7 @@ void EditorSettingsModal::setQuickPaper(const QColor& color) {
 }
 
 void EditorSettingsModal::pickQuickPaper() {
+    const HomeLook look(m_atHome);
     m_colors->applyEditorTheme(m_dark);
     m_colors->setPaletteMode(false);
     m_colors->setColor(quickPaper(LibraryStore::quickNoteSpec()));
@@ -425,6 +444,7 @@ void EditorSettingsModal::pickQuickPaper() {
 }
 
 void EditorSettingsModal::applyEditorTheme(bool dark) {
+    const HomeLook look(m_atHome);
     EditorSheet::applyEditorTheme(dark);
     m_form->applyEditorTheme(dark);
     m_backBtn->applyEditorTheme(dark);
@@ -780,14 +800,24 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
             rows.append({Row::Link, QStringLiteral("quickTemplates"), notebook ? QStringLiteral("Plantilla") : QStringLiteral("Trama"), name});
         }
     } else if (m_section == QLatin1String("apariencia")) {
-        title(QStringLiteral("Tema"));
+        const bool pc = !tabletUi();
+        title(pc ? QStringLiteral("Colores") : QStringLiteral("Tema"));
         segments(QStringLiteral("theme"), QStringLiteral("Modo"), {QStringLiteral("Claro"), QStringLiteral("Oscuro")}, savedThemeMode());
+        if (pc) {
+            Row photo{Row::Photo, QStringLiteral("photo"), QStringLiteral("Imagen de fondo")};
+            photo.on = homephoto::exists();
+            photo.picture = homephoto::thumbnail();
+            rows.append(photo);
+            note(QStringLiteral("Se ve en Inicio. Los botones toman el color de tu imagen."));
+        }
         title(QStringLiteral("Barra de abajo"));
+        const QStringList sizes{QStringLiteral("Pequeña"), QStringLiteral("Normal"), QStringLiteral("Grande")};
+        if (pc)
+            segments(QStringLiteral("barSize"), QStringLiteral("Tamaño"), sizes, EditorBar::sizeIndex());
         toggle(QStringLiteral("dimBars"), QStringLiteral("Atenuar cuando no la uses"), EditorBar::dimsWhenIdle());
         if (tabletUi()) {
             title(QStringLiteral("Barras"));
-            segments(QStringLiteral("barSize"), QStringLiteral("Tamaño"),
-                     {QStringLiteral("Pequeña"), QStringLiteral("Normal"), QStringLiteral("Grande")}, EditorBar::sizeIndex());
+            segments(QStringLiteral("barSize"), QStringLiteral("Tamaño"), sizes, EditorBar::sizeIndex());
             segments(QStringLiteral("barSeat"), QStringLiteral("Barras"), {QStringLiteral("Fijas"), QStringLiteral("Flotantes")},
                      EditorBar::isFixed() ? 0 : 1);
             toggle(QStringLiteral("moveBars"), QStringLiteral("Mover con el dedo"), !EditorBar::isLocked());
@@ -896,6 +926,7 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
 }
 
 void EditorSettingsModal::rebuild(bool keepScroll) {
+    const HomeLook look(m_atHome);
     using Entry = SettingsNav::Entry;
     QVector<Entry> entries;
     const auto entry = [&](const char* key, const char* name, const char* icon, const char* pack = "ui") {

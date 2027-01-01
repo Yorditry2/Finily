@@ -82,15 +82,11 @@ signals:
     void updateActionRequested();
     void updateRestartActionRequested();
 
-protected:
-    void paintEvent(QPaintEvent* event) override;
-
 private:
     void setTreeOpen(bool open);
     void setTagsOpen(bool open);
     void refreshActive();
 
-    HomePalette m_pal = homePaletteFor(false);
     bool m_dark = false;
     bool m_treeOpen = true;
     bool m_tagsOpen = true;

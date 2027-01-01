@@ -55,6 +55,17 @@ struct EditorPalette {
 };
 
 EditorPalette editorPaletteFor(bool dark);
+
+// Ajustes también se abre en Inicio: mientras viva, lo que se vista toma los colores de allí.
+class HomeLook {
+public:
+    explicit HomeLook(bool on);
+    ~HomeLook();
+    Q_DISABLE_COPY_MOVE(HomeLook)
+
+private:
+    bool m_before;
+};
 QFont editorFont(qreal px, int weight = QFont::Normal);
 QFont editorTabularFont(qreal px, int weight = QFont::Normal);
 QColor resolveAdaptableInkColor(const QColor& stored, bool sheetDark);

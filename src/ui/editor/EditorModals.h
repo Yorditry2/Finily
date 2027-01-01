@@ -31,6 +31,7 @@ public:
     // Se apretó un botón del lápiz o de la tableta: queda anotado y, si se está en «Lápiz», se abre.
     void pressedButton(const QString& button);
     void syncFromCanvas(CanvasWidget* canvas);
+    void setAtHome(bool atHome) { m_atHome = atHome; } // la de Inicio lleva sus colores
     void applyEditorTheme(bool dark) override;
     bool goBack(); // sale de la lista de acciones de un botón; false si no estaba en ella
 
@@ -68,6 +69,7 @@ private:
     void pickQuickPaper(); // abre el selector de color sobre la hoja
 
     QPointer<CanvasWidget> m_canvas;
+    bool m_atHome = false;
     QString m_section = QStringLiteral("apariencia");
     QString m_button; // botón del lápiz o de la tableta cuya acción se está eligiendo
     Qt::MouseButtons m_penButtons; // los del lápiz que siguen apretados

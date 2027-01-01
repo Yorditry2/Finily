@@ -16,18 +16,18 @@ class FolderZoomOverlay : public QWidget {
     Q_OBJECT
 public:
     static void play(QWidget* host, const QPixmap& oldGrid, const QPixmap& newGrid,
-                     const QRect& gridRectInHost, const QColor& bgColor);
+                     const QRect& gridRectInHost, const QPixmap& backdrop);
 
 protected:
     void paintEvent(QPaintEvent* event) override;
 
 private:
     FolderZoomOverlay(QWidget* host, const QPixmap& oldGrid, const QPixmap& newGrid,
-                      const QRect& gridRectInHost, const QColor& bgColor);
+                      const QRect& gridRectInHost, const QPixmap& backdrop);
 
     QPixmap m_oldGrid;
     QPixmap m_newGrid;
-    QColor m_bgColor;
+    QPixmap m_backdrop;
     qreal m_progress = 0.0;
 };
 

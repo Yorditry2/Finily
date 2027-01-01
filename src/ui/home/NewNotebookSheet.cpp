@@ -495,7 +495,7 @@ protected:
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing, true);
         tokens::motion::applyEntry(p, m_progress, QPointF(m_cardRect.center().x(), m_cardRect.top()));
-        const auto pal = tokens::paletteFor(m_dark);
+        const auto pal = homeTokens(m_dark);
         paintSheetPanel(p, QRectF(m_cardRect), tokens::radius::Panel, sheetColors(m_dark).menu, m_dark);
 
         for (int i = 0; i < offeredFormats(); ++i) {

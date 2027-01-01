@@ -266,7 +266,7 @@ void UpdateBanner::paintEvent(QPaintEvent*) {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
 
-    const tokens::Palette tk = tokens::paletteFor(m_dark);
+    const tokens::Palette tk = homeTokens(m_dark);
 
     paintSheetPanel(p, m_cardRect, tokens::radius::Row, tk.surface, m_dark);
 

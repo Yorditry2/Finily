@@ -1,4 +1,5 @@
 #include "ui/home/HomeTheme.h"
+#include "ui/home/HomePhoto.h"
 
 #include "engine/PageTemplates.h"
 
@@ -45,8 +46,12 @@ void saveThemeMode(int mode) {
     writeAppSetting(QStringLiteral("home/themeMode"), mode);
 }
 
+tokens::Palette homeTokens(bool dark) {
+    return homephoto::active() ? homephoto::palette(dark) : tokens::paletteFor(dark);
+}
+
 HomePalette homePaletteFor(bool dark) {
-    const tokens::Palette t = tokens::paletteFor(dark);
+    const tokens::Palette t = homeTokens(dark);
     const QColor accentHover = t.accent.lighter(112); // la letra encima sigue siendo blanca
     return {
         t.bg,      t.surface, t.border, t.surface,  t.surface,
@@ -57,7 +62,7 @@ HomePalette homePaletteFor(bool dark) {
 }
 
 SheetColors sheetColors(bool dark) {
-    const tokens::Palette t = tokens::paletteFor(dark);
+    const tokens::Palette t = homeTokens(dark);
     return {t.raised, t.surface, t.hover, t.soft, t.knob, t.border, t.borderPop, t.text, t.muted, t.faint,
             t.accent, t.accentFg, t.danger, t.dangerFg, t.scrim};
 }

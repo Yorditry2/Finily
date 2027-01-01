@@ -239,7 +239,7 @@ void ObjectCard::paintEvent(QPaintEvent*) {
     if (m_appearOpacity < 1.0)
         painter.setOpacity(m_appearOpacity);
 
-    const tokens::Palette tk = tokens::paletteFor(m_dark);
+    const tokens::Palette tk = homeTokens(m_dark);
 
     const qreal itemOpacity = contentOpacity();
 
@@ -315,7 +315,7 @@ void ObjectCard::paintEvent(QPaintEvent*) {
     if (m_picking) {
         const QRectF v = tile();
         const QRectF mark(v.right() - 38.0, v.top() + 10.0, 28.0, 28.0);
-        const QColor blue = tokens::paletteFor(m_dark).accent;
+        const QColor blue = homeTokens(m_dark).accent;
         painter.setPen(m_selected ? QPen(Qt::white, 2.0) : QPen(QColor(0, 0, 0, 70), 1.0));
         painter.setBrush(m_selected ? blue : QColor(255, 255, 255, 225));
         painter.drawEllipse(mark.adjusted(1, 1, -1, -1));
@@ -474,7 +474,7 @@ void ObjectCard::contextMenuEvent(QContextMenuEvent* event) {
 void ObjectCard::updateRenameStyle() {
     if (!m_renameEdit)
         return;
-    const tokens::Palette tk = tokens::paletteFor(m_dark);
+    const tokens::Palette tk = homeTokens(m_dark);
     const QColor borderCol = m_renameError.isEmpty() ? tk.accent : tk.danger;
     m_renameEdit->setStyleSheet(QStringLiteral(
         "QLineEdit { background: %1; color: %2; border: 1.5px solid %3; border-radius: 9px;"

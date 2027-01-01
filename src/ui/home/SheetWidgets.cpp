@@ -43,7 +43,7 @@ constexpr int kTpW = 270;
 constexpr int kTpMaxListH = 252;
 constexpr int kTpInputH = 44;
 
-tokens::Palette pal(bool dark) { return tokens::paletteFor(dark); }
+tokens::Palette pal(bool dark) { return homeTokens(dark); }
 
 QFont appUiFont(qreal px, QFont::Weight weight = QFont::Normal) {
     QFont f = QApplication::font();
@@ -408,7 +408,7 @@ void TemplateTiles::paintEvent(QPaintEvent*) {
         p.setPen(QPen(m_dark ? QColor(255, 255, 255, 40) : QColor(0, 0, 0, 26), 1.0));
         p.drawPath(shape);
         if (on > 0.01) {
-            QColor a = tokens::paletteFor(m_dark).accent;
+            QColor a = homeTokens(m_dark).accent;
             a.setAlphaF(float(std::clamp(on, 0.0, 1.0)));
             p.setPen(QPen(a, 3.0)); // por dentro: el control llega justo al borde de la columna
             p.drawRoundedRect(c.adjusted(1.5, 1.5, -1.5, -1.5), 12.5, 12.5);

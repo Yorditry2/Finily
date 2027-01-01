@@ -200,7 +200,7 @@ protected:
     void paintEvent(QPaintEvent*) override {
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing, true);
-        const tokens::Palette tk = tokens::paletteFor(dark);
+        const tokens::Palette tk = homeTokens(dark);
         p.setPen(Qt::NoPen);
         p.setBrush(tk.soft);
         p.drawRoundedRect(QRectF(rect()), 8, 8);
@@ -232,9 +232,6 @@ LibraryTop::LibraryTop(QWidget* parent)
     m_edit->installEventFilter(this);
     connect(m_edit, &QLineEdit::textChanged, this, qOverload<>(&QWidget::update));
 
-    m_kinds = new SegControl({QStringLiteral("Todo"), QStringLiteral("Pizarras"), QStringLiteral("Cuadernos"),
-                              QStringLiteral("PDF")}, this);
-    connect(m_kinds, &SegControl::picked, this, &LibraryTop::kindPicked); // mismo orden que LibraryFilter::Kind
     m_sort = new HeaderPillButton(QString(), QStringLiteral("sort"), HeaderPillButton::Surface, this,
                                   kFilterH);
     m_sort->setToolTip(QStringLiteral("Cambiar el orden"));
@@ -249,11 +246,6 @@ void LibraryTop::setTitle(const QString& title, const QColor& dot) {
     update();
 }
 
-void LibraryTop::setFiltersVisible(bool visible) {
-    Q_UNUSED(visible);
-    m_kinds->hide();
-}
-
 QRect LibraryTop::sortButton() const {
     return m_sort->geometry();
 }
@@ -264,8 +256,7 @@ void LibraryTop::setSortVisible(bool visible) {
     update();
 }
 
-void LibraryTop::setFilter(int kind, const QString& sortLabel) {
-    m_kinds->setCurrent(kind);
+void LibraryTop::setSortLabel(const QString& sortLabel) {
     m_sort->setToolTip(QStringLiteral("Ordenar · %1").arg(sortLabel));
     relayout();
 }
@@ -277,8 +268,6 @@ void LibraryTop::setScope(const QString& name) {
 
 void LibraryTop::applyTheme(const HomePalette& pal, bool dark) {
     m_dark = dark;
-    m_kinds->setUnder(pal.bg);
-    m_kinds->setDark(dark);
     m_sort->setDark(dark);
     m_scope->pal = pal;
     m_scope->dark = dark;
@@ -305,7 +294,6 @@ void LibraryTop::relayout() {
     const int left = scoped ? m_scope->geometry().right() + 10 : sr.left() + 45;
     m_edit->setGeometry(left, kSearchTop, std::max(60, sr.right() - left - 36), kSearchH);
     m_sort->move(width() - m_sort->width(), 0);
-    m_kinds->hide();
 }
 
 void LibraryTop::resizeEvent(QResizeEvent*) {

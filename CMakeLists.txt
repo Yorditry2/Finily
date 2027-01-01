@@ -271,6 +271,8 @@ set(FINILY_APP_SOURCES
     src/ui/editor/EditorModals.cpp
     src/ui/UiIcons.h
     src/ui/UiIcons.cpp
+    src/ui/home/HomePhoto.h
+    src/ui/home/HomePhoto.cpp
     src/ui/home/HomeTheme.h
     src/ui/home/HomeTheme.cpp
     src/ui/home/HomeMotion.h

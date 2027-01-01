@@ -7,6 +7,7 @@
 #include "ui/home/HomeHeader.h"
 #include "ui/home/HomeMenu.h"
 #include "ui/home/HomeMotion.h"
+#include "ui/home/HomePhoto.h"
 #include "ui/home/HomeSidebar.h"
 #include "ui/home/HomeTheme.h"
 #include "ui/home/LibraryViews.h"
@@ -78,7 +79,7 @@ protected:
             return;
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing, true);
-        const tokens::Palette tk = tokens::paletteFor(m_dark);
+        const tokens::Palette tk = homeTokens(m_dark);
         QColor fill = tk.accent;
         fill.setAlpha(24);
         QColor border = tk.accent;
@@ -421,11 +422,6 @@ void HomeScreen::buildLayout() {
             selectAllVisible();
         }
     });
-    connect(m_header->top(), &LibraryTop::kindPicked, this, [this](int kind) {
-        LibraryFilter f = m_filter;
-        f.kind = kind;
-        setLibraryFilter(f);
-    });
     connect(m_header->top(), &LibraryTop::sortRequested, this, &HomeScreen::showSortMenu);
     mainCol->addWidget(m_header);
 
@@ -458,6 +454,16 @@ void HomeScreen::buildLayout() {
     m_chipsBar = new FilterChipsBar(m_gridContent);
     connect(m_chipsBar, &FilterChipsBar::filterChanged, this, &HomeScreen::setLibraryFilter);
     m_chipsBar->hide();
+
+    if (!tabletUi()) { // en la tableta, el tipo se elige en la barra lateral
+        m_kindTabs = new KindTabs(m_gridContent);
+        m_kindTabs->hide();
+        connect(m_kindTabs, &KindTabs::picked, this, [this](int kind) {
+            LibraryFilter f = m_filter;
+            f.kind = kind;
+            setLibraryFilter(f);
+        });
+    }
 
     m_newNote = new NewNoteCard(m_gridContent);
     m_newNote->hide();
@@ -671,6 +677,7 @@ void HomeScreen::installShortcuts() {
 }
 
 void HomeScreen::applyTheme() {
+    m_photoRevision = homephoto::revision();
     const HomePalette pal = homePaletteFor(m_dark);
     setStyleSheet(homeScreenStylesheet(pal, m_dark));
     if (m_scroll)
@@ -698,11 +705,13 @@ void HomeScreen::applyTheme() {
     if (m_dropZone)
         m_dropZone->setDark(m_dark);
     if (m_storeCategories) {
-        m_storeCategories->setUnder(pal.bg);
+        m_storeCategories->setUnder(Qt::transparent);
         m_storeCategories->setDark(m_dark);
     }
     for (StoreCard* card : m_storeCards)
         card->setPalette(pal, m_dark);
+    if (m_kindTabs)
+        m_kindTabs->setDark(m_dark);
     m_newNote->setDark(m_dark);
     for (const auto& labels : {m_groupLabels, m_dateLabels})
         for (ResultGroupLabel* gl : labels)
@@ -727,7 +736,7 @@ void HomeScreen::applyTheme() {
 }
 
 void HomeScreen::setDarkMode(bool dark) {
-    if (m_dark == dark)
+    if (m_dark == dark && m_photoRevision == homephoto::revision())
         return;
     m_dark = dark;
     writeAppSetting(QStringLiteral("home/darkMode"), dark);
@@ -736,7 +745,22 @@ void HomeScreen::setDarkMode(bool dark) {
 
 void HomeScreen::paintEvent(QPaintEvent*) {
     QPainter painter(this);
-    painter.fillRect(rect(), homePaletteFor(m_dark).bg);
+    paintBackdrop(painter);
+}
+
+// Su imagen de fondo, ya desenfocada, o el color liso de siempre.
+void HomeScreen::paintBackdrop(QPainter& painter) {
+    if (!homephoto::active()) {
+        m_backdrop = {};
+        painter.fillRect(rect(), homePaletteFor(m_dark).bg);
+        return;
+    }
+    const auto key = std::make_tuple(homephoto::revision(), m_dark, size(), devicePixelRatioF());
+    if (m_backdrop.isNull() || m_backdropKey != key) {
+        m_backdrop = homephoto::backdrop(m_dark, size(), devicePixelRatioF());
+        m_backdropKey = key;
+    }
+    painter.drawPixmap(0, 0, m_backdrop);
 }
 
 // Escape, o Atrás en la tableta. No es un atajo: se lo quitaría a los menús y ventanas de encima.
@@ -1188,7 +1212,14 @@ void HomeScreen::runAnimatedFolderTransition(const std::function<void()>& applyS
     const QPixmap newGrid = vp->grab();
 
     const QRect gridRect(vp->mapTo(this, QPoint(0, 0)), vp->size());
-    FolderZoomOverlay::play(this, oldGrid, newGrid, gridRect, homePaletteFor(m_dark).bg);
+    QPixmap under(gridRect.size() * devicePixelRatioF());
+    under.setDevicePixelRatio(devicePixelRatioF());
+    {
+        QPainter painter(&under);
+        painter.translate(-gridRect.topLeft());
+        paintBackdrop(painter);
+    }
+    FolderZoomOverlay::play(this, oldGrid, newGrid, gridRect, under);
 }
 
 void HomeScreen::openFolder(const QString& relativePath, bool animated) {
@@ -1312,7 +1343,7 @@ void HomeScreen::filterStore() {
             QStringList tabNames{QStringLiteral("Todas")};
             tabNames.append(m_storeCategoryNames);
             m_storeCategories = new SegControl(tabNames, m_gridContent);
-            m_storeCategories->setUnder(pal.bg);
+            m_storeCategories->setUnder(Qt::transparent);
             m_storeCategories->setDark(m_dark);
             connect(m_storeCategories, &SegControl::picked, this, &HomeScreen::refreshLibrary);
 
@@ -1425,21 +1456,23 @@ void HomeScreen::updateHeaderAndEmptyState() {
                                       : m_viewMode == ViewMode::FoldersRoot ? QStringLiteral("Carpetas")
                                       : m_viewMode == ViewMode::Trash       ? QStringLiteral("Papelera")
                                       : m_viewMode == ViewMode::Store       ? QStringLiteral("Tienda")
+                                      : m_kindTabs                          ? QStringLiteral("Documentos") // el tipo, en las pestañas
                                       : m_filter.kind == LibraryFilter::Boards ? QStringLiteral("Pizarras")
                                       : m_filter.kind == LibraryFilter::Notebooks ? QStringLiteral("Cuadernos")
                                       : m_filter.kind == LibraryFilter::Pdfs ? QStringLiteral("PDF")
                                                                             : QStringLiteral("Documentos"));
         }
 
-        const bool docsView = m_viewMode == ViewMode::Todos;
         m_header->setActions(m_viewMode == ViewMode::Trash,
                              m_viewMode == ViewMode::Tag || m_viewMode == ViewMode::Folder,
                              totalVisible > 0, m_selecting);
-        m_header->top()->setFiltersVisible(docsView);
         m_header->top()->setSortVisible(m_viewMode != ViewMode::Store);
-        m_header->top()->setFilter(m_filter.kind == LibraryFilter::Folders ? -1 : m_filter.kind,
-                                   LibraryFilter::sortLabel(m_filter.sort));
+        m_header->top()->setSortLabel(LibraryFilter::sortLabel(m_filter.sort));
         m_header->setSearchScope(isSearching() && searchIsScoped() ? QFileInfo(m_currentFolder).fileName() : QString());
+    }
+    if (m_kindTabs) {
+        m_kindTabs->setCurrent(m_filter.kind);
+        m_kindTabs->setVisible(m_viewMode == ViewMode::Todos && !m_libraryEmpty);
     }
     if (m_chipsBar) {
         m_chipsBar->setFilter(m_filter, m_viewMode == ViewMode::Todos);
@@ -1547,6 +1580,13 @@ void HomeScreen::configureEmptyState(int totalVisible) {
             QStringLiteral("Arrastra una hoja hasta la etiqueta para añadirla, o bórrala si ya no la usas."),
             {{QStringLiteral("Borrar etiqueta"), [this, current] { deleteTagWithUndo(current); },
               QStringLiteral("trash"), true}});
+    } else if (m_kindTabs && filtered && m_filter.activeCount() - int(m_filter.sort != LibraryFilter::Recent) == 1
+               && m_filter.kind != LibraryFilter::AllKinds) { // una pestaña vacía: nada que quitar
+        m_emptyState->setContent(QStringLiteral("library"),
+                                 QStringLiteral("Aún no tienes %1").arg(m_filter.kind == LibraryFilter::Pdfs
+                                                                            ? QStringLiteral("ningún PDF")
+                                                                            : LibraryFilter::kindLabel(m_filter.kind).toLower()),
+                                 QStringLiteral("Lo que crees con <b>+&nbsp;Nuevo</b> aparecerá aquí."));
     } else if (filtered) {
         m_emptyState->setContent(QStringLiteral("search"), QStringLiteral("Nada coincide con el filtro"),
                                  QStringLiteral("Ningún elemento de esta vista cumple lo que elegiste."),
@@ -1559,7 +1599,7 @@ void HomeScreen::configureEmptyState(int totalVisible) {
     } else if (m_viewMode == ViewMode::FoldersRoot) {
         m_emptyState->setContent(
             QStringLiteral("folder"), QStringLiteral("Aún no tienes carpetas"),
-            QStringLiteral("Crea una con <b>+</b>, junto a Carpetas, para ordenar tus pizarras y cuadernos."));
+            QStringLiteral("Crea una con <b>+&nbsp;Nuevo</b> para ordenar tus pizarras y cuadernos."));
     } else if (firstRun) {
         m_emptyState->setContent(QStringLiteral("library"), QStringLiteral("Tu biblioteca está lista"),
                                  shortcuts::kKeyboard
@@ -1588,6 +1628,10 @@ void HomeScreen::relayoutGrid() {
     if (m_viewMode == ViewMode::Store && m_storeCategories && !m_storeCategories->isHidden()) {
         m_storeCategories->setGeometry(0, top, std::min(contentWidth, 720), m_storeCategories->height());
         top += m_storeCategories->height() + 20;
+    }
+    if (m_kindTabs && !m_kindTabs->isHidden()) {
+        m_kindTabs->setGeometry(0, 0, contentWidth, m_kindTabs->height());
+        top = m_kindTabs->height() + 18;
     }
     if (!m_chipsBar->isHidden()) {
         m_chipsBar->setGeometry(0, top, std::max(0, contentWidth), m_chipsBar->height());

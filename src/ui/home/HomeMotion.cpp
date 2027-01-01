@@ -61,19 +61,19 @@ QRectF clampRectInside(QRectF r, const QRectF& bounds) {
 // ======================================================== FolderZoomOverlay
 
 void FolderZoomOverlay::play(QWidget* host, const QPixmap& oldGrid, const QPixmap& newGrid,
-                             const QRect& gridRectInHost, const QColor& bgColor) {
+                             const QRect& gridRectInHost, const QPixmap& backdrop) {
     if (!host || gridRectInHost.isEmpty() || (oldGrid.isNull() && newGrid.isNull()))
         return;
     discardPreviousOverlays<FolderZoomOverlay>(host);
-    new FolderZoomOverlay(host, oldGrid, newGrid, gridRectInHost, bgColor);
+    new FolderZoomOverlay(host, oldGrid, newGrid, gridRectInHost, backdrop);
 }
 
 FolderZoomOverlay::FolderZoomOverlay(QWidget* host, const QPixmap& oldGrid, const QPixmap& newGrid,
-                                     const QRect& gridRectInHost, const QColor& bgColor)
+                                     const QRect& gridRectInHost, const QPixmap& backdrop)
     : QWidget(host)
     , m_oldGrid(oldGrid)
     , m_newGrid(newGrid)
-    , m_bgColor(bgColor) {
+    , m_backdrop(backdrop) {
     initOverlayWidget(this);
     setGeometry(gridRectInHost);
     raise();
@@ -96,7 +96,7 @@ void FolderZoomOverlay::paintEvent(QPaintEvent*) {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
     p.setRenderHint(QPainter::SmoothPixmapTransform, true);
-    p.fillRect(rect(), m_bgColor);
+    p.drawPixmap(rect(), m_backdrop);
 
     auto draw = [&](const QPixmap& pix, qreal opacity) {
         if (pix.isNull() || opacity <= 0.001)
@@ -139,7 +139,7 @@ void DropZoneOverlay::paintEvent(QPaintEvent*) {
 
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
-    const tokens::Palette tk = tokens::paletteFor(m_dark);
+    const tokens::Palette tk = homeTokens(m_dark);
 
     QColor fill = tk.surface;
     fill.setAlpha(242);
@@ -217,7 +217,7 @@ void DragGhostOverlay::paintEvent(QPaintEvent*) {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
     p.setRenderHint(QPainter::SmoothPixmapTransform, true);
-    const tokens::Palette tk = tokens::paletteFor(m_dark);
+    const tokens::Palette tk = homeTokens(m_dark);
 
     // Pequeño y a un lado del cursor: así se ve el destino que se enciende debajo.
     const QSizeF sz = logicalPixmapSize(m_snap) * 0.6;

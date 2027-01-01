@@ -4,6 +4,7 @@
 
 #include <QColor>
 #include <QHash>
+#include <QPixmap>
 #include <QString>
 #include <QStringList>
 #include <QVector>
@@ -52,7 +53,7 @@ private:
 
 // Una fila de un formulario. Las seguidas del mismo tipo de grupo comparten tarjeta con separadores finos.
 struct EditorFormRow {
-    enum Kind { Title, Note, Gap, Check, Switch, Link, Segments, Info, Key, Action, Field, Tiles, Picture, Slider };
+    enum Kind { Title, Note, Gap, Check, Switch, Link, Segments, Info, Key, Action, Field, Tiles, Picture, Slider, Photo };
     Kind kind = Title;
     QString id = {};
     QString text = {};
@@ -64,6 +65,7 @@ struct EditorFormRow {
     // Tiles: qué se ve en cada casilla; Picture: un solo dibujo a todo el ancho. `value` de Field es lo escrito y `hint`, lo que se lee vacío.
     std::function<void(QPainter&, const QRectF&, int, const EditorPalette&)> tile = {};
     QString hint = {};
+    QPixmap picture = {}; // Photo: la elegida (con `on`), que se cambia tocándola o se quita
     double min = 0.0, max = 100.0, step = 1.0; // Slider: `index` es su valor y `value`, lo que se lee a la derecha
 };
 
@@ -81,7 +83,7 @@ public:
 signals:
     void tapped(const QString& id);                 // Check, Link, Key y Action
     void toggled(const QString& id, bool on);       // Switch
-    void segmentPicked(const QString& id, int index); // Segments y Tiles
+    void segmentPicked(const QString& id, int index); // Segments, Tiles y Photo (0 elegir, 1 quitar)
     void slid(const QString& id, double value);          // Slider, mientras se mueve
     void edited(const QString& id, const QString& text); // Field, a cada letra
     void editDone(const QString& id);                    // Field, al salir o con Intro
@@ -97,6 +99,7 @@ private:
     void relayout();
     void placeControls();
     QRectF tileRect(int row, int tile) const;
+    QRectF photoRect(int row, int part) const; // 0 elegir o miniatura, 1 quitar
     void paintTiles(QPainter& p, int row);
     qreal segmentsWidth(const EditorFormRow& row, qreal rowWidth) const;
 

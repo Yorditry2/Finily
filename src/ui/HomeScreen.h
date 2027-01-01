@@ -7,6 +7,7 @@
 
 #include <QHash>
 #include <QImage>
+#include <QPixmap>
 #include <QPoint>
 #include <QPointF>
 #include <QPointer>
@@ -19,6 +20,7 @@
 #include <atomic>
 #include <future>
 #include <memory>
+#include <tuple>
 
 class QLabel;
 class QPropertyAnimation;
@@ -232,6 +234,7 @@ private:
     QWidget* m_gridContent = nullptr;
     EmptyStateView* m_emptyState = nullptr;
     FirstRunHint* m_firstRunHint = nullptr;
+    KindTabs* m_kindTabs = nullptr; // solo en el PC
     FilterChipsBar* m_chipsBar = nullptr;
     FilterPanel* m_filterPanel = nullptr;
     SelectionBar* m_selectionBar = nullptr;
@@ -251,6 +254,10 @@ private:
     LibraryFilter m_filter;
     bool m_searchWhole = false;
     bool m_libraryEmpty = false;
+    void paintBackdrop(QPainter& painter);
+    QPixmap m_backdrop; // la imagen de fondo a la medida de la ventana
+    std::tuple<int, bool, QSize, qreal> m_backdropKey;
+    int m_photoRevision = 0;
     bool m_noDocuments = false;
     QVector<FolderCard*> m_folderCards;
     QVector<NotebookCard*> m_cards;

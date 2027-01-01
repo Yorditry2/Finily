@@ -103,6 +103,7 @@ void EditorPillButton::tabletEvent(QTabletEvent* e) {
 namespace {
 constexpr int kTileCols = 4;
 constexpr qreal kTileH = 92.0, kTileGap = 8.0;
+const QString kPhotoPick = QStringLiteral("Elegir"), kPhotoRemove = QStringLiteral("Quitar");
 constexpr int kTileBase = 1000; // las casillas se cuentan aparte de las filas: fila + 1000 × (casilla + 1)
 
 void styleField(EditorLineEdit* edit, const EditorPalette& pal) {
@@ -285,6 +286,16 @@ QRectF EditorForm::tileRect(int row, int tile) const {
     return {r.left() + (tile % kTileCols) * (w + kTileGap), r.top() + (tile / kTileCols) * (kTileH + kTileGap), w, kTileH};
 }
 
+QRectF EditorForm::photoRect(int row, int part) const {
+    const QRectF r = m_rects.at(row);
+    const QFontMetricsF fm(editorFont(15.0, QFont::Medium));
+    const qreal last = fm.horizontalAdvance(m_rows.at(row).on ? kPhotoRemove : kPhotoPick) + 32.0;
+    const QRectF word(r.right() - last, r.top(), last, r.height());
+    if (!m_rows.at(row).on)
+        return part == 0 ? word : QRectF();
+    return part == 1 ? word : QRectF(word.left() - 52.0, r.center().y() - 16.0, 52.0, 32.0);
+}
+
 void EditorForm::paintTiles(QPainter& p, int index) {
     const EditorFormRow& row = m_rows.at(index);
     for (int i = 0; i < row.options.size(); ++i) {
@@ -449,6 +460,27 @@ void EditorForm::paintContent(QPainter& p, const QRectF& visible) {
             p.drawText(cap, Qt::AlignCenter, row.value);
             break;
         }
+        case EditorFormRow::Photo: {
+            rowText(in.adjusted(0.0, 0.0, -in.width() * 0.45, 0.0));
+            p.setFont(editorFont(15.0, QFont::Medium));
+            p.setPen(m_hover == i + kTileBase * (row.on ? 2 : 1) ? m_pal.text : m_pal.accentText);
+            p.drawText(photoRect(i, row.on ? 1 : 0), Qt::AlignCenter, row.on ? kPhotoRemove : kPhotoPick);
+            if (row.on) {
+                const QRectF thumb = photoRect(i, 0);
+                QPainterPath shape;
+                shape.addRoundedRect(thumb, 8.0, 8.0);
+                const qreal cut = row.picture.height() * (1.0 - thumb.height() / thumb.width()) * 0.5;
+                p.save();
+                p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+                p.setClipPath(shape);
+                p.drawPixmap(thumb, row.picture, QRectF(row.picture.rect()).adjusted(0.0, cut, 0.0, -cut));
+                p.restore();
+                p.setPen(QPen(m_hover == i + kTileBase ? m_pal.accent : m_pal.sep, m_hover == i + kTileBase ? 2.0 : 1.0));
+                p.setBrush(Qt::NoBrush);
+                p.drawPath(shape);
+            }
+            break;
+        }
         case EditorFormRow::Action:
             p.setFont(editorFont(15.0, QFont::Medium));
             p.setPen(m_pal.selectionBlue);
@@ -474,6 +506,11 @@ int EditorForm::itemAt(const QPointF& pos) const {
             return i;
         case EditorFormRow::Key:
             return row.id.isEmpty() ? -1 : i;
+        case EditorFormRow::Photo:
+            for (int part = 0; part < 2; ++part)
+                if (photoRect(i, part).contains(pos))
+                    return i + kTileBase * (part + 1);
+            return -1;
         case EditorFormRow::Tiles:
             for (int tile = 0; tile < row.options.size(); ++tile)
                 if (tileRect(i, tile).contains(pos))

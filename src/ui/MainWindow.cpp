@@ -25,6 +25,7 @@
 #include "ui/home/GlassSheet.h"
 #include "ui/home/HomeTheme.h"
 #include "ui/home/HomeMotion.h"
+#include "ui/home/HomePhoto.h"
 #include "ui/home/NewBoardSheet.h"
 #include "ui/home/NewNotebookSheet.h"
 #include "ui/SplitReferencePane.h"
@@ -579,6 +580,7 @@ void MainWindow::openHomeSettings() {
     if (!m_homeSettings) {
         m_homeSettings = new EditorSettingsModal(m_homeScreen);
         m_homeSettings->hide();
+        m_homeSettings->setAtHome(true);
         m_homeSettings->syncFromCanvas(m_canvas);
         m_toolbar->linkSettings(m_homeSettings);
         connect(m_homeSettings, &EditorSettingsModal::themeModeChanged, this, [this](int mode) {
@@ -935,6 +937,7 @@ void MainWindow::importNotebook(const QString& source) {
 
 void MainWindow::showEditorPage() {
     LibraryStore::trimPreviewCache();
+    homephoto::setShown(false);
     if (m_stack)
         m_stack->setCurrentWidget(m_container);
     layoutChildren();
@@ -1031,6 +1034,7 @@ void MainWindow::showHomePage() {
             m_toolbar->setAudienceVisible(false);
     }
     if (m_stack) {
+        homephoto::setShown(true);
         m_homeScreen->setDarkMode(savedThemeMode() == ThemeDark); // pudo cambiar en los Ajustes del editor
         m_homeScreen->refreshLibrary(); // el autoguardado cambia miniaturas y fechas mientras se escribe
         m_stack->setCurrentWidget(m_homeScreen);

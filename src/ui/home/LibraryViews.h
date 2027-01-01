@@ -157,6 +157,33 @@ private:
     bool m_dark = false;
 };
 
+// «Todo · Pizarras · Cuadernos · PDF», al empezar Documentos. Mismo orden que LibraryFilter::Kind.
+class KindTabs : public QWidget {
+    Q_OBJECT
+
+public:
+    explicit KindTabs(QWidget* parent = nullptr);
+    void setCurrent(int kind);
+    void setDark(bool dark);
+
+signals:
+    void picked(int kind);
+
+protected:
+    void paintEvent(QPaintEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
+    void leaveEvent(QEvent* event) override;
+
+private:
+    QRectF tab(int i) const;
+    int tabAt(const QPointF& pos) const;
+
+    int m_current = 0;
+    int m_hover = -1;
+    bool m_dark = false;
+};
+
 // Barra de abajo al elegir varias: cuántas hay y qué hacer con ellas.
 class SelectionBar : public QWidget {
     Q_OBJECT

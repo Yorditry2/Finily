@@ -31,6 +31,9 @@ QString sidebarFolderIcon(int index) {
     return QString::fromLatin1(kNames[std::clamp(index, 0, 13)]);
 }
 
+// En el PC la barra es callada: iconos grises, sin cifras y solo lo que se usa. La tableta va aparte.
+bool calm() { return !tabletUi(); }
+
 } // namespace
 
 // Fila de navegación: icono, o color de carpeta / etiqueta, con su cuenta a la derecha.
@@ -42,7 +45,7 @@ public:
         : QWidget(parent)
         , m_icon(std::move(icon))
         , m_label(std::move(label)) {
-        setFixedHeight(43);
+        setFixedHeight(calm() ? 40 : 43);
         setCursor(Qt::PointingHandCursor);
         setFocusPolicy(Qt::NoFocus);
         setAttribute(Qt::WA_Hover, true);
@@ -69,6 +72,8 @@ public:
     const FolderMeta& meta() const { return m_meta; }
     const TagInfo& tag() const { return m_tag; }
 
+    // Más tenue que las demás: se usa poco.
+    void setFaded(bool faded) { m_faded = faded; }
     void setCount(int n) {
         m_count = n;
         update();
@@ -133,9 +138,13 @@ protected:
             p.drawRoundedRect(pill, 13, 13);
         }
 
+        const QColor icon = m_drop ? QColor(Qt::white) : !calm() ? c.text : m_active ? c.accent : c.text2;
         int x = 16 + (m_isFolder ? std::min(m_meta.depth, 5) * 14 : 0);
         const qreal mid = pill.center().y();
-        if (m_isFolder) {
+        if (m_isFolder && calm()) {
+            paintUiIcon(&p, QRectF(x, mid - 10, 20, 20), QStringLiteral("folder"), icon);
+            x += 33;
+        } else if (m_isFolder) {
             const QRectF badge(x - 1.5, mid - 12.0, 24.0, 24.0);
             p.setPen(m_drop ? QPen(Qt::white, 1.5) : QPen(Qt::NoPen));
             p.setBrush(m_dot);
@@ -153,15 +162,15 @@ protected:
             x += 33;
         } else {
             if (m_icon == QLatin1String("trash"))
-                paintTrash(p, QPointF(x + 10.5, mid), m_drop ? Qt::white : c.text);
+                paintTrash(p, QPointF(x + 10.5, mid), icon);
             else
-                paintUiIcon(&p, QRectF(x, mid - 10.5, 21, 21), m_icon, m_drop ? Qt::white : c.text);
+                paintUiIcon(&p, QRectF(x, mid - 10.5, 21, 21), m_icon, icon);
             x += 33;
         }
 
         QFont f = font();
         int right = width() - 16;
-        if (m_count > 0) {
+        if (m_count > 0 && !calm()) {
             f.setPixelSize(13);
             f.setWeight(QFont::Medium);
             p.setFont(f);
@@ -171,9 +180,9 @@ protected:
             right -= QFontMetrics(f).horizontalAdvance(n) + 10;
         }
         f.setPixelSize(15);
-        f.setWeight(m_active || m_drop ? QFont::DemiBold : QFont::Medium);
+        f.setWeight(m_active || m_drop ? QFont::DemiBold : calm() ? QFont::Weight(450) : QFont::Medium);
         p.setFont(f);
-        p.setPen(m_drop ? Qt::white : c.text);
+        p.setPen(m_drop ? QColor(Qt::white) : m_faded && !m_active ? c.text2 : c.text);
         p.drawText(QRect(x, 0, std::max(0, right - x), height() - 1), Qt::AlignLeft | Qt::AlignVCenter,
                    QFontMetrics(f).elidedText(m_label, Qt::ElideRight, std::max(0, right - x)));
     }
@@ -227,12 +236,13 @@ private:
     QColor m_dot;
     bool m_isFolder = false;
     bool m_isTag = false;
+    bool m_faded = false;
     bool m_active = false;
     bool m_drop = false;
     bool m_dark = false;
 };
 
-// Rótulo «Carpetas» / «Etiquetas»: al tocarlo se pliega; «+» crea una.
+// Rótulo «Carpetas» / «Etiquetas»: al tocarlo se pliega; «+», en la tableta, crea una.
 class SidebarSection : public QWidget {
     Q_OBJECT
 
@@ -275,6 +285,8 @@ protected:
         if (!m_open || underMouse())
             paintUiIcon(&p, QRectF(16 + QFontMetrics(f).horizontalAdvance(m_label) + 6, 28, 14, 14),
                         m_open ? QStringLiteral("chevD") : QStringLiteral("chevR"), c.text3);
+        if (calm())
+            return;
         if (m_overAdd) {
             p.setPen(Qt::NoPen);
             p.setBrush(c.fill);
@@ -289,7 +301,7 @@ protected:
         update();
     }
     void mouseMoveEvent(QMouseEvent* event) override {
-        const bool over = addRect().contains(event->pos());
+        const bool over = !calm() && addRect().contains(event->pos());
         if (over != m_overAdd) {
             m_overAdd = over;
             setToolTip(over ? m_tip : QString());
@@ -299,7 +311,7 @@ protected:
     void mouseReleaseEvent(QMouseEvent* event) override {
         if (event->button() != Qt::LeftButton || !rect().contains(event->pos()))
             return;
-        if (addRect().adjusted(-4, -4, 8, 4).contains(event->pos()))
+        if (!calm() && addRect().adjusted(-4, -4, 8, 4).contains(event->pos()))
             emit addClicked();
         else
             emit toggled();
@@ -436,7 +448,7 @@ protected:
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing, true);
 
-        const tokens::Palette tk = tokens::paletteFor(m_dark);
+        const tokens::Palette tk = homeTokens(m_dark);
         const QPointF c(width() * 0.5, height() * 0.5);
 
         const qreal radius = 12.5;
@@ -618,7 +630,11 @@ HomeSidebar::HomeSidebar(QWidget* parent)
     m_storeRow = nav(QStringLiteral("store"), QStringLiteral("Tienda"), NavStore);
     m_listLayout->addWidget(m_storeRow);
     m_trashRow = nav(QStringLiteral("trash"), QStringLiteral("Papelera"), NavTrash);
-    m_listLayout->addWidget(m_trashRow);
+    if (calm()) // el tipo se elige en las pestañas de Documentos
+        for (SidebarNavRow* row : {m_boardsRow, m_notebooksRow, m_pdfsRow})
+            row->hide();
+    else
+        m_listLayout->addWidget(m_trashRow);
 
     m_foldersHead = new SidebarSection(QStringLiteral("Carpetas"), QStringLiteral("Nueva carpeta"), this);
     connect(m_foldersHead, &SidebarSection::toggled, this, [this] { setTreeOpen(!m_treeOpen); });
@@ -650,6 +666,10 @@ HomeSidebar::HomeSidebar(QWidget* parent)
     m_draftRow->hide();
     connect(m_draftRow, &SidebarNavRow::clicked, this, &HomeSidebar::continueDraftRequested);
     col->addWidget(m_draftRow);
+    if (calm()) { // sola, abajo
+        m_trashRow->setFaded(true);
+        col->addWidget(m_trashRow);
+    }
 
     setTreeOpen(m_treeOpen);
     setTagsOpen(m_tagsOpen);
@@ -676,7 +696,8 @@ void HomeSidebar::refreshActive() {
     m_boardsRow->setActive(m_selectedFilter == NavBoards);
     m_notebooksRow->setActive(m_selectedFilter == NavNotebooks);
     m_pdfsRow->setActive(m_selectedFilter == NavPdfs);
-    m_docsRow->setActive(m_selectedFilter == NavDocs);
+    m_docsRow->setActive(m_selectedFilter == NavDocs
+                         || (calm() && m_selectedFilter >= NavBoards && m_selectedFilter <= NavPdfs));
     m_favsRow->setActive(m_selectedFilter == NavFavs);
     m_storeRow->setActive(m_selectedFilter == NavStore);
     m_foldersRow->setActive(m_selectedFilter == NavFolders);
@@ -756,6 +777,7 @@ void HomeSidebar::setFolders(const QVector<FolderMeta>& folders) {
     }
     m_foldersRow->setCount(int(std::count_if(folders.begin(), folders.end(),
                                              [](const FolderMeta& f) { return f.depth == 0; })));
+    m_foldersHead->setVisible(!calm() || !folders.isEmpty()); // un título sin nada debajo sobra
     setTreeOpen(m_treeOpen);
     refreshActive();
 }
@@ -780,6 +802,7 @@ void HomeSidebar::setTags(const QVector<TagInfo>& tags) {
         m_tagsLayout->addWidget(row);
         m_tagRows.append(row);
     }
+    m_tagsHead->setVisible(!calm() || !tags.isEmpty());
     setTagsOpen(m_tagsOpen);
     refreshActive();
 }
@@ -848,7 +871,6 @@ void HomeSidebar::setPanelWidth(int width) {
 }
 
 void HomeSidebar::applyTheme(const HomePalette& pal, bool dark) {
-    m_pal = pal;
     m_dark = dark;
     m_brandBadge->setDark(dark);
     for (SidebarNavRow* row : {m_docsRow, m_boardsRow, m_notebooksRow, m_pdfsRow, m_favsRow, m_storeRow, m_foldersRow, m_draftRow, m_trashRow})
@@ -863,13 +885,6 @@ void HomeSidebar::applyTheme(const HomePalette& pal, bool dark) {
     m_updateBtn->setTheme(pal, dark);
     m_updateBanner->applyTheme(pal, dark);
     update();
-}
-
-void HomeSidebar::paintEvent(QPaintEvent*) {
-    QPainter p(this);
-    p.setRenderHint(QPainter::Antialiasing, true);
-    p.setPen(Qt::NoPen);
-    p.fillRect(rect(), m_pal.bg);
 }
 
 } // namespace finily

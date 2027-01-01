@@ -116,7 +116,7 @@ void ImportingCard::setStatus(const QString& text) {
 void ImportingCard::paintEvent(QPaintEvent*) {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
-    const tokens::Palette tk = tokens::paletteFor(m_dark);
+    const tokens::Palette tk = homeTokens(m_dark);
     const SheetColors c = sheetColors(m_dark);
     const QRectF tile(0, 0, width(), height() - 51);
     p.setPen(QPen(c.sep, 0.75));
@@ -154,7 +154,7 @@ void NewNoteCard::setDark(bool dark) {
 void NewNoteCard::paintEvent(QPaintEvent*) {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
-    const tokens::Palette tk = tokens::paletteFor(m_dark);
+    const tokens::Palette tk = homeTokens(m_dark);
     const QRectF tile(0, 0, width(), height() - 51);
     p.setPen(QPen(sheetColors(m_dark).sep, 0.75));
     p.setBrush(tk.surface);

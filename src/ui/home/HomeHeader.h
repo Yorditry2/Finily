@@ -14,7 +14,6 @@ namespace finily {
 class HeaderPillButton;
 class HeaderTitle;
 class SearchScopeChip;
-class SegControl;
 
 // Parte de arriba de la biblioteca, que se desplaza con la rejilla: título grande,
 // buscador siempre a la vista y, en Documentos, tipo y orden.
@@ -26,10 +25,9 @@ public:
     QRect searchRect() const;
 
     void setTitle(const QString& title, const QColor& dot = {}); // `dot`: color de la etiqueta
-    void setFiltersVisible(bool visible);
     void setSortVisible(bool visible);
     QRect sortButton() const; // la Tienda no se ordena
-    void setFilter(int kind, const QString& sortLabel); // kind -1: ninguno de los cuatro
+    void setSortLabel(const QString& sortLabel);
     void setScope(const QString& name);
     void applyTheme(const HomePalette& pal, bool dark);
     QLineEdit* edit() const { return m_edit; }
@@ -37,7 +35,6 @@ public:
     int contentHeight() const; // alto que necesita con lo que está a la vista
 
 signals:
-    void kindPicked(int kind);
     void sortRequested(const QPoint& globalPos);
 
 protected:
@@ -56,7 +53,6 @@ private:
     bool m_dark = false;
     QLineEdit* m_edit = nullptr;
     SearchScopeChip* m_scope = nullptr;
-    SegControl* m_kinds = nullptr;
     HeaderPillButton* m_sort = nullptr;
 };
 

@@ -112,6 +112,8 @@ Los demás (`hover`, `soft`, `border`, `text`, `muted`, `icon`, `accent`, `dange
 - **Apuntes de un PDF:** cada uno en su hoja, salvo que quepa en otra y quede sitio para escribir. En su hoja, la cápsula de páginas lleva siempre «↩ Pág. N».
 - **Ajustes › Avanzado:** lo que casi nadie cambia (la hoja de los apuntes y si la barra de abajo se atenúa).
 - **Páginas:** siempre se pueden agregar, también en una pizarra de una sola hoja («Nueva página» y «Varias»).
+- **Inicio en el PC (2027-01-01):** barra lateral con Documentos, Favoritos, Tienda y carpetas, sin cifras y con iconos grises; Papelera sola abajo. El tipo se elige en las pestañas de Documentos; «Etiquetas» y «Carpetas» salen solo si hay alguna. La tableta conserva la suya.
+- **Imagen de fondo (solo Inicio, solo PC):** `HomePhoto` la desenfoca, la aclara u oscurece y saca de ella los colores de Inicio (`homeTokens`). El editor no cambia. Descartados: temas, vidrio, granulado, deslizadores y selector de color.
 - **Puntero:** ocho, en Ajustes (`PointerLibrary`), con tres tamaños y del color de la tinta.
 - **Ajustes desde el Inicio:** la misma ventana, abierta en «Pizarra rápida» (cómo nace «Escribe algo nuevo»).
 - **Láser:** tres tamaños, como los demás. Cada trazo se apaga por su cuenta; empezar otro no borra el anterior.

@@ -54,7 +54,7 @@ protected:
     void paintEvent(QPaintEvent*) override {
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing, true);
-        const tokens::Palette tk = tokens::paletteFor(dark);
+        const tokens::Palette tk = homeTokens(dark);
         QColor borderCol = dark ? QColor(255, 255, 255, 26) : QColor(15, 23, 42, 26);
         QColor fillCol = underMouse() ? tk.hover : tk.surface;
         QColor fgCol = tk.icon;
@@ -267,7 +267,7 @@ void EmptyStateView::applyTheme(const HomePalette& pal, bool dark) {
 }
 
 QString EmptyStateView::bodyHtml() const {
-    const tokens::Palette tk = tokens::paletteFor(m_dark);
+    const tokens::Palette tk = homeTokens(m_dark);
     QString html = m_body;
     html.replace(QStringLiteral("<b>"), QStringLiteral("<span style=\"color:%1; font-weight:600;\">").arg(m_pal.text.name()));
     html.replace(QStringLiteral("</b>"), QStringLiteral("</span>"));
@@ -361,6 +361,82 @@ void ResultGroupLabel::paintEvent(QPaintEvent*) {
     p.drawText(rect(), Qt::AlignLeft | Qt::AlignVCenter, m_title);
 }
 
+// ============================================================== KindTabs
+namespace {
+constexpr int kKinds = LibraryFilter::Pdfs + 1;
+
+QString kindTabName(int i) {
+    return i == LibraryFilter::AllKinds ? QStringLiteral("Todo") : LibraryFilter::kindLabel(i);
+}
+} // namespace
+
+KindTabs::KindTabs(QWidget* parent)
+    : QWidget(parent) {
+    setMouseTracking(true);
+    setFixedHeight(34);
+}
+
+void KindTabs::setCurrent(int kind) {
+    m_current = kind;
+    update();
+}
+
+void KindTabs::setDark(bool dark) {
+    m_dark = dark;
+    update();
+}
+
+QRectF KindTabs::tab(int i) const {
+    const QFontMetricsF fm(uiPxFont(15.0, QFont::DemiBold));
+    qreal x = 0.0;
+    for (int k = 0; k < i; ++k)
+        x += fm.horizontalAdvance(kindTabName(k)) + 30.0;
+    return {x, 0.0, fm.horizontalAdvance(kindTabName(i)) + 26.0, qreal(height())};
+}
+
+int KindTabs::tabAt(const QPointF& pos) const {
+    for (int i = 0; i < kKinds; ++i)
+        if (tab(i).contains(pos))
+            return i;
+    return -1;
+}
+
+void KindTabs::paintEvent(QPaintEvent*) {
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    const SheetColors c = sheetColors(m_dark);
+    for (int i = 0; i < kKinds; ++i) {
+        const bool on = i == m_current;
+        const QRectF r = tab(i);
+        if (on || i == m_hover) {
+            p.setPen(Qt::NoPen);
+            p.setBrush(on ? c.fill2 : c.fill);
+            p.drawRoundedRect(r, r.height() * 0.5, r.height() * 0.5);
+        }
+        p.setFont(uiPxFont(15.0, on ? QFont::DemiBold : QFont::Medium));
+        p.setPen(on ? c.text : c.text2);
+        p.drawText(r, Qt::AlignCenter, kindTabName(i));
+    }
+}
+
+void KindTabs::mouseMoveEvent(QMouseEvent* event) {
+    if (const int i = tabAt(event->position()); i != std::exchange(m_hover, i)) {
+        setCursor(i >= 0 ? Qt::PointingHandCursor : Qt::ArrowCursor);
+        update();
+    }
+}
+
+void KindTabs::mouseReleaseEvent(QMouseEvent* event) {
+    const int i = event->button() == Qt::LeftButton ? tabAt(event->position()) : -1;
+    if (i >= 0 && i != m_current)
+        emit picked(i);
+}
+
+void KindTabs::leaveEvent(QEvent*) {
+    m_hover = -1;
+    update();
+}
+
 // ============================================================== FilterChipsBar
 FilterChipsBar::FilterChipsBar(QWidget* parent)
     : QWidget(parent) {
@@ -420,7 +496,7 @@ void FilterChipsBar::rebuild() {
 void FilterChipsBar::paintEvent(QPaintEvent*) {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
-    const tokens::Palette tk = tokens::paletteFor(m_dark);
+    const tokens::Palette tk = homeTokens(m_dark);
     p.setFont(uiPxFont(13.0, QFont::DemiBold));
     for (int i = 0; i < m_chips.size(); ++i) {
         const Chip& c = m_chips.at(i);
@@ -713,7 +789,7 @@ void FilterPanel::paintEvent(QPaintEvent*) {
 
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
-    const tokens::Palette tk = tokens::paletteFor(m_dark);
+    const tokens::Palette tk = homeTokens(m_dark);
 
     tokens::motion::applyEntry(p, m_progress, QPointF(m_panel.center().x(), m_panel.top()));
 

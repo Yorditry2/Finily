@@ -6,6 +6,8 @@
 #include "engine/GeometryEngine.h"
 #include "engine/NotebookDocument.h"
 #include "platform/AudioSession.h"
+#include "ui/home/HomePhoto.h"
+#include "ui/home/HomeTheme.h"
 #include "ui/AudienceView.h"
 #include "ui/CanvasWidget.h"
 #include "ui/CanvasWidgetInternal.h"
@@ -946,7 +948,7 @@ private slots:
         for (EditorSegControl* s : settings->findChildren<EditorSegControl*>())
             if (s->isVisible())
                 visibleSegs.append(s);
-        QCOMPARE(visibleSegs.size(), 2); // lo de las barras es solo de la tableta
+        QCOMPARE(visibleSegs.size(), 3); // modo, tamaño de la barra y documentos
         bar.closeOpenModal();
 
         // Elementos se abre y se cierra con su botón, y elegir una herramienta también lo cierra.
@@ -3617,6 +3619,53 @@ private slots:
         QCOMPARE(c.cursor().shape(), Qt::CrossCursor);
         c.setCursorStyle(0);
         c.setCursorSize(100);
+    }
+
+    // La imagen de fondo da sus colores a Inicio, siempre legibles, y el editor sigue como estaba.
+    void homePhotoStaysReadable() {
+        const ScopedTestPaths paths;
+        homephoto::remove();
+        QVERIFY(!homephoto::exists());
+        const auto light = [](const QColor& c) {
+            const auto part = [](double v) { return v <= 0.03928 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4); };
+            return 0.2126 * part(c.redF()) + 0.7152 * part(c.greenF()) + 0.0722 * part(c.blueF());
+        };
+        const auto contrast = [&](const QColor& a, const QColor& b) {
+            return (std::max(light(a), light(b)) + 0.05) / (std::min(light(a), light(b)) + 0.05);
+        };
+        QTemporaryDir dir;
+        for (const auto& [top, bottom] : {std::pair(QColor("#2b1b4d"), QColor("#ffb26b")), std::pair(QColor("#1f4a36"), QColor("#fffbe0")),
+                                          std::pair(QColor(Qt::black), QColor(Qt::white)), std::pair(QColor("#ffe600"), QColor("#ffe600"))}) {
+            QImage image(900, 600, QImage::Format_RGB32);
+            QPainter p(&image);
+            QLinearGradient sky(0, 0, 0, 600);
+            sky.setColorAt(0, top);
+            sky.setColorAt(1, bottom);
+            p.fillRect(image.rect(), sky);
+            p.end();
+            QVERIFY(image.save(dir.filePath("foto.png")) && homephoto::choose(dir.filePath("foto.png")));
+            homephoto::setShown(true);
+            for (const bool dark : {false, true}) {
+                const tokens::Palette pal = homeTokens(dark);
+                QVERIFY(pal.accent != tokens::paletteFor(dark).accent);
+                QVERIFY(contrast(pal.accent, pal.surface) >= 4.5);
+                QVERIFY(contrast(pal.accent, pal.accentFg) >= 4.5);
+                QVERIFY(contrast(pal.muted, pal.surface) >= 4.5);
+                const QImage under = homephoto::backdrop(dark, {640, 400}, 1.0).toImage();
+                QCOMPARE(under.size(), QSize(640, 400));
+                for (int y = 20; y < 400; y += 40)
+                    QVERIFY2(contrast(pal.text, under.pixelColor(320, y)) >= 7.0 && contrast(pal.muted, under.pixelColor(320, y)) >= 4.2,
+                             qPrintable(QStringLiteral("%1 oscuro=%2 y=%3").arg(top.name()).arg(dark).arg(y)));
+                QCOMPARE(editorPaletteFor(dark).accent, tokens::paletteFor(dark).accent);
+            }
+            homephoto::setShown(false); // al escribir
+            QCOMPARE(homeTokens(false).accent, tokens::paletteFor(false).accent);
+            homephoto::setShown(true);
+        }
+        QVERIFY(!homephoto::choose(dir.filePath("no-existe.png")));
+        QVERIFY(homephoto::exists()); // la de antes sigue
+        homephoto::remove();
+        QVERIFY(!homephoto::exists() && !homephoto::active());
     }
 
     // Con Ajustes abierto, apretar un botón del lápiz o de la tableta abre justo ese; los que no se tienen no salen.
