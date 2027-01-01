@@ -1053,6 +1053,10 @@ void CanvasWidget::endInput(const QPointF& screenPos, Qt::KeyboardModifiers mods
         break;
     case InteractionMode::Draw:
         cancelPendingInkPacing();
+        if (m_tabletActive) {
+            m_lastPenInkMs = nowMs();
+            QTimer::singleShot(kWritingPauseMs + 50, this, &CanvasWidget::updateCursorShape);
+        }
         if (!m_hasActiveStroke) {
             break;
         }

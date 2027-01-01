@@ -754,6 +754,7 @@ private:
     void updateHoveredPdfLink(const QPointF& world, Qt::KeyboardModifiers mods);
     bool activatePdfLink(const HoveredPdfLink& link);
     void updateCursorShape();
+    bool pointerHidesWriting() const;
     QSet<QString> selectedItemIds() const;
     void cloneObjects(const DocumentSnapshot& source, const QSet<QString>& selection,
                       const QPointF& offset, bool multiple, bool toActiveLayer = false);
@@ -1095,6 +1096,8 @@ private:
     bool m_inTabletProximity = false;
     bool m_hasHoverScreenPos = false;
     QPointF m_lastHoverScreenPos;
+    static constexpr int kWritingPauseMs = 900; // más pausa que esta: ya no se está escribiendo
+    qint64 m_lastPenInkMs = 0;
     qint64 m_lastTabletTapMs = 0;
     QPointF m_lastTabletTapWorld;
     bool m_spaceHeld = false;

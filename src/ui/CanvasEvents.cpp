@@ -1082,6 +1082,19 @@ void CanvasWidget::dropEvent(QDropEvent* event) {
     }
 }
 
+// Los punteros con dibujo (lápiz, flecha, pluma) caen abajo a la derecha de la punta: taparían lo que se
+// escribe y el sitio de la letra siguiente. Al escribir, y entre letra y letra, se ve solo un punto.
+bool CanvasWidget::pointerHidesWriting() const {
+    const auto style = PointerStyle(m_cursorStyle);
+    if (style != PointerStyle::Pencil && style != PointerStyle::Arrow && style != PointerStyle::Nib)
+        return false;
+    if (m_mode == InteractionMode::Draw && m_hasActiveStroke && m_tabletActive)
+        return true;
+    return m_mode == InteractionMode::None && m_inTabletProximity && m_lastPenInkMs > 0
+        && (m_tool == ToolType::Pen || m_tool == ToolType::Ballpoint)
+        && nowMs() - m_lastPenInkMs < kWritingPauseMs;
+}
+
 void CanvasWidget::updateCursorShape() {
     CursorKey key;
     if (m_mode == InteractionMode::Pan) {
@@ -1093,8 +1106,7 @@ void CanvasWidget::updateCursorShape() {
         key.style = int(m_zoomGrip);
     } else if (m_spaceHeld || m_tool == ToolType::Hand) {
         key.kind = 2;
-    } else if (m_mode == InteractionMode::Draw && m_hasActiveStroke && m_tabletActive
-               && m_cursorStyle == int(PointerStyle::Pencil)) { // el dibujo del lápiz taparía lo que se escribe
+    } else if (pointerHidesWriting() && !m_holdEraseUpper && !m_holdEraseLower) {
         key.kind = 8;
         key.color = m_color.rgba();
         key.darkSheet = isCurrentSheetDark();

@@ -3,6 +3,7 @@
 #include "engine/GeometryEngine.h"
 #include "ui/CanvasWidget.h"
 #include "ui/PenLiftFilter.h"
+#include "ui/PointerLibrary.h"
 #include "ui/editor/EditorTheme.h"
 
 #include <QFile>
@@ -372,6 +373,22 @@ private slots:
         QCOMPARE(all.size(), 2);
         QVERIFY(all.first().points.back().x <= 351.0);
         QVERIFY(all.last().points.front().x >= 400.0);
+    }
+
+    // Entre letra y letra no vuelve el dibujo del puntero: taparía el sitio de la siguiente.
+    void pointerStaysOutOfTheWayWhileWriting() {
+        CanvasWidget c;
+        prepareFluid(c);
+        c.setCursorStyle(int(PointerStyle::Nib));
+        const auto hover = [&](ulong ms) { penBtns(&c, QEvent::TabletMove, {ms, {300, 320}, 0.0}, Qt::NoButton, Qt::NoButton); };
+        hover(900);
+        const QSize atRest = c.cursor().pixmap().size();
+        ulong ms = 1000;
+        drawDip(c, ms, 0);
+        hover(1400);
+        QVERIFY(c.cursor().pixmap().width() < atRest.width());
+        QTest::qWait(1000);
+        QCOMPARE(c.cursor().pixmap().size(), atRest);
     }
 
     // FINILY_PEN_LOG=grabación.log ./test_pen_release replay -> cuánto cambia la punta de cada trazo real al soltar.
