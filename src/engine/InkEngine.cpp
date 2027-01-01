@@ -387,30 +387,35 @@ LiquidShape liquidShapeRange(const Stroke& stroke, qsizetype startPoint,
                 factor *= 0.55 + 0.45 * t * t * (3.0 - 2.0 * t);
             }
         } else {
-            // Pluma estilográfica: respuesta directa y fluida estilo OpenBoard
-            // con presión natural y remates cortos sin puntas de aguja.
+            // Pluma estilográfica: respuesta natural estilo OpenBoard —
+            // fluida en presiones medias y afilada de verdad al apoyar/soltar suave.
             if (stroke.hasHardwarePressure) {
-                const double rawP = std::clamp(
-                    profiledPressure(sample.point.pressure, stroke.pressureProfile, stroke.pressureCurve),
-                    0.0, 1.0);
-                const double speedFactor = 1.0 - 0.06 * fast;
-                const double dynamic = 0.28 + 0.84 * std::pow(rawP, 1.02);
-                factor = pressureMix(0.92, dynamic,
-                                     std::clamp(stroke.pressureSensitivity, 0.0, 1.0))
-                       * speedFactor;
+                const double rawLinear = std::clamp((sample.point.pressure - 0.02) / 0.84, 0.0, 1.0);
+                double pNorm = rawLinear;
+                if (stroke.pressureProfile == PressureProfile::Custom)
+                    pNorm = applyPressureCurve(sample.point.pressure, stroke.pressureCurve);
+                else if (stroke.pressureProfile == PressureProfile::Normal)
+                    pNorm = std::pow(rawLinear, 1.25);
+                else if (stroke.pressureProfile == PressureProfile::Firm)
+                    pNorm = std::pow(rawLinear, 1.50);
+                const double curved = 1.0 - std::pow(1.0 - pNorm, 1.55);
+                const double speedFactor = 1.0 - 0.05 * fast;
+                const double dynamic = 0.12 + 0.98 * curved;
+                const double effSens = std::min(1.0, std::clamp(stroke.pressureSensitivity, 0.0, 1.0) * 1.15);
+                factor = pressureMix(0.90, dynamic, effSens) * speedFactor;
             } else {
-                factor = 0.92;
+                factor = 0.90;
             }
-            const double entryTaper = std::min(stroke.size * 1.0, total * 0.12);
-            const double exitTaper = std::min(stroke.size * 1.35, total * 0.16);
+            const double entryTaper = std::min(stroke.size * 0.80, total * 0.10);
+            const double exitTaper = std::min(stroke.size * 1.10, total * 0.14);
             double profileMul = 1.0;
             if (entryTaper > 1e-6) {
                 const double ts = std::clamp(distances[i] / entryTaper, 0.0, 1.0);
-                profileMul = std::min(profileMul, 0.74 + 0.26 * ts * ts * (3.0 - 2.0 * ts));
+                profileMul = std::min(profileMul, 0.80 + 0.20 * ts * ts * (3.0 - 2.0 * ts));
             }
             if (exitTaper > 1e-6) {
                 const double te = std::clamp((total - distances[i]) / exitTaper, 0.0, 1.0);
-                profileMul = std::min(profileMul, 0.60 + 0.40 * te * te * (3.0 - 2.0 * te));
+                profileMul = std::min(profileMul, 0.62 + 0.38 * te * te * (3.0 - 2.0 * te));
             }
             factor *= profileMul;
             if (hasFlickTail && (total - distances[i]) <= tailZone && sample.point.pressure < 0.22) {
@@ -442,7 +447,7 @@ LiquidShape liquidShapeRange(const Stroke& stroke, qsizetype startPoint,
     if (radii.size() > 2) {
         const bool isChalk = (stroke.tool == ToolType::Pen && stroke.tipStyle == int(PenTip::Chalk));
         const double sigma = isChalk ? std::clamp(stroke.size * 0.25, 0.2, 0.75)
-                                     : std::clamp(stroke.size * 0.72, 0.24, 2.8);
+                                     : std::clamp(stroke.size * 0.52, 0.22, 2.2);
         const double cutoff = sigma * 2.4;
         const double invTwoSigmaSq = 0.5 / (sigma * sigma);
         constexpr qsizetype kMaxHalfSteps = 96;
@@ -1116,7 +1121,7 @@ bool isUniformMouseInk(const Stroke& s) {
 
 QPen uniformMousePen(const Stroke& stroke, double zoom) {
     const double widthFactor =
-        (stroke.tool == ToolType::Ballpoint || stroke.tipStyle == int(PenTip::Ballpoint)) ? 0.86 : 0.92;
+        (stroke.tool == ToolType::Ballpoint || stroke.tipStyle == int(PenTip::Ballpoint)) ? 0.86 : 0.90;
     const double w = std::max(0.85 / std::max(zoom, 1e-4), stroke.size * widthFactor);
     return QPen(stroke.color, w, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
 }

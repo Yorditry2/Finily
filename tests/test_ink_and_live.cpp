@@ -1939,6 +1939,73 @@ private slots:
                                 .arg(rawVar).arg(smoothVar)));
         QCOMPARE(live.points.back().pressure, 0.78);
     }
+
+    void fountainLightReleaseTapersNaturallyLikeOpenBoard() {
+        auto makeStrokeWithPressure = [](double p) {
+            Stroke s;
+            s.tool = ToolType::Pen;
+            s.tipStyle = int(PenTip::Fountain);
+            s.size = 6.0;
+            s.color = Qt::white;
+            s.hasHardwarePressure = true;
+            s.pressureSensitivity = 0.78;
+            for (int i = 0; i < 60; ++i)
+                s.points.push_back({10.0 + i * 2.0, 30.0, p, qint64(i) * 8, 0.0, 0.0});
+            return s;
+        };
+        const double lightW = columnWidth(renderFountain(makeStrokeWithPressure(0.14)), 70);
+        const double midW = columnWidth(renderFountain(makeStrokeWithPressure(0.50)), 70);
+        const double firmW = columnWidth(renderFountain(makeStrokeWithPressure(0.85)), 70);
+        QVERIFY2(lightW > 0.8, qPrintable(QString("lightW too faint: %1").arg(lightW)));
+        QVERIFY2(lightW < firmW * 0.42,
+                 qPrintable(QString("light release too blunt: light=%1 firm=%2").arg(lightW).arg(firmW)));
+        QVERIFY2(midW >= firmW * 0.70,
+                 qPrintable(QString("mid pressure feels too heavy: mid=%1 firm=%2").arg(midW).arg(firmW)));
+    }
+
+    void refineStrokeDoesNotPinSmoothSmallLetterLoop() {
+        // Curva superior suave tipo 'e' (~25 px de alto, giro ~95° repartido en ~4 px con ±0.3 px de ruido).
+        Stroke loop;
+        loop.tool = ToolType::Pen;
+        constexpr int kN = 28;
+        double rawJitter = 0.0;
+        for (int i = 0; i < kN; ++i) {
+            const double ang = -3.14159265358979323846 * 0.15
+                - (3.14159265358979323846 * 1.10 * i) / (kN - 1);
+            const double rx = 7.5;
+            const double ry = 10.0;
+            const double j = (i % 2 == 0) ? 0.30 : -0.30;
+            rawJitter += std::abs(j);
+            loop.points.push_back({(rx + j) * std::cos(ang), (ry + j) * std::sin(ang), 0.7, i * 8, 0.0, 0.0});
+        }
+        const QVector<StrokePoint> orig = loop.points;
+        QVERIFY(refineStrokePreservingCorners(loop, 1.0));
+        double smoothedErr = 0.0;
+        double maxTopShift = 0.0;
+        for (qsizetype i = 4; i + 4 < kN; ++i) {
+            const double nr = std::hypot(loop.points[i].x / 7.5, loop.points[i].y / 10.0);
+            smoothedErr += std::abs(nr - 1.0) * 8.75;
+            maxTopShift = std::max(maxTopShift, std::hypot(loop.points[i].x - orig[i].x, loop.points[i].y - orig[i].y));
+        }
+        QVERIFY2(maxTopShift > 0.05, "Expected top of smooth 'e' loop to be smoothed without false pinning");
+        QVERIFY2(smoothedErr < rawJitter * 0.55,
+                 qPrintable(QString("Loop jitter not smoothed enough: smoothed=%1 raw=%2").arg(smoothedErr).arg(rawJitter)));
+
+        // Horquilla real de 155° (tipo base de 'n' / 'r'): el vértice debe quedar preservado.
+        Stroke hairpin;
+        hairpin.tool = ToolType::Pen;
+        for (int i = 0; i <= 10; ++i)
+            hairpin.points.push_back({0.0, double(i) * 2.0, 0.7, i * 8, 0.0, 0.0});
+        const double ang = (-90.0 + 25.0) * 3.14159265358979323846 / 180.0; // gira 155° hacia arriba-derecha
+        for (int i = 1; i <= 10; ++i)
+            hairpin.points.push_back({double(i) * 2.0 * std::cos(ang),
+                                      20.0 + double(i) * 2.0 * std::sin(ang),
+                                      0.7, 80 + i * 8, 0.0, 0.0});
+        QVERIFY(refineStrokePreservingCorners(hairpin, 1.0));
+        const double apexDrift = std::hypot(hairpin.points[10].x - 0.0, hairpin.points[10].y - 20.0);
+        QVERIFY2(apexDrift < 0.25,
+                 qPrintable(QString("Real 155deg hairpin drifted too far: %1").arg(apexDrift)));
+    }
 };
 
 QTEST_MAIN(TestInkAndLive)

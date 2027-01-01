@@ -276,24 +276,27 @@ void CanvasWidget::tabletEvent(QTabletEvent* event) {
             m_tabletTipDown = true;
             m_tabletActive = true;
             m_tabletLiftRun = 0;
-            m_tabletPeakPressure = event->pressure();
-            for (const auto& s : buffered)
-                m_tabletPeakPressure = std::max(m_tabletPeakPressure, s.pressure);
+            const auto& prev = buffered.back();
+            const bool keepPrev = prev.pressure >= kTipLift
+                && pointDistance(prev.screenPos, event->position()) <= 2.5
+                && event->timestamp() >= prev.timestamp
+                && (event->timestamp() - prev.timestamp) <= 16;
+            m_tabletPeakPressure = keepPrev ? std::max(event->pressure(), prev.pressure) : event->pressure();
             m_lastTipScreenPos = event->position();
-            const auto& s0 = buffered[0];
-            m_penLift.press(s0.screenPos, s0.pressure, s0.timestamp);
-            m_inputEventTs = s0.timestamp;
-            beginInput(s0.screenPos, s0.pressure, s0.tiltX, s0.tiltY,
-                       true, pendEraser || useEraser, Qt::LeftButton, s0.mods);
-            for (qsizetype i = 1; i < buffered.size(); ++i) {
-                const auto& si = buffered[i];
-                m_inputEventTs = si.timestamp;
-                moveInput(si.screenPos, si.pressure, si.tiltX, si.tiltY,
-                          true, pendEraser || useEraser, si.mods);
+            if (keepPrev) {
+                m_penLift.press(prev.screenPos, prev.pressure, prev.timestamp);
+                m_inputEventTs = prev.timestamp;
+                beginInput(prev.screenPos, prev.pressure, prev.tiltX, prev.tiltY,
+                           true, pendEraser || useEraser, Qt::LeftButton, prev.mods);
+                m_inputEventTs = event->timestamp();
+                moveInput(event->position(), event->pressure(), event->xTilt(), event->yTilt(),
+                          true, useEraser, event->modifiers());
+            } else {
+                m_penLift.press(event->position(), event->pressure(), event->timestamp());
+                m_inputEventTs = event->timestamp();
+                beginInput(event->position(), event->pressure(), event->xTilt(), event->yTilt(),
+                           true, pendEraser || useEraser, Qt::LeftButton, event->modifiers());
             }
-            m_inputEventTs = event->timestamp();
-            moveInput(event->position(), event->pressure(), event->xTilt(), event->yTilt(),
-                      true, useEraser, event->modifiers());
             updateCursorShape();
             return;
         }
