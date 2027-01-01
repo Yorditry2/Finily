@@ -1534,6 +1534,27 @@ private slots:
         QVERIFY(std::abs(s.points[2].y) < 1.2);
     }
 
+    // Pluma: la punta llega siempre al lápiz y, salvo los últimos puntos, lo trazado no se mueve.
+    void fluidPenOnlyMovesItsTip() {
+        Stroke s;
+        FluidPen pen;
+        pen.reset(FluidPen::kSpacingPx);
+        QVector<StrokePoint> before;
+        for (int i = 0; i < 80; ++i) {
+            const double a = i * 0.15;
+            const StrokePoint p{40.0 * std::cos(a) + i * 2.0, 40.0 * std::sin(a), 0.3 + 0.4 * std::abs(std::sin(a)),
+                                i * 8, 0.0, 0.0};
+            pen.add(s, p);
+            QCOMPARE(s.points.back().x, p.x);
+            QCOMPARE(s.points.back().y, p.y);
+            for (qsizetype k = 0; k + 4 < before.size(); ++k) {
+                QCOMPARE(s.points[k].x, before[k].x);
+                QCOMPARE(s.points[k].pressure, before[k].pressure);
+            }
+            before = s.points;
+        }
+    }
+
     void downstrokeContrastThickensDownwardStrokes() {
         auto strokeArea = [](bool down, bool contrast) {
             Stroke s;

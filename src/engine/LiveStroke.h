@@ -63,18 +63,17 @@ private:
 
 // Curva de la Pluma, como el lápiz de OpenBoard (UBGraphicsStroke::addPoint, GPL v3): toma un punto
 // cada ~10 px de pantalla y une los puntos medios con curvas cuadráticas, así el pulso no se marca.
-// Lo ya trazado no cambia nunca: solo el último punto, que va siempre bajo el lápiz.
+// Lo ya trazado no cambia nunca: solo la punta, que llega siempre hasta el lápiz.
 class FluidPen {
 public:
     static constexpr double kSpacingPx = 10.0;
     void reset(double spacingWorld);
     void add(Stroke& stroke, const StrokePoint& pt);
 private:
-    StrokePoint m_before;   // penúltimo punto recibido
-    StrokePoint m_control;  // último punto recibido
+    StrokePoint m_control; // último punto tomado
     double m_spacing = 0.0;
     double m_travel = 0.0;
     int m_received = 0;
-    bool m_hasTip = false;
+    qsizetype m_tipPoints = 0; // puntos del final que aún siguen al lápiz
 };
 } // namespace finily

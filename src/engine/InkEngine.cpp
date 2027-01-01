@@ -470,7 +470,9 @@ LiquidShape liquidShapeRange(const Stroke& stroke, qsizetype startPoint,
         smoothed[n - 1] = radii[n - 1];
         for (qsizetype i = 1; i + 1 < n; ++i) {
             const double di = distances[i];
-            const double maxD = cutoff;
+            // Pluma: la ventana se cierra hacia los extremos. Si no, el grosor salta entre la punta (sin
+            // suavizar) y su vecina, y se ve una bolita.
+            const double maxD = fluid ? std::min({cutoff, di, total - di}) : cutoff;
             if (maxD <= 1e-6) {
                 smoothed[i] = radii[i];
                 continue;

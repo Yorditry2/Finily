@@ -861,13 +861,26 @@ void FluidPen::add(Stroke& stroke, const StrokePoint& pt) {
         m_received = 1;
         return;
     }
-    if (m_hasTip)
-        pts.removeLast();
+    pts.resize(pts.size() - m_tipPoints);
     const StrokePoint from = pts.back();
     const auto blend = [](const StrokePoint& a, const StrokePoint& b, double t) {
         return StrokePoint{std::lerp(a.x, b.x, t), std::lerp(a.y, b.y, t), std::lerp(a.pressure, b.pressure, t),
                            a.timestampMs + qint64(std::llround(double(b.timestampMs - a.timestampMs) * t)),
                            std::lerp(a.tiltX, b.tiltX, t), std::lerp(a.tiltY, b.tiltY, t)};
+    };
+    // Curva desde lo último trazado hasta `end`, saliendo hacia el último punto recibido.
+    const auto curveTo = [&](const StrokePoint& end, int maxSteps) {
+        const StrokePoint start = pts.back();
+        const double len = segLen(start, m_control) + segLen(m_control, end);
+        const int steps = std::clamp(int(std::ceil(len / (m_spacing * 0.3))), 2, maxSteps);
+        for (int i = 1; i <= steps; ++i) {
+            const double t = double(i) / steps;
+            const double u = 1.0 - t;
+            StrokePoint p = blend(start, end, t);
+            p.x = u * u * start.x + 2.0 * u * t * m_control.x + t * t * end.x;
+            p.y = u * u * start.y + 2.0 * u * t * m_control.y + t * t * end.y;
+            pts.append(p);
+        }
     };
     // Suma la distancia de cada aviso, no el avance: escribiendo despacio se toman más puntos.
     m_travel += segLen(from, pt);
@@ -878,23 +891,16 @@ void FluidPen::add(Stroke& stroke, const StrokePoint& pt) {
             pts.append(end);
         } else {
             end.pressure = pt.pressure;
-            const StrokePoint start = blend(m_before, m_control, 0.5);
-            const double len = segLen(start, m_control) + segLen(m_control, end);
-            const int steps = std::clamp(int(std::ceil(len / (m_spacing * 0.3))), 2, 12);
-            for (int i = 1; i <= steps; ++i) {
-                const double t = double(i) / steps;
-                const double u = 1.0 - t;
-                StrokePoint p = blend(from, end, t);
-                p.x = u * u * start.x + 2.0 * u * t * m_control.x + t * t * end.x;
-                p.y = u * u * start.y + 2.0 * u * t * m_control.y + t * t * end.y;
-                pts.append(p);
-            }
+            curveTo(end, 12);
         }
-        m_before = m_control;
         m_control = pt;
         m_received = 2;
     }
-    pts.append(pt);
-    m_hasTip = true;
+    const qsizetype fixed = pts.size();
+    if (m_received == 1 || segLen(m_control, pt) < m_spacing * 0.05)
+        pts.append(pt);
+    else
+        curveTo(pt, 4); // la punta también es curva: con una recta quedaba un quiebre al final
+    m_tipPoints = pts.size() - fixed;
 }
 } // namespace finily
