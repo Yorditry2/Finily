@@ -265,7 +265,7 @@ jobs:
           name: Finily-Setup-x64-prueba
           path: |
             build-windows/Finily-Setup-x64.exe
-            build-windows/Finily-0*.msix
+            build-windows/Finily-*.msix
             build-windows/instalador.png
             build-windows/programa-*.png
           retention-days: 14

@@ -7,12 +7,12 @@
 - Dentro de la tienda, Finily no busca actualizaciones por su cuenta.
 
 ## Pasos
-1. Cuenta gratis de desarrollador individual: https://storedeveloper.microsoft.com →
-   «Get started for free» → «Individual developer». Pide documento de identidad y selfie.
-2. En Partner Center, reservar el nombre «Finily» (producto nuevo → MSIX).
-3. En «Identidad del producto», copiar Name, Publisher y PublisherDisplayName en los
-   valores por defecto de `Build-Msix.ps1`.
-4. Armar el paquete: `gh workflow run release.yml --ref <rama>` → artefacto `windows-store-package`.
+1. ~~Cuenta de desarrollador y nombre «Finily» reservado~~ (hecho el 2027-01-02).
+2. ~~Datos de «Identidad del producto»~~: están en `Build-Msix.ps1`.
+3. La tienda no admite versiones que empiecen por 0: el paquete suma 1 al primer número
+   (0.8.0 → 1.8.0). Dentro del programa se ve la versión normal.
+4. Armar el paquete: subir la rama a GitHub; sale ya probado en el artefacto
+   `Finily-Setup-x64-prueba` del flujo CI.
    No hay que firmarlo: lo firma Microsoft.
 5. Subir el `.msix`, rellenar la ficha (abajo) y enviar.
 

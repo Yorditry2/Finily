@@ -4,6 +4,7 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..\..").Path
 $build = Join-Path $root 'build-windows'
 $msix = (Get-ChildItem $build -Filter '*.msix' | Select-Object -First 1).FullName
+$identity = ([xml](Get-Content -Raw "$build\msix-files\AppxManifest.xml")).Package.Identity
 $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\signtool.exe" |
     Sort-Object { [version]$_.Directory.Parent.Name } | Select-Object -Last 1
 
@@ -48,7 +49,7 @@ if (Test-Path $old) {
     if (Test-Path "$env:LOCALAPPDATA\Programs\Finily\app\finily.exe") { throw 'The uninstaller left finily.exe' }
 }
 
-$cert = New-SelfSignedCertificate -Type Custom -Subject 'CN=Prueba' -KeyUsage DigitalSignature -CertStoreLocation 'Cert:\CurrentUser\My' `
+$cert = New-SelfSignedCertificate -Type Custom -Subject $identity.Publisher -KeyUsage DigitalSignature -CertStoreLocation 'Cert:\CurrentUser\My' `
     -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.3', '2.5.29.19={text}')
 Export-Certificate -Cert $cert -FilePath "$build\prueba.cer" | Out-Null
 Import-Certificate -FilePath "$build\prueba.cer" -CertStoreLocation 'Cert:\LocalMachine\TrustedPeople' | Out-Null
@@ -58,7 +59,7 @@ Copy-Item $msix $signed
 & $signtool.FullName sign /fd SHA256 /sha1 $cert.Thumbprint $signed
 if ($LASTEXITCODE) { throw 'signtool failed' }
 Add-AppxPackage $signed
-$package = Get-AppxPackage -Name 'Finily.Prueba'
+$package = Get-AppxPackage -Name $identity.Name
 if (-not $package) { throw 'The package was not installed' }
 Write-Host "Instalado: $($package.PackageFullName)"
 
@@ -94,6 +95,6 @@ if (-not $app.WaitForExit(15000)) { $app | Stop-Process -Force }
 
 # 3. Al desinstalar, los cuadernos se quedan.
 Remove-AppxPackage $package.PackageFullName
-if (Get-AppxPackage -Name 'Finily.Prueba') { throw 'The package was not removed' }
+if (Get-AppxPackage -Name $identity.Name) { throw 'The package was not removed' }
 if (-not (Test-Path $book)) { throw 'Uninstalling deleted the notebooks' }
 Write-Host 'Paquete de la tienda: instala, abre, abre cuadernos y se quita sin borrar nada.'

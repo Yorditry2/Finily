@@ -1,10 +1,9 @@
 # Arma el paquete de la Microsoft Store a partir de lo que deja Build-Installer.cmd.
 # Los tres datos de identidad salen de Partner Center (Identidad del producto).
-# Con los valores de prueba el paquete se arma, pero la tienda no lo acepta.
 param(
-    [string]$Name = 'Finily.Prueba',
-    [string]$Publisher = 'CN=Prueba',
-    [string]$PublisherName = 'Prueba',
+    [string]$Name = 'Yorditry.Finily',
+    [string]$Publisher = 'CN=4F705520-4BF1-474B-863A-B43D855FC917',
+    [string]$PublisherName = 'Yorditry',
     [string]$Stage = 'installer-files'
 )
 $ErrorActionPreference = 'Stop'
@@ -12,6 +11,9 @@ $root = (Resolve-Path "$PSScriptRoot\..\..").Path
 $build = Join-Path $root 'build-windows'
 $files = Join-Path $build 'msix-files'
 $version = (Get-Content (Join-Path $build 'finily-version.txt') -TotalCount 1).Trim()
+# La tienda no admite que la versión empiece por 0: la 0.8.0 va como 1.8.0, la 1.0.0 como 2.0.0.
+$major, $rest = $version -split '\.', 2
+$version = "$([int]$major + 1).$rest"
 
 $kit = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\makeappx.exe" |
     Sort-Object { [version]$_.Directory.Parent.Name } | Select-Object -Last 1
