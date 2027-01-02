@@ -233,6 +233,8 @@ jobs:
           $screen = [System.Windows.Forms.Screen]::PrimaryScreen
           Write-Host "Pantalla $($screen.Bounds) útil $($screen.WorkingArea)"
           $b = Rect; Write-Host "Ventana $($b.L),$($b.T),$($b.R),$($b.B) ampliada $([Win]::IsZoomed($h))"
+          $w = $screen.WorkingArea
+          if ($b.L -lt $w.Left - 8 -or $b.T -lt $w.Top - 8 -or $b.R -gt $w.Right + 8 -or $b.B -gt $w.Bottom + 8) { throw 'The window does not fit the screen' }
           # Los tres botones de Finily, pulsados con el ratón: minimizar, ampliar y cerrar.
           if ([Win]::IsZoomed($h)) { $b = Rect; Click ($b.R - 56 - [Math]::Max(0, $b.R - $screen.WorkingArea.Right)) ([Math]::Max($b.T, 0) + 25) }
           if ([Win]::IsZoomed($h)) { throw 'The restore button did nothing' }

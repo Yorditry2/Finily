@@ -30,7 +30,8 @@ class TestPenRelease : public QObject {
 
     static void penBtns(QObject* target, QEvent::Type type, const Sample& s,
                         Qt::MouseButton btn, Qt::MouseButtons btns) {
-        static const QPointingDevice device(QStringLiteral("lápiz"), 0x51, QInputDevice::DeviceType::Stylus,
+        // Sin destruir: al cerrar, el Qt de Ubuntu ya no tiene a quién avisar.
+        static const auto& device = *new QPointingDevice(QStringLiteral("lápiz"), 0x51, QInputDevice::DeviceType::Stylus,
                                             QPointingDevice::PointerType::Pen,
                                             QInputDevice::Capability::Position | QInputDevice::Capability::Pressure, 1, 3);
         QTabletEvent e(type, &device, s.pos, s.pos, s.pressure, 0, 0, 0, 0, 0, Qt::NoModifier, btn, btns);
@@ -146,7 +147,8 @@ private slots:
         for (qsizetype i = 0; i < path.size(); ++i) {
             const auto type = i == 0 ? 0 : i + 1 == path.size() ? 2 : 1;
             const QPointF at = path[i].pos, global = slider.mapToGlobal(at);
-            static const QPointingDevice device(QStringLiteral("lápiz"), 0x52, QInputDevice::DeviceType::Stylus,
+            // Sin destruir: al cerrar, el Qt de Ubuntu ya no tiene a quién avisar.
+            static const auto& device = *new QPointingDevice(QStringLiteral("lápiz"), 0x52, QInputDevice::DeviceType::Stylus,
                                                 QPointingDevice::PointerType::Pen,
                                                 QInputDevice::Capability::Position | QInputDevice::Capability::Pressure, 1, 3);
             const Qt::MouseButton button = type == 1 ? Qt::NoButton : Qt::LeftButton;

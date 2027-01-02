@@ -154,7 +154,7 @@ int main(int argc, char* argv[]) {
 #ifdef Q_OS_ANDROID
     window.showFullScreen(); // sin las barras del sistema encima de la hoja
 #else
-    window.show();
+    window.openOnScreen();
 #endif
     if (openingFile)
         window.openInitialFile(path);

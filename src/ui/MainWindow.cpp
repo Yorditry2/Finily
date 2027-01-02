@@ -118,6 +118,23 @@ MainWindow::MainWindow() {
     applyStartupPreference();
 }
 
+void MainWindow::openOnScreen() {
+    // Sin la barra del sistema, los botones de la ventana tienen que caber en la pantalla: en un portátil
+    // pequeño, o con Windows agrandado al 150 %, la medida de siempre los dejaba fuera.
+    if (drawsWindowControls()) {
+        const QRect free = screen()->availableGeometry();
+        const bool tight = free.width() < width() || free.height() < height();
+        setMinimumSize(minimumSize().boundedTo(free.size()));
+        resize(size().boundedTo(free.size() * 0.92).expandedTo(minimumSize()));
+        move(free.center() - rect().center());
+        if (tight) {
+            showMaximized();
+            return;
+        }
+    }
+    show();
+}
+
 void MainWindow::setupEditorPage() {
     // Dos páginas: 0 = biblioteca (HomeScreen), 1 = editor. El editor vive en
     // un contenedor plano donde el lienzo y la barra son HERMANOS (la barra NO

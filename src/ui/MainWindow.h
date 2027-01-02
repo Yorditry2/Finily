@@ -52,6 +52,7 @@ public:
     // si no hay archivo válido, arranca limpio en la pantalla de inicio.
     void openInitialFile(const QString& path);
     // Trae un cuaderno de fuera (ruta o permiso de Android) a la biblioteca y lo abre.
+    void openOnScreen(); // la primera vez que se muestra
     void importNotebook(const QString& source);
     void applyImeBottomInset(int logicalPx);
     // Modo clase: muestra la hoja a los alumnos (al abrir una, si se está en la biblioteca) y no los corta al cambiar de hoja.
