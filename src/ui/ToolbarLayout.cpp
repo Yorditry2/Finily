@@ -362,7 +362,10 @@ void FloatingToolbar::positionAll() {
         if (sheet->isVisible())
             sheet->setGeometry(rect());
 
+    const auto strips = m_strips;
     seatBars();
+    if (m_strips != strips) // con Ajustes abierto la máscara no cambia y nadie más lo repinta
+        update();
     updateOverlayMask();
     if (const int h = topBarHeight(); h != m_lastTopBarHeight) {
         m_lastTopBarHeight = h;

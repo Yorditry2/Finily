@@ -3736,6 +3736,41 @@ private slots:
         factoryPens();
     }
 
+    // Con una ventana encima, al fijar las barras se repinta la franja entera y no solo cada barra.
+    void fixingBarsRepaintsTheirStrips() {
+        const ScopedTestPaths paths;
+        QWidget host;
+        host.resize(1280, 800);
+        CanvasWidget c(&host);
+        c.setGeometry(host.rect());
+        c.newDocument();
+        FloatingToolbar bar(&c, &host);
+        bar.setGeometry(host.rect());
+        host.show();
+        struct Seen : QObject {
+            QRegion painted;
+            bool eventFilter(QObject*, QEvent* e) override {
+                if (e->type() == QEvent::Paint)
+                    painted += static_cast<QPaintEvent*>(e)->region();
+                return false;
+            }
+        } seen;
+        const auto restore = qScopeGuard([] { EditorBar::setFixed(false); });
+        EditorBar::setFixed(false);
+        bar.openSettingsModal();
+        auto* settings = bar.findChild<EditorSettingsModal*>();
+        QVERIFY(settings);
+        QTest::qWait(600);
+        bar.installEventFilter(&seen);
+        for (const bool fixed : {true, false}) {
+            seen.painted = {};
+            EditorBar::setFixed(fixed);
+            emit settings->barsChanged();
+            QTest::qWait(50);
+            QVERIFY(seen.painted.contains(QPoint(4, 780))); // la esquina, lejos de las dos barras
+        }
+    }
+
     // Todas las figuras del panel se eligen con un toque y ninguna trae relleno: solo el bote pinta.
     void everyFigureIsPickedAndDrawnHollow() {
         const ScopedTestPaths paths;
