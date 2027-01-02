@@ -906,7 +906,7 @@ private slots:
         // Fila superior: título con el menú de documentos abiertos, deshacer y acciones.
         QCOMPARE(top->height(), 50);
         const auto topIslands = top->islands();
-        QCOMPARE(topIslands.size(), 3);
+        QCOMPARE(topIslands.size(), drawsWindowControls() ? 4 : 3);
         QCOMPARE_LE(topIslands.at(2).width(), 280);
         auto* docsPop = bar.findChild<EditorDocsPopover*>();
         QVERIFY(docsPop);

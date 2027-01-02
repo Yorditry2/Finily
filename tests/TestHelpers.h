@@ -33,8 +33,8 @@ public:
         , m_prevConfigHome(qgetenv("XDG_CONFIG_HOME"))
         , m_prevSettingsFormat(QSettings::defaultFormat()) {
         QStandardPaths::setTestModeEnabled(true);
-        // Qt guarda lo de pruebas en ~/.qttest, común a todas: sin esto, una abre la hoja que dejó otra.
-        if (const QString left = autosavePath(); left.contains(QStringLiteral("/.qttest/")))
+        // Qt guarda lo de pruebas en ~/.qttest (en Windows, AppData/Roaming/qttest), común a todas: sin esto, una abre la hoja que dejó otra.
+        if (const QString left = autosavePath(); left.contains(QStringLiteral("qttest/")))
             QFile::remove(left);
         if (m_dir.isValid()) {
             const QString dataDir = m_dir.filePath(QStringLiteral("data"));
