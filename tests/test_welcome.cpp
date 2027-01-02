@@ -218,6 +218,20 @@ void TestWelcome::navigate() {
     QVERIFY(qobject_cast<HomeScreen*>(stack->currentWidget()));
     QVERIFY(!window.isFullScreen());
 
+    // Solo con el teclado: Esc salta al final y Enter empieza.
+    window.showWelcome();
+    tour = qobject_cast<welcome::WelcomeWidget*>(stack->currentWidget());
+    QVERIFY(tour);
+    QWidget* focused = window.focusWidget();
+    QVERIFY(focused);
+    QTest::keyClick(focused, Qt::Key_Escape);
+    begin = tour->findChild<QAbstractButton*>(QStringLiteral("welcomeStart"));
+    QTRY_VERIFY_WITH_TIMEOUT(begin->isVisible(), 8000);
+    focused = window.focusWidget();
+    QVERIFY(focused);
+    QTest::keyClick(focused, Qt::Key_Return);
+    QVERIFY(qobject_cast<HomeScreen*>(stack->currentWidget()));
+
     window.showWelcome();
     tour = qobject_cast<welcome::WelcomeWidget*>(stack->currentWidget());
     QVERIFY(tour);

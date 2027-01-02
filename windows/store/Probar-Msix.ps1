@@ -68,7 +68,11 @@ $app = WaitWindow
 if ($app.Path -notlike "$($package.InstallLocation)*") { throw "Opened from $($app.Path)" }
 Shot '1-abrir'
 (New-Object -ComObject WScript.Shell).AppActivate($app.Id) | Out-Null
-[System.Windows.Forms.SendKeys]::SendWait('{ESC}'); Start-Sleep 1
+[System.Windows.Forms.SendKeys]::SendWait('{ESC}'); Start-Sleep 7 # bienvenida: salta al final
+$area = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+[Mouse]::SetCursorPos([int]($area.Width / 2), [int]($area.Height * 0.89 - 25)) | Out-Null; Start-Sleep -Milliseconds 400 # «Empezar»
+[Mouse]::mouse_event(2, 0, 0, 0, 0); Start-Sleep -Milliseconds 80; [Mouse]::mouse_event(4, 0, 0, 0, 0); Start-Sleep 3
+Shot '1-inicio'
 [System.Windows.Forms.SendKeys]::SendWait('^n'); Start-Sleep 3
 Draw
 Shot '2-hoja'
