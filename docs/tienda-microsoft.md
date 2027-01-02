@@ -18,6 +18,10 @@
 
 Para cada actualización: subir la versión en `CMakeLists.txt` y repetir 4 y 5.
 
+Examen de Microsoft (Windows App Certification Kit, 2027-01-01): apto con dos avisos que vienen
+de Qt y no bloquean: «Blocked executables» (Qt puede abrir otros programas; solo importa en
+Windows en modo S) y «DPIAwareness» (Qt lo activa al arrancar, no en el manifiesto).
+
 Lo que GitHub no puede probar: presión y botones de la tableta, y la descarga de Aa y Σ. Mirarlo
 en un Windows real.
 
