@@ -1,6 +1,7 @@
 // Tableta: pasar de página arrastrando la hoja de lado. La página de al lado asoma pegada al dedo y el
 // documento solo cambia cuando llega a su sitio.
 #include "core/Utils.h"
+#include "ui/CanvasWidget.h"
 #include "ui/CanvasWidgetInternal.h"
 #include "ui/editor/EditorPageThumbs.h"
 
