@@ -415,7 +415,7 @@ void AudienceView::drawPointer(QPainter& p) const {
 
 // Por toda la hoja son decenas de letreros: se dibujan una vez y luego solo se copian.
 void AudienceView::drawMark(QPainter& p, const QRectF& target) {
-    const Watermark mark = watermark();
+    const Watermark mark = watermark(WatermarkPlace::Audience);
     const bool dark = m_canvas->isCurrentSheetDark();
     if (!mark.isVisible() || !mark.repeated) {
         m_markLayer = {};

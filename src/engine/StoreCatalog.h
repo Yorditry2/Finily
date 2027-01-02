@@ -1,5 +1,7 @@
 #pragma once
 
+#include "engine/ElementsLibrary.h"
+
 #include <QHash>
 #include <QObject>
 #include <QPointer>
@@ -67,10 +69,16 @@ public:
     static bool installVerifiedPackFile(const StorePackInfo& pack, const QString& filePath, QString* errorOut = nullptr);
     static bool removeInstalledPack(const QString& packId, QString* errorOut = nullptr);
     static QVector<InstalledStorePack> loadInstalledPacks();
+    static const QVector<StorePackInfo>& includedPacks(); // vienen con Finily: se recuperan sin internet
 
     void reloadFromDisk();
     void refreshCatalog(bool force = false);
     bool downloadPack(const QString& packId);
+    // Lo que trae un paquete de Elementos. `openPack` lo consigue (avisa con packOpened o packError); aún no lo agrega.
+    void openPack(const QString& packId);
+    const QVector<elements::Offered>* contents(const QString& packId) const; // nulo: todavía no se sabe
+    bool addPieces(const QString& packId, const QVector<int>& pieces);
+    void setNetwork(QNetworkAccessManager* network); // para las pruebas; nulo: la de siempre
     bool removePack(const QString& packId);
 
     const QVector<StorePackInfo>& packs() const { return m_packs; }
@@ -78,7 +86,7 @@ public:
     bool isLoading() const { return m_loading; }
     QString lastError() const { return m_lastError; }
     bool isInstalled(const QString& packId) const;
-    bool isDownloading(const QString& packId) const;
+    bool isDownloading(const QString& packId) const; // pedido por quien lo usa, no solo abierto para verlo
     int downloadProgress(const QString& packId) const;
 
 signals:
@@ -86,9 +94,11 @@ signals:
     void catalogUpdated();
     void catalogError(const QString& message);
     void packDownloadProgress(const QString& packId, int percent);
+    void packOpened(const QString& packId);
     void packInstalled(const QString& packId);
     void packRemoved(const QString& packId);
-    void packError(const QString& packId, const QString& message);
+    void packError(const QString& packId, const QString& message); // lo pedido no se pudo descargar
+    void packNotOpened(const QString& packId);                     // solo se quería ver
 
 private:
     explicit StoreCatalog(QObject* parent = nullptr);
@@ -105,10 +115,12 @@ private:
         QString partPath;
         qint64 receivedBytes = 0;
         int lastPercent = -1;
+        bool wanted = false; // agregarlo entero en cuanto llegue
         bool failed = false;
         QString failReason;
     };
 
+    bool startDownload(const StorePackInfo& pack, bool wanted);
     void cleanupDownload(const QString& packId, bool removePart);
 
     QNetworkAccessManager* m_nam = nullptr;
@@ -119,6 +131,7 @@ private:
     QVector<StorePackInfo> m_packs;
     QHash<QString, InstalledStorePack> m_installed;
     QHash<QString, ActiveDownload*> m_downloads;
+    mutable QHash<QString, QVector<elements::Offered>> m_contents;
 };
 
 } // namespace finily

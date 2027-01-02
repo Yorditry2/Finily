@@ -1296,6 +1296,53 @@ void CanvasWidget::ensureMoveLayer(const QPoint& shift, const QSize& pixels, dou
     m_moveLayer = std::move(layer);
 }
 
+// Con la vista quieta se dibuja una vez y luego solo se copia: escribir no debe costar más.
+void CanvasWidget::drawMark(QPainter& p, const QRect& dirty) {
+    const Watermark mark = watermark(WatermarkPlace::Sheet);
+    if (!mark.isVisible()) {
+        m_markLayer = {};
+        return;
+    }
+    const Viewport& vp = m_doc.viewport();
+    const QRectF& notes = m_doc.currentPage().notesSheetRect;
+    const QRectF world = notes.isEmpty() || hasPdfBackground(m_doc.images()) ? activeFiniteSheetRect() : notes;
+    const QRectF area = world.isEmpty() ? QRectF(rect())
+                                        : QRectF(world.topLeft() * vp.zoom + QPointF(vp.x, vp.y), world.size() * vp.zoom);
+    const double dpr = devicePixelRatioF();
+    const QSize pixels(qCeil(width() * dpr), qCeil(height() * dpr));
+    const bool dark = isCurrentSheetDark();
+    p.save();
+    p.resetTransform();
+    p.setClipping(false);
+    p.setClipRect(dirty);
+    if (!(m_markLayer.mark == mark) || m_markLayer.area != area || m_markLayer.dark != dark || m_markLayer.pixels != pixels) {
+        m_markLayer = {mark, area, dark, pixels, {}, {}};
+        drawWatermark(p, area, dark, mark);
+    } else {
+        QRect& at = m_markLayer.rect;
+        if (at.isNull()) {
+            at = rect();
+            if (!mark.repeated) { // solo lo que ocupa
+                const WatermarkSpot spot = watermarkSpot(area, mark);
+                const double reach = std::hypot(spot.box.width(), spot.box.height()) / 2.0 + 4.0;
+                at &= QRectF(spot.center - QPointF(reach, reach), QSizeF(2.0 * reach, 2.0 * reach)).toAlignedRect();
+            }
+            if (!at.isEmpty()) {
+                QImage& image = m_markLayer.image;
+                image = QImage((QSizeF(at.size()) * dpr).toSize().expandedTo({1, 1}), QImage::Format_ARGB32_Premultiplied);
+                image.setDevicePixelRatio(dpr);
+                image.fill(Qt::transparent);
+                QPainter layer(&image);
+                layer.translate(-at.topLeft());
+                drawWatermark(layer, area, dark, mark);
+            }
+        }
+        if (!m_markLayer.image.isNull() && at.intersects(dirty))
+            p.drawImage(at.topLeft(), m_markLayer.image);
+    }
+    p.restore();
+}
+
 void CanvasWidget::composeFrame(QPainter& p, const QRect& dirty) {
     const double dpr = devicePixelRatioF();
     const QSize pixels(qCeil(width() * dpr), qCeil(height() * dpr));
@@ -1657,6 +1704,7 @@ void CanvasWidget::composeFrame(QPainter& p, const QRect& dirty) {
             drawShape(p, *selected);
         drawSelectionOverlay(p, *selected, vp.zoom, m_tool == ToolType::Select, activeFiniteSheetRect());
     }
+    drawMark(p, dirty);
 
     if (m_polylineActive && m_polylineSnapClose && !m_polylineVertices.isEmpty()) {
         p.setRenderHint(QPainter::Antialiasing);

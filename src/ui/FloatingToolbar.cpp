@@ -23,14 +23,12 @@
 #include "ui/editor/EditorExportSheet.h"
 #include "ui/editor/EditorHandwritingPanel.h"
 #include "ui/editor/EditorMagnifier.h"
-#include "ui/editor/EditorPackSheet.h"
 #include "ui/editor/EditorPaperSheet.h"
 #include "ui/editor/EditorModals.h"
 #include "ui/editor/EditorOptionsBar.h"
 #include "ui/editor/EditorOverlayPills.h"
 #include "ui/editor/EditorPagesPopover.h"
 #include "ui/editor/EditorPagesViewer.h"
-#include "ui/editor/EditorPenEditor.h"
 #include "ui/editor/EditorSheet.h"
 #include "ui/editor/EditorSidePanels.h"
 #include "ui/editor/EditorStepsPanel.h"
@@ -242,7 +240,6 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
     connect(m_optionsBar, &EditorOptionsBar::popoversShouldClose, this, &FloatingToolbar::closeTransientPopovers);
     connect(m_optionsBar, &EditorOptionsBar::colorRequested, this, &FloatingToolbar::openColorPopover);
     connect(m_optionsBar, &EditorOptionsBar::selectionColorRequested, this, &FloatingToolbar::openSelectionColor);
-    connect(m_optionsBar, &EditorOptionsBar::newPenRequested, this, &FloatingToolbar::openPenEditor);
     connect(m_optionsBar, &EditorOptionsBar::sliderRequested, this, [this](const EditorSliderSpec& spec, const QRect& anchor) {
         const bool wasOpen = isCardOpen(m_sliderPopover) && m_openPopoverAnchor == anchor;
         closeTransientPopovers();
@@ -272,9 +269,14 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
         showToolCard(m_textPanel, anchor);
     });
     connect(m_optionsBar, &EditorOptionsBar::menuRequested, this, &FloatingToolbar::openMenuAt);
-    connect(m_optionsBar, &EditorOptionsBar::elementSaved, this, [this] {
+    connect(m_optionsBar, &EditorOptionsBar::elementSaved, this, [this](const QString& path) {
         if (m_elementsPanel->isVisible())
-            m_elementsPanel->syncFromCanvas();
+            m_elementsPanel->refresh();
+        m_toast->showMessage(tr("Guardado en Elementos"), tr("Mover"), [this, path] {
+            if (!m_elementsPanel->isVisible())
+                openElements();
+            m_elementsPanel->startMove({path});
+        });
     });
     m_dockHint = new DockHint(this);
     m_dockHint->setAttribute(Qt::WA_TransparentForMouseEvents);
@@ -330,9 +332,12 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
     });
     connect(m_colorPopover, &EditorColorPopover::paletteChosen, this, [this](const QVector<QColor>& pal) {
         if (!m_canvas) return;
-        m_canvas->setToolPalette(m_colorTargetTool, pal);
+        m_optionsBar->choosePalette(m_colorTargetTool, pal);
         m_colorPopover->setColor(m_canvas->toolColor(m_colorTargetTool));
         refreshFromCanvas();
+    });
+    connect(m_colorPopover, &EditorColorPopover::paletteRemoved, this, [this](const QString& name, const std::function<void()>& undo) {
+        m_toast->showMessage(tr("Se quitó «%1»").arg(name), tr("Deshacer"), undo);
     });
     connect(m_colorPopover, &EditorColorPopover::finished, this, &FloatingToolbar::closeTransientPopovers);
     connect(m_colorPopover, &EditorColorPopover::dropperRequested, this, [this] {
@@ -347,21 +352,9 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
             positionFloatingCard(panel, m_openPopoverAnchor);
         updateOverlayMask();
     };
+
     connect(m_colorPopover, &EditorColorPopover::panelResized, this, [this, onPanelResized] { onPanelResized(m_colorPopover); });
 
-    m_penEditor = new EditorPenEditor(this);
-    connect(m_penEditor, &EditorPenEditor::accepted, this, [this](const InkPreset& preset) {
-        closeTransientPopovers();
-        m_optionsBar->addPen(preset);
-    });
-    connect(m_penEditor, &EditorPenEditor::dropperRequested, this, [this] {
-        const QRect anchor = m_openPopoverAnchor;
-        closeTransientPopovers();
-        pickFromSheet([this, anchor](const QColor& c) { // y se sigue haciendo el lápiz
-            m_penEditor->setColor(c);
-            showToolCard(m_penEditor, anchor);
-        });
-    });
     m_eraserPanel = new EditorEraserPanel(m_canvas, this);
     connect(m_eraserPanel, &EditorEraserPanel::clearPageRequested, this, [this] {
         if (!m_canvas) return;
@@ -392,8 +385,14 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
     m_elementsPanel->setDropdownOpener(dropdownFn);
     m_elementsPanel->setDropPoint([this](int nth) { return panelDropPoint(m_elementsPanel, nth); });
     connect(m_elementsPanel, &EditorElementsPanel::closeRequested, this, &FloatingToolbar::closeElements);
-    connect(m_elementsPanel, &EditorElementsPanel::writeRequested, this, [this] { m_canvas->insertLatexFormulaAtCenter(); });
-    connect(m_elementsPanel, &EditorElementsPanel::imageRequested, this, &FloatingToolbar::insertImageDialog);
+    connect(m_elementsPanel, &EditorElementsPanel::storeRequested, this, &FloatingToolbar::storeRequested);
+    connect(m_elementsPanel, &EditorElementsPanel::removed, this, [this](const elements::Removed& what) {
+        m_toast->showMessage(tr("Eliminado"), tr("Deshacer"), [this, what] {
+            elements::restore(what);
+            m_elementsPanel->refresh();
+        });
+    });
+    connect(m_elementsPanel, &EditorElementsPanel::message, this, [this](const QString& text) { showToast(text); });
 
     m_pagesViewer = new EditorPagesViewer(m_canvas, this);
     m_pagesViewer->setDropdownOpener(dropdownFn);
@@ -588,15 +587,6 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
             }
         });
     }
-    m_packSheet = new EditorPackSheet(this);
-    connect(m_packSheet, &EditorPackSheet::message, this, [this](const QString& text) { showToast(text); });
-    connect(m_packSheet, &EditorPackSheet::saved, m_elementsPanel, &EditorElementsPanel::showPack);
-    connect(m_packSheet, &EditorPackSheet::removed, m_elementsPanel, &EditorElementsPanel::syncFromCanvas);
-    connect(m_elementsPanel, &EditorElementsPanel::packRequested, this, [this](PackKind kind, const MediaPack& pack) {
-        m_packSheet->setGeometry(rect());
-        m_packSheet->openPack(kind, pack);
-        updateOverlayMask();
-    });
     for (EditorSheet* sheet : sheets()) {
         connect(sheet, &EditorSheet::closed, this, [this] {
             if (m_canvas)
@@ -733,8 +723,8 @@ void FloatingToolbar::setOptionsMode(ToolbarDockMode mode) {
     refreshFromCanvas();
 }
 
-std::array<EditorSheet*, 4> FloatingToolbar::sheets() const {
-    return {m_settingsModal, m_exportSheet, m_packSheet, m_paperSheet};
+std::array<EditorSheet*, 3> FloatingToolbar::sheets() const {
+    return {m_settingsModal, m_exportSheet, m_paperSheet};
 }
 
 bool FloatingToolbar::sheetOpen() const {
@@ -783,8 +773,8 @@ void FloatingToolbar::selectTool(ToolType tool) {
     refreshFromCanvas();
 }
 
-void FloatingToolbar::openElements(int tab) {
-    if (m_elementsPanel->isVisible() && (tab < 0 || tab == m_elementsPanel->tab())) {
+void FloatingToolbar::openElements() {
+    if (m_elementsPanel->isVisible()) {
         closeElements();
         return;
     }
@@ -792,13 +782,11 @@ void FloatingToolbar::openElements(int tab) {
     if (m_pagesViewer->isVisible())
         m_pagesViewer->hide();
     setStepsPanelOpen(false);
-    const bool entering = !m_elementsPanel->isVisible();
     placeSidePanel(m_elementsPanel);
-    m_elementsPanel->openTab(tab);
+    m_elementsPanel->prepareToOpen();
     m_elementsPanel->show();
     m_elementsPanel->raise();
-    if (entering)
-        playEntry(m_elementsPanel);
+    playEntry(m_elementsPanel);
     m_toolsBar->setElementsOpen(true);
     updateOverlayMask();
 }
@@ -1092,7 +1080,6 @@ void FloatingToolbar::applyThemeToAll(bool dark) {
         m_zoomPill->applyEditorTheme(dark);
     m_colorPopover->applyEditorTheme(dark);
     m_sliderPopover->applyEditorTheme(dark);
-    m_penEditor->applyEditorTheme(dark);
     m_eraserPanel->applyEditorTheme(dark);
     m_handwritingPanel->applyEditorTheme(dark);
     m_textPanel->applyEditorTheme(dark);
@@ -1152,7 +1139,7 @@ void FloatingToolbar::refreshFromCanvas() {
 
     // También puede cambiar la herramienta desde el teclado o el lápiz.
     if (m_openPopover && m_optionsBar->tool() != m_canvas->tool()
-        && (m_openPopover == m_sliderPopover || m_openPopover == m_penEditor || m_openPopover == m_eraserPanel
+        && (m_openPopover == m_sliderPopover || m_openPopover == m_eraserPanel
             || m_openPopover == m_handwritingPanel || m_openPopover == m_shapesPanel || m_openPopover == m_colorPopover))
         closeTransientPopovers();
     static_cast<AudiencePill*>(m_audiencePill)->setZoomed(m_canvas->isAudienceZoomOn());
@@ -1291,15 +1278,6 @@ void FloatingToolbar::openSelectionColor(const QRect& anchorRect) {
     showToolCard(m_colorPopover, anchorRect);
 }
 
-void FloatingToolbar::openPenEditor(const QRect& anchorRect) {
-    const bool wasOpen = isCardOpen(m_penEditor);
-    closeTransientPopovers();
-    if (wasOpen)
-        return;
-    m_penEditor->configure(m_canvas->inkPreset(m_canvas->tool()), m_canvas->isCurrentSheetDark(), m_canvas->paperColor());
-    showToolCard(m_penEditor, anchorRect);
-}
-
 void FloatingToolbar::applyPickedColor(ColorFor target, ToolType tool, const QColor& color, bool live) {
     if (target == ColorFor::Paper) {
         m_canvas->setCustomBackground(color);
@@ -1333,7 +1311,7 @@ void FloatingToolbar::closeTransientPopovers() {
     if (std::exchange(m_dropper, {})) // se dejó sin elegir color
         m_toast->dismiss();
     QList<QWidget*> pops = {
-        m_eraserPanel, m_handwritingPanel, m_penEditor,
+        m_eraserPanel, m_handwritingPanel,
         m_textPanel, m_shapesPanel, m_paperPanel, m_audioPopover, m_layersPopover,
         m_colorPopover, m_sliderPopover, m_dropdownMenu, m_docsPopover
     };

@@ -2,8 +2,10 @@
 #include "GeometryInternal.h"
 #include "RegionGeometry.h"
 
+#include <QCache>
 #include <QFontMetricsF>
 #include <QHash>
+#include <QPaintEngine>
 #include <QPainterPath>
 #include <QPainterPathStroker>
 #include <QPolygonF>
@@ -1530,6 +1532,31 @@ void drawShapeTraced(QPainter& painter, const ShapeItem& shape, double inkLength
     painter.restore();
 }
 
+// Una pegatina se ve casi siempre mucho más pequeña que su lámina, y achicarla de golpe al pintar la deja
+// dentada: se pinta desde una copia ya reducida a la mitad, a la cuarta… Al exportar a PDF va entera.
+static QImage pegatinaForScale(const QPainter& painter, const QRectF& rect, const QImage& pixels) {
+    const QPaintEngine* engine = painter.paintEngine();
+    if (!engine || (engine->type() != QPaintEngine::Raster && engine->type() != QPaintEngine::OpenGL2))
+        return pixels;
+    const QTransform t = painter.deviceTransform();
+    const double shown = rect.width() * std::hypot(t.m11(), t.m12());
+    int level = 0;
+    while (level < 4 && shown > 0.0 && (pixels.width() >> (level + 1)) >= shown)
+        ++level;
+    if (level == 0)
+        return pixels;
+    static std::mutex lock; // las miniaturas se pintan en otro hilo
+    static QCache<std::pair<qint64, int>, QImage> reduced(16 * 1024); // KB
+    const std::pair<qint64, int> key(pixels.cacheKey(), level);
+    const std::lock_guard guard(lock);
+    if (const QImage* hit = reduced.object(key))
+        return *hit;
+    const QImage small = pixels.scaled(pixels.width() >> level, std::max(1, pixels.height() >> level),
+                                       Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    reduced.insert(key, new QImage(small), std::max(1, int(small.sizeInBytes() / 1024)));
+    return small;
+}
+
 void drawImageItem(QPainter& painter, const ImageItem& image, const QImage& pixels) {
     painter.save();
     painter.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
@@ -1548,7 +1575,7 @@ void drawImageItem(QPainter& painter, const ImageItem& image, const QImage& pixe
         shape.addRoundedRect(image.rect, r, r);
         painter.setClipPath(shape, Qt::IntersectClip);
     }
-    painter.drawImage(image.rect, pixels);
+    painter.drawImage(image.rect, image.isSticker && image.animatedBytes.isEmpty() ? pegatinaForScale(painter, image.rect, pixels) : pixels);
     painter.restore();
 }
 

@@ -40,7 +40,7 @@ private:
     NotebookMeta m_meta;
 };
 
-// La primera ficha de Recientes: una pizarra nueva con un toque.
+// La primera ficha de Documentos: una nota rápida con un toque.
 class NewNoteCard : public QWidget {
     Q_OBJECT
 

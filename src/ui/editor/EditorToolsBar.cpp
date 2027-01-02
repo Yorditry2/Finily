@@ -114,7 +114,7 @@ QVector<EditorBar::Item> EditorToolsBar::build(bool) {
         if (spec.tool == ToolType::Laser) { // Elementos va antes, con Figuras y Texto
             Item elements = button(kElements, QStringLiteral("stickers"), {});
             elements.on = m_elementsOpen;
-            elements.tip = tr("Elementos: fórmulas, stickers, sellos e imágenes");
+            elements.tip = tr("Elementos: fórmulas, pegatinas y sellos");
             elements.tap = [this](const QRect&) { emit elementsToggled(); };
             items.append(elements);
         }

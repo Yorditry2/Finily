@@ -347,6 +347,47 @@ void addSplits(const QString& word, QSet<QString>& out) {
     }
 }
 
+// "opac dad" -> "opacidad": entre dos trozos se perdió, como mucho, una letra. Vacío si no hay palabra.
+QString joinedWord(const QString& head, const QString& tail) {
+    const BareLexicon& lex = bareLexicon();
+    const QString joined = head + tail;
+    if (joined.size() < 5 || (lex.rank.contains(head) && lex.rank.contains(tail)))
+        return {};
+    if (lex.rank.contains(joined))
+        return joined;
+    if (joined.size() < 7 || joined.size() >= kMaxWordLen || head.size() < 3 || tail.size() < 3)
+        return {};
+    QString best;
+    int bestRank = 0;
+    for (const int len : {int(joined.size()), int(joined.size()) + 1}) {
+        for (const BareEntry& entry : lex.byLen[len]) {
+            if (editDistance(joined, entry.bare, 1) > 1)
+                continue;
+            const int rank = lex.rank.value(entry.bare);
+            if (best.isEmpty() || rank < bestRank) {
+                best = entry.bare;
+                bestRank = rank;
+            }
+        }
+    }
+    return best;
+}
+
+// "Discriminan+e" -> "Discriminante": un «+» dentro de una palabra conocida es el cruce de una «t».
+void restoreCrossedT(std::vector<Emission>& line) {
+    for (size_t i = 1; i + 1 < line.size(); ++i) {
+        if (line[i].ch != u'+' || !isLetter(line[i - 1].ch) || !isLetter(line[i + 1].ch))
+            continue;
+        QString word(u't');
+        for (size_t k = i; k-- > 0 && isLetter(line[k].ch);)
+            word.prepend(line[k].ch);
+        for (size_t k = i + 1; k < line.size() && isLetter(line[k].ch); ++k)
+            word.append(line[k].ch);
+        if (word.size() >= 4 && bareLexicon().rank.contains(bareWord(word)))
+            line[i].ch = u't';
+    }
+}
+
 QString withCaseOf(const QString& source, const QString& lower) {
     if (source.size() > 1 && source == source.toUpper() && source != source.toLower())
         return lower.toUpper();
@@ -451,6 +492,7 @@ FusedLine fuseSpanishReadings(const std::vector<CtcReading>& readings, const QVe
         double confidence = 0.0;
         views.emplace_back(reading, classesOf);
         lines.push_back(greedyDecode(reading, vocab, &confidence));
+        restoreCrossedT(lines.back());
         applyColonHints(lines.back(), views.back(), hints);
         confidenceSum += confidence;
     }
@@ -489,9 +531,10 @@ FusedLine fuseSpanishReadings(const std::vector<CtcReading>& readings, const QVe
                 for (int k = end + 1; k < nextEnd; ++k)
                     tail.append(line[size_t(k)].ch);
                 const bool followedByDigit = nextEnd < count && line[size_t(nextEnd)].ch.isDigit();
-                const QString joined = bareWord(head + tail);
-                if (!tail.isEmpty() && !followedByDigit && joined.size() >= 5 && lex.rank.contains(joined)
-                    && (!lex.rank.contains(bareWord(head)) || !lex.rank.contains(bareWord(tail)))) {
+                const QString joined = tail.isEmpty() || followedByDigit
+                                           ? QString()
+                                           : joinedWord(bareWord(head), bareWord(tail));
+                if (!joined.isEmpty()) {
                     const QString spelled = lex.spellings.value(joined).first();
                     text.append(withCaseOf(head.size() > 1 ? head : head + tail, spelled));
                     i = nextEnd;

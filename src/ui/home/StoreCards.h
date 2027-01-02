@@ -3,6 +3,9 @@
 #include "engine/StoreCatalog.h"
 #include "ui/home/ObjectCard.h"
 
+#include <QPixmap>
+#include <QVector>
+
 namespace finily {
 
 class StoreCard : public ObjectCard {
@@ -26,7 +29,10 @@ protected:
     void activate() override { emit picked(m_pack.id); }
 
 private:
+    void paintPieces(QPainter& painter, const QRectF& tile);
+
     StorePackInfo m_pack;
+    QVector<QPixmap> m_pieces;
     bool m_installed = false;
     bool m_downloading = false;
     int m_progress = -1;

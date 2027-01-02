@@ -58,14 +58,14 @@ struct EditorFormRow {
     QString id = {};
     QString text = {};
     QString value = {};         // texto gris a la derecha o tecla (Key)
-    bool on = false;       // Check elegido, Switch encendido, Key esperando la tecla, Link desplegado o Picture que se arrastra
+    bool on = false;       // Check elegido, Switch encendido, Action que elimina, Key esperando la tecla, Link desplegado o Picture que se arrastra
     bool enabled = true;
     QStringList options = {}; // Segments y Tiles
     int index = 0;         // lo elegido en Segments y Tiles
     int columns = 4;       // Tiles: por línea
     qreal height = 0.0;    // Tiles (cada casilla) y Picture; 0, el de siempre
     bool half = false;     // Key: a media línea, junto a la siguiente
-    // Tiles: qué se ve en cada casilla; Picture: un solo dibujo a todo el ancho. `value` de Field es lo escrito y `hint`, lo que se lee vacío.
+    // Tiles: qué se ve en cada casilla (entera, si su opción no lleva nombre); Picture: un solo dibujo a todo el ancho. `value` de Field es lo escrito y `hint`, lo que se lee vacío.
     std::function<void(QPainter&, const QRectF&, int, const EditorPalette&)> tile = {};
     QString hint = {};
     // Numbers: un cuadrito por cada opción, con el elegido en azul (`index`, o -1). Swatches: lo mismo, pero cada uno lo pinta `tile`.
@@ -86,6 +86,7 @@ public:
     void setRows(const QVector<EditorFormRow>& rows, bool keepScroll = true);
     void applyEditorTheme(bool dark) override;
     QRectF rowRect(const QString& id) const; // en coordenadas del contenido
+    QRectF tileRect(const QString& id, int tile) const; // una casilla de Tiles
 
 signals:
     void pictureDragged(const QString& id, const QPointF& at, DragPhase phase); // Picture con `on`; en coordenadas del dibujo

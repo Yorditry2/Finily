@@ -2,6 +2,7 @@
 #include "ui/CanvasWidgetInternal.h"
 #include "core/Utils.h"
 #include "ui/PointerLibrary.h"
+#include "ui/WidthScale.h"
 #include "ui/editor/EditorTheme.h"
 
 #include <algorithm>
@@ -31,7 +32,7 @@ ToolStrokeBank defaultToolBank(BankKey key) {
     ToolStrokeBank bank;
     switch (key) {
     case BankKey::Pen:
-        bank.widths = {1.2, 2.4, 4.5};
+        bank.widths = widthscale::factoryWidths(widthscale::Family::Pen);
         bank.activeSlot = 1;
         bank.palette = {
             QColor(QStringLiteral("#18181B")),
@@ -47,7 +48,7 @@ ToolStrokeBank defaultToolBank(BankKey key) {
         };
         break;
     case BankKey::Highlighter:
-        bank.widths = {6.0, 10.0, 16.0};
+        bank.widths = widthscale::factoryWidths(widthscale::Family::Highlighter);
         bank.activeSlot = 1;
         bank.palette = {
             QColor(QStringLiteral("#FACC15")),
@@ -63,11 +64,11 @@ ToolStrokeBank defaultToolBank(BankKey key) {
         };
         break;
     case BankKey::Eraser:
-        bank.widths = {8.0, 16.0, 28.0};
+        bank.widths = widthscale::factoryWidths(widthscale::Family::Eraser);
         bank.activeSlot = 1;
         break;
     case BankKey::Laser:
-        bank.widths = {4.0, 7.0, 13.0};
+        bank.widths = widthscale::factoryWidths(widthscale::Family::Laser);
         bank.activeSlot = 1;
         bank.palette = {
             QColor(QStringLiteral("#EF4444")),
@@ -96,9 +97,6 @@ ToolStrokeBank loadBankFromSettings(QSettings& settings, BankKey key) {
                 bank.widths[size_t(i)] = std::clamp(val, 0.15, 200.0);
         }
     }
-    // El láser guardaba 3, 4 y 6 sin usarlos: ahora que se pueden elegir, que se distingan.
-    if (key == BankKey::Laser && bank.widths == std::array{3.0, 4.0, 6.0})
-        bank.widths = defaultToolBank(key).widths;
     bank.activeSlot = std::clamp(settings.value(prefix + QStringLiteral("/activeSlot"), bank.activeSlot).toInt(), 0, 2);
     const QStringList rawPalette = settings.value(prefix + QStringLiteral("/palette")).toStringList();
     if (!rawPalette.isEmpty()) {
@@ -150,6 +148,60 @@ constexpr int kShapeInk = int(PenTip::Count), kFillInk = kShapeInk + 1;
 
 QString inkOwnerKey(int owner) {
     return QStringLiteral("bank/ink%1").arg(owner);
+}
+
+// Una sola vez: los grosores guardados pasan a la escala del 1 al 10. Los que eran de fábrica, o no iban
+// de menor a mayor, quedan en los nuevos de fábrica.
+std::array<double, 3> widthsOnScale(const std::array<double, 3>& saved, widthscale::Family family, int tip) {
+    constexpr std::array<std::array<double, 3>, 5> kOldFactory{{
+        {1.2, 2.4, 4.5}, {6.0, 10.0, 16.0}, {8.0, 16.0, 28.0}, {4.0, 7.0, 13.0}, {3.0, 4.0, 6.0}}};
+    std::array<int, 3> steps{};
+    for (size_t i = 0; i < 3; ++i)
+        steps[i] = widthscale::stepOf(family, saved[i]);
+    const bool wasFactory = std::find(kOldFactory.begin(), kOldFactory.end(), saved) != kOldFactory.end();
+    return wasFactory || steps[0] >= steps[1] || steps[1] >= steps[2] ? widthscale::factoryWidths(family, tip)
+                                                                   : widthscale::widthsAt(family, steps);
+}
+
+void moveWidthsToScale(QSettings& settings) {
+    const QString done = QStringLiteral("bank/widthScale");
+    if (settings.value(done).toInt() == 1)
+        return;
+    const auto moveList = [&settings](const QString& key, widthscale::Family family, int tip) {
+        QVariantList list = settings.value(key).toList();
+        if (list.size() < 3)
+            return;
+        const auto moved = widthsOnScale({list.at(0).toDouble(), list.at(1).toDouble(), list.at(2).toDouble()}, family, tip);
+        for (int i = 0; i < 3; ++i)
+            list[i] = moved[size_t(i)];
+        settings.setValue(key, list);
+    };
+    for (const BankKey key : {BankKey::Pen, BankKey::Highlighter, BankKey::Eraser, BankKey::Laser}) {
+        const auto family = key == BankKey::Highlighter ? widthscale::Family::Highlighter
+            : key == BankKey::Eraser                    ? widthscale::Family::Eraser
+            : key == BankKey::Laser                     ? widthscale::Family::Laser
+                                                        : widthscale::Family::Pen;
+        moveList(bankSettingsPrefix(key) + QStringLiteral("/widths"), family, int(PenTip::Fountain));
+    }
+    for (int owner = 0; owner <= kFillInk; ++owner)
+        moveList(inkOwnerKey(owner), widthscale::Family::Pen, owner);
+    // Los lápices favoritos de antes (archivados, pero no se pierden): «punta|color|grosor|grosor|grosor|…» por lápiz.
+    for (const auto& [key, family] : {std::pair{QStringLiteral("pen/case"), widthscale::Family::Pen},
+                                      std::pair{QStringLiteral("pen/caseMarkers"), widthscale::Family::Highlighter}}) {
+        QStringList pens = settings.value(key).toStringList();
+        for (QString& pen : pens) {
+            QStringList f = pen.split(QLatin1Char('|'));
+            if (f.size() < 5)
+                continue;
+            const auto moved = widthsOnScale({f.at(2).toDouble(), f.at(3).toDouble(), f.at(4).toDouble()}, family, f.at(0).toInt());
+            for (int i = 0; i < 3; ++i)
+                f[2 + i] = QString::number(moved[size_t(i)]);
+            pen = f.join(QLatin1Char('|'));
+        }
+        if (!pens.isEmpty())
+            settings.setValue(key, pens);
+    }
+    settings.setValue(done, 1);
 }
 
 int bluestInBar(const QVector<QColor>& palette) {
@@ -297,10 +349,9 @@ void CanvasWidget::restoreInkOwner() {
         setPenColor(color);
 }
 
-// La primera vez todos parten de lo que había; solo el bolígrafo empieza en azul, para distinguirse.
+// La primera vez parten de los grosores de fábrica y del color que había; solo el bolígrafo empieza en azul, para distinguirse.
 void CanvasWidget::seedInkOwners() {
     auto settings = appSettings();
-    const auto& w = m_penBank.widths;
     for (const int owner : {int(PenTip::Fountain), int(PenTip::Ballpoint), int(PenTip::Calligraphy), kShapeInk, kFillInk}) {
         QVariantList saved = settings->value(inkOwnerKey(owner)).toList();
         if (saved.size() >= 5) {
@@ -312,6 +363,7 @@ void CanvasWidget::seedInkOwners() {
             continue;
         }
         const int color = owner == int(PenTip::Ballpoint) ? bluestInBar(m_penBank.palette) : m_penBank.activeColorIndex;
+        const auto w = owner == m_penTip ? m_penBank.widths : widthscale::factoryWidths(widthscale::Family::Pen, owner);
         settings->setValue(inkOwnerKey(owner), QVariantList{w[0], w[1], w[2], m_penBank.activeSlot,
                                                               m_penBank.palette.value(color, m_color).name()});
     }
@@ -354,6 +406,7 @@ void CanvasWidget::syncActiveToolFromBank() {
 
 void CanvasWidget::loadToolBanksAndSettings() {
     auto settings = appSettings();
+    moveWidthsToScale(*settings);
     m_penBank = loadBankFromSettings(*settings, BankKey::Pen);
     m_highlighterBank = loadBankFromSettings(*settings, BankKey::Highlighter);
     m_eraserBank = loadBankFromSettings(*settings, BankKey::Eraser);

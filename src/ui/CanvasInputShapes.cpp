@@ -135,9 +135,6 @@ std::optional<QPointF> handleAnchor(const ShapeItem& shape, int index) {
     if (shape.kind == ShapeKind::Line && index >= 0 && index < 2 && shape.vertices.size() >= 2) {
         return shape.vertices[1 - index];
     }
-    if (shape.kind == ShapeKind::Polyline && index > 0 && index < shape.vertices.size()) {
-        return shape.vertices[index - 1];
-    }
     if (shape.kind == ShapeKind::Radical && index == 2 && shape.vertices.size() >= 2) {
         return shape.vertices[1];
     }
@@ -508,9 +505,8 @@ void CanvasWidget::moveShapeEdit(const QPointF& world, Qt::KeyboardModifiers mod
                 m_activeGuides.clear();
             } else {
                 const auto anchor = handleAnchor(*shape, m_activeHandleIndex);
-                const auto external =
-                    snapPointWithGuides(raw, anchor, shapes, shape->id, zoom, opts, fineAngle);
-                const auto result = snapShapeVertex(*shape, m_activeHandleIndex, external, raw, zoom, opts);
+                const auto result =
+                    snapDraggedVertex(*shape, m_activeHandleIndex, raw, anchor, shapes, zoom, opts, fineAngle);
                 m_activeGuides = result.guides;
                 applyHandleDrag(*shape, m_activeHandleIndex, result.point);
                 // Una guía que la forma de la figura no deja tocar solo estorba.
@@ -591,11 +587,8 @@ void CanvasWidget::moveShapeCreate(const QPointF& world, Qt::KeyboardModifiers m
         }
         m_activeShape.vertices = m_shapeDragOriginalVertices;
         const auto anchor = handleAnchor(m_activeShape, m_activeHandleIndex);
-        const auto external =
-            snapPointWithGuides(world, anchor, shapes, m_activeShape.id, zoom, opts, fineAngle);
-        const auto result = opts.enabled
-            ? snapShapeVertex(m_activeShape, m_activeHandleIndex, external, world, zoom, opts)
-            : external;
+        const auto result =
+            snapDraggedVertex(m_activeShape, m_activeHandleIndex, world, anchor, shapes, zoom, opts, fineAngle);
         m_activeGuides = result.guides;
         applyHandleDrag(m_activeShape, m_activeHandleIndex, result.point);
         const QRect nextRect = shapeScreenDirtyRect(m_activeShape);

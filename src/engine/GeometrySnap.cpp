@@ -255,6 +255,173 @@ std::optional<ShapeRest> restOnShapes(const ShapeItem& shape, const QVector<Shap
     return best;
 }
 
+namespace {
+
+// Los vértices unidos por un lado al que se arrastra, y el siguiente de cada uno (para el ángulo recto).
+struct VertexSide { int near = -1; int beyond = -1; };
+
+QVector<VertexSide> sidesOfVertex(const ShapeItem& shape, int index) {
+    const int n = int(shape.vertices.size());
+    const bool closed = shape.kind == ShapeKind::Triangle || shape.closed;
+    if ((shape.kind != ShapeKind::Triangle && shape.kind != ShapeKind::Polyline) || n < 3 || index < 0 || index >= n)
+        return {};
+    QVector<VertexSide> sides;
+    for (const int step : {-1, 1}) {
+        const auto at = [&](int i) { return closed ? (i + n) % n : (i >= 0 && i < n ? i : -1); };
+        const int near = at(index + step);
+        if (near < 0)
+            continue;
+        const int beyond = at(near + step);
+        sides.append({near, beyond == index ? -1 : beyond});
+    }
+    return sides;
+}
+
+} // namespace
+
+SnapResult snapDraggedVertex(const ShapeItem& shape, int index, const QPointF& raw,
+                             const std::optional<QPointF>& anchor, const QVector<ShapeItem>& allShapes,
+                             double zoom, const SmartGuideOptions& opts, bool fineAngle) {
+    zoom = std::max(0.01, zoom);
+    if (!opts.enabled)
+        return {raw, {}};
+
+    // Sus propias marcas de ángulo se mueven con ella: si atrajeran, el vértice se quedaría pegado donde estaba.
+    const auto ownMark = [&](const ShapeItem& s) {
+        return isAutoVertexAngle(s) && std::any_of(s.attachments.cbegin(), s.attachments.cend(),
+                                                   [&](const ShapeAttachment& a) { return a.targetId == shape.id; });
+    };
+    QVector<ShapeItem> shapes = allShapes;
+    if (std::any_of(allShapes.cbegin(), allShapes.cend(), ownMark))
+        shapes.removeIf(ownMark);
+
+    // Solo sirven de apoyo los vértices que la regla de la figura deja quietos.
+    ShapeItem trial = shape;
+    applyHandleDrag(trial, index, raw);
+    const auto& v = shape.vertices;
+    const auto stays = [&](int i) { return i >= 0 && length(trial.vertices[i] - v[i]) < 1e-6; };
+    QVector<VertexSide> sides = sidesOfVertex(shape, index);
+    if (!sides.isEmpty() && (trial.vertices.size() != v.size() || length(trial.vertices[index] - raw) > 1e-6))
+        sides.clear();
+    sides.removeIf([&](const VertexSide& side) { return !stays(side.near); });
+
+    SnapResult external = snapPointWithGuides(raw, sides.isEmpty() ? anchor : std::optional(v[sides.first().near]),
+                                              shapes, shape.id, zoom, opts, fineAngle);
+    if (external.contact)
+        return external;
+    const auto directed = [](const SnapResult& r) {
+        return std::any_of(r.guides.cbegin(), r.guides.cend(), [](const SmartGuide& g) { return g.isAngleGuide; });
+    };
+    if (sides.size() > 1) {
+        const SnapResult other = snapPointWithGuides(raw, v[sides[1].near], shapes, shape.id, zoom, opts, fineAngle);
+        if (directed(other) && (!directed(external) || length(other.point - raw) < length(external.point - raw)))
+            external = other;
+    }
+    if (sides.isEmpty())
+        return snapShapeVertex(shape, index, external, raw, zoom, opts);
+    if (fineAngle)
+        return external;
+
+    // Rectas donde un lado propio queda horizontal, vertical o a 90° del lado vecino.
+    struct Rail { QPointF from, dir; double reach, error; QVector<SmartGuide> guides; };
+    QVector<Rail> rails;
+    const auto addRail = [&](const QPointF& from, const QPointF& dir, double reach, const QVector<SmartGuide>& guides) {
+        const double error = std::abs(dot(raw - from, QPointF(-dir.y(), dir.x())));
+        if (error <= reach)
+            rails.append({from, dir, reach, error, guides});
+    };
+    for (const VertexSide& side : std::as_const(sides)) {
+        const QPointF from = v[side.near];
+        const double len = length(raw - from);
+        if (len < 10.0 / zoom)
+            continue;
+        const double reach = std::max(6.0 / zoom, len * std::sin(3.0 * std::numbers::pi / 180.0));
+        if (opts.orthoPerpGuides) {
+            addRail(from, {1, 0}, reach, {{from, from, QStringLiteral("0°"), true, SmartGuideKind::Angle}});
+            addRail(from, {0, 1}, reach, {{from, from, QStringLiteral("90°"), true, SmartGuideKind::Angle}});
+        }
+        if (opts.parallelGuides && stays(side.beyond) && length(v[side.beyond] - from) > 10.0 / zoom) {
+            const QPointF u = (v[side.beyond] - from) / length(v[side.beyond] - from);
+            addRail(from, {-u.y(), u.x()}, reach,
+                    {{from, from, QStringLiteral("⊥ 90°"), true, SmartGuideKind::Angle},
+                     {from, v[side.beyond], {}, false, SmartGuideKind::ReferenceEdge}});
+        }
+    }
+    if (opts.alignXY) { // y a la altura de cualquier otro vértice de la figura
+        for (int i = 0; i < v.size(); ++i) {
+            if (i == index || !stays(i))
+                continue;
+            addRail(v[i], {1, 0}, 7.0 / zoom, {{v[i], v[i], {}, false, SmartGuideKind::Align}});
+            addRail(v[i], {0, 1}, 7.0 / zoom, {{v[i], v[i], {}, false, SmartGuideKind::Align}});
+        }
+    }
+    if (rails.isEmpty())
+        return directed(external) ? external : snapShapeVertex(shape, index, external, raw, zoom, opts);
+
+    SnapResult result;
+    const auto follow = [&](const Rail& rail) {
+        for (SmartGuide guide : rail.guides) {
+            if (guide.kind != SmartGuideKind::ReferenceEdge)
+                guide.b = result.point;
+            result.guides.append(guide);
+        }
+    };
+    // Si dos se cruzan al alcance, las dos a la vez: un lado horizontal y el otro vertical.
+    const Rail* first = nullptr;
+    const Rail* second = nullptr;
+    double nearest = std::numeric_limits<double>::infinity();
+    for (qsizetype i = 0; i < rails.size(); ++i) {
+        for (qsizetype j = i + 1; j < rails.size(); ++j) {
+            const Rail& a = rails[i];
+            const Rail& b = rails[j];
+            const double cross = a.dir.x() * b.dir.y() - a.dir.y() * b.dir.x();
+            if (std::abs(cross) < 0.05)
+                continue;
+            const QPointF gap = b.from - a.from;
+            const QPointF at = a.from + a.dir * ((gap.x() * b.dir.y() - gap.y() * b.dir.x()) / cross);
+            const double d = length(at - raw);
+            // Nunca encima de otro vértice: ahí la figura se aplasta.
+            if (d >= nearest || d > std::hypot(a.reach, b.reach)
+                || std::any_of(sides.cbegin(), sides.cend(), [&](const VertexSide& s) { return length(at - v[s.near]) < 10.0 / zoom; }))
+                continue;
+            nearest = d;
+            result.point = at;
+            first = &a;
+            second = &b;
+        }
+    }
+    if (first) {
+        follow(*first);
+        follow(*second);
+        return result;
+    }
+    const Rail& rail = *std::min_element(rails.cbegin(), rails.cend(),
+                                         [](const Rail& a, const Rail& b) { return a.error < b.error; });
+    result.point = rail.from + rail.dir * dot(raw - rail.from, rail.dir);
+    // Sobre ese lado ya recto, también puede alinearse con otra figura.
+    const bool flat = rail.dir.y() == 0.0, upright = rail.dir.x() == 0.0;
+    std::optional<SmartGuide> aligned;
+    if (opts.alignXY && (flat || upright)) {
+        const auto free = snapPointWithGuides(raw, std::nullopt, shapes, shape.id, zoom, opts);
+        for (const SmartGuide& guide : free.guides) {
+            if (guide.kind != SmartGuideKind::Align)
+                continue;
+            if (flat && guide.a.x() == guide.b.x())
+                result.point.setX(guide.a.x());
+            else if (upright && guide.a.y() == guide.b.y())
+                result.point.setY(guide.a.y());
+            else
+                continue;
+            aligned = guide;
+            aligned->b = result.point;
+        }
+    }
+    follow(rail);
+    if (aligned)
+        result.guides.append(*aligned);
+    return result;
+}
+
 SnapResult snapShapeVertex(const ShapeItem& shape, int index, const SnapResult& external,
                            QPointF raw, double zoom, const SmartGuideOptions& guideOpts) {
     if (!guideOpts.enabled || !guideOpts.alignXY || external.contact)

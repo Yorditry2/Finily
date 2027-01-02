@@ -94,6 +94,38 @@ private slots:
         QCOMPARE(angles(c).size(), 3);
         QCOMPARE(count(c, ShapeKind::ShadedRegion), 1);
     }
+    // Arrastrar un vértice en la hoja deja la base exacta, con «Alinear con lo demás» apagado.
+    void vertexDragLevelsTriangleBase() {
+        CanvasWidget c;
+        c.resize(1200, 800);
+        c.newDocument();
+        c.setPageFormat(PageFormat::Infinite);
+        c.setViewport({0.0, 0.0, 1.0});
+        SmartGuideOptions opts;
+        opts.alignXY = false;
+        c.setSmartGuideOptions(opts);
+        PageData items;
+        ShapeItem tri;
+        tri.id = QStringLiteral("tri");
+        tri.kind = ShapeKind::Triangle;
+        tri.shapeVariant = 0;
+        tri.closed = true;
+        tri.attachmentsKnown = true;
+        tri.vertices = {{420, 200}, {700, 540}, {300, 500}};
+        tri.bounds = computeShapeBounds(tri);
+        items.shapes = {tri};
+        QVERIFY(c.placeItems(items, tri.bounds.center()));
+        c.setTool(ToolType::Select);
+        const auto v = [&] { return c.pageDataAt(0)->shapes.first().vertices; };
+        const QPointF side = (v()[0] + v()[2]) * 0.5;
+        drag(c, side, side); // elegirla
+        const QPointF left = v()[2];
+        drag(c, v()[1], {v()[1].x(), left.y() + 8.0});
+        QCOMPARE(v()[1].y(), left.y());
+        QCOMPARE(v()[2], left);
+        drag(c, v()[0], {left.x() + 7.0, v()[0].y()});
+        QCOMPARE(v()[0].x(), left.x());
+    }
     static qsizetype count(const CanvasWidget& c, ShapeKind kind) {
         const auto& shapes = c.pageDataAt(0)->shapes;
         return std::count_if(shapes.cbegin(), shapes.cend(), [&](const ShapeItem& s) { return s.kind == kind; });

@@ -589,9 +589,11 @@ HomeSidebar::HomeSidebar(QWidget* parent)
     connect(m_updateBtn, &SidebarUpdateButton::downloadClicked, this, &HomeSidebar::updateActionRequested);
     connect(m_updateBtn, &SidebarUpdateButton::restartClicked, this, &HomeSidebar::updateRestartActionRequested);
     head->addWidget(m_updateBtn, 0, Qt::AlignVCenter);
-    m_settingsBtn = new SidebarGearButton(this);
-    connect(m_settingsBtn, &SidebarGearButton::clicked, this, &HomeSidebar::settingsRequested);
-    head->addWidget(m_settingsBtn, 0, Qt::AlignVCenter);
+    if (!calm()) {
+        m_settingsBtn = new SidebarGearButton(this);
+        connect(m_settingsBtn, &SidebarGearButton::clicked, this, &HomeSidebar::settingsRequested);
+        head->addWidget(m_settingsBtn, 0, Qt::AlignVCenter);
+    }
     col->addLayout(head);
 
     // Todo lo de debajo se desplaza junto.
@@ -666,7 +668,12 @@ HomeSidebar::HomeSidebar(QWidget* parent)
     m_draftRow->hide();
     connect(m_draftRow, &SidebarNavRow::clicked, this, &HomeSidebar::continueDraftRequested);
     col->addWidget(m_draftRow);
-    if (calm()) { // sola, abajo
+    if (calm()) {
+        m_settingsRow = new SidebarNavRow(QStringLiteral("gear"), tr("Ajustes"), this);
+        m_settingsRow->setAccessibleName(tr("Ajustes"));
+        connect(m_settingsRow, &SidebarNavRow::clicked, this, &HomeSidebar::settingsRequested);
+        col->addWidget(m_settingsRow);
+        col->addSpacing(4);
         m_trashRow->setFaded(true);
         col->addWidget(m_trashRow);
     }
@@ -875,7 +882,8 @@ void HomeSidebar::applyTheme(const HomePalette& pal, bool dark) {
     m_brandBadge->setDark(dark);
     for (SidebarNavRow* row : {m_docsRow, m_boardsRow, m_notebooksRow, m_pdfsRow, m_favsRow, m_storeRow, m_foldersRow, m_draftRow, m_trashRow})
         row->setDark(dark);
-    m_settingsBtn->setDark(dark);
+    if (m_settingsBtn) m_settingsBtn->setDark(dark);
+    if (m_settingsRow) m_settingsRow->setDark(dark);
     for (SidebarNavRow* row : std::as_const(m_folderRows))
         row->setDark(dark);
     for (SidebarNavRow* row : std::as_const(m_tagRows))

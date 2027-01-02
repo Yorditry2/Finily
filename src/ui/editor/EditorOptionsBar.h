@@ -13,7 +13,8 @@ class EditorShapesPanel;
 
 // Un ajuste que se arrastra en una ventanita: los tres tamaños y, con la barra de pie, todos los deslizadores.
 struct EditorSliderSpec {
-    bool wedge = true; // pista de grosor; si no, de opacidad
+    int steps = 0; // los pasos del grosor; sin ellos, una pista de opacidad
+    int factory = 0; // el paso de fábrica, para marcarlo
     double value = 0.0; // de 0 a 1
     std::function<void(double value, bool finished)> set;
 };
@@ -23,8 +24,6 @@ class EditorOptionsBar : public EditorBar {
     Q_OBJECT
 
 public:
-    static constexpr int kCaseMax = 7;
-
     EditorOptionsBar(CanvasWidget* canvas, EditorShapesPanel* shapes, QWidget* parent = nullptr);
     ~EditorOptionsBar() override;
 
@@ -34,9 +33,8 @@ public:
     void showSliding(); // a medio arrastrar un deslizador
     ToolType tool() const { return m_tool; }
     void usePen(int index);
-    void addPen(const InkPreset& preset);
-    const QVector<InkPreset>& penCase(bool marker) const { return m_case[marker]; }
-    int penInUse(bool marker) const { return m_using[marker]; }
+    void choosePalette(ToolType tool, const QVector<QColor>& palette);
+    const QVector<InkPreset>& pens(bool marker) const { return m_pens[marker]; }
     // Lo que se está usando, para colgar de ahí su ventanita.
     QRect widthRect() const { return itemRect(m_widthKey); }
     QRect colorRect() const { return itemRect(QStringLiteral("color-on")); }
@@ -47,13 +45,12 @@ signals:
     void colorRequested(ToolType tool, const QRect& anchor);
     void selectionColorRequested(const QRect& anchor);
     void sliderRequested(const EditorSliderSpec& spec, const QRect& anchor);
-    void newPenRequested(const QRect& anchor);
     void eraserPanelRequested(const QRect& anchor);
     void handwritingPanelRequested(const QRect& anchor);
     void figuresRequested();
     void fontsRequested(const QRect& anchor);
     void menuRequested(const QRect& anchor, const QVector<EditorDropdownItem>& items, const std::function<void(int)>& picked);
-    void elementSaved();
+    void elementSaved(const QString& path);
     void toolsRequested(const QRect& anchor);
 
 protected:
@@ -67,7 +64,7 @@ private:
     bool m_toolButton = false;
     // Según la herramienta
     Items penItems(bool roomy);
-    Items widthDots();
+    Items widthDots(std::function<void(double width, bool finished)> also = {});
     Items eraserItems(bool roomy);
     Items fillItems(bool roomy);
     Items shapeItems(bool roomy);
@@ -85,8 +82,8 @@ private:
     Items variantItems(ShapeFamily family, int variant);
 
     // Piezas que se repiten
-    Item slider(const QString& key, const QString& tip, bool roomy, bool wedge, double value, std::function<void(double, bool)> set);
-    Item widthSlider(bool roomy, bool broad, double width, std::function<void(double, bool)> set);
+    Item slider(const QString& key, const QString& tip, bool roomy, double value, std::function<void(double, bool)> set);
+    Item widthSlider(bool roomy, bool marker, double width, std::function<void(double, bool)> set);
     Item glyph(const QString& key, const QString& tip, bool on, std::function<void()> tap,
                std::function<void(QPainter&, const QRectF&, const QColor&)> paint);
     Items patterns(std::optional<LinePattern> now);
@@ -101,18 +98,18 @@ private:
     void setSelection(const SelectionStyle& style, bool live = false);
     void pickTextSize(double size);
 
-    void loadCase();
-    void saveCase() const;
-    QTimer* m_saveCase = nullptr; // al arrastrar un deslizador cambia muchas veces: se guarda al parar
+    // Uno de cada tipo; cada uno recuerda su color y sus grosores.
+    void loadPens();
+    void savePens() const;
+    QTimer* m_savePens = nullptr; // al arrastrar un deslizador cambia muchas veces: se guarda al parar
     void rememberPen(); // lo que se cambia en la barra se lo queda el lápiz que se está usando
-    void penMenu(int index, const QRect& anchor);
 
     QPointer<CanvasWidget> m_canvas;
     EditorShapesPanel* m_shapes;
     ToolType m_tool = ToolType::Select;
     QString m_widthKey;
-    std::array<QVector<InkPreset>, 2> m_case; // lápices y resaltadores
-    std::array<int, 2> m_using{0, 0};
+    std::array<QVector<InkPreset>, 2> m_pens; // lápices y resaltadores
+    std::array<int, 2> m_pen{0, 0};
     std::array<QVariantAnimation*, 2> m_liftAnim{}; // el que sube y el que baja
     std::array<int, 2> m_lifting{-1, -1};
     void liftPen(int from, int to);

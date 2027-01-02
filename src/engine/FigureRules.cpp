@@ -308,6 +308,26 @@ double steadyTurn(const ShapeItem& shape, double angle, double step, double pull
         for (qsizetype i = 0; i + (closed ? 0 : 1) < v.size(); ++i)
             if (const QPointF side = v[(i + 1) % v.size()] - v[i]; length(side) > length(longest) + 1e-6)
                 longest = side;
+    // Antes que nada, cualquier lado que quede horizontal o vertical: la base de un isósceles alto no es el más largo.
+    if (shape.kind == ShapeKind::Triangle || (shape.kind == ShapeKind::Polyline && shape.closed && v.size() <= 12)) {
+        constexpr double quarter = std::numbers::pi / 2.0;
+        double turn = angle, off = pull;
+        bool found = false;
+        for (qsizetype i = 0; i < v.size(); ++i) {
+            const QPointF side = v[(i + 1) % v.size()] - v[i];
+            if (length(side) < length(longest) * 0.15)
+                continue;
+            const double at = std::atan2(side.y(), side.x());
+            const double level = std::round((at + angle) / quarter) * quarter - at;
+            if (std::abs(level - angle) <= off) {
+                off = std::abs(level - angle);
+                turn = level;
+                found = true;
+            }
+        }
+        if (found)
+            return turn;
+    }
     const double now = length(longest) > 1e-6 ? std::atan2(longest.y(), longest.x()) : 0.0;
     const double wanted = std::round((now + angle) / step) * step - now;
     return std::abs(wanted - angle) <= pull ? wanted : angle;

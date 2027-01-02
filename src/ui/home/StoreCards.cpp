@@ -2,6 +2,8 @@
 
 #include "core/Utils.h"
 
+#include <QDir>
+#include <QImageReader>
 #include <QPainter>
 #include <QPainterPath>
 
@@ -231,13 +233,15 @@ QString StoreCard::detailText() const {
     if (m_downloading)
         return QStringLiteral("Descargando %1%…").arg(std::max(0, m_progress));
     if (m_installed)
-        return QStringLiteral("Instalado");
+        return m_pack.kind == StorePackKind::Drawings ? QStringLiteral("En Elementos") : QStringLiteral("Instalado");
     if (!m_pack.subtitle.isEmpty())
         return m_pack.subtitle;
     return QStringLiteral("Descargar · %1").arg(formatStoreSize(m_pack.sizeBytes));
 }
 
 void StoreCard::paintTile(QPainter& painter, const QRectF& tile) {
+    if (m_pack.preview.startsWith(QLatin1Char(':')))
+        return paintPieces(painter, tile);
     const bool lying = tabletUi();
     const QSizeF sheet = lying ? kWidePage : kDrawn;
     const qreal scale = std::min(tile.height() * 0.86 / sheet.height(), tile.width() * 0.84 / sheet.width());
@@ -269,6 +273,27 @@ void StoreCard::paintTile(QPainter& painter, const QRectF& tile) {
     else if (key == QLatin1String("quimica")) paintChemistryPack(pen);
     else paintGenericPack(pen);
     painter.restore();
+}
+
+// Cuatro de sus láminas, tal como son.
+void StoreCard::paintPieces(QPainter& painter, const QRectF& tile) {
+    if (m_pieces.isEmpty()) {
+        const QDir dir(m_pack.preview);
+        for (const QString& name : dir.entryList(QDir::Files, QDir::Name).mid(0, 4)) {
+            QImageReader reader(dir.filePath(name));
+            reader.setScaledSize(reader.size().scaled(200, 200, Qt::KeepAspectRatio));
+            m_pieces.append(QPixmap::fromImage(reader.read()));
+        }
+    }
+    const qreal side = std::min(tile.width() * 0.42, tile.height() * 0.42), gap = 8.0;
+    const QPointF corner = tile.center() - QPointF(side + gap / 2.0, side + gap / 2.0 + 2.0 * hoverProgress());
+    painter.setRenderHint(QPainter::SmoothPixmapTransform);
+    for (int i = 0; i < m_pieces.size(); ++i) {
+        const QPixmap& piece = m_pieces.at(i);
+        const QSizeF size = QSizeF(piece.size()).scaled(side, side, Qt::KeepAspectRatio);
+        const QPointF cell = corner + QPointF((i % 2) * (side + gap), (i / 2) * (side + gap));
+        painter.drawPixmap(QRectF(cell + QPointF(side - size.width(), side - size.height()) / 2.0, size), piece, QRectF(piece.rect()));
+    }
 }
 
 } // namespace finily

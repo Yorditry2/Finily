@@ -187,6 +187,57 @@ private slots:
         QVERIFY(foundRight);
     }
 
+    void wideGapsStayInOneLineAndRowsBelowStaySeparate() {
+        // Una "palabra" de cuatro letras de 20 px de alto.
+        const auto word = [](const QString& id, double x, double y) {
+            QVector<Stroke> out;
+            for (int i = 0; i < 4; ++i) {
+                const double l = x + i * 18.0;
+                out.append(makePoly(id + QString::number(i),
+                                    {{l, y}, {l + 12, y}, {l + 12, y + 20}, {l, y + 20}, {l, y}}));
+            }
+            return out;
+        };
+        const auto segment = [](const QVector<Stroke>& strokes) {
+            QSet<QString> ids;
+            for (const Stroke& s : strokes)
+                ids.insert(s.id);
+            return TextOcrEngine::segmentParagraphLines(strokes, ids, false, false, 1.0);
+        };
+
+        // Huecos de cinco alturas y la segunda palabra algo más arriba: un solo renglón.
+        const QVector<Stroke> sentence = word("a", 0, 100) + word("b", 170, 86) + word("c", 340, 100);
+        auto clusters = segment(sentence);
+        QCOMPARE(clusters.size(), 1);
+        QCOMPARE(clusters.first().lines.size(), 1);
+        QCOMPARE(clusters.first().lines.first().strokeIds.size(), 12);
+
+        // Para leerla, los huecos se recortan y la palabra baja con las demás.
+        const QVector<Stroke> tidy =
+            TextOcrEngine::tidyLineStrokes(sentence, clusters.first().lines.first().strokeIds);
+        QCOMPARE(tidy.size(), sentence.size());
+        QVERIFY(tidy.last().bounds.right() < 300.0);
+        QVERIFY(std::abs(tidy[4].bounds.bottom() - tidy[0].bounds.bottom()) < 1.0);
+
+        // Debajo es otro renglón, aunque empiece más a la derecha («ángulo / interior»).
+        clusters = segment(word("a", 0, 100) + word("b", 30, 140));
+        QCOMPARE(clusters.size(), 1);
+        QCOMPARE(clusters.first().lines.size(), 2);
+
+        // Lista apretada: no se pierde ni se mezcla ningún renglón.
+        QVector<Stroke> list;
+        for (int row = 0; row < 8; ++row)
+            list += word(QString::number(row) + u'_', row % 2 * 8.0, row * 30.0);
+        int lines = 0;
+        for (const auto& cluster : segment(list))
+            lines += int(cluster.lines.size());
+        QCOMPARE(lines, 8);
+
+        // Muy lejos, o dos columnas alineadas, siguen siendo textos aparte.
+        QCOMPARE(segment(word("a", 0, 100) + word("b", 400, 100)).size(), 2);
+        QCOMPARE(segment(word("a", 0, 100) + word("b", 190, 100) + word("c", 0, 140) + word("d", 190, 140)).size(), 2);
+    }
+
     void textOcrRejectsDrawingsAndFormulas() {
         // Large closed rectangle (drawing)
         QVector<Stroke> rect = {
@@ -241,6 +292,7 @@ private slots:
             QUrl(QStringLiteral("https://huggingface.co/api/resolve-cache/models/otro-usuario/otro-repo/dict.txt"))));
         QVERIFY(!OcrModelDownloader::isTrustedModelUrl(
             QUrl(QStringLiteral("https://huggingface.co/api/resolve-cache/models/monkt/paddleocr-onnx/../../otro/dict.txt"))));
+        QVERIFY(files.first().directUrl.contains(QStringLiteral("PP-OCRv6_small_rec_onnx")));
         QVERIFY(!OcrModelDownloader::isTrustedModelUrl(
             QUrl(QStringLiteral("http://huggingface.co/monkt/paddleocr-onnx/resolve/main/languages/latin/rec.onnx"))));
         QVERIFY(!OcrModelDownloader::isTrustedModelUrl(
@@ -257,7 +309,7 @@ private slots:
         if (!engine.isRuntimeAvailable(&rtErr))
             QSKIP(qPrintable(QStringLiteral("ONNX Runtime no disponible: %1").arg(rtErr)));
         if (!engine.isModelReady())
-            QSKIP("Modelo latin-ppocrv5 no instalado en defaultModelDir()");
+            QSKIP("Modelo de escritura no instalado en defaultModelDir()");
 
         QString loadErr;
         QVERIFY2(engine.loadModel({}, &loadErr), qPrintable(loadErr));
@@ -430,7 +482,7 @@ private slots:
         if (!engine.isRuntimeAvailable(&rtErr))
             QSKIP(qPrintable(QStringLiteral("ONNX Runtime no disponible: %1").arg(rtErr)));
         if (!engine.isModelReady())
-            QSKIP("Modelo latin-ppocrv5 no instalado en defaultModelDir()");
+            QSKIP("Modelo de escritura no instalado en defaultModelDir()");
 
         auto makeHola = [](double targetSpanH, double strokeSize) {
             const double k = targetSpanH / 36.0;

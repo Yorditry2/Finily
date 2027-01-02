@@ -30,8 +30,8 @@ inline constexpr Tool kTools[] = {
     {"pen", "Lápiz", "P"},                   {"highlighter", "Resaltador", "R"},
     {"eraser", "Borrador", "E"},             {"fill", "Rellenar", "B"},
     {"lasso", "Lazo", "L"},                  {"shape", "Figuras", "F"},
-    {"text", "Texto", "T"},                  {"stickers", "Stickers", "S"},
-    {"formulas", "Fórmulas", "M"},           {"laser", "Puntero láser", "X"},
+    {"text", "Texto", "T"},                  {"stickers", "Elementos", "S"},
+    {"laser", "Puntero láser", "X"},
 };
 inline constexpr int kToolCount = int(std::size(kTools));
 

@@ -68,6 +68,10 @@ public:
 
     void setSectionTitle(const QString& title);
     void setFolderBreadcrumb(const QString& relativePath);
+    void setStorePack(const QString& name); // «‹ Tienda  Geometría»
+    enum class StoreAction { None, Download, Busy, Done };
+    // El botón de la página de un paquete, en lugar del buscador y «Nuevo». `progress`: de 0 a 1.
+    void setStoreAction(StoreAction action, const QString& text = {}, qreal progress = 0.0);
     void setTagTitle(const QString& tagName, const QColor& color);
     // Qué botones tocan en esta vista.
     void setActions(bool trash, bool tag, bool hasItems, bool selecting);
@@ -86,6 +90,7 @@ signals:
     void searchTextChanged(const QString& text);
     void breadcrumbClicked(const QString& relativePath);
     void newRequested();
+    void storeDownloadRequested();
     void searchScopeCleared();
     void searchSubmitted();
     void emptyTrashRequested();
@@ -114,6 +119,8 @@ private:
     HeaderPillButton* m_editTagBtn = nullptr;
     HeaderPillButton* m_selectBtn = nullptr;
     HeaderPillButton* m_newBtn = nullptr;
+    HeaderPillButton* m_storeBtn = nullptr;
+    bool m_inPack = false;
     HeaderPillButton* m_allBtn = nullptr;
     HeaderPillButton* m_doneBtn = nullptr;
 };

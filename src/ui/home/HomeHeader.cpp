@@ -12,6 +12,7 @@
 #include <QLineEdit>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPainterPath>
 #include <QToolButton>
 #include <QWindow>
 
@@ -36,7 +37,7 @@ class HeaderPillButton : public QWidget {
     Q_OBJECT
 
 public:
-    enum Look { Surface, Plain, Accent, Danger };
+    enum Look { Surface, Plain, Accent, Danger, Quiet };
 
     HeaderPillButton(const QString& text, const QString& icon, Look look, QWidget* parent = nullptr, int height = 44)
         : QWidget(parent)
@@ -66,6 +67,12 @@ public:
         m_dark = dark;
         update();
     }
+    void setState(Look look, const QString& icon, qreal progress) { // progress < 0: se puede tocar
+        m_look = look;
+        m_icon = icon;
+        m_progress = progress;
+        setCursor(progress < 0.0 && look == Accent ? Qt::PointingHandCursor : Qt::ArrowCursor);
+    }
 
     QRectF pillRect() const { return QRectF(kPillPadX, kPillPadTop, width() - 2 * kPillPadX, m_pillH); }
 
@@ -91,9 +98,20 @@ protected:
             p.drawRoundedRect(box, r, r);
         } else {
             p.setPen(Qt::NoPen);
-            p.setBrush(m_look == Accent ? (underMouse() ? homePaletteFor(m_dark).accentHover : c.accent)
+            p.setBrush(m_look == Accent ? (underMouse() && m_progress < 0.0 ? homePaletteFor(m_dark).accentHover : c.accent)
                                         : (underMouse() ? c.fill2 : c.fill));
-            p.drawRoundedRect(pr, r, r);
+            if (m_look != Quiet)
+                p.drawRoundedRect(pr, r, r);
+            if (m_progress >= 0.0) { // lo que falta, más claro
+                QPainterPath pill;
+                pill.addRoundedRect(pr, r, r);
+                p.save();
+                p.setClipPath(pill);
+                QColor left = fg;
+                left.setAlphaF(0.34f);
+                p.fillRect(pr.adjusted(pr.width() * std::min(1.0, m_progress), 0.0, 0.0, 0.0), left);
+                p.restore();
+            }
         }
         if (m_text.isEmpty() && !m_icon.isEmpty()) {
             const qreal s = 22.0;
@@ -114,7 +132,7 @@ protected:
     void leaveEvent(QEvent*) override { update(); }
 
     void mouseReleaseEvent(QMouseEvent* event) override {
-        if (event->button() == Qt::LeftButton && pillRect().adjusted(-2, -2, 2, 2).contains(event->position()))
+        if (event->button() == Qt::LeftButton && m_progress < 0.0 && m_look != Quiet && pillRect().adjusted(-2, -2, 2, 2).contains(event->position()))
             emit clicked();
     }
 
@@ -122,6 +140,7 @@ private:
     QString m_text, m_icon;
     QFont m_font;
     Look m_look;
+    qreal m_progress = -1.0;
     int m_pillH = 44;
     bool m_dark = false;
 };
@@ -392,6 +411,8 @@ HomeHeader::HomeHeader(QWidget* parent)
     m_selectBtn = pill(QStringLiteral("Seleccionar"), {}, HeaderPillButton::Surface, &HomeHeader::selectRequested);
     m_selectBtn->hide();
     m_newBtn = pill(QStringLiteral("Nuevo"), QStringLiteral("plus"), HeaderPillButton::Accent, &HomeHeader::newRequested);
+    m_storeBtn = pill(QStringLiteral("Descargar"), {}, HeaderPillButton::Accent, &HomeHeader::storeDownloadRequested);
+    m_storeBtn->hide();
     m_allBtn = pill(QStringLiteral("Todas"), {}, HeaderPillButton::Surface, &HomeHeader::selectAllRequested);
     m_doneBtn = pill(QStringLiteral("Listo"), {}, HeaderPillButton::Accent, &HomeHeader::selectDoneRequested);
 
@@ -480,6 +501,25 @@ void HomeHeader::setFolderBreadcrumb(const QString& relativePath) {
     m_top->setTitle(name);
 }
 
+void HomeHeader::setStorePack(const QString& name) {
+    rebuildCrumbs({QStringLiteral("Tienda")});
+    m_smallTitle->setText(name);
+    m_top->setTitle(name);
+}
+
+void HomeHeader::setStoreAction(StoreAction action, const QString& text, qreal progress) {
+    m_inPack = action != StoreAction::None;
+    m_top->setVisible(!m_inPack);
+    m_storeBtn->setVisible(m_inPack && !text.isEmpty());
+    if (!m_inPack)
+        return;
+    m_newBtn->hide();
+    const bool done = action == StoreAction::Done;
+    m_storeBtn->setState(done ? HeaderPillButton::Quiet : HeaderPillButton::Accent,
+                         done ? QStringLiteral("check") : QString(), action == StoreAction::Busy ? progress : -1.0);
+    m_storeBtn->setText(text);
+}
+
 void HomeHeader::setTagTitle(const QString& tagName, const QColor& color) {
     rebuildCrumbs({});
     m_smallTitle->setText(tagName);
@@ -490,7 +530,7 @@ void HomeHeader::setActions(bool trash, bool tag, bool hasItems, bool selecting)
     m_editTagBtn->setVisible(tag && !selecting);
     m_emptyTrashBtn->setVisible(trash && hasItems && !selecting);
     m_selectBtn->hide();
-    m_newBtn->setVisible(!trash && !selecting);
+    m_newBtn->setVisible(!trash && !selecting && !m_inPack);
     m_allBtn->setVisible(selecting);
     m_doneBtn->setVisible(selecting);
 }
@@ -560,7 +600,7 @@ bool HomeHeader::eventFilter(QObject* watched, QEvent* event) {
 void HomeHeader::applyTheme(const HomePalette& pal, bool dark) {
     m_pal = pal;
     m_dark = dark;
-    for (HeaderPillButton* b : {m_emptyTrashBtn, m_editTagBtn, m_selectBtn, m_newBtn, m_allBtn, m_doneBtn})
+    for (HeaderPillButton* b : {m_emptyTrashBtn, m_editTagBtn, m_selectBtn, m_newBtn, m_storeBtn, m_allBtn, m_doneBtn})
         b->setDark(dark);
     m_smallTitle->ink = pal.text;
     m_smallTitle->update();

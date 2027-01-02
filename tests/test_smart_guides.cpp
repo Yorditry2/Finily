@@ -1,4 +1,5 @@
 #include "TestHelpers.h"
+#include "core/ShapeProtocols.h"
 #include "core/Types.h"
 #include "engine/GeometryEngine.h"
 #include "engine/SmartGuides.h"
@@ -231,6 +232,53 @@ private slots:
         const SnapResult prio = snapPointWithGuides(QPointF(6.0, 0.5), std::nullopt, {smallTri}, {}, 1.0, true);
         QVERIFY(prio.contact);
         QCOMPARE(prio.point, QPointF(0.0, 0.0));
+    }
+
+    void ownSidesStraightenWithoutAlignOption() {
+        SmartGuideOptions opts; // como lo tiene quien apaga «Alinear con lo demás»
+        opts.alignXY = false;
+        auto tri = test::makeShape(ShapeKind::Triangle, {QPointF(80, 0), QPointF(300, 212), QPointF(0, 200)});
+        tri.id = QStringLiteral("tri");
+        tri.shapeVariant = 0;
+        const auto at = [&](const ShapeItem& s, int index, QPointF raw, const QVector<ShapeItem>& all) {
+            return snapDraggedVertex(s, index, raw, std::nullopt, all, 1.0, opts).point;
+        };
+        QCOMPARE(at(tri, 1, {300, 208}, {tri}), QPointF(300, 200)); // base horizontal, por un extremo…
+        QCOMPARE(at(tri, 2, {0, 205}, {tri}), QPointF(0, 212));     // …y por el otro
+        QCOMPARE(at(tri, 0, {1, 20}, {tri}).x(), 0.0);              // lado vertical
+        QCOMPARE(at(tri, 1, {84, 196}, {tri}), QPointF(80, 200));   // horizontal y vertical a la vez
+        QCOMPARE(at(tri, 1, {300, 150}, {tri}), QPointF(300, 150)); // lejos no estorba
+
+        // 90° con el lado vecino, aunque esté inclinado.
+        auto slanted = tri;
+        slanted.vertices = {{100, 100}, {260, 30}, {200, 200}};
+        const QPointF p = at(slanted, 1, {223, -18}, {slanted});
+        QVERIFY(std::abs(QPointF::dotProduct(p - QPointF(100, 100), QPointF(100, 100))) < 1e-6);
+
+        // Su propia marca de ángulo no retiene el vértice donde estaba.
+        auto angle = test::makeShape(ShapeKind::AngleMarker, {QPointF(300, 212), QPointF(280, 211), QPointF(290, 200)});
+        angle.id = QStringLiteral("ang");
+        angle.label = autoVertexAngleLabel();
+        for (int i = 0; i < 3; ++i)
+            angle.attachments.append({i, tri.id, 0, 0.0});
+        QVERIFY(isAutoVertexAngle(angle));
+        QCOMPARE(at(tri, 1, {300, 207}, {tri, angle}), QPointF(300, 200));
+
+        // El primer vértice de un cuadrilátero libre, y por su lado siguiente.
+        auto quad = test::makeShape(ShapeKind::Polyline, {QPointF(0, 8), QPointF(200, 0), QPointF(260, 150), QPointF(-40, 120)});
+        quad.id = QStringLiteral("quad");
+        quad.closed = true;
+        quad.shapeVariant = kFreeQuad;
+        QCOMPARE(at(quad, 0, {0, 5}, {quad}), QPointF(0, 0));
+
+        opts.enabled = false;
+        QCOMPARE(at(tri, 1, {300, 208}, {tri}), QPointF(300, 208));
+    }
+
+    void turningLevelsTheBaseOfATallIsosceles() {
+        constexpr double deg = std::numbers::pi / 180.0;
+        auto tri = test::makeShape(ShapeKind::Triangle, {QPointF(50, 0), QPointF(100, 300), QPointF(0, 300)});
+        QVERIFY(std::abs(steadyTurn(tri, 2.0 * deg, 15.0 * deg, 2.5 * deg)) < 1e-9);
     }
 
     void movingBoxPageCenterAndMargins() {

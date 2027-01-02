@@ -94,14 +94,18 @@ Los demás (`hover`, `soft`, `border`, `text`, `muted`, `icon`, `accent`, `dange
 - **Tema:** solo claro y oscuro, a un clic. No hay opción «Sistema».
 - **Texto marcado:** azul al 24 % en todos los campos; la letra no cambia de color.
 - **Sin sombras (2026-12-26):** lo que flota se separa con un borde fino de 1 px, y las ventanas además con un velo. Ni barras, ni menús, ni arrastre llevan sombra.
-- **Acento:** `accent` (`#3347D6` claro, `#5263EA` oscuro) solo para la acción principal de cada pantalla («Nuevo», «Agregar lápiz»); `accentText` cuando es texto sobre un panel.
+- **Acento:** `accent` (`#3347D6` claro, `#5263EA` oscuro) solo para la acción principal de cada pantalla («Nuevo», «Guardar»); `accentText` cuando es texto sobre un panel.
 - **Dos barras (maqueta 8, 2026-12-26; manda sobre los paneles y cápsulas de §7.3 a §7.7):**
   - **Herramientas** (`EditorToolsBar`), a la izquierda, y **opciones** (`EditorOptionsBar`), abajo. Las dos miden 60 de grueso y se llevan a cualquier borde tirando de su asa.
   - La barra larga enseña lo de la herramienta en uso o, si hay algo elegido, **lo de lo elegido**. Nada flota junto al objeto y nada sale en dos sitios. De pie, las palabras y los deslizadores pasan a iconos.
-  - **Tocar lo que ya está elegido lo cambia** (color y grosor): el primer toque solo elige, el segundo abre el ajuste; tocar un lápiz solo lo elige. «+» hace uno nuevo; clic derecho lo quita. El estuche admite siete y cada lápiz recuerda tipo, color y grosores.
+  - **Tocar lo que ya está elegido lo cambia** (color y grosor): el primer toque solo elige, el segundo abre el ajuste; tocar un lápiz solo lo elige.
+  - **Lápices fijos (2027-01-01):** Pluma, Bolígrafo y Caligrafía; Resaltador y Resaltador recto. Con grosor, color y paleta al lado; cada uno recuerda lo suyo. Teclas 1, 2 y 3.
+  - **Favoritos, archivados (2027-01-01):** el Estuche, la estrella y la ventana para cambiar un lápiz guardado se quitaron «por el momento»: se juntaba un montón de plumones. La copia está fuera del repositorio, en `~/Escritorio/finily-propuesta/estuche-favoritos/`. Lo que ya estaba guardado sigue en los ajustes (`pen/case`). No reintroducir ni reportar como faltante.
+  - **Color:** tocar el color en uso abre el selector (Colores, A tu gusto, Paletas) y lo que se elige lo reemplaza en su sitio de la barra. Sin flechita ni botón aparte: el 2027-01-01 rechazó el panel único con todo a la vista; no rehacerlo. Al cambiar de paleta, cada lápiz toma el color de su mismo sitio. Las paletas que no gustan se quitan con la ✕ de su fila (o clic derecho, o dejándola apretada), con Deshacer; las nuevas vendrán de la Tienda.
+  - **Grosores del 1 al 10 (2027-01-01, `WidthScale.h`):** los tres puntos son tres atajos a una misma escala (el 10 del chico es el 10 del grande), cada paso crece en la misma proporción y ninguno frena a otro. De fábrica 3, 5 y 7 (Caligrafía 4, 6 y 8), marcado con un puntito. Igual en lápices, figuras, resaltador, borrador, láser y lo elegido.
   - **Relleno: solo el bote de pintura.** Ninguna figura se crea ni se edita con relleno.
   - Línea, flecha, flecha doble y cota se convierten entre sí en la barra larga.
-  - **Paneles laterales** (Elementos y Figuras): a la derecha, 372 de ancho, fondo de grupo y tarjetas. Elementos tiene cuatro pestañas (Fórmulas, Stickers, Sellos, Imágenes), un solo buscador para todo y la Tienda, donde se agrega o quita cada paquete. Sigue abierto mientras se ponen cosas en la hoja.
+  - **Paneles laterales** (Elementos y Figuras): a la derecha, 372 de ancho. Figuras, con fondo de grupo y tarjetas. Elementos (carpetas, aprobado el 2027-01-01) es una sola cosa, sin pestañas: una fórmula, un sello y una pegatina hacen lo mismo. Arriba un buscador para todo; debajo el título, «Editar» y «Agregar» (imagen o carpeta); luego una fila por carpeta (con su primera pieza) y, al final, lo que no está en ninguna. Una carpeta puede tener otras dentro (Geometría > Triángulos). Un toque pone la pieza en la hoja. «Editar» marca varias y el pie pasa a Mover, Nombre y Eliminar; clic derecho o mantener hace lo mismo con una. Mover es ir hasta la carpeta y tocar «Mover aquí». Eliminar no pregunta: se puede deshacer en el aviso. Lo elegido en la hoja se guarda con un botón de la barra de abajo. De fábrica solo trae Jardín y Papelería, y se pueden quitar. Lo retirado está en `archive/elementos-v0.7` y `archive/elementos-pestanas-v0.7`. Sigue abierto mientras se ponen cosas en la hoja.
   - **Arriba:** documento, deshacer y rehacer y acciones de la hoja. Las páginas se abren desde «1 de N».
   - Tocar fuera cierra el menú y, si es un trazo, el trazo no se pierde.
   - Con la barra en vertical, el globo de ayuda sale al lado y no tapa el botón siguiente.
@@ -119,14 +123,23 @@ Los demás (`hover`, `soft`, `border`, `text`, `muted`, `icon`, `accent`, `dange
 - **Ajustes desde el Inicio:** la misma ventana, abierta en «Pizarra rápida» (cómo nace «Escribe algo nuevo»).
 - **Láser:** tres tamaños, como los demás. Cada trazo se apaga por su cuenta; empezar otro no borra el anterior.
 - **Imágenes:** recortar se hace sobre la hoja («Listo» o tocar fuera lo aplica, Esc lo deja igual). Sin opacidad ni vectorizar.
-- **Tienda (Inicio, 2026-12-26):** vitrina de plantillas por categorías (`StoreCards.cpp`, una tabla de datos). Aún no descarga nada: cada una dice «Incluida» o «Próximamente».
-- **Inicio:** sin portada grande. «Recientes» es una rejilla de fichas iguales y la primera es «Pizarra nueva».
+- **Tienda (Inicio, 2027-01-01):** una sola, con tres pestañas: Plantillas, Portadas y Elementos. El botón «Tienda» de Elementos abre esta misma, en su pestaña. Nace casi vacía a propósito (otras personas la van a llenar): solo están Jardín y Papelería, que se recuperan sin internet si se quitaron. Un paquete descargado pasa a ser una carpeta de Elementos, con una por tema, y se quita desde allí. Lee `tienda-v2` en GitHub (la 0.7.0 y anteriores siguen con `tienda-v1`; no mezclarlas). Diseño aprobado de las tarjetas y de cada paquete abierto: `~/Escritorio/finily-propuesta/tienda-nueva.html`. Por ahora solo sabe instalar plantillas y dibujos; falta lo demás.
+- **Un paquete de la Tienda (2027-01-01):** un toque lo abre, no lo descarga. Se ve todo lo que trae, con un título por subcarpeta, en un solo recuadro; tocar piezas las marca y el botón pasa de «Descargar todo» a «Descargar 3». Sin «Elegir todo» ni más botones: pidió no ser maximalista. La descarga se ve en el propio botón (avance real → «En Elementos»); el aviso de abajo sale solo si ya se fue de la página, y únicamente al terminar o al fallar (con «Reintentar»).
+- **Inicio:** sin portada grande. «Recientes» es una rejilla de fichas iguales y la primera, con cualquier orden, es «Escribe algo nuevo» (Nota rápida).
 - **Carpetas 2 tonos (SVG Bézier con icono fino centrado):**
   - **Rosa:** cuerpo `#F2A4B9 → #E78FA8` / solapa `#D57892` (claro) · `#DC89A1` (oscuro).
   - **Arena:** cuerpo `#EDD1B8 → #E1C0A2` / solapa `#CCA887` (claro) · `#D9B694` (oscuro).
   - **Salvia:** cuerpo `#A6CEBB → #92BFA9` / solapa `#77A38E` (claro) · `#82B9A1` (oscuro).
 
 ---
+
+### Revisión de escritorio del 1 de enero de 2027
+
+- En Inicio, Ajustes ocupa una fila sobre Papelera. La biblioteca vacía permite abrir una nota rápida directamente. Saltar cierra la bienvenida.
+- Apariencia presenta la posición y tamaño de las barras con una miniatura. Los controles de tamaño, atenuación y pestañas se ajustan en la misma pantalla. Páginas y zoom recuperan su fondo cuando salen de la franja fija.
+- Cada botón de tableta tiene una fila con su acción. El espacio de prueba permite comparar el mismo trazo al cambiar el suavizado.
+- La punta de los lápices mira al lienzo en cada borde.
+- Figuras agrupa las frecuentes en una fila y ordena las planas por familia. Nota rápida recuerda el formato del cuaderno y conserva los estilos por modalidad. Atajos permite deshacer el último cambio mientras la ventana siga abierta.
 
 ## 5. Estado y Especificación por Pantalla / Flujo
 
@@ -143,7 +156,7 @@ Los demás (`hover`, `soft`, `border`, `text`, `muted`, `icon`, `accent`, `dange
 | **Inicio — `⚙ Ajustes` básicos** | Etapa 1 | **APROBADO** (`10`) | Apariencia, Inicio, Lápiz y tableta, Almacenamiento, Actualizaciones; avanzado «próximamente» |
 | **Ajustes › Lápiz y tableta** | 1 ene 2027 | **APROBADO** | Números en vez de dibujos (cada tableta es distinta), botón apretado en azul, acción en un menú corto; sin ajuste de presión |
 | **Ajustes › Apariencia, Guías y Puntero** | 1 ene 2027 | **APROBADO** | Sin notas bajo las opciones; barras flotantes o fijas en PC; apoyar en otra figura es sí/no y luego la fuerza; sin imán a 45° (queda con Mayús); puntero por herramienta y «Agregar» |
-| **Ajustes › Nota rápida, Marca de agua, Atajos y Avanzado** | 1 ene 2027 | **APROBADO** | Papel y Hoja en su propia página, separación en mm solo en Cuaderno, color propio; la marca (texto o imagen) se mueve, agranda y gira con la mano sobre la muestra; «Más de las barras» guarda lo secundario |
+| **Ajustes › Nota rápida, Marca de agua, Atajos y Avanzado** | 1 ene 2027 | **APROBADO** | Papel y Hoja en su propia página, separación en mm solo en Cuaderno, color propio; Marca de agua abre con las marcas guardadas (se toca una y queda puesta; se guardan solas), «Editar» tiene la muestra que se mueve, agranda y gira con la mano, y «Dónde se ve» tres sí/no: mi hoja, ventana de alumnos y al exportar; «Más de las barras» guarda lo secundario |
 | **Inicio — Animaciones** | Etapa 3 | **APROBADO** | `11-animaciones-inicio.html`: 3 duraciones (120/200/320 ms), 3 curvas (salida/entrada/muelle), vidrio discreto |
 | **Editor — barra superior, iconos y menú de pluma** | Etapas 1 y 2 | **APROBADO PARA IMPLEMENTAR** (2026-11-27) | Ver §7. Resto del editor (radial, otros popovers) pendiente |
 
@@ -464,7 +477,7 @@ Decisiones de interfaz vigentes:
 
 Pendiente de rediseño: grosor con puntos fijos en todas las herramientas, variantes de cuadriláteros/triángulos agrupadas en un icono desplegable, paletas de color editables (sin rueda arcoíris).
 - Grosor (todas las herramientas y cápsulas): 3 puntos configurables en `EditorWedgeSlider`. Toque = elegir; toque sobre el punto activo = slider en el mismo sitio para ajustarlo; se guarda en `widthPresets/<herramienta>/<0..2>` (pen por punta, highlighter, eraser, shape, selection).
-- Variantes de figura (cuadriláteros/triángulos/polígonos): un botón con la variante actual que se despliega en iconos; «Ángulos» solo icono. Grosor de figuras: slider continuo (barra superior y cápsula). Colores: 5 editables (toque en el activo abre el selector) y paletas Claros/Oscuros/Pasteles/Mía en el selector (`palettes/custom`).
+- Variantes de figura (cuadriláteros/triángulos/polígonos): un botón con la variante actual que se despliega en iconos; «Ángulos» solo icono. Colores: 5 editables (toque en el activo abre el selector) y paletas Claros/Oscuros/Pasteles/Mía en el selector (`palettes/custom`).
 - Selector de color (modo herramienta): arriba los 5 colores de la barra (el que se edita, con aro), hex a la derecha; pestañas Tonos (rejilla 8×5) · Paletas (Para fondo claro/oscuro, Pastel, Sobrio, Mi paleta + guardar) · Personalizado (cuadro SV + matiz). Un toque en un tono reemplaza el color marcado.
 - Cuadriláteros (cápsula + panel): rectángulo, cuadrado, rombo, paralelogramo, trapecio isósceles, trapecio rectángulo (nuevo, variante 5 ya existía en el motor), trapezoide. Pendiente fase A: un solo "cuadrilátero" con restricciones (paralelos / lados iguales / ángulos rectos) y nombre automático.
 - Panel Fondo/Hoja: secciones Color (6 fijos con nombre: Blanco, Crema, Gris, Pizarra, Azul, Negro = fondos de los temas + "Otro" con +) y Patrón (3 columnas, nombres completos). Sin arcoíris; los colores oscuros llevan borde visible.

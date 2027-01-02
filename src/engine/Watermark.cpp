@@ -8,6 +8,9 @@
 #include <QFontMetricsF>
 #include <QImage>
 #include <QImageReader>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QMutex>
 #include <QPaintEngine>
 #include <QPainter>
@@ -19,7 +22,6 @@
 #include <cmath>
 #include <numbers>
 #include <optional>
-#include <utility>
 
 namespace finily {
 
@@ -28,7 +30,15 @@ namespace {
 constexpr int kImageSide = 1000;
 
 QMutex s_lock;
-std::optional<Watermark> s_mark;
+
+struct Saved {
+    bool on = false;
+    QVector<Watermark> marks;
+    int current = 0;
+    std::array<bool, 3> shown = {true, true, true}; // por WatermarkPlace
+};
+std::optional<Saved> s_saved;
+constexpr std::array<const char*, 3> kShownKeys = {"watermark/onSheet", "watermark/onAudience", "watermark/onExport"};
 
 QString imagePath(qint64 stamp) {
     return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/marca/%1.png").arg(stamp);
@@ -89,92 +99,204 @@ QImage fittedImage(const QPainter& p, const QImage& image, const QSizeF& size) {
     const QSize pixels = (size * scale).toSize().expandedTo({1, 1});
     if (pixels.width() >= image.width())
         return image;
-    thread_local struct { qint64 key = 0; QSize size; QImage image; } last;
-    if (last.key != image.cacheKey() || last.size != pixels)
-        last = {image.cacheKey(), pixels, image.scaled(pixels, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)};
-    return last.image;
+    // Dos: la hoja del profesor y la ventana de alumnos la piden a la vez, cada una a su tamaño.
+    struct Fitted { qint64 key = 0; QSize size; QImage image; };
+    thread_local std::array<Fitted, 2> last;
+    if (last[0].key != image.cacheKey() || last[0].size != pixels)
+        std::swap(last[0], last[1]);
+    if (last[0].key != image.cacheKey() || last[0].size != pixels)
+        last[0] = {image.cacheKey(), pixels, image.scaled(pixels, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)};
+    return last[0].image;
+}
+
+QJsonObject toJson(const Watermark& m) {
+    return {{"text", m.text}, {"repeated", m.repeated}, {"x", m.x}, {"y", m.y}, {"size", m.size}, {"angle", m.angle},
+            {"opacity", m.opacity}, {"font", m.font}, {"color", m.color.isValid() ? m.color.name() : QString()},
+            {"useImage", m.useImage}, {"image", m.image}, {"dropWhite", m.dropWhite}};
+}
+
+Watermark fromJson(const QJsonObject& o) {
+    Watermark m;
+    m.text = o["text"].toString();
+    m.repeated = o["repeated"].toBool();
+    m.x = std::clamp(o["x"].toDouble(1.0), 0.0, 1.0);
+    m.y = std::clamp(o["y"].toDouble(1.0), 0.0, 1.0);
+    m.size = std::clamp(o["size"].toInt(100), Watermark::kMinSize, Watermark::kMaxSize);
+    m.angle = o["angle"].toInt() % 360;
+    m.opacity = std::clamp(o["opacity"].toInt(Watermark::kOpacity), Watermark::kMinOpacity, 100);
+    m.font = std::max(0, o["font"].toInt());
+    m.color = QColor(o["color"].toString());
+    m.useImage = o["useImage"].toBool();
+    m.image = o["image"].toInteger();
+    m.dropWhite = o["dropWhite"].toBool(true);
+    if (m.image && !QFile::exists(imagePath(m.image)))
+        m.image = 0;
+    return m;
+}
+
+// Hasta la 0.7.0 había una sola, con su texto y su imagen a la vez: cada cosa pasa a ser una marca.
+void readSingle(Saved& saved, QSettings& s) {
+    QJsonObject o;
+    for (const char* key : {"text", "color"})
+        o[QLatin1String(key)] = s.value(QStringLiteral("watermark/") + QLatin1String(key)).toString();
+    for (const char* key : {"x", "y", "size", "angle", "opacity", "font", "image"})
+        if (const QVariant v = s.value(QStringLiteral("watermark/") + QLatin1String(key)); v.isValid())
+            o[QLatin1String(key)] = v.toDouble();
+    // Y antes de eso, solo esquina o toda la hoja, con tres fuerzas.
+    const bool repeated = s.value(QStringLiteral("watermark/repeated"), s.value(QStringLiteral("watermark/place"), 0).toInt() == 1).toBool();
+    const size_t strength = size_t(std::clamp(s.value(QStringLiteral("watermark/strength"), 1).toInt(), 0, 2));
+    o["repeated"] = repeated;
+    if (!o.contains("angle"))
+        o["angle"] = repeated ? Watermark::kRepeatedAngle : 0;
+    if (!o.contains("opacity"))
+        o["opacity"] = (repeated ? std::array{5, 9, 16} : std::array{28, 45, 75})[strength];
+    o["dropWhite"] = s.value(QStringLiteral("watermark/dropWhite"), true).toBool();
+    const bool usesImage = s.value(QStringLiteral("watermark/useImage"), false).toBool();
+    for (const bool image : {usesImage, !usesImage}) { // primero, la que estaba puesta
+        Watermark m = fromJson(o);
+        m.useImage = image;
+        if (image)
+            m.text.clear();
+        else
+            m.image = 0;
+        if (!m.isEmpty())
+            saved.marks.append(m);
+    }
+}
+
+// Las imágenes de marcas eliminadas se borran al volver a abrir: mientras tanto se puede deshacer.
+void dropUnusedImages(const Saved& saved) {
+    const QDir dir(QFileInfo(imagePath(0)).absolutePath());
+    for (const QFileInfo& file : dir.entryInfoList({QStringLiteral("*.png")}, QDir::Files))
+        if (std::none_of(saved.marks.cbegin(), saved.marks.cend(), [&](const Watermark& m) { return m.image && QString::number(m.image) == file.baseName(); }))
+            QFile::remove(file.filePath());
+}
+
+Saved& saved() { // con s_lock puesto
+    if (s_saved)
+        return *s_saved;
+    Saved& out = s_saved.emplace();
+    const auto s = appSettings();
+    out.on = s->value(QStringLiteral("watermark/on"), false).toBool();
+    for (size_t i = 0; i < kShownKeys.size(); ++i)
+        out.shown[i] = s->value(QLatin1String(kShownKeys[i]), true).toBool();
+    const QString list = s->value(QStringLiteral("watermark/saved")).toString();
+    if (list.isEmpty()) {
+        readSingle(out, *s);
+        return out;
+    }
+    const QJsonDocument json = QJsonDocument::fromJson(list.toUtf8());
+    for (const QJsonValue& v : json.array())
+        if (const Watermark m = fromJson(v.toObject()); !m.isEmpty())
+            out.marks.append(m);
+    out.current = std::clamp(s->value(QStringLiteral("watermark/current"), 0).toInt(), 0, std::max(0, int(out.marks.size()) - 1));
+    if (json.isArray())
+        dropUnusedImages(out);
+    return out;
+}
+
+void store() {
+    const Saved& now = saved();
+    QJsonArray list;
+    for (const Watermark& m : now.marks)
+        list.append(toJson(m));
+    const auto s = appSettings();
+    s->setValue(QStringLiteral("watermark/on"), now.on);
+    s->setValue(QStringLiteral("watermark/saved"), QString::fromUtf8(QJsonDocument(list).toJson(QJsonDocument::Compact)));
+    s->setValue(QStringLiteral("watermark/current"), now.current);
 }
 
 } // namespace
 
 Watermark watermark() {
     const QMutexLocker lock(&s_lock);
-    if (!s_mark) {
-        const auto s = appSettings();
-        const auto value = [&](const char* key, const QVariant& fallback) { return s->value(QStringLiteral("watermark/") + QLatin1String(key), fallback); };
-        // Antes solo había esquina o toda la hoja, con tres fuerzas.
-        const size_t strength = size_t(std::clamp(value("strength", 1).toInt(), 0, 2));
-        Watermark m;
-        m.on = value("on", false).toBool();
-        m.text = value("text", QString()).toString();
-        m.repeated = value("repeated", value("place", 0).toInt() == 1).toBool();
-        m.x = std::clamp(value("x", 1.0).toDouble(), 0.0, 1.0);
-        m.y = std::clamp(value("y", 1.0).toDouble(), 0.0, 1.0);
-        m.size = std::clamp(value("size", 100).toInt(), Watermark::kMinSize, Watermark::kMaxSize);
-        m.angle = value("angle", m.repeated ? Watermark::kRepeatedAngle : 0).toInt() % 360;
-        m.opacity = std::clamp(value("opacity", (m.repeated ? std::array{5, 9, 16} : std::array{28, 45, 75})[strength]).toInt(),
-                               Watermark::kMinOpacity, 100);
-        m.font = std::max(0, value("font", 0).toInt());
-        m.color = QColor(value("color", QString()).toString());
-        m.useImage = value("useImage", false).toBool();
-        m.image = value("image", 0).toLongLong();
-        m.dropWhite = value("dropWhite", true).toBool();
-        if (m.image && !QFile::exists(imagePath(m.image)))
-            m.image = 0;
-        s_mark = m;
-    }
-    return *s_mark;
+    const Saved& now = saved();
+    Watermark mark = now.marks.value(now.current);
+    mark.on = now.on;
+    return mark;
 }
 
-void setWatermark(const Watermark& mark, bool store) {
+Watermark watermark(WatermarkPlace place) {
+    Watermark mark = watermark();
+    mark.on = mark.on && watermarkShown(place);
+    return mark;
+}
+
+bool watermarkShown(WatermarkPlace place) {
     const QMutexLocker lock(&s_lock);
-    s_mark = mark;
-    if (!store)
-        return;
-    const auto s = appSettings();
-    const auto save = [&](const char* key, const QVariant& v) { s->setValue(QStringLiteral("watermark/") + QLatin1String(key), v); };
-    save("on", mark.on);
-    save("text", mark.text);
-    save("repeated", mark.repeated);
-    save("x", mark.x);
-    save("y", mark.y);
-    save("size", mark.size);
-    save("angle", mark.angle);
-    save("opacity", mark.opacity);
-    save("font", mark.font);
-    save("color", mark.color.isValid() ? mark.color.name() : QString());
-    save("useImage", mark.useImage);
-    save("image", mark.image);
-    save("dropWhite", mark.dropWhite);
+    return saved().shown[size_t(place)];
 }
 
-bool setWatermarkImage(const QString& path) {
+void setWatermarkShown(WatermarkPlace place, bool shown) {
+    const QMutexLocker lock(&s_lock);
+    saved().shown[size_t(place)] = shown;
+    appSettings()->setValue(QLatin1String(kShownKeys[size_t(place)]), shown);
+}
+
+void setWatermark(const Watermark& mark, bool keep) {
+    const QMutexLocker lock(&s_lock);
+    Saved& now = saved();
+    now.on = mark.on;
+    if (!now.marks.isEmpty())
+        now.marks[now.current] = mark;
+    else if (!mark.isEmpty())
+        now.marks.append(mark);
+    if (keep)
+        store();
+}
+
+QVector<Watermark> savedWatermarks() {
+    const QMutexLocker lock(&s_lock);
+    return saved().marks;
+}
+
+int currentWatermark() {
+    const QMutexLocker lock(&s_lock);
+    return saved().marks.isEmpty() ? -1 : saved().current;
+}
+
+void chooseWatermark(int index) {
+    const QMutexLocker lock(&s_lock);
+    if (index < 0 || index >= saved().marks.size())
+        return;
+    saved().current = index;
+    store();
+}
+
+void insertWatermark(int index, const Watermark& mark) {
+    const QMutexLocker lock(&s_lock);
+    Saved& now = saved();
+    now.current = std::clamp(index, 0, int(now.marks.size()));
+    now.marks.insert(now.current, mark);
+    store();
+}
+
+void removeWatermark(int index) {
+    const QMutexLocker lock(&s_lock);
+    Saved& now = saved();
+    if (index < 0 || index >= now.marks.size())
+        return;
+    now.marks.removeAt(index);
+    if (now.current >= index)
+        now.current = std::max(0, now.current - 1);
+    store();
+}
+
+qint64 storeWatermarkImage(const QString& path) {
     QImageReader reader(path);
     reader.setAutoTransform(true);
     if (reader.format().startsWith("svg") && reader.size().isValid())
         reader.setScaledSize(reader.size().scaled(kImageSide, kImageSide, Qt::KeepAspectRatio));
     QImage image = reader.read();
     if (image.isNull())
-        return false;
+        return 0;
     if (std::max(image.width(), image.height()) > kImageSide)
         image = image.scaled(kImageSide, kImageSide, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-    Watermark mark = watermark();
-    const qint64 before = mark.image;
-    mark.image = std::max(before + 1, QDateTime::currentMSecsSinceEpoch()); // otro nombre: nadie se queda con la de antes
-    const QString to = imagePath(mark.image);
-    if (!QDir().mkpath(QFileInfo(to).absolutePath()) || !image.save(to, "PNG"))
-        return false;
-    mark.useImage = true;
-    setWatermark(mark);
-    if (before)
-        QFile::remove(imagePath(before));
-    return true;
-}
-
-void removeWatermarkImage() {
-    Watermark mark = watermark();
-    QFile::remove(imagePath(std::exchange(mark.image, 0)));
-    setWatermark(mark);
+    qint64 stamp = QDateTime::currentMSecsSinceEpoch();
+    while (QFile::exists(imagePath(stamp)))
+        ++stamp;
+    const QString to = imagePath(stamp);
+    return QDir().mkpath(QFileInfo(to).absolutePath()) && image.save(to, "PNG") ? stamp : 0;
 }
 
 QImage watermarkImage(const Watermark& mark) { return mark.image ? loadedImage(mark).image : QImage(); }

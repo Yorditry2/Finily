@@ -8,6 +8,10 @@
 #include <QColor>
 #include <QVector>
 
+#include <functional>
+
+class QTimer;
+
 namespace finily {
 
 // Selector de color: Colores (rejilla lista para usar), A tu gusto (tono, viveza, claridad y código,
@@ -24,11 +28,11 @@ public:
     // Modo herramienta: añade la pestaña Paletas, que compara con los colores de la barra.
     void setPaletteMode(bool on, const QVector<QColor>& barColors = {});
     void setDropperVisible(bool on);
-    void setEmbedded() { m_embedded = true; } // dentro de otra ventanita: sin fondo propio
     void setBarColors(const QVector<QColor>& colors); // los de la barra cambiaron con el panel abierto
 
 signals:
     void paletteChosen(const QVector<QColor>& colors);
+    void paletteRemoved(const QString& name, const std::function<void()>& undo);
     void colorPicked(const QColor& color, bool live); // live: todavía arrastrando
     void dropperRequested();
     void finished(); // ya se eligió con un solo toque: no queda nada más que hacer aquí
@@ -49,8 +53,10 @@ private:
     QRectF paletteRowRect(int index) const;
     QRectF barRect(int index) const; // 0 = tono, 1 = viveza, 2 = claridad
     int hitAt(const QPointF& pos) const; // casilla, fila o deslizador según la pestaña
-    int paletteCount() const;
-    QVector<QColor> paletteColors(int index) const;
+    QRectF removeRect(int index) const; // la ✕ de su fila
+    int paletteCount() const { return int(m_palettes.size()); }
+    void loadPalettes();
+    void removePalette(int index);
     void dragBar(qreal x);
     void pickColor(const QColor& c, bool commit);
 
@@ -63,11 +69,16 @@ private:
     EditorSegControl* m_seg = nullptr;
     EditorLineEdit* m_hexEdit = nullptr;
     EditorIconButton* m_dropper = nullptr;
-    bool m_embedded = false;
     bool m_canCopy = true;
     bool m_paletteMode = false;
     QVector<QColor> m_barColors;
-    QVector<QColor> m_userPalette;
+    struct Palette {
+        QString name; // vacío: la propia
+        QVector<QColor> colors;
+    };
+    QVector<Palette> m_palettes;
+    bool m_overRemove = false;
+    QTimer* m_hold = nullptr; // dejar apretada una fila también la quita
     LiveSlide m_live;
 };
 

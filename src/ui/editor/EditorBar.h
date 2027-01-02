@@ -76,6 +76,7 @@ protected:
         std::function<void(const QRect& anchor)> menu;          // clic derecho
         std::function<void(double value, bool finished)> slide; // de 0 a 1
         double value = 0.0;
+        int steps = 0; // con pasos: los puntos y el número los pinta la barra
         bool on = false;
         bool newGroup = false; // delante va una rayita
         bool repeats = false;  // dejándolo pulsado sigue

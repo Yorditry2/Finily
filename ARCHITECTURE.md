@@ -13,7 +13,9 @@
      - `LassoEngine.{h,cpp}` — Selección por lazo libre o rectangular, transformación afín y nivelación/ordenado de escritura.
      - `PdfEngine.{h,cpp}` — Importación de PDF y exportación vectorial con `Qt6::Pdf`.
      - `DocumentSerializer.{h,cpp}` — Persistencia `.finily` v1–v5, lectura rápida de metadatos y caché de portadas con bloqueo seguro entre hilos.
-     - `StickerLibrary.{h,cpp}`, `StickerCatalogInternal.h`, `StickerCatalogGeometry.cpp`, `StickerCatalogScience.cpp` — Catálogo modular de stickers geométricos/científicos y biblioteca de usuario.
+     - `ElementsLibrary.{h,cpp}` — Elementos: la carpeta `elementos/` del disco (crear, mover, renombrar, eliminar, buscar y dibujar sus piezas).
+     - `StickerLibrary.{h,cpp}` — Lee los dibujos vectoriales de un paquete de la Tienda.
+     - `StoreCatalog.{h,cpp}` — Catálogo y descargas. Un paquete de Elementos se trae al abrirlo (`openPack`), se guarda en `store/vistos` comprobado por SHA-256 y de ahí pasan a Elementos las piezas elegidas (`addPieces`) o todas (`downloadPack`). La página es `src/ui/home/StorePackView`.
      - `UpdateManager.{h,cpp}` — Verificación HTTPS restringida a orígenes confiables, comparación SemVer y descarga verificada por SHA-256.
    - `src/ui/` (Qt Widgets):
      - `MainWindow.{h,cpp}` y `HomeScreen.{h,cpp}` — Ventana principal con `QStackedWidget` (biblioteca y editor con pestañas), sincronización de renombrado/borrado y guardado seguro al salir.

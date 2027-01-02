@@ -11,6 +11,9 @@
 #include <QVector>
 #include <QWidget>
 
+#include <optional>
+#include <utility>
+
 namespace finily {
 
 class CanvasWidget;
@@ -68,6 +71,9 @@ private:
     void openChoices(const QString& id);
     void placeBack();
     void changeWatermark(const Watermark& mark, bool store = true);
+    void openNewMark(); // menú: de texto o de imagen
+    void leaveMark(); // una que quedó vacía no se guarda
+    qint64 pickMarkImage(); // 0 si no se eligió ninguna
     void dragMark(const QPointF& at, EditorForm::DragPhase phase);
     void paintMark(QPainter& p, const QRectF& r, QPixmap& page, const EditorPalette& pal) const;
     void addPointer(int tool);
@@ -83,6 +89,7 @@ private:
         double spinSide = -1.0;
     };
     MarkDrag m_markDrag;
+    std::optional<std::pair<int, Watermark>> m_removedMark; // se puede traer de vuelta mientras siga abierta
 
     QPointer<CanvasWidget> m_canvas;
     bool m_atHome = false;
@@ -95,6 +102,8 @@ private:
     int m_ownPointer = -1; // el que se está editando
     int m_padButtons = 0; // los que se sabe que tiene la tableta
     Qt::MouseButtons m_penButtons; // los del lápiz que siguen apretados
+    QStringList m_previousKeys;
+    QVector<QPointF> m_samplePoints;
     int m_captureTool = -1; // herramienta que espera su tecla nueva
     SettingsNav* m_nav = nullptr;
     EditorForm* m_form = nullptr;

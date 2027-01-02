@@ -2,25 +2,14 @@
 
 #include "core/ShapeProtocols.h"
 #include "core/Utils.h"
-#include "engine/GeometryEngine.h"
 #include "engine/DocumentSerializer.h"
+#include "engine/GeometryEngine.h"
 #include "engine/InkEngine.h"
-#include "engine/StickerCatalog.h"
-#include "engine/StoreCatalog.h"
 
-#include <QDateTime>
-#include <QDir>
-#include <QFile>
-#include <QFileInfo>
 #include <QFontMetricsF>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QMutex>
-#include <QMutexLocker>
-#include <QPainter>
-#include <QSaveFile>
-#include <QStandardPaths>
 
 #include <algorithm>
 #include <cmath>
@@ -29,13 +18,11 @@
 namespace finily {
 namespace {
 
-QColor resolveSemanticColor(const QColor& c, const ThemeConfig& theme, bool isCustom) {
-    if (isCustom)
-        return c;
+QColor resolveSemanticColor(const QColor& c, const ThemeConfig& theme) {
     const QString hex = c.name(QColor::HexRgb).toLower();
     QColor mapped = c;
     if (hex == QLatin1String("#f8fafc")) {
-        mapped = theme.isDark ? QColor(QStringLiteral("#f1f5f9")) : QColor(QStringLiteral("#1e293b"));
+        mapped = theme.isDark ? QColor(QStringLiteral("#f1f5f9")) : QColor(QStringLiteral("#18181b"));
     } else if (hex == QLatin1String("#38bdf8")) {
         mapped = theme.isDark ? QColor(QStringLiteral("#38bdf8")) : QColor(QStringLiteral("#0284c7"));
     } else if (hex == QLatin1String("#facc15")) {
@@ -63,55 +50,6 @@ TextItem makeBannerText(const QString& text,
     item.pos = QPointF(centerX - metrics.horizontalAdvance(text) * 0.5, posY);
     item.bounds = textBounds(item);
     return item;
-}
-
-QVector<StickerTemplate> buildBuiltinTemplates() {
-    QVector<StickerTemplate> list;
-    appendPhysicsStickers(list);
-    return list;
-}
-
-const QVector<StickerTemplate>& builtinTemplates() {
-    static const QVector<StickerTemplate> builtins = buildBuiltinTemplates();
-    return builtins;
-}
-
-// ---------------------------------------------------------------------------
-// Persistencia JSON de stickers personalizados (stickers.json)
-// ---------------------------------------------------------------------------
-QString customStickersFilePath() {
-    return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
-        + QStringLiteral("/stickers.json");
-}
-
-QJsonObject serializeStroke(const Stroke& s) {
-    QJsonObject o;
-    o[QStringLiteral("tool")] = static_cast<int>(s.tool);
-    o[QStringLiteral("color")] = s.color.name(QColor::HexArgb);
-    o[QStringLiteral("size")] = s.size;
-    o[QStringLiteral("opacity")] = s.opacity;
-    o[QStringLiteral("linePattern")] = static_cast<int>(s.linePattern);
-    o[QStringLiteral("pressureProfile")] = static_cast<int>(s.pressureProfile);
-    if (s.pressureProfile == PressureProfile::Custom)
-        o[QStringLiteral("pressureCurve")] = pressureCurveToJson(s.pressureCurve);
-    o[QStringLiteral("pressureSensitivity")] = s.pressureSensitivity;
-    o[QStringLiteral("hasHardwarePressure")] = s.hasHardwarePressure;
-    o[QStringLiteral("tipStyle")] = s.tipStyle;
-    if (s.fluid)
-        o[QStringLiteral("fluid")] = true;
-    QJsonArray pts;
-    for (const auto& p : s.points) {
-        QJsonArray pa;
-        pa.append(p.x);
-        pa.append(p.y);
-        pa.append(p.pressure);
-        pa.append(static_cast<double>(p.timestampMs));
-        pa.append(p.tiltX);
-        pa.append(p.tiltY);
-        pts.append(pa);
-    }
-    o[QStringLiteral("points")] = pts;
-    return o;
 }
 
 Stroke deserializeStroke(const QJsonObject& o) {
@@ -186,46 +124,6 @@ Stroke deserializeStroke(const QJsonObject& o) {
     return s;
 }
 
-QJsonObject serializeShape(const ShapeItem& sh) {
-    QJsonObject o;
-    o[QStringLiteral("kind")] = static_cast<int>(sh.kind);
-    o[QStringLiteral("color")] = sh.color.name(QColor::HexArgb);
-    o[QStringLiteral("size")] = sh.size;
-    o[QStringLiteral("opacity")] = sh.opacity;
-    o[QStringLiteral("linePattern")] = static_cast<int>(sh.linePattern);
-    o[QStringLiteral("lineEnding")] = static_cast<int>(sh.lineEnding);
-    o[QStringLiteral("label")] = sh.label;
-    o[QStringLiteral("closed")] = sh.closed;
-    o[QStringLiteral("shadePattern")] = static_cast<int>(sh.shadePattern);
-    if (sh.shadeLayer > 0)
-        o[QStringLiteral("shadeLayer")] = sh.shadeLayer;
-    if (!sh.shadeBoundary.isEmpty()) {
-        QJsonObject boundary;
-        for (auto it = sh.shadeBoundary.cbegin(); it != sh.shadeBoundary.cend(); ++it)
-            boundary.insert(it.key(), it.value());
-        o[QStringLiteral("shadeBoundary")] = boundary;
-        o[QStringLiteral("shadeVisible")] = sh.shadeVisible;
-    }
-    if (!sh.shadeBoundary.isEmpty() || !sh.shadeProbe.isNull())
-        o[QStringLiteral("shadeProbe")] = QJsonArray{sh.shadeProbe.x(), sh.shadeProbe.y()};
-    o[QStringLiteral("solidKind")] = sh.solidKind;
-    QJsonArray verts;
-    for (const auto& p : sh.vertices) {
-        QJsonArray pa;
-        pa.append(p.x());
-        pa.append(p.y());
-        verts.append(pa);
-    }
-    o[QStringLiteral("vertices")] = verts;
-    if (!sh.shadeContourStarts.isEmpty()) {
-        QJsonArray cs;
-        for (int idx : sh.shadeContourStarts)
-            cs.append(idx);
-        o[QStringLiteral("shadeContourStarts")] = cs;
-    }
-    return o;
-}
-
 ShapeItem deserializeShape(const QJsonObject& o) {
     ShapeItem sh;
     const int rawKind = o[QStringLiteral("kind")].toInt(0);
@@ -286,16 +184,6 @@ ShapeItem deserializeShape(const QJsonObject& o) {
     return sh;
 }
 
-QJsonObject serializeText(const TextItem& t) {
-    QJsonObject o;
-    o[QStringLiteral("x")] = t.pos.x();
-    o[QStringLiteral("y")] = t.pos.y();
-    o[QStringLiteral("text")] = t.text;
-    o[QStringLiteral("color")] = t.color.name(QColor::HexArgb);
-    o[QStringLiteral("fontSize")] = t.fontSize;
-    return o;
-}
-
 TextItem deserializeText(const QJsonObject& o) {
     TextItem t;
     const double rawX = o[QStringLiteral("x")].toDouble(0.0);
@@ -309,172 +197,6 @@ TextItem deserializeText(const QJsonObject& o) {
     t.fontSize = std::isfinite(rawFont) ? std::clamp(rawFont, 1.0, 1000.0) : 16.0;
     t.bounds = textBounds(t);
     return t;
-}
-
-QVector<StickerTemplate> loadCustomTemplatesFromFile(const QString& path,
-                                                   bool isCustom = true,
-                                                   const QString& courseId = {}) {
-    QVector<StickerTemplate> out;
-    QFile f(path);
-    if (!f.exists() || !f.open(QIODevice::ReadOnly))
-        return out;
-    const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
-    if (!doc.isObject())
-        return out;
-    const QJsonArray arr = doc.object()[QStringLiteral("stickers")].toArray();
-    out.reserve(arr.size());
-    for (const auto& val : arr) {
-        const QJsonObject obj = val.toObject();
-        StickerTemplate tpl;
-        tpl.id = obj[QStringLiteral("id")].toString();
-        if (tpl.id.isEmpty())
-            continue;
-        tpl.title = obj[QStringLiteral("title")].toString(QStringLiteral("Sticker"));
-        const QString cat = obj[QStringLiteral("category")].toString().trimmed();
-        tpl.category = cat.isEmpty() ? (isCustom ? QStringLiteral("Mis ★") : QStringLiteral("Dibujos")) : cat;
-        tpl.courseId = courseId;
-        tpl.formula = obj[QStringLiteral("formula")].toString();
-        tpl.isCustom = isCustom;
-        const double rawW = obj[QStringLiteral("baseW")].toDouble(220.0);
-        const double rawH = obj[QStringLiteral("baseH")].toDouble(140.0);
-        tpl.baseSize = QSizeF(std::isfinite(rawW) ? std::max(1.0, rawW) : 220.0,
-                              std::isfinite(rawH) ? std::max(1.0, rawH) : 140.0);
-        for (const auto& kw : obj[QStringLiteral("keywords")].toArray())
-            tpl.keywords.append(kw.toString());
-        for (const auto& sv : obj[QStringLiteral("strokes")].toArray())
-            tpl.strokes.append(deserializeStroke(sv.toObject()));
-        for (const auto& shv : obj[QStringLiteral("shapes")].toArray())
-            tpl.shapes.append(deserializeShape(shv.toObject()));
-        for (const auto& tv : obj[QStringLiteral("texts")].toArray())
-            tpl.texts.append(deserializeText(tv.toObject()));
-        out.append(std::move(tpl));
-    }
-    return out;
-}
-
-bool writeCustomTemplatesToFile(const QString& path, const QVector<StickerTemplate>& customs) {
-    QDir().mkpath(QFileInfo(path).absolutePath());
-    QJsonArray arr;
-    for (const auto& tpl : customs) {
-        QJsonObject obj;
-        obj[QStringLiteral("id")] = tpl.id;
-        obj[QStringLiteral("title")] = tpl.title;
-        obj[QStringLiteral("category")] = tpl.category.trimmed().isEmpty()
-            ? QStringLiteral("Mis ★")
-            : tpl.category.trimmed();
-        obj[QStringLiteral("formula")] = tpl.formula;
-        obj[QStringLiteral("baseW")] = tpl.baseSize.width();
-        obj[QStringLiteral("baseH")] = tpl.baseSize.height();
-        QJsonArray kws;
-        for (const auto& kw : tpl.keywords)
-            kws.append(kw);
-        obj[QStringLiteral("keywords")] = kws;
-        QJsonArray strokes;
-        for (const auto& s : tpl.strokes)
-            strokes.append(serializeStroke(s));
-        obj[QStringLiteral("strokes")] = strokes;
-        QJsonArray shapes;
-        for (const auto& sh : tpl.shapes)
-            shapes.append(serializeShape(sh));
-        obj[QStringLiteral("shapes")] = shapes;
-        QJsonArray texts;
-        for (const auto& t : tpl.texts)
-            texts.append(serializeText(t));
-        obj[QStringLiteral("texts")] = texts;
-        arr.append(obj);
-    }
-    QJsonObject root;
-    root[QStringLiteral("version")] = 1;
-    root[QStringLiteral("stickers")] = arr;
-
-    const QByteArray bytes = QJsonDocument(root).toJson(QJsonDocument::Compact);
-    QSaveFile file(path);
-    if (!file.open(QIODevice::WriteOnly))
-        return false;
-    if (file.write(bytes) != bytes.size()) {
-        file.cancelWriting();
-        return false;
-    }
-    return file.commit();
-}
-
-struct CustomStickerCache {
-    QMutex mutex;
-    QVector<StickerTemplate> templates;
-    QString loadedPath;
-    QDateTime lastModified;
-    qint64 fileSize = -1;
-    bool fileExists = false;
-    bool loaded = false;
-};
-
-CustomStickerCache& customStickerCache() {
-    static CustomStickerCache cache;
-    return cache;
-}
-
-const QVector<StickerTemplate>& ensureCustomCacheLocked(CustomStickerCache& cache, const QString& path) {
-    const QFileInfo info(path);
-    const bool exists = info.exists();
-    const QDateTime mtime = exists ? info.lastModified() : QDateTime();
-    const qint64 size = exists ? info.size() : -1;
-    const bool pathChanged = (cache.loadedPath != path);
-    const bool fileChanged =
-        (cache.fileExists != exists || cache.lastModified != mtime || cache.fileSize != size);
-    if (!cache.loaded || pathChanged || fileChanged) {
-        cache.templates = loadCustomTemplatesFromFile(path);
-        cache.loadedPath = path;
-        cache.fileExists = exists;
-        cache.lastModified = mtime;
-        cache.fileSize = size;
-        cache.loaded = true;
-    }
-    return cache.templates;
-}
-
-void invalidateCustomCacheLocked(CustomStickerCache& cache) {
-    cache.loaded = false;
-    cache.templates.clear();
-}
-
-QVector<StickerTemplate> cachedCustomTemplates() {
-    CustomStickerCache& cache = customStickerCache();
-    QMutexLocker locker(&cache.mutex);
-    return ensureCustomCacheLocked(cache, customStickersFilePath());
-}
-
-struct StoreStickerCache {
-    QMutex mutex;
-    QVector<StickerTemplate> templates;
-    QString loadedDir;
-    bool loaded = false;
-};
-
-StoreStickerCache& storeStickerCache() {
-    static StoreStickerCache cache;
-    return cache;
-}
-
-QVector<StickerTemplate> cachedStoreTemplates() {
-    const QString dir = StoreCatalog::drawingsDir();
-    StoreStickerCache& cache = storeStickerCache();
-    QMutexLocker locker(&cache.mutex);
-    if (!cache.loaded || cache.loadedDir != dir) {
-        cache.templates.clear();
-        for (const InstalledStorePack& pack : StoreCatalog::loadInstalledPacks()) {
-            if (pack.kind != StorePackKind::Drawings)
-                continue;
-            const QString fileName = pack.fileName.isEmpty() ? (pack.id + QStringLiteral(".json")) : pack.fileName;
-            if (!isSafeStoreAssetName(fileName))
-                continue;
-            const QString path = dir + QLatin1Char('/') + fileName;
-            const QVector<StickerTemplate> loaded = loadCustomTemplatesFromFile(path, false, pack.courseId);
-            cache.templates.append(loaded);
-        }
-        cache.loadedDir = dir;
-        cache.loaded = true;
-    }
-    return cache.templates;
 }
 
 QRectF unionContentBounds(const QVector<ShapeItem>& shapes,
@@ -499,49 +221,29 @@ QRectF unionContentBounds(const QVector<ShapeItem>& shapes,
 
 } // namespace
 
-void invalidateStoreStickersCache() {
-    StoreStickerCache& cache = storeStickerCache();
-    QMutexLocker locker(&cache.mutex);
-    cache.loaded = false;
-    cache.templates.clear();
-}
-
-QVector<StickerTemplate> allStickerTemplates() {
-    const QVector<StickerTemplate>& builtins = builtinTemplates();
-    const QVector<StickerTemplate> store = cachedStoreTemplates();
-    const QVector<StickerTemplate> customs = cachedCustomTemplates();
-    QVector<StickerTemplate> result;
-    result.reserve(builtins.size() + store.size() + customs.size());
-    result.append(builtins);
-    result.append(store);
-    result.append(customs);
-    return result;
-}
-
-std::optional<StickerTemplate> findStickerTemplate(const QString& id) {
-    if (id.isEmpty())
-        return std::nullopt;
-    for (const auto& tpl : builtinTemplates()) {
-        if (tpl.id == id)
-            return tpl;
+QVector<StickerTemplate> stickersFromJson(const QByteArray& json) {
+    QVector<StickerTemplate> out;
+    for (const auto& val : QJsonDocument::fromJson(json).object()[QStringLiteral("stickers")].toArray()) {
+        const QJsonObject obj = val.toObject();
+        StickerTemplate tpl;
+        tpl.title = obj[QStringLiteral("title")].toString().trimmed();
+        tpl.category = obj[QStringLiteral("category")].toString().trimmed();
+        tpl.formula = obj[QStringLiteral("formula")].toString();
+        for (const auto& sv : obj[QStringLiteral("strokes")].toArray())
+            tpl.strokes.append(deserializeStroke(sv.toObject()));
+        for (const auto& shv : obj[QStringLiteral("shapes")].toArray())
+            tpl.shapes.append(deserializeShape(shv.toObject()));
+        for (const auto& tv : obj[QStringLiteral("texts")].toArray())
+            tpl.texts.append(deserializeText(tv.toObject()));
+        if (!tpl.strokes.isEmpty() || !tpl.shapes.isEmpty() || !tpl.texts.isEmpty())
+            out.append(std::move(tpl));
     }
-    const QVector<StickerTemplate> store = cachedStoreTemplates();
-    for (const auto& tpl : store) {
-        if (tpl.id == id)
-            return tpl;
-    }
-    const QVector<StickerTemplate> customs = cachedCustomTemplates();
-    for (const auto& tpl : customs) {
-        if (tpl.id == id)
-            return tpl;
-    }
-    return std::nullopt;
+    return out;
 }
 
 InstantiatedSticker instantiateSticker(const StickerTemplate& tpl,
                                        const QPointF& centerWorld,
                                        const ThemeConfig& theme,
-                                       StickerStyle style,
                                        double scale) {
     InstantiatedSticker out;
     out.groupId = freshId();
@@ -552,7 +254,7 @@ InstantiatedSticker instantiateSticker(const StickerTemplate& tpl,
     // 1. Copiar, escalar y adaptar colores del diagrama base
     out.shapes.reserve(tpl.shapes.size() + 3);
     for (ShapeItem sh : tpl.shapes) {
-        sh.color = resolveSemanticColor(sh.color, theme, tpl.isCustom);
+        sh.color = resolveSemanticColor(sh.color, theme);
         sh.size = std::max(0.8, sh.size * sc);
         for (QPointF& v : sh.vertices)
             v *= sc;
@@ -564,7 +266,7 @@ InstantiatedSticker instantiateSticker(const StickerTemplate& tpl,
 
     out.strokes.reserve(tpl.strokes.size());
     for (Stroke st : tpl.strokes) {
-        st.color = resolveSemanticColor(st.color, theme, tpl.isCustom);
+        st.color = resolveSemanticColor(st.color, theme);
         st.size = std::max(0.8, st.size * sc);
         for (StrokePoint& pt : st.points) {
             pt.x *= sc;
@@ -578,7 +280,7 @@ InstantiatedSticker instantiateSticker(const StickerTemplate& tpl,
 
     out.texts.reserve(tpl.texts.size() + 2);
     for (TextItem tx : tpl.texts) {
-        tx.color = resolveSemanticColor(tx.color, theme, tpl.isCustom);
+        tx.color = resolveSemanticColor(tx.color, theme);
         const QFontMetricsF oldM(textFont(tx.fontSize));
         const QPointF oldCenter(tx.pos.x() + oldM.horizontalAdvance(tx.text) * 0.5,
                                 tx.pos.y() + oldM.height() * 0.5);
@@ -593,37 +295,31 @@ InstantiatedSticker instantiateSticker(const StickerTemplate& tpl,
 
     // Orden de capas limpio para plantillas integradas:
     // 0: rellenos -> 1: arcos y ángulos rectos -> 2: figuras -> 3: marcas de congruencia
-    if (!tpl.isCustom) {
-        auto layerOf = [](const ShapeItem& s) -> int {
-            if (s.kind == ShapeKind::ShadedRegion)
-                return 0;
-            if (s.kind == ShapeKind::AngleMarker || s.kind == ShapeKind::RightAngle)
-                return 1;
-            if (isEdgeMark(s))
-                return 3;
-            return 2;
-        };
-        std::stable_sort(out.shapes.begin(), out.shapes.end(),
-                         [&](const ShapeItem& a, const ShapeItem& b) {
-                             return layerOf(a) < layerOf(b);
-                         });
-    }
+    auto layerOf = [](const ShapeItem& s) -> int {
+        if (s.kind == ShapeKind::ShadedRegion)
+            return 0;
+        if (s.kind == ShapeKind::AngleMarker || s.kind == ShapeKind::RightAngle)
+            return 1;
+        if (isEdgeMark(s))
+            return 3;
+        return 2;
+    };
+    std::stable_sort(out.shapes.begin(), out.shapes.end(),
+                     [&](const ShapeItem& a, const ShapeItem& b) {
+                         return layerOf(a) < layerOf(b);
+                     });
 
     const QRectF diagramBounds = unionContentBounds(out.shapes, out.strokes, out.texts);
-    const QColor mainInk = resolveSemanticColor(QColor(QStringLiteral("#f8fafc")), theme, false);
-    const QColor accent1 = resolveSemanticColor(QColor(QStringLiteral("#38bdf8")), theme, false);
+    const QColor mainInk = resolveSemanticColor(QColor(QStringLiteral("#f8fafc")), theme);
+    const QColor accent1 = resolveSemanticColor(QColor(QStringLiteral("#38bdf8")), theme);
 
-    // 2. Decoración según estilo
-    if (style == StickerStyle::CleanWithTitle) {
-        if (!tpl.title.isEmpty()) {
-            out.texts.append(makeBannerText(tpl.title, accent1, 13.5 * sc, diagramBounds.center().x(),
-                                            diagramBounds.top() - 9.0 * sc, true));
-        }
-        if (!tpl.formula.isEmpty()) {
-            out.texts.append(makeBannerText(tpl.formula, mainInk, 13.5 * sc, diagramBounds.center().x(),
-                                            diagramBounds.bottom() + 9.0 * sc, false));
-        }
-    }
+    // 2. El nombre arriba y la fórmula debajo
+    if (!tpl.title.isEmpty())
+        out.texts.append(makeBannerText(tpl.title, accent1, 13.5 * sc, diagramBounds.center().x(),
+                                        diagramBounds.top() - 9.0 * sc, true));
+    if (!tpl.formula.isEmpty())
+        out.texts.append(makeBannerText(tpl.formula, mainInk, 13.5 * sc, diagramBounds.center().x(),
+                                        diagramBounds.bottom() + 9.0 * sc, false));
 
     // 3. Centrar exactamente en centerWorld y asignar UUIDs + groupId compartido
     const QRectF totalBounds = unionContentBounds(out.shapes, out.strokes, out.texts);
@@ -660,125 +356,6 @@ InstantiatedSticker instantiateSticker(const StickerTemplate& tpl,
     }
 
     return out;
-}
-
-QPixmap renderStickerThumbnail(const StickerTemplate& tpl,
-                               const QSize& pixelSize,
-                               const ThemeConfig& theme,
-                               StickerStyle style) {
-    constexpr double dpr = 2.0;
-    const QSize safeSize(std::max(16, pixelSize.width()), std::max(16, pixelSize.height()));
-    QPixmap pm(qRound(safeSize.width() * dpr), qRound(safeSize.height() * dpr));
-    pm.setDevicePixelRatio(dpr);
-    pm.fill(Qt::transparent);
-
-    const InstantiatedSticker inst = instantiateSticker(tpl, QPointF(0.0, 0.0), theme, style, 1.0);
-    const QRectF bounds = unionContentBounds(inst.shapes, inst.strokes, inst.texts);
-
-    const double margin = 8.0;
-    const double availW = std::max(4.0, safeSize.width() - 2.0 * margin);
-    const double availH = std::max(4.0, safeSize.height() - 2.0 * margin);
-    const double bw = std::max(1.0, bounds.width());
-    const double bh = std::max(1.0, bounds.height());
-    const double fitScale = std::min(availW / bw, availH / bh);
-
-    QPainter painter(&pm);
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    painter.setRenderHint(QPainter::TextAntialiasing, true);
-    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
-
-    painter.translate(safeSize.width() * 0.5, safeSize.height() * 0.5);
-    painter.scale(fitScale, fitScale);
-    painter.translate(-bounds.center());
-
-    for (const ShapeItem& sh : inst.shapes)
-        drawShape(painter, sh);
-    for (const Stroke& st : inst.strokes)
-        drawStroke(painter, st, !theme.isDark);
-    for (const TextItem& tx : inst.texts)
-        drawTextItem(painter, tx);
-
-    painter.end();
-    return pm;
-}
-
-bool saveCustomSticker(const QString& title,
-                       const QString& category,
-                       const QVector<Stroke>& strokes,
-                       const QVector<ShapeItem>& shapes,
-                       const QVector<TextItem>& texts,
-                       QString* outId) {
-    if (strokes.isEmpty() && shapes.isEmpty() && texts.isEmpty())
-        return false;
-
-    StickerTemplate tpl;
-    tpl.id = QStringLiteral("custom_") + freshId();
-    tpl.title = title.trimmed().isEmpty() ? QStringLiteral("Mi sticker") : title.trimmed();
-    const QString cat = category.trimmed().isEmpty() ? QStringLiteral("Mis ★") : category.trimmed();
-    tpl.category = cat;
-    tpl.isCustom = true;
-    tpl.keywords = {tpl.title.toLower(), QStringLiteral("custom"), QStringLiteral("personalizado")};
-
-    QVector<ShapeItem> normShapes = shapes;
-    QVector<Stroke> normStrokes = strokes;
-    QVector<TextItem> normTexts = texts;
-
-    for (auto& sh : normShapes)
-        sh.bounds = computeShapeBounds(sh);
-    for (auto& st : normStrokes)
-        st.bounds = computeBounds(st.points, st.size);
-    for (auto& tx : normTexts)
-        tx.bounds = textBounds(tx);
-
-    const QRectF bounds = unionContentBounds(normShapes, normStrokes, normTexts);
-    const QPointF offset = -bounds.center();
-
-    for (auto& sh : normShapes) {
-        translateShape(sh, offset);
-        if (!sh.shadeBoundary.isEmpty() || !sh.shadeProbe.isNull())
-            sh.shadeProbe += offset;
-        sh.id.clear();
-        sh.groupId.clear();
-        sh.attachments.clear();
-        sh.attachmentsKnown = false;
-        sh.locked = false;
-        sh.bounds = computeShapeBounds(sh);
-    }
-    for (auto& st : normStrokes) {
-        for (auto& pt : st.points) {
-            pt.x += offset.x();
-            pt.y += offset.y();
-        }
-        st.id.clear();
-        st.groupId.clear();
-        st.cachedPath = QPainterPath();
-        st.cachedShapeHash = 0;
-        st.bounds = computeBounds(st.points, st.size);
-    }
-    for (auto& tx : normTexts) {
-        tx.pos += offset;
-        tx.id.clear();
-        tx.groupId.clear();
-        tx.locked = false;
-        tx.bounds = textBounds(tx);
-    }
-
-    tpl.shapes = std::move(normShapes);
-    tpl.strokes = std::move(normStrokes);
-    tpl.texts = std::move(normTexts);
-    tpl.baseSize = QSizeF(std::max(40.0, bounds.width()), std::max(40.0, bounds.height()));
-
-    CustomStickerCache& cache = customStickerCache();
-    QMutexLocker locker(&cache.mutex);
-    const QString path = customStickersFilePath();
-    QVector<StickerTemplate> customs = ensureCustomCacheLocked(cache, path);
-    customs.append(tpl);
-    if (!writeCustomTemplatesToFile(path, customs))
-        return false;
-    invalidateCustomCacheLocked(cache);
-    if (outId)
-        *outId = tpl.id;
-    return true;
 }
 
 } // namespace finily

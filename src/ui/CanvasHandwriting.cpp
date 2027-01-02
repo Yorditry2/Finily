@@ -3,6 +3,7 @@
 
 #include "CanvasWidget.h"
 #include "CanvasWidgetInternal.h"
+#include "core/FontCatalog.h"
 #include "core/Utils.h"
 #include "engine/HandwritingRefiner.h"
 #include "engine/InkEngine.h"
@@ -12,6 +13,7 @@
 #include "engine/MathRenderEngine.h"
 #include "engine/OcrModelDownloader.h"
 #include "engine/SmartCalc.h"
+#include "engine/SpanishTextCorrector.h"
 #include "engine/TextEngine.h"
 #include "engine/TextOcrEngine.h"
 
@@ -164,6 +166,69 @@ void CanvasWidget::startHandwritingMorphTransition(QVector<Stroke> fromStrokes,
     m_hwTransition.worldBounds = worldBounds;
     invalidateStaticCache();
     m_hwTransitionAnim->start();
+}
+
+// Lo escrito tras una pausa sigue la frase anterior si va a su derecha y a la misma altura: se añade a
+// ese texto y devuelve true. Si va en otro renglón cercano, solo toma su tamaño de letra.
+bool CanvasWidget::continuePreviousHandwriting(TextOcrBlock& block, double inkRight) {
+    TextItem& fresh = block.item;
+    const auto fontOf = [](const TextItem& item) {
+        return QFontMetricsF(makeCatalogFont(item.fontFamilyIndex, item.fontSize));
+    };
+    const double freshBaseline = fresh.pos.y() + fontOf(fresh).ascent();
+    TextItem* neighbour = nullptr;
+    double neighbourGap = 1e18;
+    for (TextItem& item : m_doc.texts()) {
+        if (!m_hwOcrAlternatives.contains(item.id) || item.isLatex || item.locked || item.baseLayer
+            || item.rotationDeg != 0.0 || item.wrapWidth > 0.0 || item.layerId != fresh.layerId
+            || item.fontFamilyIndex != fresh.fontFamilyIndex || item.color.rgb() != fresh.color.rgb()
+            || std::max(item.fontSize, fresh.fontSize) > std::min(item.fontSize, fresh.fontSize) * 1.6)
+            continue;
+        const double size = item.fontSize;
+        const QFontMetricsF metrics = fontOf(item);
+        const QStringList lines = item.text.split(QLatin1Char('\n'));
+        const double baseline = item.pos.y() + metrics.ascent()
+                                + double(lines.size() - 1) * item.lineHeight * size;
+        const double textRight = item.pos.x() + metrics.horizontalAdvance(lines.last());
+        const double oldInkRight = std::max(textRight, m_hwInkRight.value(item.id, textRight));
+        const bool sameLine = std::abs(freshBaseline - baseline) <= size * 0.55
+                              && fresh.pos.x() >= textRight - size * 0.3
+                              && fresh.pos.x() <= oldInkRight + size * 4.5;
+        if (sameLine && !fresh.text.contains(QLatin1Char('\n'))) {
+            // "ho" + "la": la pausa cayó a mitad de palabra.
+            const QString lastWord = lines.last().section(QLatin1Char(' '), -1);
+            const QString firstWord = fresh.text.section(QLatin1Char(' '), 0, 0);
+            const bool sameWord = std::abs(fresh.pos.x() - oldInkRight) <= size * 0.3
+                                  && spanishLexiconRanks().contains((lastWord + firstWord).toLower());
+            const bool punctuation = QStringLiteral(",.;:?!)").contains(fresh.text.front());
+            const QString joint = sameWord || punctuation ? QString() : QStringLiteral(" ");
+            QStringList alternatives;
+            for (const QString& alt : std::as_const(block.alternatives))
+                alternatives.append(item.text + joint + alt);
+            item.text += joint + fresh.text;
+            item.bounds = computeTextWorldBounds(item);
+            alternatives.removeAll(item.text);
+            alternatives.prepend(item.text);
+            m_hwOcrAlternatives.insert(item.id, alternatives);
+            m_hwInkRight.insert(item.id, inkRight);
+            return true;
+        }
+        const double gap = std::max({0.0, item.bounds.top() - fresh.bounds.bottom(),
+                                     fresh.bounds.top() - item.bounds.bottom()});
+        const bool stacked = fresh.bounds.left() <= item.bounds.right()
+                             && item.bounds.left() <= fresh.bounds.right();
+        if (stacked && gap <= size * 1.5 && gap < neighbourGap) {
+            neighbourGap = gap;
+            neighbour = &item;
+        }
+    }
+    if (neighbour && m_hwConfig.followWriting) {
+        fresh.lineHeight = std::clamp(fresh.lineHeight * fresh.fontSize / neighbour->fontSize, 0.95, 2.2);
+        fresh.fontSize = neighbour->fontSize;
+        fresh.pos.setY(freshBaseline - fontOf(fresh).ascent());
+        fresh.bounds = computeTextWorldBounds(fresh);
+    }
+    return false;
 }
 
 void CanvasWidget::runHandwritingBeautify(const QSet<QString>& ids, bool isAuto) {
@@ -347,10 +412,6 @@ void CanvasWidget::runHandwritingBeautify(const QSet<QString>& ids, bool isAuto)
                         }
                     }
                     QSet<QString> newTextIds;
-                    for (const TextOcrBlock& block : validBlocks) {
-                        newTextIds.insert(block.item.id);
-                        worldBounds = worldBounds.isEmpty() ? block.item.bounds : worldBounds.united(block.item.bounds);
-                    }
 
                     if (!isAuto)
                         guard->finishTextEditor(true);
@@ -361,6 +422,7 @@ void CanvasWidget::runHandwritingBeautify(const QSet<QString>& ids, bool isAuto)
                     if (guard->m_hwOcrAltEpoch != guard->m_doc.sessionEpoch()) {
                         guard->m_hwOcrAlternatives.clear();
                         guard->m_hwOcrAltOrder.clear();
+                        guard->m_hwInkRight.clear();
                         guard->m_hwOcrAltEpoch = guard->m_doc.sessionEpoch();
                     }
                     for (TextOcrBlock block : validBlocks) {
@@ -371,6 +433,16 @@ void CanvasWidget::runHandwritingBeautify(const QSet<QString>& ids, bool isAuto)
                                 sourceLayerId = lit.value();
                         }
                         block.item.layerId = sourceLayerId;
+                        double inkRight = block.item.pos.x();
+                        for (const Stroke& s : std::as_const(outgoingStrokes)) {
+                            if (block.consumedStrokeIds.contains(s.id))
+                                inkRight = std::max(inkRight, s.bounds.right());
+                        }
+                        if (isAuto && guard->continuePreviousHandwriting(block, inkRight))
+                            continue;
+                        guard->m_hwInkRight.insert(block.item.id, inkRight);
+                        newTextIds.insert(block.item.id);
+                        worldBounds = worldBounds.united(block.item.bounds);
                         guard->m_doc.texts().append(block.item);
                         QStringList alts = block.alternatives;
                         if (alts.isEmpty())
@@ -385,6 +457,7 @@ void CanvasWidget::runHandwritingBeautify(const QSet<QString>& ids, bool isAuto)
                         while (guard->m_hwOcrAltOrder.size() > 48) {
                             const QString evicted = guard->m_hwOcrAltOrder.takeFirst();
                             guard->m_hwOcrAlternatives.remove(evicted);
+                            guard->m_hwInkRight.remove(evicted);
                         }
                     }
                     if (!isAuto) {

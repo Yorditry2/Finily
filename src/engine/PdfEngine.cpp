@@ -575,7 +575,7 @@ bool exportPagesToPdf(const QString& path, const QVector<PageData>& notebook,
         };
         if (!layout(pages.front().rect))
             return false;
-        const Watermark mark = watermark();
+        const Watermark mark = watermark(WatermarkPlace::Export);
         QPainter painter;
         if (!painter.begin(&writer))
             return false;

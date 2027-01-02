@@ -31,6 +31,7 @@ namespace finily {
 
 class SegControl;
 class StoreCard;
+class StorePackView;
 
 class ConfirmDialog;
 class DragGhostOverlay;
@@ -80,6 +81,9 @@ public:
     void showUpdateError(const QString& message);
     void resetUpdateBannerState();
     void hideUpdateBanner();
+
+    enum StoreTab { StoreTemplates, StoreCovers, StoreElements };
+    void openStore(StoreTab tab);
 
 signals:
     void createDocumentRequested(const finily::NewDocumentSpec& spec);
@@ -290,9 +294,19 @@ private:
     // Tienda: conectada al catálogo remoto en GitHub Releases.
     void filterStore();
     void syncStoreCardsStatus();
-    SegControl* m_storeCategories = nullptr; // 0 = todas
-    QStringList m_storeCategoryNames;        // categorías reales presentes en el catálogo
-    QString m_storeCatalogKey;               // firma de IDs para reconstruir solo si cambió el catálogo
+    void openStorePack(const QString& packId); // vacío: de vuelta a la Tienda
+    bool inStorePack() const;
+    void downloadFromPack();
+    void syncStoreButton();
+    void storePackFailed(const QString& packId, bool wanted);
+    StorePackView* m_packView = nullptr;
+    bool m_packFailed = false;       // no se pudo traer lo que tiene
+    qreal m_packProgress = 0.0;      // hasta dónde llegó el botón
+    QVariantAnimation* m_packAdding = nullptr; // las piezas entrando a Elementos
+    int m_storeScroll = 0;           // por dónde iba la Tienda
+    SegControl* m_storeTabs = nullptr;
+    QStringList m_storeCategoryNames; // los títulos dentro de cada pestaña
+    QString m_storeCatalogKey;        // firma de IDs para reconstruir solo si cambió el catálogo
     QVector<StoreCard*> m_storeCards;
 
     ViewMode m_viewMode = ViewMode::Todos;

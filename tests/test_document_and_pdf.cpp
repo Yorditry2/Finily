@@ -14,7 +14,6 @@
 #include "engine/PdfPageCache.h"
 #include "engine/PageBackdrop.h"
 #include "engine/StickerLibrary.h"
-#include "engine/SealLibrary.h"
 
 #include <QBuffer>
 #include <QByteArray>
@@ -336,61 +335,6 @@ private slots:
         QVERIFY(spring.bounds.height() > spring.size * 4.0);
         // Hit-test sobre la parte superior de una espira
         QVERIFY(hitTestShape(spring, QPointF(90, 108), 8.0));
-
-        QVector<StickerTemplate> all = allStickerTemplates();
-        all.removeIf([](const StickerTemplate& tpl) { return tpl.isCustom; });
-        const ThemeConfig theme = getThemeConfig(ThemeId::DarkBoard);
-        QCOMPARE(all.size(), 6); // los de Física; los demás dibujos esperan en la Tienda
-        for (const auto& tpl : all) {
-            const InstantiatedSticker inst = instantiateSticker(tpl, QPointF(0, 0), theme, StickerStyle::CleanWithTitle, 1.0);
-            QVERIFY(!inst.shapes.isEmpty());
-            QVERIFY(!renderStickerThumbnail(tpl, QSize(160, 74), theme, StickerStyle::DiagramOnly).isNull());
-        }
-    }
-
-    void scaledStickerKeepsAngleArcProportion() {
-        const auto tpl = findStickerTemplate(QStringLiteral("phys_inclined_plane"));
-        QVERIFY(tpl.has_value());
-        const ThemeConfig theme = getThemeConfig(ThemeId::DarkBoard);
-        InstantiatedSticker inst =
-            instantiateSticker(*tpl, QPointF(0, 0), theme, StickerStyle::DiagramOnly, 1.0);
-        QVector<Stroke> strokes;
-        QSet<QString> ids;
-        for (const auto& sh : inst.shapes)
-            ids.insert(sh.id);
-        const QVector<ShapeItem> original = inst.shapes;
-        auto armOf = [](const QVector<ShapeItem>& shapes) {
-            for (const auto& sh : shapes)
-                if (sh.kind == ShapeKind::AngleMarker && sh.vertices.size() == 3)
-                    return QLineF(sh.vertices[0], sh.vertices[1]).length();
-            return 0.0;
-        };
-        const double before = armOf(original);
-        QVERIFY(before > 0.0);
-        scaleSelection(strokes, inst.shapes, {}, ids, QPointF(0, 0), 3.0, 3.0, nullptr, nullptr);
-        updateShapeLinks(inst.shapes, original, ids);
-        QVERIFY2(armOf(inst.shapes) > before * 2.0, "el arco del ángulo debe escalar junto con la figura");
-    }
-
-    void sealsFitTheirFrame() {
-        const ThemeConfig dark = getThemeConfig(ThemeId::DarkBoard);
-        const ThemeConfig light = getThemeConfig(ThemeId::PaperCream);
-        QVERIFY(sealPresets().size() >= 9);
-        for (const ThemeConfig& theme : {dark, light}) {
-            const InstantiatedSticker inst =
-                instantiateSeal(QStringLiteral("Ejercicio"), QColor("#c2452d"), QPointF(100, 100), theme, 1.0);
-            QCOMPARE(inst.texts.size(), 1);
-            QCOMPARE(inst.shapes.size(), 1);
-            QCOMPARE(inst.texts[0].groupId, inst.groupId);
-            QCOMPARE(inst.shapes[0].groupId, inst.groupId);
-            // El texto queda centrado en el punto de inserción.
-            QVERIFY(qAbs(inst.texts[0].bounds.center().x() - 100.0) < 2.0);
-            QVERIFY(!renderSealThumbnail(QStringLiteral("Ejercicio"), QColor("#c2452d"), QSize(120, 40), theme).isNull());
-        }
-        // Los sellos oscuros se aclaran sobre fondo oscuro.
-        const auto onDark = instantiateSeal(QStringLiteral("X"), QColor("#1f5fa6"),
-                                            QPointF(), dark);
-        QVERIFY(onDark.texts[0].color.lightness() > QColor("#1f5fa6").lightness());
     }
 
     void notebookDocumentAddDeleteReorderPages() {
@@ -757,81 +701,50 @@ private slots:
             QCOMPARE(okCounts[size_t(t)], kIterations);
     }
 
-    void stickerLibraryCustomCategoryAndClampingOnLoad() {
-        {
-            ScopedTestPaths paths;
-            QVERIFY(paths.isValid());
+    // Un paquete de dibujos con valores imposibles entra, pero acotado.
+    void drawingPackClampsWhatItReads() {
+        const QByteArray malformed = QByteArrayLiteral(
+            "{\"version\":1,\"stickers\":[{"
+            "\"id\":\"custom_clamped\","
+            "\"title\":\"Clamped\","
+            "\"category\":\"Geometría Custom\","
+            "\"strokes\":[{\"tool\":999,\"linePattern\":-5,\"pressureProfile\":99,"
+            "\"tipStyle\":42,\"size\":-10.0,\"opacity\":5.0,\"points\":[[0,0,2.5,0,90,-90]]}],"
+            "\"shapes\":[{\"kind\":999,\"linePattern\":99,\"lineEnding\":-1,"
+            "\"shadePattern\":99,\"shadeLayer\":5,\"solidKind\":99,"
+            "\"vertices\":[[0,0],[50,0],[25,40]]}],"
+            "\"texts\":["
+            "{\"x\":0,\"y\":0,\"text\":\"Small\",\"fontSize\":-50.0},"
+            "{\"x\":0,\"y\":20,\"text\":\"Huge\",\"fontSize\":50000.0}"
+            "]"
+            "}]}");
+        const auto all = stickersFromJson(malformed);
+        QCOMPARE(all.size(), 1);
+        const StickerTemplate* loaded = &all.first();
+        QCOMPARE(loaded->category, QStringLiteral("Geometría Custom"));
 
-            const QVector<ShapeItem> shapes{
-                makeShape(ShapeKind::Line, {QPointF(0, 0), QPointF(80, 0)})};
-            QString customId;
-            QVERIFY(saveCustomSticker(QStringLiteral("Mi Vector"), QStringLiteral("Álgebra"),
-                                      {}, shapes, {}, &customId));
-            QVERIFY(!customId.isEmpty());
+        QCOMPARE(loaded->strokes.size(), 1);
+        QCOMPARE(loaded->strokes[0].tool, ToolType::Highlighter);
+        QCOMPARE(loaded->strokes[0].linePattern, LinePattern::Solid);
+        QCOMPARE(loaded->strokes[0].pressureProfile, PressureProfile::Firm);
+        QCOMPARE(loaded->strokes[0].tipStyle, 2);
+        QCOMPARE(loaded->strokes[0].size, 0.2);
+        QCOMPARE(loaded->strokes[0].opacity, 1.0);
+        QCOMPARE(loaded->strokes[0].points[0].pressure, 1.0);
+        QCOMPARE(loaded->strokes[0].points[0].tiltX, 60.0);
+        QCOMPARE(loaded->strokes[0].points[0].tiltY, -60.0);
 
-            const auto found = findStickerTemplate(customId);
-            QVERIFY(found.has_value());
-            QVERIFY(found->isCustom);
-            QCOMPARE(found->category, QStringLiteral("Álgebra"));
-            QCOMPARE(found->title, QStringLiteral("Mi Vector"));
-        }
+        QCOMPARE(loaded->shapes.size(), 1);
+        QCOMPARE(loaded->shapes[0].kind, ShapeKind::AngleMarker);
+        QCOMPARE(loaded->shapes[0].linePattern, LinePattern::Dimension);
+        QCOMPARE(loaded->shapes[0].lineEnding, LineEnding::None);
+        QCOMPARE(loaded->shapes[0].shadePattern, ShadePattern::Grid);
+        QCOMPARE(loaded->shapes[0].shadeLayer, 2);
+        QCOMPARE(loaded->shapes[0].solidKind, kLastSolidKind);
 
-        // Fresh ScopedTestPaths gives a distinct AppDataLocation path so cache reloads from disk.
-        {
-            ScopedTestPaths paths;
-            QVERIFY(paths.isValid());
-
-            const QString appData = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
-            QVERIFY(QDir().mkpath(appData));
-            const QString stickersFile = appData + QStringLiteral("/stickers.json");
-
-            const QByteArray malformed = QByteArrayLiteral(
-                "{\"version\":1,\"stickers\":[{"
-                "\"id\":\"custom_clamped\","
-                "\"title\":\"Clamped\","
-                "\"category\":\"Geometría Custom\","
-                "\"strokes\":[{\"tool\":999,\"linePattern\":-5,\"pressureProfile\":99,"
-                "\"tipStyle\":42,\"size\":-10.0,\"opacity\":5.0,\"points\":[[0,0,2.5,0,90,-90]]}],"
-                "\"shapes\":[{\"kind\":999,\"linePattern\":99,\"lineEnding\":-1,"
-                "\"shadePattern\":99,\"shadeLayer\":5,\"solidKind\":99,"
-                "\"vertices\":[[0,0],[50,0],[25,40]]}],"
-                "\"texts\":["
-                "{\"x\":0,\"y\":0,\"text\":\"Small\",\"fontSize\":-50.0},"
-                "{\"x\":0,\"y\":20,\"text\":\"Huge\",\"fontSize\":50000.0}"
-                "]"
-                "}]}");
-            QFile f(stickersFile);
-            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
-            QCOMPARE(f.write(malformed), malformed.size());
-            f.close();
-
-            const auto loaded = findStickerTemplate(QStringLiteral("custom_clamped"));
-            QVERIFY(loaded.has_value());
-            QCOMPARE(loaded->category, QStringLiteral("Geometría Custom"));
-
-            QCOMPARE(loaded->strokes.size(), 1);
-            QCOMPARE(loaded->strokes[0].tool, ToolType::Highlighter);
-            QCOMPARE(loaded->strokes[0].linePattern, LinePattern::Solid);
-            QCOMPARE(loaded->strokes[0].pressureProfile, PressureProfile::Firm);
-            QCOMPARE(loaded->strokes[0].tipStyle, 2);
-            QCOMPARE(loaded->strokes[0].size, 0.2);
-            QCOMPARE(loaded->strokes[0].opacity, 1.0);
-            QCOMPARE(loaded->strokes[0].points[0].pressure, 1.0);
-            QCOMPARE(loaded->strokes[0].points[0].tiltX, 60.0);
-            QCOMPARE(loaded->strokes[0].points[0].tiltY, -60.0);
-
-            QCOMPARE(loaded->shapes.size(), 1);
-            QCOMPARE(loaded->shapes[0].kind, ShapeKind::AngleMarker);
-            QCOMPARE(loaded->shapes[0].linePattern, LinePattern::Dimension);
-            QCOMPARE(loaded->shapes[0].lineEnding, LineEnding::None);
-            QCOMPARE(loaded->shapes[0].shadePattern, ShadePattern::Grid);
-            QCOMPARE(loaded->shapes[0].shadeLayer, 2);
-            QCOMPARE(loaded->shapes[0].solidKind, kLastSolidKind);
-
-            QCOMPARE(loaded->texts.size(), 2);
-            QCOMPARE(loaded->texts[0].fontSize, 1.0);
-            QCOMPARE(loaded->texts[1].fontSize, 1000.0);
-        }
+        QCOMPARE(loaded->texts.size(), 2);
+        QCOMPARE(loaded->texts[0].fontSize, 1.0);
+        QCOMPARE(loaded->texts[1].fontSize, 1000.0);
     }
 
     void pdfEngineExportsMultiLineTextAndSurvivesDegenerateInputs() {

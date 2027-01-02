@@ -20,17 +20,13 @@ public:
     std::function<QPixmap(const QString& key)> make;
     std::function<void()> ready;
 
-    ElementsThumbs() : m_cache(6 * 1024) { // KB
+    explicit ElementsThumbs(int kilobytes = 6 * 1024) : m_cache(kilobytes) {
         m_timer.setSingleShot(true);
         QObject::connect(&m_timer, &QTimer::timeout, &m_timer, [this] { work(); });
     }
     const QPixmap* get(const QString& key) {
         if (const QPixmap* pm = m_cache.object(key))
             return pm;
-        if (key.startsWith(QLatin1Char('z'))) { // un sello es un texto: sale al momento, sin hueco
-            store(key);
-            return m_cache.object(key);
-        }
         if (!m_wanted.contains(key))
             m_wanted.append(key);
         if (!m_timer.isActive())

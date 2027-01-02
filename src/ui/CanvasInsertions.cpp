@@ -3,26 +3,21 @@
 #include "core/ShapeProtocols.h"
 #include "core/Utils.h"
 #include "engine/DocumentSerializer.h"
+#include "engine/ElementsLibrary.h"
 #include "engine/GeometryEngine.h"
 #include "engine/MathRenderEngine.h"
-#include "engine/PageLayers.h"
 #include "engine/PdfEngine.h"
-#include "engine/SealLibrary.h"
-#include "engine/StickerLibrary.h"
 #include "engine/TextEngine.h"
 
 #include <QBuffer>
 #include <QClipboard>
-#include <QDateTime>
-#include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QImageReader>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMimeData>
-#include <QPainter>
-#include <QSaveFile>
 #include <QSizeF>
 
 #include <algorithm>
@@ -81,106 +76,6 @@ void CanvasWidget::createTableShape(int rows, int cols) {
     updateCursorShape();
     emit stateChanged();
     emit toastRequested(QStringLiteral("Tabla %1×%2 creada ✓").arg(rows).arg(cols));
-}
-
-bool CanvasWidget::insertStickerTemplate(const QString& stickerId, StickerStyle style, const QPointF* screenDrop) {
-    if (m_mode != InteractionMode::None)
-        return false;
-    if (m_polylineActive)
-        finishActivePolyline();
-    const auto tpl = findStickerTemplate(stickerId);
-    if (!tpl)
-        return false;
-    const QPointF centerWorld = screenToWorld(screenDrop ? *screenDrop : QPointF(width() * 0.5, height() * 0.5));
-    const double scale = std::clamp(1.0 / std::max(0.25, m_doc.viewport().zoom), 0.65, 1.8);
-    const InstantiatedSticker inst =
-        instantiateSticker(*tpl, centerWorld,
-                           effectiveThemeConfig(m_doc.themeId(), m_doc.customBackground()), style, scale);
-    if (inst.shapes.isEmpty() && inst.strokes.isEmpty() && inst.texts.isEmpty())
-        return false;
-
-    appendInstantiated(inst);
-    return true;
-}
-
-bool CanvasWidget::insertLatexFormula(const QString& latex, const QPointF* screenDrop) {
-    if (m_mode != InteractionMode::None)
-        return false;
-    const QString trimmed = latex.trimmed();
-    if (trimmed.isEmpty())
-        return false;
-    if (m_polylineActive)
-        finishActivePolyline();
-    finishTextEditor(true);
-
-    initMathRenderer();
-    const QPointF centerWorld = screenToWorld(screenDrop ? *screenDrop : QPointF(width() * 0.5, height() * 0.5));
-    const double scale = std::clamp(1.0 / std::max(0.25, m_doc.viewport().zoom), 0.7, 1.6);
-
-    TextItem item;
-    item.id = freshId();
-    item.layerId = activeLayerId();
-    item.text = trimmed;
-    item.isLatex = true;
-    item.fontSize = 32.0 * scale;
-    item.color = isCurrentSheetDark() ? QColor(QStringLiteral("#F5F5F7"))
-                                      : QColor(QStringLiteral("#1D1D1F"));
-    const QSizeF sz = measureLatexFormula(item.text, item.fontSize, true);
-    item.pos = centerWorld - QPointF(sz.width() * 0.5, sz.height() * 0.5);
-    item.bounds = textBounds(item);
-
-    pushUndoSnapshot(currentSnapshot());
-    clearSelection();
-    m_doc.texts().append(item);
-    m_selectedTextId = item.id;
-    m_tool = ToolType::Select;
-    invalidateStaticCache();
-    saveAutosave();
-    updateCursorShape();
-    emit stateChanged();
-    update();
-    return true;
-}
-
-bool CanvasWidget::insertSeal(const QString& text, const QColor& color) {
-    if (m_mode != InteractionMode::None)
-        return false;
-    if (m_polylineActive)
-        finishActivePolyline();
-    const QPointF centerWorld = screenToWorld(QPointF(width() * 0.5, height() * 0.5));
-    const double scale = std::clamp(1.0 / std::max(0.25, m_doc.viewport().zoom), 0.65, 1.8);
-    const InstantiatedSticker inst = instantiateSeal(text, color, centerWorld,
-                                                     effectiveThemeConfig(m_doc.themeId(), m_doc.customBackground()), scale);
-    appendInstantiated(inst);
-    return true;
-}
-
-void CanvasWidget::appendInstantiated(const InstantiatedSticker& inst) {
-    pushUndoSnapshot(currentSnapshot());
-    clearSelection();
-    for (auto shape : inst.shapes) {
-        shape.layerId = activeLayerId();
-        m_doc.shapes().append(shape);
-        m_selectedShapeIds.insert(shape.id);
-    }
-    for (auto stroke : inst.strokes) {
-        stroke.layerId = activeLayerId();
-        m_doc.strokes().append(stroke);
-        m_selectedStrokeIds.insert(stroke.id);
-    }
-    for (auto text : inst.texts) {
-        text.layerId = activeLayerId();
-        m_doc.texts().append(text);
-        m_selectedTextIds.insert(text.id);
-    }
-    m_tool = ToolType::Lasso;
-    m_lassoBounds = lassoSelectionBounds();
-    invalidateStaticCache();
-    saveAutosave();
-    updateCursorShape();
-    emit toastRequested(inst.title + QStringLiteral(" ✓"));
-    emit stateChanged();
-    update();
 }
 
 PageData CanvasWidget::selectedItems() const {
@@ -265,10 +160,12 @@ bool CanvasWidget::placeItems(const PageData& items, const QPointF& center) {
 }
 
 // Todo junto y sin nada propio de la página de donde sale: ni capa, ni paso de la clase, ni candado.
-bool CanvasWidget::saveSelectionAsSeal() {
+QString CanvasWidget::saveSelection() {
     if (m_mode != InteractionMode::None || m_polylineActive)
-        return false;
+        return {};
     PageData copy = selectedItems();
+    if (copy.strokes.isEmpty() && copy.shapes.isEmpty() && copy.images.isEmpty() && copy.texts.isEmpty())
+        return {};
     const QString group = freshId();
     const bool several = copy.strokes.size() + copy.shapes.size() + copy.images.size() + copy.texts.size() > 1;
     const auto clean = [&](auto& items) {
@@ -285,55 +182,35 @@ bool CanvasWidget::saveSelectionAsSeal() {
     clean(copy.shapes);
     clean(copy.images);
     clean(copy.texts);
-    const auto slices = pageSlices(copy);
-    if (slices.isEmpty() || slices.first().isEmpty())
-        return false;
-    const LayerSlice& slice = slices.first();
-    bool valid = true;
-    const auto object = serializePage(copy, valid);
-
-    const QRectF area = slice.bounds();
-    const double scale = std::min(4.0, 360.0 / std::max({1.0, area.width(), area.height()}));
-    constexpr double kEdge = 14.0;
-    QImage preview((area.size() * scale + QSizeF(2 * kEdge, 2 * kEdge)).toSize(), QImage::Format_ARGB32_Premultiplied);
-    preview.fill(Qt::transparent);
-    {
-        QPainter p(&preview);
-        p.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
-        p.setPen(Qt::NoPen);
-        p.setBrush(paperColor()); // sobre su papel: una tinta oscura no se vería en el panel oscuro
-        p.drawRoundedRect(QRectF(preview.rect()), 24.0, 24.0);
-        p.translate(kEdge, kEdge);
-        p.scale(scale, scale);
-        p.translate(-area.topLeft());
-        slice.draw(p, !isCurrentSheetDark());
-    }
-    const QString base = savedSealsDir() + QStringLiteral("/%1-%2").arg(QDateTime::currentMSecsSinceEpoch(), 14, 10, QLatin1Char('0')).arg(group.left(8));
-    QDir().mkpath(savedSealsDir());
-    QSaveFile data(base + QStringLiteral(".json"));
-    const QByteArray bytes = QJsonDocument(object).toJson(QJsonDocument::Compact);
-    if (!valid || !data.open(QIODevice::WriteOnly) || data.write(bytes) != bytes.size() || !data.commit()
-        || !preview.save(base + QStringLiteral(".png"))) {
-        QFile::remove(base + QStringLiteral(".json"));
-        emit toastRequested(tr("No se pudo guardar el sello"));
-        return false;
-    }
-    emit toastRequested(tr("Guardado en tus sellos ✓"));
-    return true;
+    // Lo que tenga escrito sirve para encontrarlo después.
+    QStringList words;
+    for (const TextItem& text : std::as_const(copy.texts))
+        if (!text.isLatex)
+            words.append(text.text);
+    const QString path = elements::saveDrawing(elements::root(), words.join(QLatin1Char(' ')), copy);
+    if (path.isEmpty())
+        emit toastRequested(tr("No se pudo guardar"));
+    return path;
 }
 
-bool CanvasWidget::insertSavedSeal(const QString& preview) {
+// Una pieza de Elementos. Las fotos entran a su tamaño; las pegatinas, pequeñas y listas para acomodar.
+bool CanvasWidget::insertElement(const QString& path) {
     if (m_mode != InteractionMode::None)
         return false;
     if (!isActiveLayerEditable()) {
         emit toastRequested(tr("La capa activa está oculta o bloqueada"));
         return false;
     }
-    QFile file(savedSealData(preview));
-    if (!file.open(QIODevice::ReadOnly))
+    if (!elements::isDrawing(path)) {
+        const QString suffix = QFileInfo(path).suffix().toLower();
+        const bool photo = suffix == QLatin1String("jpg") || suffix == QLatin1String("jpeg");
+        return photo ? importImageFile(path) : insertStickerFile(path);
+    }
+    auto items = elements::loadDrawing(path);
+    if (!items)
         return false;
-    const auto document = QJsonDocument::fromJson(file.readAll());
-    return document.isObject() && placeItems(deserializePage(document.object()), screenToWorld(QRectF(rect()).center()));
+    elements::adaptInks(*items, paperColor());
+    return placeItems(*items, screenToWorld(QRectF(rect()).center()));
 }
 
 bool CanvasWidget::pasteFromClipboard(std::optional<QPointF> at) {

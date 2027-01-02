@@ -1,6 +1,6 @@
 #include "engine/StoreCatalog.h"
 
-#include "engine/StickerLibrary.h"
+#include "engine/ElementsLibrary.h"
 #include "engine/UserTemplates.h"
 
 #include <QCoreApplication>
@@ -20,6 +20,7 @@
 #include <QTemporaryDir>
 
 #include <algorithm>
+#include <numeric>
 
 namespace finily {
 namespace {
@@ -28,7 +29,13 @@ constexpr qint64 kMaxPackBytes = 50LL * 1024LL * 1024LL; // 50 MB
 constexpr qint64 kMaxCatalogBytes = 2LL * 1024LL * 1024LL; // 2 MB
 constexpr qint64 kRefreshCooldownSecs = 300; // 5 min
 constexpr int kCatalogTimeoutMs = 15000;
-constexpr int kPackTimeoutMs = 60000;
+constexpr int kPackTimeoutMs = 30000; // sin que llegue nada; lento pero avanzando no se corta
+
+constexpr QLatin1String kIncluded("incluido-");
+
+QString openedPath(const QString& packId) {
+    return StoreCatalog::storeDir() + QStringLiteral("/vistos/") + packId + QStringLiteral(".json");
+}
 
 bool isLowerHexSha256(const QString& value) {
     if (value.size() != 64)
@@ -58,7 +65,7 @@ QString installedIndexPath() {
 }
 
 QString catalogCachePath() {
-    return StoreCatalog::storeDir() + QStringLiteral("/catalog.json");
+    return StoreCatalog::storeDir() + QStringLiteral("/catalog-v2.json");
 }
 
 bool saveInstalledPacks(const QVector<InstalledStorePack>& list) {
@@ -201,7 +208,7 @@ std::optional<QVector<StorePackInfo>> parseStoreCatalogJson(const QByteArray& by
         else if (kindStr == QLatin1String("drawings"))
             kind = StorePackKind::Drawings;
         else
-            return std::nullopt;
+            continue; // de una versión más nueva: lo demás se sigue viendo
 
         const QString category = o.value(QLatin1String("category")).toString().trimmed();
         const QString name = o.value(QLatin1String("name")).toString().trimmed();
@@ -250,7 +257,7 @@ QString formatStoreSize(qint64 bytes) {
 }
 
 QString StoreCatalog::defaultCatalogUrl() {
-    return QStringLiteral("https://github.com/Yorditry2/Finily/releases/download/tienda-v1/catalog.json");
+    return QStringLiteral("https://github.com/Yorditry2/Finily/releases/download/tienda-v2/catalog.json");
 }
 
 QString StoreCatalog::storeDir() {
@@ -305,6 +312,15 @@ bool StoreCatalog::installVerifiedPackFile(const StorePackInfo& pack, const QStr
         return false;
     }
 
+    if (pack.kind == StorePackKind::Drawings) { // pasa a ser una carpeta más de Elementos
+        QFile in(filePath);
+        if (!in.open(QIODevice::ReadOnly) || !elements::add(elements::offeredDrawings(in.readAll(), elements::folderNameFor(pack.courseId, pack.name)))) {
+            if (errorOut) *errorOut = QStringLiteral("El paquete de dibujos no es válido.");
+            return false;
+        }
+        return true;
+    }
+
     QVector<InstalledStorePack> installed = loadInstalledPacks();
     installed.removeIf([&](const InstalledStorePack& e) { return e.id == pack.id; });
 
@@ -313,40 +329,6 @@ bool StoreCatalog::installVerifiedPackFile(const StorePackInfo& pack, const QStr
     entry.kind = pack.kind;
     entry.courseId = pack.courseId;
     entry.sha256 = pack.sha256;
-
-    if (pack.kind == StorePackKind::Drawings) {
-        QFile in(filePath);
-        if (!in.open(QIODevice::ReadOnly)) {
-            if (errorOut) *errorOut = QStringLiteral("No se pudo leer el paquete descargado.");
-            return false;
-        }
-        const QByteArray raw = in.readAll();
-        in.close();
-        const QJsonDocument doc = QJsonDocument::fromJson(raw);
-        if (!doc.isObject() || doc.object().value(QLatin1String("stickers")).toArray().isEmpty()) {
-            if (errorOut) *errorOut = QStringLiteral("El paquete de dibujos no es válido.");
-            return false;
-        }
-        if (!QDir().mkpath(drawingsDir())) {
-            if (errorOut) *errorOut = QStringLiteral("No se pudo crear la carpeta de la Tienda.");
-            return false;
-        }
-        entry.fileName = pack.id + QStringLiteral(".json");
-        const QString dstPath = drawingsDir() + QLatin1Char('/') + entry.fileName;
-        QSaveFile out(dstPath);
-        if (!out.open(QIODevice::WriteOnly) || out.write(raw) != raw.size() || !out.commit()) {
-            if (errorOut) *errorOut = QStringLiteral("No se pudo guardar el paquete de dibujos.");
-            return false;
-        }
-        installed.append(entry);
-        if (!saveInstalledPacks(installed)) {
-            QFile::remove(dstPath);
-            if (errorOut) *errorOut = QStringLiteral("No se pudo actualizar el índice de la Tienda.");
-            return false;
-        }
-        invalidateStoreStickersCache();
-        return true;
-    }
 
     QTemporaryDir tempDir;
     if (!tempDir.isValid()) {
@@ -391,12 +373,7 @@ bool StoreCatalog::removeInstalledPack(const QString& packId, QString* errorOut)
         if (errorOut) *errorOut = QStringLiteral("No se pudo actualizar el índice de la Tienda.");
         return false;
     }
-    if (removed.kind == StorePackKind::Drawings) {
-        const QString fileName = removed.fileName.isEmpty() ? (removed.id + QStringLiteral(".json")) : removed.fileName;
-        if (isSafeStoreAssetName(fileName))
-            QFile::remove(drawingsDir() + QLatin1Char('/') + fileName);
-        invalidateStoreStickersCache();
-    } else if (removed.templateId >= kUserTemplateBase) {
+    if (removed.templateId >= kUserTemplateBase) {
         removeUserTemplate(BackgroundTemplate(removed.templateId));
     }
     return true;
@@ -439,19 +416,48 @@ void StoreCatalog::reloadFromDisk() {
     }
 }
 
+const QVector<StorePackInfo>& StoreCatalog::includedPacks() {
+    static const QVector<StorePackInfo> packs = [] {
+        QVector<StorePackInfo> out;
+        for (const elements::Included& pack : elements::included()) {
+            StorePackInfo info;
+            info.id = QStringLiteral("incluido-") + pack.id;
+            info.kind = StorePackKind::Drawings;
+            info.category = QStringLiteral("Pegatinas");
+            info.name = pack.name;
+            info.itemCount = int(pack.files.size());
+            info.preview = QFileInfo(pack.files.value(0)).path(); // sus propias láminas
+            for (const QString& file : pack.files)
+                info.sizeBytes += QFileInfo(file).size();
+            out.append(info);
+        }
+        return out;
+    }();
+    return packs;
+}
+
 std::optional<StorePackInfo> StoreCatalog::findPack(const QString& packId) const {
-    for (const StorePackInfo& p : m_packs)
-        if (p.id == packId)
-            return p;
+    for (const QVector<StorePackInfo>* list : {&includedPacks(), &m_packs})
+        for (const StorePackInfo& p : *list)
+            if (p.id == packId)
+                return p;
     return std::nullopt;
 }
 
 bool StoreCatalog::isInstalled(const QString& packId) const {
+    // Un paquete de Elementos está mientras siga su carpeta: se quita desde allí.
+    if (const auto pack = findPack(packId); pack && pack->kind == StorePackKind::Drawings) {
+        if (!elements::hasFolder(elements::folderNameFor(pack->courseId, pack->name)))
+            return false;
+        const auto* pieces = contents(packId); // sin haberlo visto, basta con la carpeta
+        return !pieces || std::all_of(pieces->cbegin(), pieces->cend(), elements::has);
+    }
     return m_installed.contains(packId);
 }
 
 bool StoreCatalog::isDownloading(const QString& packId) const {
-    return m_downloads.contains(packId);
+    const ActiveDownload* dl = m_downloads.value(packId);
+    return dl && dl->wanted;
 }
 
 int StoreCatalog::downloadProgress(const QString& packId) const {
@@ -463,7 +469,7 @@ void StoreCatalog::refreshCatalog(bool force) {
     if (m_loading)
         return;
     const qint64 now = QDateTime::currentSecsSinceEpoch();
-    if (!force && !m_packs.isEmpty() && m_lastFetchSecs > 0 && (now - m_lastFetchSecs) < kRefreshCooldownSecs)
+    if (!force && m_lastFetchSecs > 0 && (now - m_lastFetchSecs) < kRefreshCooldownSecs)
         return;
 
     const QUrl url(defaultCatalogUrl());
@@ -499,6 +505,14 @@ void StoreCatalog::refreshCatalog(bool force) {
         if (!m_lastError.isEmpty()) {
             emit catalogLoadingChanged();
             emit catalogError(m_lastError);
+            return;
+        }
+        if (httpStatus == 404) { // aún no se ha publicado nada: está vacía, no es un fallo
+            m_packs.clear();
+            QFile::remove(catalogCachePath());
+            m_lastFetchSecs = QDateTime::currentSecsSinceEpoch();
+            emit catalogLoadingChanged();
+            emit catalogUpdated();
             return;
         }
         if (netErr != QNetworkReply::NoError || (httpStatus > 0 && httpStatus >= 400)) {
@@ -557,14 +571,78 @@ void StoreCatalog::cleanupDownload(const QString& packId, bool removePart) {
     delete dl;
 }
 
+void StoreCatalog::setNetwork(QNetworkAccessManager* network) {
+    m_nam = network ? network : new QNetworkAccessManager(this);
+    m_contents.clear();
+    m_lastFetchSecs = 0;
+    reloadFromDisk();
+}
+
+const QVector<elements::Offered>* StoreCatalog::contents(const QString& packId) const {
+    if (const auto it = m_contents.constFind(packId); it != m_contents.constEnd())
+        return &*it;
+    const auto pack = findPack(packId);
+    if (!pack || pack->kind != StorePackKind::Drawings)
+        return nullptr;
+    QVector<elements::Offered> pieces;
+    if (packId.startsWith(kIncluded)) {
+        for (const elements::Included& own : elements::included())
+            if (own.id == packId.mid(kIncluded.size()))
+                pieces = elements::offeredImages(own);
+    } else if (computeSha256(openedPath(packId)) == pack->sha256) { // se vio antes y sigue siendo el mismo
+        QFile file(openedPath(packId));
+        if (file.open(QIODevice::ReadOnly))
+            pieces = elements::offeredDrawings(file.readAll(), elements::folderNameFor(pack->courseId, pack->name));
+    }
+    return pieces.isEmpty() ? nullptr : &*m_contents.insert(packId, pieces);
+}
+
+void StoreCatalog::openPack(const QString& packId) {
+    if (contents(packId)) {
+        emit packOpened(packId);
+        return;
+    }
+    const auto pack = findPack(packId);
+    if (pack && pack->kind == StorePackKind::Drawings && !m_downloads.contains(packId))
+        startDownload(*pack, false);
+}
+
+bool StoreCatalog::addPieces(const QString& packId, const QVector<int>& pieces) {
+    const auto* all = contents(packId);
+    QVector<elements::Offered> chosen;
+    for (int i : pieces)
+        if (all && i >= 0 && i < all->size())
+            chosen.append(all->at(i));
+    if (!elements::add(chosen)) {
+        emit packError(packId, QStringLiteral("No se pudo guardar."));
+        return false;
+    }
+    emit packInstalled(packId);
+    return true;
+}
+
 bool StoreCatalog::downloadPack(const QString& packId) {
-    if (m_downloads.contains(packId))
+    if (ActiveDownload* dl = m_downloads.value(packId)) { // ya venía en camino
+        dl->wanted = true;
+        emit packDownloadProgress(packId, std::max(0, dl->lastPercent));
         return true;
+    }
     const auto found = findPack(packId);
     if (!found) {
         emit packError(packId, QStringLiteral("Paquete no encontrado en el catálogo."));
         return false;
     }
+    if (const auto* pieces = contents(packId)) {
+        QVector<int> all(pieces->size());
+        std::iota(all.begin(), all.end(), 0);
+        return addPieces(packId, all);
+    }
+    return startDownload(*found, true);
+}
+
+bool StoreCatalog::startDownload(const StorePackInfo& pack, bool wanted) {
+    const StorePackInfo* found = &pack;
+    const QString packId = pack.id;
     const QUrl url(found->url);
     if (!isTrustedStoreUrl(url) || !isSafeStorePackId(found->id) || !isSafeStoreAssetName(found->asset)) {
         emit packError(packId, QStringLiteral("URL de descarga no confiable."));
@@ -577,6 +655,7 @@ bool StoreCatalog::downloadPack(const QString& packId) {
 
     auto* dl = new ActiveDownload();
     dl->pack = *found;
+    dl->wanted = wanted;
     dl->partPath = storeDir() + QLatin1Char('/') + found->id + QStringLiteral(".part");
     QFile::remove(dl->partPath);
     dl->partFile = new QFile(dl->partPath);
@@ -668,34 +747,52 @@ bool StoreCatalog::downloadPack(const QString& packId) {
         const bool failed = cur->failed;
         const QString failReason = cur->failReason;
         const QString partPath = cur->partPath;
+        const bool wanted = cur->wanted;
         const QString gotSha = cur->hasher ? QString::fromLatin1(cur->hasher->result().toHex()).toLower() : QString();
         const qint64 gotBytes = cur->receivedBytes;
         cur->reply = nullptr;
         reply->deleteLater();
         cleanupDownload(packId, false);
 
-        if (failed) {
+        const auto fail = [&](const QString& message) {
             QFile::remove(partPath);
-            emit packError(packId, failReason);
+            if (wanted)
+                emit packError(packId, message);
+            else
+                emit packNotOpened(packId);
+        };
+        if (failed) {
+            fail(failReason);
             return;
         }
         if (netErr != QNetworkReply::NoError || (httpStatus > 0 && httpStatus >= 400)) {
-            QFile::remove(partPath);
-            emit packError(packId, httpStatus >= 400
+            fail(httpStatus >= 400
                 ? QStringLiteral("Error al descargar (HTTP %1).").arg(httpStatus)
                 : QStringLiteral("Error de red: %1").arg(netErrStr));
             return;
         }
         if (gotBytes != pack.sizeBytes || gotSha != pack.sha256) {
-            QFile::remove(partPath);
-            emit packError(packId, QStringLiteral("Integridad SHA-256 inválida."));
+            fail(QStringLiteral("Integridad SHA-256 inválida."));
+            return;
+        }
+        if (pack.kind == StorePackKind::Drawings) { // se guarda para verlo también sin internet
+            m_contents.remove(packId);
+            QFile::remove(openedPath(packId));
+            QDir().mkpath(QFileInfo(openedPath(packId)).path());
+            if (!QFile::rename(partPath, openedPath(packId)) || !contents(packId)) {
+                fail(QStringLiteral("El paquete de dibujos no es válido."));
+                return;
+            }
+            emit packOpened(packId);
+            if (wanted)
+                downloadPack(packId);
             return;
         }
         QString installErr;
         const bool ok = installVerifiedPackFile(pack, partPath, &installErr);
         QFile::remove(partPath);
         if (!ok) {
-            emit packError(packId, installErr.isEmpty() ? QStringLiteral("No se pudo instalar el paquete.") : installErr);
+            fail(installErr.isEmpty() ? QStringLiteral("No se pudo instalar el paquete.") : installErr);
             return;
         }
         m_installed.clear();

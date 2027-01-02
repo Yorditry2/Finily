@@ -2,6 +2,8 @@
 
 #include "core/Utils.h"
 #include "ui/CanvasWidget.h"
+#include "ui/WidthScale.h"
+#include "ui/editor/EditorTheme.h"
 
 #include <QLinearGradient>
 #include <QPainter>
@@ -13,35 +15,28 @@
 
 namespace finily {
 
-namespace {
-constexpr double thinnest(bool broad) { return broad ? 1.0 : 0.25; }
-constexpr double widest(bool broad) { return broad ? 100.0 : 30.0; }
-} // namespace
-
-double widthToSlider(double width, bool broad) {
-    const double lo = thinnest(broad);
-    const double hi = widest(broad);
-    return std::clamp(std::log(std::clamp(width, lo, hi) / lo) / std::log(hi / lo), 0.0, 1.0);
+qreal widthDotRadius(int step) {
+    return 1.5 + 0.85 * step;
 }
 
-double sliderToWidth(double position, bool broad) {
-    const double lo = thinnest(broad);
-    const double hi = widest(broad);
-    const double width = lo * std::pow(hi / lo, std::clamp(position, 0.0, 1.0));
-    return std::round(width * 100.0) / 100.0;
-}
-
-void paintWidthTrack(QPainter& p, const QRectF& track, double position, const QColor& ink, const QColor& rest) {
-    constexpr qreal kThin = 1.5, kThick = 7.0; // media altura en cada punta
-    QPainterPath wedge(QPointF(track.left(), track.center().y() - kThin));
-    wedge.lineTo(track.right(), track.center().y() - kThick);
-    wedge.lineTo(track.right(), track.center().y() + kThick);
-    wedge.lineTo(track.left(), track.center().y() + kThin);
-    wedge.closeSubpath();
-    p.fillPath(wedge, rest);
+void paintWidthSteps(QPainter& p, const QRectF& track, int step, int factory, qreal knob, const QColor& ink, const QColor& rest) {
+    const qreal gap = track.width() / (widthscale::kSteps - 1), y = track.center().y();
+    const auto at = [&](int n) { return QPointF(track.left() + (n - 1) * gap, y); };
     p.save();
-    p.setClipRect(QRectF(track.left(), track.top(), track.width() * position, track.height()), Qt::IntersectClip);
-    p.fillPath(wedge, ink);
+    p.setPen(Qt::NoPen);
+    for (int n = 1; n <= widthscale::kSteps; ++n) {
+        const qreal radius = widthDotRadius(n) * std::min(1.0, gap / 27.0);
+        p.setBrush(n < step ? ink : rest);
+        p.drawEllipse(at(n), radius, radius);
+    }
+    if (factory > 0) {
+        p.setBrush(ink);
+        p.drawEllipse(at(factory) + QPointF(0.0, knob + 4.5), 1.8, 1.8);
+    }
+    paintEditorKnob(p, at(step), knob);
+    p.setFont(editorFont(knob * 1.1, QFont::DemiBold));
+    p.setPen(QColor(QStringLiteral("#1c1c1e")));
+    p.drawText(QRectF(at(step) - QPointF(knob, knob), QSizeF(knob * 2.0, knob * 2.0)), Qt::AlignCenter, QString::number(step));
     p.restore();
 }
 
@@ -76,8 +71,9 @@ void paintSlimPen(QPainter& p, const InkPreset& preset, const QColor& ink) {
     };
     qreal top = 48.0; // donde empieza el cuerpo
     if (preset.marker) {
-        poly({{13, 13}, {31, 3}, {31, 24}, {13, 24}}, ink);
-        poly({{13, 13}, {18, 10.2}, {18, 24}, {13, 24}}, QColor(255, 255, 255, 64));
+        const qreal slant = preset.straight ? 0.0 : 1.0; // recto: la punta plana
+        poly({{13, 8 + 5 * slant}, {31, 8 - 5 * slant}, {31, 24}, {13, 24}}, ink);
+        poly({{13, 8 + 5 * slant}, {18, 8 + 2.2 * slant}, {18, 24}, {13, 24}}, QColor(255, 255, 255, 64));
         p.fillRect(QRectF(11, 23, 22, 9), neck);
         p.fillPath(outline({11, 31}, {{QPointF(18, 31), QPointF(26, 31), QPointF(33, 31)}, {QPointF(33, 37), QPointF(39, 38), QPointF(39, 45)},
                                       {QPointF(28, 45), QPointF(16, 45), QPointF(5, 45)}, {QPointF(5, 38), QPointF(11, 37), QPointF(11, 31)}}), barrel);
@@ -137,7 +133,10 @@ void paintInkPreset(QPainter& p, const InkPreset& preset, const QColor& ink, boo
     const QPen edge(line, 0.9, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
     const qreal x = preset.marker ? 4.0 : 7.0, w = 30.0 - 2.0 * x;
     if (preset.marker) {
-        shape({{9.5, 6}, {20.5, 11}, {20.5, 21}, {9.5, 21}}, ink);
+        if (preset.straight) // recto: la punta plana
+            shape({{9.5, 9}, {20.5, 9}, {20.5, 21}, {9.5, 21}}, ink);
+        else
+            shape({{9.5, 6}, {20.5, 11}, {20.5, 21}, {9.5, 21}}, ink);
         shape({{7, 21}, {23, 21}, {23, 31}, {7, 31}}, body, edge);
     } else if (preset.tip == int(PenTip::Ballpoint)) {
         shape({{15, 3}, {20.5, 24}, {20.5, 31}, {9.5, 31}, {9.5, 24}}, body, edge);
@@ -166,7 +165,9 @@ void paintInkPreset(QPainter& p, const InkPreset& preset, const QColor& ink, boo
     p.fillRect(QRectF(x, 36.0, w, 7.0), ink);
     p.setPen(Qt::NoPen);
     p.setBrush(ink);
-    const double thick = widthToSlider(preset.widths[size_t(std::clamp(preset.slot, 0, 2))], preset.marker);
+    const int step = widthscale::stepOf(preset.marker ? widthscale::Family::Highlighter : widthscale::Family::Pen,
+                                        preset.widths[size_t(std::clamp(preset.slot, 0, 2))]);
+    const double thick = double(step - 1) / (widthscale::kSteps - 1);
     p.drawEllipse(QPointF(15.0, 51.5), 1.4 + thick * 4.6, 1.4 + thick * 4.6);
     // Brillo a la izquierda y canto a la derecha: que se vea redondo.
     p.fillRect(QRectF(x, 31.0, w * 0.28, 59.0), QColor(255, 255, 255, 72));

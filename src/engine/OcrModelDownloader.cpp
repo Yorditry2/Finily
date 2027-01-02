@@ -76,7 +76,8 @@ bool OcrModelDownloader::isTrustedModelUrl(const QUrl& url) {
         const QString rawPath = url.path();
         const QString normalizedPath = url.adjusted(QUrl::NormalizePathSegments).path();
         const auto allowedPrefix = [](const QString& p) {
-            for (const char* repo : {"monkt/paddleocr-onnx/", "Ji-Ha/TexTeller3-ONNX-dynamic/"}) {
+            for (const char* repo : {"monkt/paddleocr-onnx/", "Ji-Ha/TexTeller3-ONNX-dynamic/",
+                                     "PaddlePaddle/PP-OCRv6_small_rec_onnx/"}) {
                 const QLatin1String name(repo);
                 if (p.startsWith(QLatin1Char('/') + name, Qt::CaseInsensitive)
                     || p.startsWith(QLatin1String("/api/resolve-cache/models/") + name, Qt::CaseInsensitive)) {
@@ -175,6 +176,19 @@ QVector<OcrModelFileSpec> OcrModelDownloader::filesForPack(OcrModelPack pack) {
     }
 
     if (pack == OcrModelPack::TextLatin) {
+#ifndef Q_OS_ANDROID
+        // Versión fijada, igual que en las fórmulas. El .yml trae el diccionario de letras.
+        const QString base = QStringLiteral(
+            "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx/resolve/b8f84f0b80c529de40b4fbb3544b84fa7233a513/");
+        return {
+            {QStringLiteral("ppocrv6-small__rec.onnx"), QStringLiteral("rec.onnx"), 21159378,
+             QStringLiteral("5435fd747c9e0efe15a96d0b378d5bd157e9492ed8fd80edf08f30d02fa24634"),
+             base + QStringLiteral("inference.onnx")},
+            {QStringLiteral("ppocrv6-small__dict.yml"), QStringLiteral("dict.txt"), 150579,
+             QStringLiteral("ab078671bb49f06228eadccd34f1bb501e157f7a047095ffb943ba81512c77d1"),
+             base + QStringLiteral("inference.yml")},
+        };
+#else
         return {
             {QStringLiteral("latin-ppocrv5__rec.onnx"),
              QStringLiteral("rec.onnx"),
@@ -187,6 +201,7 @@ QVector<OcrModelFileSpec> OcrModelDownloader::filesForPack(OcrModelPack pack) {
              QStringLiteral("3c0a8a79b612653c25f765271714f71281e4e955962c153e272b7b8c1d2b13ff"),
              QStringLiteral("https://huggingface.co/monkt/paddleocr-onnx/resolve/main/languages/latin/dict.txt")},
         };
+#endif
     }
 
     return {

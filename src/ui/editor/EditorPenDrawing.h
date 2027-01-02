@@ -12,11 +12,10 @@ struct InkPreset;
 // Un lápiz de 30×90 con la punta arriba, del color y el grosor con que escribe.
 void paintInkPreset(QPainter& p, const InkPreset& preset, const QColor& ink, bool dark);
 
-// Por dónde va un grosor en su deslizador, de 0 a 1; y al revés.
-// Del deslizador al grosor: crece parejo de punta a punta. broad: resaltador y borrador, que llegan más lejos.
-double widthToSlider(double width, bool broad);
-double sliderToWidth(double position, bool broad);
-// Pista de los deslizadores de grosor: se abre de fino a grueso.
-void paintWidthTrack(QPainter& p, const QRectF& track, double position, const QColor& ink, const QColor& rest);
+// Los diez pasos de grosor, de punto chico a punto grande, con el número dentro del botón.
+// factory: el paso de fábrica, marcado debajo; 0 si no hay.
+void paintWidthSteps(QPainter& p, const QRectF& track, int step, int factory, qreal knob, const QColor& ink, const QColor& rest);
+// Lo que mide en la barra el punto de ese paso.
+qreal widthDotRadius(int step);
 
 } // namespace finily

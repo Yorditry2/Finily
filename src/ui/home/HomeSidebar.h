@@ -116,6 +116,7 @@ private:
     SidebarNavRow* m_draftRow = nullptr;
     SidebarNavRow* m_trashRow = nullptr;
     SidebarGearButton* m_settingsBtn = nullptr;
+    SidebarNavRow* m_settingsRow = nullptr;
     SidebarUpdateButton* m_updateBtn = nullptr;
 };
 

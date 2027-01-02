@@ -11,7 +11,7 @@ namespace finily {
 class CanvasWidget;
 
 // Panel flotante «Letra bonita» (estilo StarNote, PC y tableta):
-// - Modo Fuente bonita: convierte párrafos manuscritos con PP-OCRv5 (7,5 MB, español completo)
+// - Modo Fuente bonita: convierte párrafos manuscritos con PP-OCRv6 (21 MB, español completo)
 //   a cualquiera de las 5 fuentes manuscritas/limpias embebidas.
 // - Modo Pulir trazos: mejora geométrica pura en C++ (0 MB IA) conservando la propia letra.
 class EditorHandwritingPanel : public EditorGlassCard {

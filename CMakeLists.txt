@@ -77,19 +77,15 @@ add_library(finily_engine STATIC
     src/engine/PdfPageCache.h
     src/engine/PdfPageCache.cpp
     src/engine/StickerLibrary.h
-    src/engine/StickerCatalog.h
-    src/engine/StickerCatalog.cpp
     src/engine/StickerLibrary.cpp
     src/engine/StoreCatalog.h
     src/engine/StoreCatalog.cpp
-    src/engine/FormulaCatalog.h
-    src/engine/FormulaCatalog.cpp
     src/engine/PageLayers.h
     src/engine/PageLayers.cpp
     src/engine/Watermark.h
     src/engine/Watermark.cpp
-    src/engine/SealLibrary.h
-    src/engine/SealLibrary.cpp
+    src/engine/ElementsLibrary.h
+    src/engine/ElementsLibrary.cpp
     src/engine/UpdateManager.h
     src/engine/UpdateManager.cpp
     src/engine/TextEngine.h
@@ -229,8 +225,6 @@ set(FINILY_APP_SOURCES
     src/ui/editor/EditorSelectionItems.cpp
     src/ui/editor/EditorPenDrawing.h
     src/ui/editor/EditorPenDrawing.cpp
-    src/ui/editor/EditorPenEditor.h
-    src/ui/editor/EditorPenEditor.cpp
     src/ui/editor/EditorChrome.h
     src/ui/editor/EditorChrome.cpp
     src/ui/editor/EditorToolPanels.h
@@ -240,8 +234,6 @@ set(FINILY_APP_SOURCES
     src/ui/editor/EditorShapePanels.cpp
     src/ui/editor/EditorSidePanels.h
     src/ui/editor/EditorSidePanels.cpp
-    src/ui/editor/EditorLibraryPage.h
-    src/ui/editor/EditorLibraryPage.cpp
     src/ui/editor/EditorSheet.h
     src/ui/editor/EditorSheet.cpp
     src/ui/editor/EditorPageOps.h
@@ -251,10 +243,6 @@ set(FINILY_APP_SOURCES
     src/ui/editor/EditorPagesPopover.cpp
     src/ui/editor/EditorPagesViewer.h
     src/ui/editor/EditorPagesViewer.cpp
-    src/ui/editor/MediaPacks.h
-    src/ui/editor/MediaPacks.cpp
-    src/ui/editor/EditorPackSheet.h
-    src/ui/editor/EditorPackSheet.cpp
     src/ui/editor/EditorExportSheet.h
     src/ui/editor/EditorExportSheet.cpp
     src/ui/editor/EditorMagnifier.h
@@ -288,6 +276,8 @@ set(FINILY_APP_SOURCES
     src/ui/home/LibraryViews.h
     src/ui/home/StoreCards.h
     src/ui/home/StoreCards.cpp
+    src/ui/home/StorePackView.h
+    src/ui/home/StorePackView.cpp
     src/ui/home/LibraryViews.cpp
     src/ui/home/FolderCards.h
     src/ui/home/FolderCards.cpp
@@ -363,6 +353,13 @@ qt_add_resources(finily_engine "finily_lexicon"
     FILES
         resources/lexicon/es_common.txt
         resources/lexicon/es_escolar.txt
+)
+# Pegatinas: BIG_RESOURCES las mete sin pasar por un .cpp enorme.
+file(GLOB FINILY_PEGATINAS RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/resources/pegatinas/*/*.webp")
+qt_add_resources(finily_engine "finily_pegatinas" BIG_RESOURCES
+    PREFIX "/"
+    FILES ${FINILY_PEGATINAS}
 )
 file(GLOB FINILY_ICON_FILES RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/*/*.svg")
@@ -465,5 +462,6 @@ if(FINILY_BUILD_TESTS)
         target_link_libraries(${name} PRIVATE ${FINILY_APP_LIBS})
         set_target_properties(${name} PROPERTIES AUTOMOC ON)
     endforeach()
+    target_compile_definitions(test_canvas_paint PRIVATE FINILY_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     target_sources(test_tablet_welcome PRIVATE src/ui/WelcomeScreen.h src/ui/WelcomeScreen.cpp)
 endif()

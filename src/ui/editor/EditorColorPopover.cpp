@@ -8,6 +8,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QTimer>
 
 #include <algorithm>
 #include <cmath>
@@ -19,7 +20,7 @@ namespace {
 constexpr qreal kW = 330.0;
 constexpr qreal kPad = 8.0;
 constexpr qreal kInner = kW - 2.0 * kPad;
-constexpr qreal kTonesY = 54.0, kToneW = kInner / 8.0, kToneH = 37.0;
+constexpr qreal kTonesY = 54.0, kToneH = 37.0;
 constexpr qreal kRowsY = 52.0, kRowH = 46.0;
 constexpr qreal kKnob = 13.0;
 constexpr int kDropper = 40; // el botón del gotero
@@ -41,8 +42,7 @@ const PresetPalette kPresets[] = {
     {"Marcadores", {"#FACC15", "#4ADE80", "#60A5FA", "#F472B6", "#FB923C"}},
     {"Crema", {"#292524", "#DC2626", "#2563EB", "#0D9488", "#D97706"}},
 };
-constexpr int kPresetCount = int(std::size(kPresets));
-const QString kUserPaletteKey = QStringLiteral("palettes/custom");
+const QString kUserPaletteKey = QStringLiteral("palettes/custom"), kRemovedKey = QStringLiteral("palettes/removed");
 
 bool sameColor(const QColor& a, const QColor& b) {
     return a.isValid() && b.isValid() && a.rgb() == b.rgb();
@@ -78,6 +78,13 @@ EditorColorPopover::EditorColorPopover(QWidget* parent)
     m_dropper->setIconSizePx(20.0);
     m_dropper->setToolTip(QStringLiteral("Copiar un color de la hoja"));
     connect(m_dropper, &EditorIconButton::clicked, this, &EditorColorPopover::dropperRequested);
+    m_hold = new QTimer(this);
+    m_hold->setSingleShot(true);
+    m_hold->setInterval(600);
+    connect(m_hold, &QTimer::timeout, this, [this] {
+        if (m_tab == Tab::Palettes && m_hover >= 0 && m_hover < paletteCount())
+            removePalette(m_hover);
+    });
     setPaletteMode(false);
 }
 
@@ -108,11 +115,7 @@ void EditorColorPopover::setColor(const QColor& color) {
 
 void EditorColorPopover::setPaletteMode(bool on, const QVector<QColor>& barColors) {
     m_barColors = barColors.mid(0, 5);
-    m_userPalette.clear();
-    const QStringList saved = readAppSetting(kUserPaletteKey).toStringList();
-    if (saved.size() == 5)
-        for (const QString& n : saved)
-            m_userPalette.append(QColor(n));
+    loadPalettes();
     m_paletteMode = on;
     m_seg->setOptions(on ? QStringList{QStringLiteral("Colores"), QStringLiteral("A tu gusto"), QStringLiteral("Paletas")}
                          : QStringList{QStringLiteral("Colores"), QStringLiteral("A tu gusto")});
@@ -121,7 +124,7 @@ void EditorColorPopover::setPaletteMode(bool on, const QVector<QColor>& barColor
 
 void EditorColorPopover::setDropperVisible(bool on) {
     m_canCopy = on;
-    m_hexEdit->setFixedWidth(int(kInner) - (on ? kDropper + 6 : 0));
+    m_hexEdit->setFixedWidth(m_seg->width() - (on ? kDropper + 6 : 0));
     m_dropper->setVisible(on && m_tab == Tab::Custom);
 }
 
@@ -152,24 +155,49 @@ void EditorColorPopover::setTab(Tab tab) {
 }
 
 QRectF EditorColorPopover::toneRect(int row, int col) const {
-    return QRectF(kPad + col * kToneW, kTonesY + row * kToneH, kToneW, kToneH);
-}
-
-int EditorColorPopover::paletteCount() const {
-    return kPresetCount + (m_userPalette.isEmpty() ? 0 : 1);
+    const qreal w = (width() - 2 * kPad) / 8.0;
+    const qreal h = (height() - kTonesY - kPad) / 5.0;
+    return QRectF(kPad + col * w, kTonesY + row * h, w, h);
 }
 
 QRectF EditorColorPopover::paletteRowRect(int i) const {
     return QRectF(kPad, kRowsY + i * kRowH, kInner, kRowH);
 }
 
-QVector<QColor> EditorColorPopover::paletteColors(int i) const {
-    if (i >= kPresetCount)
-        return m_userPalette;
-    QVector<QColor> out;
-    for (const char* c : kPresets[i].colors)
-        out.append(QColor(c));
-    return out;
+QRectF EditorColorPopover::removeRect(int i) const {
+    const QRectF r = paletteRowRect(i);
+    return QRectF(r.left() + 150.0, r.top(), 40.0, r.height());
+}
+
+void EditorColorPopover::loadPalettes() {
+    m_palettes.clear();
+    const QStringList removed = readAppSetting(kRemovedKey).toStringList(), own = readAppSetting(kUserPaletteKey).toStringList();
+    for (const PresetPalette& preset : kPresets) {
+        if (removed.contains(QString::fromUtf8(preset.name)))
+            continue;
+        Palette palette{QString::fromUtf8(preset.name), {}};
+        for (const char* c : preset.colors)
+            palette.colors.append(QColor(c));
+        m_palettes.append(palette);
+    }
+    if (own.size() == 5)
+        m_palettes.append({{}, QVector<QColor>(own.cbegin(), own.cend())});
+}
+
+// Se quita de la lista; los colores de la barra no cambian.
+void EditorColorPopover::removePalette(int index) {
+    const QString name = m_palettes.at(index).name, key = name.isEmpty() ? kUserPaletteKey : kRemovedKey;
+    const QStringList before = readAppSetting(key).toStringList();
+    writeAppSetting(key, name.isEmpty() ? QStringList{} : before + QStringList{name});
+    const auto refresh = [this] {
+        loadPalettes();
+        setTab(m_tab);
+    };
+    refresh();
+    emit paletteRemoved(name.isEmpty() ? tr("Mi paleta") : name, [key, before, refresh] {
+        writeAppSetting(key, before);
+        refresh();
+    });
 }
 
 QRectF EditorColorPopover::barRect(int i) const {
@@ -178,10 +206,10 @@ QRectF EditorColorPopover::barRect(int i) const {
 
 int EditorColorPopover::hitAt(const QPointF& pos) const {
     if (m_tab == Tab::Tones) {
-        const QRectF grid(kPad, kTonesY, kInner, 5.0 * kToneH);
+        const QRectF grid = toneRect(0, 0).united(toneRect(4, 7));
         if (!grid.contains(pos))
             return -1;
-        return std::min(4, int((pos.y() - grid.top()) / kToneH)) * 8 + std::min(7, int((pos.x() - grid.left()) / kToneW));
+        return std::min(4, int((pos.y() - grid.top()) / toneRect(0, 0).height())) * 8 + std::min(7, int((pos.x() - grid.left()) / toneRect(0, 0).width()));
     }
     if (m_tab == Tab::Palettes) {
         for (int i = 0; i <= paletteCount(); ++i)
@@ -205,13 +233,12 @@ void EditorColorPopover::pickColor(const QColor& c, bool commit) {
 }
 
 void EditorColorPopover::paintEvent(QPaintEvent* event) {
-    if (!m_embedded)
-        EditorGlassCard::paintEvent(event);
+    EditorGlassCard::paintEvent(event);
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
     if (m_tab == Tab::Tones) {
         QPainterPath clip;
-        clip.addRoundedRect(QRectF(kPad, kTonesY, kInner, 5.0 * kToneH), 14.0, 14.0);
+        clip.addRoundedRect(toneRect(0, 0).united(toneRect(4, 7)), 14.0, 14.0);
         p.save();
         p.setClipPath(clip);
         int sel = -1;
@@ -230,8 +257,9 @@ void EditorColorPopover::paintEvent(QPaintEvent* event) {
         }
         if (sel >= 0) { // la elegida sobresale, con borde blanco
             const QRectF r = toneRect(sel / 8, sel % 8).adjusted(-3.0, -3.0, 3.0, 3.0);
-            p.setBrush(QColor(kTones[sel / 8][sel % 8]));
-            p.setPen(QPen(Qt::white, 3.0));
+            const QColor selected(kTones[sel / 8][sel % 8]);
+            p.setBrush(selected);
+            p.setPen(QPen(selected.lightness() > 205 ? QColor("#24242A") : QColor(Qt::white), 2.5));
             p.drawRoundedRect(r, 9.0, 9.0);
         }
         return;
@@ -241,7 +269,7 @@ void EditorColorPopover::paintEvent(QPaintEvent* event) {
         const int n = paletteCount();
         for (int i = 0; i <= n; ++i) {
             const QRectF r = paletteRowRect(i);
-            const QVector<QColor> cols = i < n ? paletteColors(i) : QVector<QColor>{};
+            const QVector<QColor> cols = i < n ? m_palettes.at(i).colors : QVector<QColor>{};
             const bool current = !cols.isEmpty() && cols.size() == m_barColors.size()
                 && std::equal(cols.cbegin(), cols.cend(), m_barColors.cbegin(), sameColor);
             if (i == m_hover || current) {
@@ -258,7 +286,11 @@ void EditorColorPopover::paintEvent(QPaintEvent* event) {
                 continue;
             }
             p.drawText(r.adjusted(14.0, 0.0, 0.0, 0.0), Qt::AlignLeft | Qt::AlignVCenter,
-                       i < kPresetCount ? QString::fromUtf8(kPresets[i].name) : QStringLiteral("Mi paleta"));
+                       m_palettes.at(i).name.isEmpty() ? tr("Mi paleta") : m_palettes.at(i).name);
+            if (i == m_hover) {
+                const QPointF c = removeRect(i).center();
+                paintUiIcon(&p, QRectF(c - QPointF(8.0, 8.0), QSizeF(16.0, 16.0)), QStringLiteral("x"), m_overRemove ? m_pal.text : m_pal.text2);
+            }
             for (int k = 0; k < cols.size(); ++k) {
                 p.setPen(QPen(m_pal.panel, 2.0));
                 p.setBrush(cols.at(k));
@@ -314,13 +346,11 @@ void EditorColorPopover::mousePressEvent(QMouseEvent* event) {
         for (const QColor& c : std::as_const(m_barColors))
             names << c.name(QColor::HexRgb);
         writeAppSetting(kUserPaletteKey, names);
-        m_userPalette = m_barColors;
+        loadPalettes();
         setTab(Tab::Palettes);
     } else {
-        m_barColors = paletteColors(hit);
-        emit paletteChosen(m_barColors);
-        m_choosing = true;
-        update();
+        m_hover = hit;
+        m_hold->start(); // se elige al soltar
     }
 }
 
@@ -342,8 +372,12 @@ void EditorColorPopover::mouseMoveEvent(QMouseEvent* event) {
         return;
     }
     const int h = hitAt(event->position());
-    if (h != m_hover) {
+    const bool remove = m_tab == Tab::Palettes && h >= 0 && h < paletteCount() && removeRect(h).contains(event->position());
+    if (h != m_hover || remove != m_overRemove) {
+        m_hold->stop();
         m_hover = h;
+        m_overRemove = remove;
+        setToolTip(remove ? tr("Quitar") : QString());
         setCursor(h >= 0 ? Qt::PointingHandCursor : Qt::ArrowCursor);
         update();
     }
@@ -355,7 +389,18 @@ void EditorColorPopover::leaveEvent(QEvent* event) {
     EditorGlassCard::leaveEvent(event);
 }
 
-void EditorColorPopover::mouseReleaseEvent(QMouseEvent*) {
+void EditorColorPopover::mouseReleaseEvent(QMouseEvent* event) {
+    const int row = m_tab == Tab::Palettes ? hitAt(event->position()) : -1;
+    if (row >= 0 && row < paletteCount() && (m_hold->isActive() || event->button() == Qt::RightButton)) {
+        m_hold->stop();
+        if (event->button() == Qt::RightButton || removeRect(row).contains(event->position())) {
+            removePalette(row);
+            return;
+        }
+        m_barColors = m_palettes.at(row).colors;
+        emit paletteChosen(m_barColors);
+        m_choosing = true;
+    }
     if (m_dragBar >= 0) {
         m_dragBar = -1;
         m_live.finish([this] { emit colorPicked(m_color, false); });
@@ -388,21 +433,23 @@ void EditorSliderPopover::paintEvent(QPaintEvent* event) {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
     const QRectF track(kTrackLeft, height() * 0.5 - 8.0, width() - 2.0 * kTrackLeft, 16.0);
-    if (m_spec.wedge) {
-        paintWidthTrack(p, track, m_spec.value, m_pal.text, m_pal.fill2);
-    } else {
-        QLinearGradient fade(track.topLeft(), track.topRight());
-        fade.setColorAt(0.0, m_pal.fill1);
-        fade.setColorAt(1.0, m_pal.text2);
-        p.setPen(Qt::NoPen);
-        p.setBrush(fade);
-        p.drawRoundedRect(track.adjusted(0.0, 3.0, 0.0, -3.0), 5.0, 5.0);
+    if (m_spec.steps > 1) {
+        paintWidthSteps(p, track, 1 + int(std::lround(m_spec.value * (m_spec.steps - 1))), m_spec.factory, 13.0, m_pal.text2, m_pal.fill2);
+        return;
     }
+    QLinearGradient fade(track.topLeft(), track.topRight());
+    fade.setColorAt(0.0, m_pal.fill1);
+    fade.setColorAt(1.0, m_pal.text2);
+    p.setPen(Qt::NoPen);
+    p.setBrush(fade);
+    p.drawRoundedRect(track.adjusted(0.0, 3.0, 0.0, -3.0), 5.0, 5.0);
     paintEditorKnob(p, QPointF(track.left() + m_spec.value * track.width(), track.center().y()), kSliderKnob);
 }
 
 void EditorSliderPopover::dragTo(qreal x, bool finished) {
     m_spec.value = std::clamp((x - kTrackLeft) / (width() - 2.0 * kTrackLeft), 0.0, 1.0);
+    if (m_spec.steps > 1)
+        m_spec.value = std::round(m_spec.value * (m_spec.steps - 1)) / (m_spec.steps - 1);
     update();
     if (finished)
         m_live.finish([set = m_spec.set, value = m_spec.value] { set(value, true); });

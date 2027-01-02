@@ -1,6 +1,7 @@
 #include "ui/editor/EditorModals.h"
 
 #include "ui/FileDialogs.h"
+#include "ui/InkSmoothing.h"
 #include "ui/ToolShortcuts.h"
 #include "ui/home/HomePhoto.h"
 #include "ui/home/HomeTheme.h"
@@ -178,7 +179,7 @@ void paintColorDot(QPainter& p, const QRectF& r, const QColor& color, const Edit
     p.drawEllipse(r);
 }
 
-constexpr qreal kMarkRowH = 290.0;
+constexpr qreal kMarkRowH = 196.0; // con esto la página entra sin deslizar
 
 // La hoja de la marca de agua dentro de su fila.
 QRectF markSheet(const CanvasWidget* canvas, const QSizeF& row) {
@@ -337,6 +338,7 @@ EditorSettingsModal::EditorSettingsModal(QWidget* parent)
     : EditorSheet(QSize(880, 620), QStringLiteral("Ajustes"), QStringLiteral("Listo"), false, parent) {
     m_nav = new SettingsNav(m_card);
     m_nav->onPick = [this](const QString& key) {
+        leaveMark();
         m_section = key;
         m_button.clear();
         m_captureTool = -1;
@@ -376,6 +378,14 @@ EditorSettingsModal::EditorSettingsModal(QWidget* parent)
         changeWatermark(mark);
     });
     connect(m_form, &EditorForm::pictureDragged, this, [this](const QString& id, const QPointF& at, EditorForm::DragPhase phase) {
+        if (id == QLatin1String("sampleStroke")) {
+            if (phase == EditorForm::DragPhase::Begin)
+                m_samplePoints.clear();
+            if (m_samplePoints.size() < 1600)
+                m_samplePoints.append(at);
+            m_form->update();
+            return;
+        }
         if (id == QLatin1String("markLook")) {
             dragMark(at, phase);
             return;
@@ -394,7 +404,7 @@ EditorSettingsModal::EditorSettingsModal(QWidget* parent)
     m_colors = new EditorColorPopover(m_card);
     m_colors->setDropperVisible(false); // aquí no hay hoja de donde copiar
     connect(m_colors, &EditorColorPopover::colorPicked, this, [this](const QColor& color) {
-        if (m_button != QLatin1String("estilo")) {
+        if (m_button != QLatin1String("editar")) {
             setQuickPaper(color);
             return;
         }
@@ -433,7 +443,7 @@ bool EditorSettingsModal::eventFilter(QObject* watched, QEvent* event) {
     }
     if (watched != m_form && watched != m_nav && watched != m_card)
         return EditorSheet::eventFilter(watched, event);
-    if (event->type() == QEvent::MouseButtonPress && m_colors->isVisible() && watched != m_colors) {
+    if (event->type() == QEvent::MouseButtonPress && m_colors->isVisible()) {
         m_colors->hide();
         event->accept();
         return true;
@@ -452,9 +462,9 @@ void EditorSettingsModal::onPicked(const QString& id, int index) {
         return;
     } else if (id == QLatin1String("quickKind")) {
         const QuickSheet& first = quickSheets().first();
-        LibraryStore::setQuickNoteFormat(index == 0 ? PageFormat::Infinite : tabletUi() ? first.side : first.up);
-        if (index == 0 && quick.templateScale != 1.0) // la pizarra no lleva medidas
-            LibraryStore::setQuickNoteStyle(quickPaper(quick), quick.tpl, 1.0);
+        const PageFormat fallback = tabletUi() ? first.side : first.up;
+        const auto saved = pageFormatFromInt(readAppSetting(QStringLiteral("home/quickNotebookFormat"), int(fallback)).toInt());
+        LibraryStore::setQuickNoteFormat(index == 0 ? PageFormat::Infinite : quickSheetIndex(saved) >= 0 ? saved : fallback);
     } else if (id == QLatin1String("quickSheet")) {
         const int now = quickSheetIndex(quick.format);
         const bool side = now >= 0 && quickSheets().at(now).up != quickSheets().at(now).side && quickSheets().at(now).side == quick.format;
@@ -466,30 +476,20 @@ void EditorSettingsModal::onPicked(const QString& id, int index) {
         LibraryStore::setQuickNoteStyle(quickPaper(quick), kQuickPatterns[size_t(index)].tpl, quick.templateScale);
     } else if (id == QLatin1String("quickScale")) {
         LibraryStore::setQuickNoteStyle(quickPaper(quick), quick.tpl, kQuickScales[size_t(index)]);
-    } else if (id == QLatin1String("markImage")) {
-        if (index == 1) {
-            removeWatermarkImage();
+    } else if (id == QLatin1String("marks")) {
+        if (index < savedWatermarks().size()) {
+            chooseWatermark(index);
+            changeWatermark(watermark(), false);
         } else {
-            const QString file = files::open(this, QStringLiteral("Imagen de la marca"),
-                                             QStandardPaths::writableLocation(QStandardPaths::PicturesLocation),
-                                             QStringLiteral("Imágenes (*.png *.svg *.webp *.jpg *.jpeg *.bmp)"));
-            if (file.isEmpty())
-                return;
-            if (!setWatermarkImage(file)) {
-                emit message(QStringLiteral("No se pudo abrir esa imagen"));
-                return;
-            }
+            openNewMark();
         }
-        changeWatermark(watermark());
     } else if (id == QLatin1String("markColor") && index == int(kMarkColors.size())) {
         const QColor now = watermark().color;
         pickColor(now.isValid() ? now : QColor(kMarkColors[1].hex));
         return;
-    } else if (id == QLatin1String("markKind") || id == QLatin1String("markFont") || id == QLatin1String("markColor")) {
+    } else if (id == QLatin1String("markFont") || id == QLatin1String("markColor")) {
         Watermark mark = watermark();
-        if (id == QLatin1String("markKind"))
-            mark.useImage = index == 1;
-        else if (id == QLatin1String("markFont"))
+        if (id == QLatin1String("markFont"))
             mark.font = kMarkFonts[size_t(index)].index;
         else
             mark.color = QColor(QLatin1String(kMarkColors[size_t(index)].hex));
@@ -525,10 +525,6 @@ void EditorSettingsModal::onPicked(const QString& id, int index) {
     } else if (id == QLatin1String("barSize")) {
         EditorBar::setSizeIndex(index);
         emit barsChanged();
-    } else if (id == QLatin1String("penButtons")) {
-        m_chosen = index == 1 ? QStringLiteral("upper") : QStringLiteral("lower");
-    } else if (id == QLatin1String("padButtons")) {
-        m_chosen = QStringLiteral("pad%1").arg(index);
     } else if (!m_canvas) {
         return;
     } else if (id == QLatin1String("rest")) {
@@ -585,7 +581,11 @@ void EditorSettingsModal::pickColor(const QColor& now) {
     m_colors->applyEditorTheme(m_dark);
     m_colors->setPaletteMode(false);
     m_colors->setColor(now);
-    m_colors->move(14, std::max(10, m_card->height() - m_colors->height() - 14)); // a un lado: la muestra queda a la vista
+    const QString id = m_button == QLatin1String("papel") ? QStringLiteral("quickPaper") : QStringLiteral("markColor");
+    const QRect row = m_form->rowRect(id).translated(0, -m_form->offset()).toRect();
+    const QPoint anchor = m_form->mapTo(m_card, row.topRight());
+    m_colors->move(std::max(8, anchor.x() - m_colors->width() - 54),
+                   std::clamp(anchor.y(), 8, std::max(8, m_card->height() - m_colors->height() - 12)));
     m_colors->show();
     m_colors->raise();
 }
@@ -615,6 +615,9 @@ void EditorSettingsModal::placeBack() {
 
 void EditorSettingsModal::openSection(const QString& section) {
     m_section = section;
+    m_removedMark.reset();
+    m_samplePoints.clear();
+    m_previousKeys.clear();
     m_captureTool = -1;
     m_button.clear();
     m_chosen.clear();
@@ -639,6 +642,7 @@ bool EditorSettingsModal::goBack() {
     }
     if (m_button.isEmpty())
         return false;
+    leaveMark();
     m_button.clear();
     rebuild(false);
     return true;
@@ -717,7 +721,7 @@ void EditorSettingsModal::openActionMenu(bool others) {
         more.separatorBefore = true;
         items.append(more);
     }
-    const QRect row = m_form->rowRect(QStringLiteral("action")).translated(0.0, -m_form->offset()).toRect();
+    const QRect row = m_form->rowRect(shortcuts::kKeyboard ? QStringLiteral("action/") + button : QStringLiteral("action")).translated(0.0, -m_form->offset()).toRect();
     const QRect value(m_form->mapTo(this, QPoint(row.right() - 236, row.top())), QSize(236, row.height() - 12));
     m_menu->applyEditorTheme(m_dark);
     m_menu->openMenu(items, value, size(), [this, button](int id) {
@@ -830,7 +834,13 @@ void EditorSettingsModal::paintMark(QPainter& p, const QRectF& r, QPixmap& page,
             m_canvas->renderWorldRegion(paper, world, QRectF(QPointF(), sheet.size()), false);
     }
     p.drawPixmap(sheet.topLeft(), page);
-    drawWatermark(p, sheet, m_canvas && m_canvas->isCurrentSheetDark(), mark);
+    const bool dark = m_canvas && m_canvas->isCurrentSheetDark();
+    drawWatermark(p, sheet, dark, mark);
+    if (!mark.isVisible()) {
+        p.setFont(editorFont(14, QFont::Medium));
+        p.setPen(dark ? QColor("#ccccd0") : QColor("#606068"));
+        p.drawText(sheet, Qt::AlignCenter, tr("Escribe tu texto"));
+    }
     p.setPen(pal.sep);
     p.setBrush(Qt::NoBrush);
     p.drawRect(sheet);
@@ -959,10 +969,20 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
         }
         return rows;
     }
-    if (m_button == QLatin1String("estilo")) {
+    if (m_button == QLatin1String("donde")) {
+        toggle(QStringLiteral("markSheet"), QStringLiteral("En mi hoja"), watermarkShown(WatermarkPlace::Sheet));
+        toggle(QStringLiteral("markAudience"), QStringLiteral("En la ventana de alumnos"), watermarkShown(WatermarkPlace::Audience));
+        toggle(QStringLiteral("markExport"), QStringLiteral("Al exportar"), watermarkShown(WatermarkPlace::Export));
+        return rows;
+    }
+    if (m_button == QLatin1String("editar")) {
         const Watermark mark = watermark();
         markLook();
         if (!mark.useImage) {
+            Row text{Row::Field, QStringLiteral("markText"), QStringLiteral("Texto")};
+            text.value = mark.text;
+            text.hint = QStringLiteral("Tu nombre o el de tu academia");
+            rows.append(text);
             Row letters{Row::Swatches, QStringLiteral("markFont"), QStringLiteral("Letra")};
             letters.index = -1;
             for (int i = 0; i < int(kMarkFonts.size()); ++i) {
@@ -994,8 +1014,10 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
                     paintOwnColorDot(p, r, own ? color : QColor());
             };
             rows.append(colors);
-        } else if (watermarkImageHasWhite(mark)) {
-            toggle(QStringLiteral("markWhite"), QStringLiteral("Quitar el fondo blanco"), mark.dropWhite);
+        } else {
+            link(QStringLiteral("markImage"), QStringLiteral("Imagen"), QStringLiteral("Cambiar"));
+            if (watermarkImageHasWhite(mark))
+                toggle(QStringLiteral("markWhite"), QStringLiteral("Quitar el fondo blanco"), mark.dropWhite);
         }
         Row opacity{Row::Slider, QStringLiteral("markOpacity"), QStringLiteral("Opacidad")};
         opacity.min = Watermark::kMinOpacity;
@@ -1003,20 +1025,14 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
         opacity.value = QStringLiteral("%1 %").arg(mark.opacity);
         rows.append(opacity);
         toggle(QStringLiteral("markRepeat"), QStringLiteral("Repetir en toda la hoja"), mark.repeated);
-        return rows;
-    }
-    if (m_button == QLatin1String("barras")) {
-        pick(QStringLiteral("barSize"), QStringLiteral("Tamaño"), {QStringLiteral("Pequeñas"), QStringLiteral("Normales"), QStringLiteral("Grandes")},
-             EditorBar::sizeIndex());
-        pick(QStringLiteral("openDocs"), QStringLiteral("Documentos abiertos"), {QStringLiteral("Solo el actual"), QStringLiteral("Todos")},
-             std::clamp(readAppSetting(QStringLiteral("toolbar/openDocsMode"), 0).toInt(), 0, 1));
-        if (!EditorBar::isFixed())
-            toggle(QStringLiteral("dimBars"), QStringLiteral("Atenuar cuando no las uses"), EditorBar::dimsWhenIdle());
+        gap();
+        rows.append({Row::Action, QStringLiteral("markRemove"), QStringLiteral("Eliminar")});
+        rows.last().on = true;
         return rows;
     }
     if (m_button == QLatin1String("otros")) {
         static constexpr const char* kFixed[][2] = {
-            {"Lápiz del estuche", "1 a 7"}, {"Deshacer y rehacer", "Ctrl Z · Y"}, {"Copiar y pegar", "Ctrl C · V"}, {"Agrupar", "Ctrl G"},
+            {"Lápices de la barra", "1 · 2 · 3"}, {"Deshacer y rehacer", "Ctrl+Z · Ctrl+Y"}, {"Copiar y pegar", "Ctrl+C · Ctrl+V"}, {"Agrupar", "Ctrl G"},
             {"Buscar en Elementos", "Ctrl K"}, {"Capas", "Ctrl Shift L"}, {"Exportar", "Ctrl E"}};
         for (const auto& fixed : kFixed)
             rows.append({Row::Info, {}, QString::fromUtf8(fixed[0]), QString::fromUtf8(fixed[1])});
@@ -1052,10 +1068,6 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
         return rows;
     }
     if (m_section == QLatin1String("lapiz")) {
-        const QString chosen = chosenButton();
-        const auto pick = [&](const QString& text) {
-            rows.append({Row::Pick, QStringLiteral("action"), text, tabletActionName(buttonAction(chosen))});
-        };
         const auto smooth = [&] {
             segments(QStringLiteral("smooth"), QStringLiteral("Suavizar el trazo"), {QStringLiteral("Poco"), QStringLiteral("Normal"), QStringLiteral("Mucho")},
                      m_canvas ? stabilizerPresetIndex(m_canvas->stabilizer()) : 1);
@@ -1063,7 +1075,7 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
 #ifdef Q_OS_ANDROID
         smooth();
         rows.append(Row{Row::Gap});
-        pick(QStringLiteral("Botón del lápiz"));
+        rows.append({Row::Pick, QStringLiteral("action"), tr("Botón del lápiz"), tabletActionName(buttonAction(chosenButton()))});
         toggle(QStringLiteral("palm"), QStringLiteral("Solo escribe el lápiz"), m_canvas && m_canvas->palmRejectionEnabled());
         note(QStringLiteral("Con esto apagado también puedes dibujar con el dedo."));
         title(QStringLiteral("Con los dedos"));
@@ -1073,30 +1085,57 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
         for (const auto& gesture : kGestures)
             rows.append({Row::Info, {}, QString::fromUtf8(gesture[0]), QString::fromUtf8(gesture[1])});
 #else
-        // Solo números: cada tableta tiene sus botones en otro sitio, y el que se aprieta se pone azul.
-        const auto numbers = [&](const char* id, const QString& text, int count, int index) {
-            Row row{Row::Numbers, QString::fromLatin1(id), text};
-            for (int i = 1; i <= count; ++i)
-                row.options.append(QString::number(i));
-            row.index = index;
+        const auto assignment = [&](const QString& button, const QString& label) {
+            Row row{Row::Pick, QStringLiteral("action/") + button, label, tabletActionName(buttonAction(button))};
+            row.on = m_chosen == button;
             rows.append(row);
         };
-        const bool pad = chosen.startsWith(QLatin1String("pad"));
-        const int padIndex = pad ? chosen.mid(3).toInt() : -1;
-        const int penIndex = pad || chosen.isEmpty() ? -1 : int(chosen == QLatin1String("upper"));
         const int penButtons = penButtonSeen(QStringLiteral("upper")) ? 2 : int(penButtonSeen(QStringLiteral("lower")));
         if (penButtons > 0)
-            numbers("penButtons", QStringLiteral("Lápiz"), penButtons, penIndex);
-        if (m_padButtons > 0)
-            numbers("padButtons", QStringLiteral("Tableta"), m_padButtons, padIndex);
-        if (!chosen.isEmpty())
-            pick(pad ? QStringLiteral("Tableta, botón %1").arg(padIndex + 1) : QStringLiteral("Lápiz, botón %1").arg(penIndex + 1));
+            assignment(QStringLiteral("lower"), tr("Lápiz · botón 1"));
+        if (penButtons > 1)
+            assignment(QStringLiteral("upper"), tr("Lápiz · botón 2"));
+        if (penButtons && m_padButtons)
+            gap();
+        for (int i = 0; i < m_padButtons; ++i)
+            assignment(QStringLiteral("pad%1").arg(i), tr("Tableta · botón %1").arg(i + 1));
         if (penButtonSeen(QStringLiteral("eraserTip")))
             toggle(QStringLiteral("eraserTip"), QStringLiteral("Borrar con la goma del lápiz"), m_canvas && m_canvas->stylusEraserTipEnabled());
         if (penButtons == 0)
             note(QStringLiteral("Acerca el lápiz y aprieta su botón para que salga aquí."));
         rows.append(Row{Row::Gap});
         smooth();
+        Row sample{Row::Picture, QStringLiteral("sampleStroke")};
+        sample.height = 100;
+        sample.on = true;
+        sample.tile = [this](QPainter& p, const QRectF& r, int, const EditorPalette& pal) {
+            const QRectF paper = r.adjusted(8, 0, -8, -8);
+            p.setBrush(pal.card);
+            p.setPen(Qt::NoPen);
+            p.drawRoundedRect(paper, 12, 12);
+            if (m_samplePoints.isEmpty()) {
+                p.setPen(pal.text2);
+                p.setFont(editorFont(14, QFont::Medium));
+                p.drawText(paper, Qt::AlignCenter, tr("Prueba un trazo aquí"));
+                return;
+            }
+            p.setClipRect(paper, Qt::IntersectClip);
+            p.translate(r.topLeft());
+            InkSmoother smoother;
+            configureInkSmoothing(smoother, m_canvas ? m_canvas->stabilizer() : 0.5, false, 1.0);
+            Stroke stroke;
+            for (const auto& point : m_samplePoints)
+                smoother.add(stroke, {point.x(), point.y()});
+            QPolygonF line;
+            for (const auto& point : std::as_const(stroke.points))
+                line.append(QPointF(point.x, point.y));
+            p.setPen(QPen(pal.text, 2.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            if (line.size() == 1)
+                p.drawPoint(line.first());
+            else
+                p.drawPolyline(line);
+        };
+        rows.append(sample);
         const auto devices = QInputDevice::devices();
         if (std::any_of(devices.cbegin(), devices.cend(), [](const QInputDevice* d) { return d->type() == QInputDevice::DeviceType::TouchScreen; })) {
             title(QStringLiteral("Pantalla táctil"));
@@ -1112,9 +1151,9 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
         title(QStringLiteral("Al mover"));
         toggle(QStringLiteral("guideAlign"), QStringLiteral("Alinear con lo demás"), guides.enabled && guides.alignXY);
         toggle(QStringLiteral("guidePoints"), QStringLiteral("Unir puntas y centros"), guides.enabled && guides.snapKeyPoints);
-        toggle(QStringLiteral("restOn"), QStringLiteral("Apoyar en otra figura"), guides.restOnShapes);
+        toggle(QStringLiteral("restOn"), tr("Ajustar al borde de otra figura"), guides.restOnShapes);
         if (guides.restOnShapes)
-            segments(QStringLiteral("rest"), QStringLiteral("Fuerza"),
+            segments(QStringLiteral("rest"), tr("Intensidad del ajuste"),
                      {QStringLiteral("Suave"), QStringLiteral("Normal"), QStringLiteral("Fuerte")}, guides.restStrength);
     } else if (m_section == QLatin1String("puntero") && m_canvas) {
         const int tool = tabletUi() ? 0 : m_pointerTool;
@@ -1203,13 +1242,13 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
         segments(QStringLiteral("quickKind"), {}, {QStringLiteral("Pizarra"), QStringLiteral("Cuaderno")}, notebook);
         gap();
         const auto pattern = std::find_if(kQuickPatterns.begin(), kQuickPatterns.end(), [&](const QuickPattern& p) { return p.tpl == quick.tpl; });
-        link(QStringLiteral("papel"), QStringLiteral("Papel"),
+        link(QStringLiteral("papel"), tr("Fondo y pauta"),
              pattern == kQuickPatterns.end() ? QStringLiteral("Plantilla") : QString::fromUtf8(pattern->name));
         rows.last().tile = [paper = quickPaper(quick)](QPainter& p, const QRectF& r, int, const EditorPalette& pal) { paintColorDot(p, r, paper, pal); };
         if (notebook) {
             const int at = quickSheetIndex(quick.format);
             const bool side = at >= 0 && quickSheets().at(at).up != quickSheets().at(at).side && quickSheets().at(at).side == quick.format;
-            link(QStringLiteral("hoja"), QStringLiteral("Hoja"),
+            link(QStringLiteral("hoja"), tr("Formato y orientación"),
                  at < 0 ? QString() : QString::fromUtf8(quickSheets().at(at).name) + (side ? QStringLiteral(" horizontal") : QString()));
         }
     } else if (m_section == QLatin1String("apariencia")) {
@@ -1223,8 +1262,52 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
             photo.picture = homephoto::thumbnail();
             rows.append(photo);
             gap();
+            Row preview{Row::Picture};
+            preview.height = 136;
+            const int tools = readAppSetting(QStringLiteral("toolbar/dockMode"), 1).toInt();
+            const int options = readAppSetting(QStringLiteral("toolbar/optionsMode"), 2).toInt();
+            preview.tile = [tools, options](QPainter& p, const QRectF& r, int, const EditorPalette& pal) {
+                const bool fixed = EditorBar::isFixed();
+                const qreal t = 12 * EditorBar::scale();
+                QRectF box(0, 0, std::min(270.0, r.width() - 16), r.height() - 8);
+                box.moveCenter(r.center());
+                p.save();
+                QPainterPath clip;
+                clip.addRoundedRect(box, 10, 10);
+                p.setClipPath(clip);
+                p.fillRect(box, pal.fill2);
+                const auto bar = [&](QRectF area, bool vertical, int count) {
+                    p.setPen(Qt::NoPen);
+                    p.setBrush(pal.fixedBarSurface());
+                    p.drawRoundedRect(area, fixed ? 0 : t/2, fixed ? 0 : t/2);
+                    for (int i = 0; i < count; ++i) {
+                        const qreal delta = (i - (count - 1) * .5) * t * .72;
+                        p.setBrush(i == 1 ? pal.selectionBlue : pal.text2);
+                        p.drawEllipse(area.center() + (vertical ? QPointF(0, delta) : QPointF(delta, 0)), t*.15, t*.15);
+                    }
+                };
+                const qreal gap = fixed ? 0 : 4;
+                bar(QRectF(box.left()+gap, box.top()+gap, fixed ? box.width() : 5*t, t), false, 3);
+                for (int i = 0; i < 2; ++i) {
+                    const int side = i ? options : tools;
+                    const bool vertical = side == 1 || side == 3;
+                    const qreal offset = gap + (i && tools == options ? t+gap : 0);
+                    const qreal length = fixed ? (vertical ? box.height()-t : box.width()) : (vertical ? 4.3 : 7)*t;
+                    const qreal x = side == 1 ? box.left()+offset : box.right()-offset-t;
+                    const qreal y = side == 0 ? box.top()+gap+t+offset : box.bottom()-offset-t;
+                    bar(vertical ? QRectF(x, box.center().y()+(t-length)/2, t, length)
+                                 : QRectF(box.center().x()-length/2, y, length, t), vertical, vertical ? 5 : 8);
+                }
+                p.restore();
+            };
+            rows.append(preview);
+            gap();
             segments(QStringLiteral("barSeat"), QStringLiteral("Barras"), {QStringLiteral("Flotantes"), QStringLiteral("Fijas")}, EditorBar::isFixed());
-            link(QStringLiteral("barras"), QStringLiteral("Más de las barras"));
+            segments(QStringLiteral("barSize"), tr("Tamaño"), {tr("Pequeñas"), tr("Normales"), tr("Grandes")}, EditorBar::sizeIndex());
+            if (!EditorBar::isFixed())
+                toggle(QStringLiteral("dimBars"), tr("Atenuar la barra inferior en reposo"), EditorBar::dimsWhenIdle());
+            segments(QStringLiteral("openDocs"), tr("Pestañas"), {tr("Solo la actual"), tr("Todas")},
+                     std::clamp(readAppSetting(QStringLiteral("toolbar/openDocsMode"), 0).toInt(), 0, 1));
         } else {
             title(QStringLiteral("Barra de abajo"));
             toggle(QStringLiteral("dimBars"), QStringLiteral("Atenuar cuando no la uses"), EditorBar::dimsWhenIdle());
@@ -1254,39 +1337,65 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
                      std::clamp(readAppSetting(QStringLiteral("toolbar/openDocsMode"), 0).toInt(), 0, 1));
         }
     } else if (m_section == QLatin1String("marca")) {
-        const Watermark mark = watermark();
-        if (mark.on)
-            markLook();
-        toggle(QStringLiteral("markOn"), QStringLiteral("Marca de agua"), mark.on);
-        if (mark.on) {
-            pick(QStringLiteral("markKind"), QStringLiteral("Tipo"), {QStringLiteral("Texto"), QStringLiteral("Imagen")}, mark.useImage);
-            if (mark.useImage) {
-                Row photo{Row::Photo, QStringLiteral("markImage"), QStringLiteral("Imagen")};
-                photo.on = mark.image != 0;
-                if (photo.on) { // sobre claro, entera y centrada en el recuadro
-                    const QImage image = watermarkImage(mark);
-                    QPixmap thumb(208, 128);
-                    thumb.fill(QColor("#f2f2f5"));
-                    QRectF box(QPointF(), QSizeF(image.size()).scaled(190.0, 112.0, Qt::KeepAspectRatio));
-                    box.moveCenter(QPointF(104.0, 64.0));
-                    QPainter p(&thumb);
-                    p.setRenderHint(QPainter::SmoothPixmapTransform);
-                    p.drawImage(box, image);
-                    photo.picture = thumb;
+        const bool on = watermark().on;
+        toggle(QStringLiteral("markOn"), QStringLiteral("Marca de agua"), on);
+        if (on) {
+            gap();
+            const QVector<Watermark> marks = savedWatermarks();
+            Row tiles{Row::Tiles, QStringLiteral("marks")};
+            tiles.options = QStringList(marks.size(), QString()) + QStringList(QStringLiteral("Nueva")); // cada una se reconoce sola
+            tiles.index = currentWatermark();
+            tiles.columns = 3;
+            tiles.height = 112.0;
+            const QColor paper = m_canvas ? m_canvas->paperColor() : QColor(Qt::white);
+            tiles.tile = [marks, paper, pictures = QVector<QPixmap>(marks.size())](QPainter& p, const QRectF& r, int i, const EditorPalette& pal) mutable {
+                if (i >= marks.size()) {
+                    paintUiIcon(&p, QRectF(r.center() - QPointF(12.0, 12.0), QSizeF(24.0, 24.0)), QStringLiteral("plus"), pal.text2);
+                    return;
                 }
-                rows.append(photo);
-            } else {
-                Row text{Row::Field, QStringLiteral("markText"), QStringLiteral("Texto")};
-                text.value = mark.text;
-                text.hint = QStringLiteral("Tu nombre o el de tu academia");
-                rows.append(text);
+                QPixmap& picture = pictures[i];
+                const double dpr = p.device()->devicePixelRatioF();
+                if (const QSize pixels = (r.size() * dpr).toSize(); picture.size() != pixels) { // grande, derecha y sin transparencia
+                    picture = QPixmap(pixels);
+                    picture.setDevicePixelRatio(dpr);
+                    picture.fill(Qt::transparent);
+                    Watermark mark = marks.at(i);
+                    mark.on = true;
+                    mark.repeated = false;
+                    mark.x = mark.y = 0.5;
+                    mark.angle = 0;
+                    mark.opacity = 100;
+                    mark.size = mark.useImage ? Watermark::kMaxSize : 500;
+                    QPainter tile(&picture);
+                    tile.setRenderHint(QPainter::Antialiasing);
+                    tile.setPen(Qt::NoPen);
+                    tile.setBrush(paper);
+                    tile.drawRoundedRect(QRectF(QPointF(), r.size()), 10.0, 10.0);
+                    drawWatermark(tile, QRectF(QPointF(), r.size()).adjusted(8.0, 8.0, -8.0, -8.0), isDarkPaper(paper), mark);
+                }
+                p.drawPixmap(r.topLeft(), picture);
+            };
+            rows.append(tiles);
+            gap();
+            if (!marks.isEmpty())
+                link(QStringLiteral("editar"), QStringLiteral("Editar"));
+            QStringList places;
+            if (watermarkShown(WatermarkPlace::Sheet))
+                places.append(QStringLiteral("Mi hoja"));
+            if (watermarkShown(WatermarkPlace::Audience))
+                places.append(QStringLiteral("Alumnos"));
+            if (watermarkShown(WatermarkPlace::Export))
+                places.append(QStringLiteral("Exportar"));
+            link(QStringLiteral("donde"), QStringLiteral("Dónde se ve"),
+                 places.size() == 3 ? QStringLiteral("En todo") : places.isEmpty() ? QStringLiteral("En ninguno") : places.join(QStringLiteral(" y ")));
+            if (m_removedMark) {
+                gap();
+                rows.append({Row::Action, QStringLiteral("markUndo"), QStringLiteral("Deshacer eliminar")});
             }
-            link(QStringLiteral("estilo"), QStringLiteral("Estilo"));
         }
     } else if (m_section == QLatin1String("atajos")) {
-        static_assert(shortcuts::kToolCount % 2 == 0);
         for (int n = 0; n < shortcuts::kToolCount; ++n) { // en dos columnas: la primera mitad a la izquierda
-            const int i = n / 2 + (n % 2 ? shortcuts::kToolCount / 2 : 0);
+            const int i = n / 2 + (n % 2 ? (shortcuts::kToolCount + 1) / 2 : 0);
             Row row{Row::Key, QStringLiteral("key%1").arg(i), QString::fromUtf8(shortcuts::kTools[i].name)};
             row.half = true;
             row.on = i == m_captureTool;
@@ -1295,12 +1404,14 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
         }
         gap();
         link(QStringLiteral("otros"), QStringLiteral("Otros atajos"));
+        if (!m_previousKeys.isEmpty())
+            rows.append({Row::Action, QStringLiteral("keysUndo"), tr("Deshacer cambio de atajos")});
         if (!shortcuts::allDefault())
             rows.append({Row::Action, QStringLiteral("keysReset"), QStringLiteral("Volver a los originales")});
     } else if (m_section == QLatin1String("avanzado")) {
         toggle(QStringLiteral("streamMode"), QStringLiteral("Compartir pantalla sin tirones"), m_canvas && m_canvas->streamMode());
-        pick(QStringLiteral("notePlacement"), QStringLiteral("Ejercicios recortados de un PDF"),
-             {QStringLiteral("Automático"), QStringLiteral("Hoja nueva"), QStringLiteral("Juntos")}, int(CanvasWidget::notePlacement()));
+        pick(QStringLiteral("notePlacement"), tr("Recortes de PDF"),
+             {tr("Automático"), tr("Una hoja por recorte"), tr("Agrupar en una hoja")}, int(CanvasWidget::notePlacement()));
         if (calculatorInstalled())
             pick(QStringLiteral("calcFormat"), QStringLiteral("Resultados de la calculadora"), {QStringLiteral("0.75"), QStringLiteral("3/4")},
                  readAppSetting(QStringLiteral("ink/smartCalcFraction"), false).toBool());
@@ -1342,13 +1453,13 @@ void EditorSettingsModal::rebuild(bool keepScroll) {
     if (m_button == QLatin1String("pointer"))
         name = QStringLiteral("Mi puntero");
     else if (m_button == QLatin1String("papel"))
-        name = QStringLiteral("Papel");
+        name = tr("Fondo y pauta");
     else if (m_button == QLatin1String("hoja"))
-        name = QStringLiteral("Hoja");
-    else if (m_button == QLatin1String("estilo"))
-        name = QStringLiteral("Estilo");
-    else if (m_button == QLatin1String("barras"))
-        name = QStringLiteral("Barras");
+        name = tr("Formato y orientación");
+    else if (m_button == QLatin1String("editar"))
+        name = QStringLiteral("Editar");
+    else if (m_button == QLatin1String("donde"))
+        name = QStringLiteral("Dónde se ve");
     else if (m_button == QLatin1String("otros"))
         name = QStringLiteral("Otros atajos");
     setSheetTitle(name);
@@ -1365,6 +1476,10 @@ void EditorSettingsModal::onTapped(const QString& id) {
     } else if (id == QLatin1String("present")) {
         closeSheet();
         emit presentRequested();
+    } else if (id.startsWith(QLatin1String("action/"))) {
+        m_chosen = id.mid(7);
+        rebuild();
+        openActionMenu(false);
     } else if (id == QLatin1String("action")) {
         openActionMenu(false);
     } else if (id == QLatin1String("pointerMore")) {
@@ -1376,7 +1491,37 @@ void EditorSettingsModal::onTapped(const QString& id) {
         removeOwnPointer(m_ownPointer);
         m_canvas->ownPointersChanged();
         goBack();
+    } else if (id == QLatin1String("markImage")) {
+        if (const qint64 image = pickMarkImage()) {
+            Watermark mark = watermark();
+            mark.image = image;
+            changeWatermark(mark);
+            rebuild();
+        }
+    } else if (id == QLatin1String("markRemove")) {
+        const Watermark mark = watermark();
+        if (!mark.isEmpty())
+            m_removedMark = {currentWatermark(), mark};
+        removeWatermark(currentWatermark());
+        changeWatermark(watermark(), false);
+        goBack();
+    } else if (id == QLatin1String("markUndo") && m_removedMark) {
+        const auto [index, mark] = *std::exchange(m_removedMark, std::nullopt);
+        insertWatermark(index, mark);
+        changeWatermark(watermark(), false);
+        rebuild();
+    } else if (id == QLatin1String("keysUndo") && m_previousKeys.size() == shortcuts::kToolCount) {
+        for (int i = 0; i < shortcuts::kToolCount; ++i)
+            shortcuts::setToolKey(i, m_previousKeys.at(i));
+        m_previousKeys.clear();
+        m_captureTool = -1;
+        emit toolKeysChanged();
+        rebuild();
     } else if (id == QLatin1String("keysReset")) {
+        m_captureTool = -1;
+        m_previousKeys.clear();
+        for (int i = 0; i < shortcuts::kToolCount; ++i)
+            m_previousKeys.append(shortcuts::toolKey(i));
         for (int i = 0; i < shortcuts::kToolCount; ++i)
             shortcuts::setToolKey(i, QString::fromLatin1(shortcuts::kTools[i].key));
         emit toolKeysChanged();
@@ -1386,7 +1531,7 @@ void EditorSettingsModal::onTapped(const QString& id) {
         m_captureTool = m_captureTool == tool ? -1 : tool;
         setFocus();
         rebuild();
-    } else if (static constexpr const char* kPages[] = {"papel", "hoja", "estilo", "barras", "otros"};
+    } else if (static constexpr const char* kPages[] = {"papel", "hoja", "editar", "donde", "otros"};
                std::find(std::begin(kPages), std::end(kPages), id) != std::end(kPages)) {
         m_captureTool = -1;
         m_button = id;
@@ -1403,7 +1548,58 @@ void EditorSettingsModal::changeWatermark(const Watermark& mark, bool store) {
         m_canvas->update(); // y con ella, la ventana de los alumnos
 }
 
+qint64 EditorSettingsModal::pickMarkImage() {
+    const QString file = files::open(this, QStringLiteral("Imagen de la marca"),
+                                     QStandardPaths::writableLocation(QStandardPaths::PicturesLocation),
+                                     QStringLiteral("Imágenes (*.png *.svg *.webp *.jpg *.jpeg *.bmp)"));
+    const qint64 image = file.isEmpty() ? 0 : storeWatermarkImage(file);
+    if (!file.isEmpty() && !image)
+        emit message(QStringLiteral("No se pudo abrir esa imagen"));
+    return image;
+}
+
+void EditorSettingsModal::openNewMark() {
+    const HomeLook look(m_atHome);
+    QVector<EditorDropdownItem> items(2);
+    items[0].id = 0;
+    items[0].label = QStringLiteral("Texto");
+    items[0].iconName = QStringLiteral("text");
+    items[1].id = 1;
+    items[1].label = QStringLiteral("Imagen");
+    items[1].iconName = QStringLiteral("img");
+    const QRect tile = m_form->tileRect(QStringLiteral("marks"), int(savedWatermarks().size())).translated(0.0, -m_form->offset()).toRect();
+    m_menu->applyEditorTheme(m_dark);
+    m_menu->openMenu(items, QRect(m_form->mapTo(this, tile.topLeft()), tile.size()), size(), [this](int kind) {
+        Watermark mark;
+        mark.on = true;
+        mark.useImage = kind == 1;
+        if (mark.useImage && !(mark.image = pickMarkImage()))
+            return;
+        insertWatermark(int(savedWatermarks().size()), mark);
+        m_removedMark.reset();
+        changeWatermark(watermark(), false);
+        m_button = QStringLiteral("editar");
+        rebuild(false);
+    });
+}
+
+void EditorSettingsModal::leaveMark() {
+    if (m_button != QLatin1String("editar") || currentWatermark() < 0 || !watermark().isEmpty())
+        return;
+    removeWatermark(currentWatermark());
+    changeWatermark(watermark(), false);
+}
+
 void EditorSettingsModal::onToggled(const QString& id, bool on) {
+    for (const auto& [name, place] : {std::pair{"markSheet", WatermarkPlace::Sheet}, {"markAudience", WatermarkPlace::Audience},
+                                      {"markExport", WatermarkPlace::Export}}) {
+        if (id != QLatin1String(name))
+            continue;
+        setWatermarkShown(place, on);
+        changeWatermark(watermark(), false);
+        rebuild();
+        return;
+    }
     if (id.startsWith(QLatin1String("mark"))) {
         Watermark mark = watermark();
         if (id == QLatin1String("markOn")) {
@@ -1479,6 +1675,7 @@ bool EditorSettingsModal::event(QEvent* event) {
 
 void EditorSettingsModal::hideEvent(QHideEvent* event) {
     qApp->removeEventFilter(this);
+    leaveMark();
     m_penButtons = {};
     m_captureTool = -1;
     m_colors->hide();
@@ -1507,6 +1704,14 @@ void EditorSettingsModal::keyPressEvent(QKeyEvent* event) {
         return;
     }
     const QString before = shortcuts::toolKey(m_captureTool);
+    if (key == before) {
+        m_captureTool = -1;
+        rebuild();
+        return;
+    }
+    m_previousKeys.clear();
+    for (int i = 0; i < shortcuts::kToolCount; ++i)
+        m_previousKeys.append(shortcuts::toolKey(i));
     for (int i = 0; i < shortcuts::kToolCount; ++i) {
         if (i == m_captureTool || shortcuts::toolKey(i) != key)
             continue;

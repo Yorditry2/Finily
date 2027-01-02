@@ -847,8 +847,29 @@ void EditorSlider::tabletEvent(QTabletEvent* e) {
 
 // ---------------- EditorScrollView ----------------
 
+namespace {
+class ScrollEdges : public QWidget {
+public:
+    ScrollEdges(std::function<void(QPainter&)> paint, QWidget* parent) : QWidget(parent), m_paint(std::move(paint)) {
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+        setFocusPolicy(Qt::NoFocus);
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        m_paint(p);
+    }
+
+private:
+    std::function<void(QPainter&)> m_paint;
+};
+} // namespace
+
 EditorScrollView::EditorScrollView(QWidget* parent)
     : QWidget(parent) {
+    m_edges = new ScrollEdges([this](QPainter& p) { paintEdges(p); }, this);
     setMouseTracking(true);
     setFocusPolicy(Qt::NoFocus);
     m_pal = editorPaletteFor(false);
@@ -867,6 +888,7 @@ qreal EditorScrollView::maxOffset() const {
 void EditorScrollView::setContentHeight(qreal h) {
     m_contentH = h;
     m_hover = -1;
+    m_edges->raise();
     setOffset(m_offset);
     update();
 }
@@ -877,6 +899,7 @@ void EditorScrollView::setOffset(qreal y) {
         return;
     m_offset = next;
     update();
+    flashBar();
     emit scrolled(m_offset);
 }
 
@@ -901,6 +924,31 @@ void EditorScrollView::scrollTo(qreal y, bool animate) {
     m_anim->start();
 }
 
+void EditorScrollView::slideIn(int dir) {
+    if (dir == 0 || !isVisible())
+        return stopSlide();
+    if (!m_slide) {
+        m_slide = new QVariantAnimation(this);
+        m_slide->setDuration(tokens::motion::Slide);
+        m_slide->setEasingCurve(tokens::motion::easeOut());
+        connect(m_slide, &QVariantAnimation::valueChanged, this, [this](const QVariant& v) {
+            m_slideX = v.toReal();
+            update();
+        });
+    }
+    m_slide->stop();
+    m_slide->setStartValue(dir > 0 ? 22.0 : -22.0);
+    m_slide->setEndValue(0.0);
+    m_slide->start();
+}
+
+void EditorScrollView::stopSlide() {
+    if (m_slide)
+        m_slide->stop();
+    m_slideX = 0.0;
+    update();
+}
+
 void EditorScrollView::paintEvent(QPaintEvent* e) {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
@@ -913,19 +961,80 @@ void EditorScrollView::paintEvent(QPaintEvent* e) {
         p.setClipPath(clip);
     }
     p.save();
-    p.translate(0.0, -m_offset);
+    p.translate(m_slideX, -m_offset);
     paintContent(p, QRectF(e->rect()).translated(0.0, m_offset));
     p.restore();
-    if (m_showBar && maxOffset() > 1.0) {
+}
+
+QColor EditorScrollView::floorColor() const {
+    for (const QWidget* w = parentWidget(); w; w = w->parentWidget())
+        if (const auto* card = qobject_cast<const EditorGlassCard*>(w))
+            return card->floorColor();
+    return m_pal.bg;
+}
+
+// Lo que sigue más allá del borde se desvanece en vez de cortarse de golpe.
+void EditorScrollView::paintEdges(QPainter& p) const {
+    constexpr qreal fade = 22.0;
+    const qreal max = maxOffset();
+    if (max <= 1.0)
+        return;
+    const auto edge = [&](qreal hidden, qreal from, qreal to) {
+        if (hidden <= 0.0)
+            return;
+        QColor solid = floorColor(), clear = solid;
+        solid.setAlphaF(float(std::min(1.0, hidden / fade)));
+        clear.setAlpha(0);
+        QLinearGradient g(0.0, from, 0.0, to);
+        g.setColorAt(0.0, solid);
+        g.setColorAt(1.0, clear);
+        p.fillRect(QRectF(0.0, std::min(from, to), width(), fade), g);
+    };
+    p.save();
+    if (const auto* card = qobject_cast<const EditorGlassCard*>(parentWidget())) {
+        QPainterPath clip;
+        clip.addRoundedRect(QRectF(-x() + 1.0, -y() + 1.0, card->width() - 2.0, card->height() - 2.0),
+                            card->cornerRadius() - 1.0, card->cornerRadius() - 1.0);
+        p.setClipPath(clip);
+    }
+    edge(m_offset, 0.0, fade);
+    edge(max - m_offset, height(), height() - fade);
+    p.restore();
+    if (m_showBar && m_barOpacity > 0.0) {
         const qreal h = std::max(28.0, height() * height() / m_contentH);
-        const qreal y = 2.0 + (height() - h - 4.0) * m_offset / maxOffset();
+        const qreal y = 2.0 + (height() - h - 4.0) * m_offset / max;
+        p.setOpacity(m_barOpacity);
         p.setPen(Qt::NoPen);
-        p.setBrush(m_pal.fill2);
+        p.setBrush(m_pal.text2);
         p.drawRoundedRect(QRectF(width() - 6.0, y, 3.0, h), 1.5, 1.5);
     }
 }
 
+void EditorScrollView::flashBar() {
+    if (!m_showBar || maxOffset() <= 1.0 || !isVisible())
+        return;
+    if (!m_barAnim) {
+        m_barAnim = new QVariantAnimation(this);
+        m_barAnim->setDuration(1200);
+        m_barAnim->setStartValue(1.0);
+        m_barAnim->setKeyValueAt(0.8, 1.0);
+        m_barAnim->setEndValue(0.0);
+        connect(m_barAnim, &QVariantAnimation::valueChanged, this, [this](const QVariant& v) {
+            m_barOpacity = v.toReal();
+            m_edges->update(width() - 8, 0, 8, height());
+        });
+    }
+    m_barAnim->stop();
+    m_barAnim->start();
+}
+
+void EditorScrollView::showEvent(QShowEvent* e) {
+    QWidget::showEvent(e);
+    flashBar(); // al abrir avisa que hay más
+}
+
 void EditorScrollView::resizeEvent(QResizeEvent*) {
+    m_edges->setGeometry(rect());
     setOffset(m_offset);
 }
 

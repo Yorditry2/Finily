@@ -113,16 +113,7 @@ void FloatingToolbar::insertImageDialog() {
         tr("Imágenes (*.png *.jpg *.jpeg *.webp *.bmp *.svg)"));
     if (path.isEmpty())
         return;
-    if (m_canvas->importImageFile(path)) {
-        QStringList recents = readAppSetting(QStringLiteral("editor/recentImages")).toStringList();
-        recents.removeAll(path);
-        recents.prepend(path);
-        while (recents.size() > 16)
-            recents.removeLast();
-        writeAppSetting(QStringLiteral("editor/recentImages"), recents);
-        if (m_elementsPanel && m_elementsPanel->isVisible())
-            m_elementsPanel->syncFromCanvas();
-    }
+    m_canvas->importImageFile(path);
     refreshFromCanvas();
 }
 

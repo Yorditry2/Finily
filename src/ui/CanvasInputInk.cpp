@@ -1,3 +1,4 @@
+#include "ui/InkSmoothing.h"
 #include "CanvasWidget.h"
 #include "CanvasInputInternal.h"
 #include "CanvasWidgetInternal.h"
@@ -35,10 +36,6 @@
 
 namespace finily {
 namespace {
-
-constexpr std::array<double, 3> kSteadinessSigmaWorld = {0.95, 1.85, 2.90};
-constexpr std::array<double, 3> kMouseSteadinessSigmaPx = {2.4, 4.8, 8.0};
-constexpr double kMouseMinStepPx = 2.2;
 
 void prewarmOcrIfNeeded(bool wantText, bool wantMath) {
     if (isOcrShuttingDown())
@@ -138,14 +135,7 @@ void CanvasWidget::beginFreehandStroke(const QPointF& world,
     m_stabilizerFilter->setStrength(useOneEuro ? VelocityGaussianStabilizer::kNoiseOnlyStrength : 0.0);
     m_liveInk.reset(m_liveInkLayer);
     const double zoom = m_doc.viewport().zoom;
-    const double sigmaScreen = hardware
-        ? kSteadinessSigmaWorld[size_t(presetIdx)]
-        : kMouseSteadinessSigmaPx[size_t(presetIdx)];
-    const double minStepPx = hardware ? InkSmoother::kMinStepPx : kMouseMinStepPx;
-    const int radius = hardware
-        ? std::min(InkSmoother::kMaxRadius, 3 + qRound(3.0 * m_stabilizer))
-        : std::min(InkSmoother::kMaxRadius, 4 + qRound(4.0 * m_stabilizer));
-    m_inkSmoother.reset(sigmaScreen / zoom, radius, minStepPx / zoom);
+    configureInkSmoothing(m_inkSmoother, m_stabilizer, hardware, zoom);
     m_activeStroke = {};
     m_activeStroke.id = freshId();
     m_activeStroke.layerId = activeLayerId();

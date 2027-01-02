@@ -19,6 +19,7 @@
 #include "ui/home/SheetWidgets.h"
 #include "engine/StoreCatalog.h"
 #include "ui/home/StoreCards.h"
+#include "ui/home/StorePackView.h"
 #include "ui/home/TrashCards.h"
 #include "ui/home/UpdateBanner.h"
 
@@ -130,15 +131,27 @@ HomeScreen::HomeScreen(QWidget* parent)
     connect(&store, &StoreCatalog::packDownloadProgress, this, [this](const QString& packId, int pct) {
         for (StoreCard* card : std::as_const(m_storeCards)) {
             if (card && card->packId() == packId)
-                card->setStatus(StoreCatalog::instance().isInstalled(packId), true, pct);
+                card->setStatus(StoreCatalog::instance().isInstalled(packId), StoreCatalog::instance().isDownloading(packId), pct);
         }
+        if (inStorePack() && m_packView->packId() == packId)
+            syncStoreButton();
+    });
+    connect(&store, &StoreCatalog::packOpened, this, [this](const QString& packId) {
+        if (inStorePack() && m_packView->packId() == packId)
+            refreshLibrary();
     });
     connect(&store, &StoreCatalog::packInstalled, this, [this](const QString& packId) {
         syncStoreCardsStatus();
+        if (inStorePack() && m_packView->packId() == packId) { // ahí mismo se ve
+            m_packAdding->setStartValue(m_packProgress);
+            m_packAdding->start();
+            syncStoreButton();
+            return;
+        }
         if (const auto pack = StoreCatalog::instance().findPack(packId); pack && m_toast) {
             m_toast->showMessage(pack->kind == StorePackKind::Template
                 ? QStringLiteral("«%1» instalado · úsalo en Papel o al crear un cuaderno").arg(pack->name)
-                : QStringLiteral("«%1» instalado · ya aparece en Elementos > Fórmulas").arg(pack->name));
+                : QStringLiteral("«%1» ya está en Elementos").arg(pack->name));
         }
     });
     connect(&store, &StoreCatalog::packRemoved, this, [this](const QString& packId) {
@@ -146,11 +159,8 @@ HomeScreen::HomeScreen(QWidget* parent)
         if (const auto pack = StoreCatalog::instance().findPack(packId); pack && m_toast)
             m_toast->showMessage(QStringLiteral("«%1» quitado").arg(pack->name));
     });
-    connect(&store, &StoreCatalog::packError, this, [this](const QString&, const QString& message) {
-        syncStoreCardsStatus();
-        if (m_toast)
-            m_toast->showMessage(message);
-    });
+    connect(&store, &StoreCatalog::packError, this, [this](const QString& packId, const QString&) { storePackFailed(packId, true); });
+    connect(&store, &StoreCatalog::packNotOpened, this, [this](const QString& packId) { storePackFailed(packId, false); });
 
     refreshLibrary();
 
@@ -390,11 +400,14 @@ void HomeScreen::buildLayout() {
         refreshLibrary();
     });
     connect(m_header, &HomeHeader::breadcrumbClicked, this, [this](const QString& rel) {
-        if (rel.isEmpty())
+        if (inStorePack())
+            openStorePack({});
+        else if (rel.isEmpty())
             selectFilter(HomeSidebar::NavFolders);
         else
             openFolder(rel, true);
     });
+    connect(m_header, &HomeHeader::storeDownloadRequested, this, &HomeScreen::downloadFromPack);
     connect(m_header, &HomeHeader::newRequested, this, &HomeScreen::openCreateMenu);
     connect(m_header, &HomeHeader::emptyTrashRequested, this, &HomeScreen::askEmptyTrash);
     connect(m_header, &HomeHeader::editTagRequested, this, [this] {
@@ -704,10 +717,12 @@ void HomeScreen::applyTheme() {
         m_filterPanel->applyTheme(pal, m_dark);
     if (m_dropZone)
         m_dropZone->setDark(m_dark);
-    if (m_storeCategories) {
-        m_storeCategories->setUnder(Qt::transparent);
-        m_storeCategories->setDark(m_dark);
+    if (m_storeTabs) {
+        m_storeTabs->setUnder(Qt::transparent);
+        m_storeTabs->setDark(m_dark);
     }
+    if (m_packView)
+        m_packView->applyTheme(m_dark);
     for (StoreCard* card : m_storeCards)
         card->setPalette(pal, m_dark);
     if (m_kindTabs)
@@ -769,6 +784,8 @@ void HomeScreen::keyPressEvent(QKeyEvent* event) {
         finishInternalDrag(QCursor::pos(), true);
     else if (event->key() == Qt::Key_Escape && (m_selecting || !m_selectedKeys.isEmpty()))
         setSelecting(false);
+    else if (event->key() == Qt::Key_Escape && inStorePack())
+        openStorePack({});
     else
         QWidget::keyPressEvent(event);
 }
@@ -1189,6 +1206,8 @@ void HomeScreen::selectFilter(int index) {
         m_viewMode = ViewMode::FoldersRoot;
     else if (index == HomeSidebar::NavStore) {
         m_viewMode = ViewMode::Store;
+        if (m_packView)
+            m_packView->setPack({});
         StoreCatalog::instance().refreshCatalog();
     }
     else
@@ -1299,93 +1318,175 @@ void HomeScreen::syncStoreCardsStatus() {
     }
 }
 
-// Muestra la Tienda conectada a GitHub según la categoría y lo que se busca.
+namespace {
+HomeScreen::StoreTab storeTabOf(StorePackKind kind) {
+    return kind == StorePackKind::Drawings ? HomeScreen::StoreElements : HomeScreen::StoreTemplates;
+}
+} // namespace
+
+void HomeScreen::openStore(StoreTab tab) {
+    selectFilter(HomeSidebar::NavStore);
+    m_storeTabs->setCurrent(tab, false);
+    refreshLibrary();
+}
+
+// La Tienda: una pestaña por cada cosa y, dentro, lo que trae el catálogo.
 void HomeScreen::filterStore() {
     const bool open = m_viewMode == ViewMode::Store;
+    if (!m_storeTabs) {
+        if (!open)
+            return;
+        m_storeTabs = new SegControl({QStringLiteral("Plantillas"), QStringLiteral("Portadas"), QStringLiteral("Elementos")}, m_gridContent);
+        m_storeTabs->setUnder(Qt::transparent);
+        m_storeTabs->setDark(m_dark);
+        connect(m_storeTabs, &SegControl::picked, this, &HomeScreen::refreshLibrary);
+        m_packView = new StorePackView(m_gridContent);
+        m_packView->applyTheme(m_dark);
+        connect(m_packView, &StorePackView::pickedChanged, this, &HomeScreen::syncStoreButton);
+        // Aunque entren al instante, se alcanza a ver que pasó algo.
+        m_packAdding = new QVariantAnimation(this);
+        m_packAdding->setDuration(450);
+        m_packAdding->setEndValue(1.0);
+        connect(m_packAdding, &QVariantAnimation::valueChanged, this, &HomeScreen::syncStoreButton);
+        connect(m_packAdding, &QVariantAnimation::finished, this, [this] {
+            m_packView->sync();
+            syncStoreButton();
+        });
+    }
+    if (!m_packView->packId().isEmpty() && !StoreCatalog::instance().findPack(m_packView->packId()))
+        m_packView->setPack({}); // ya no está en el catálogo
+    const bool pack = inStorePack();
+    if (m_packAdding->state() != QAbstractAnimation::Running)
+        m_packView->sync();
+    m_packView->setVisible(pack && m_packView->isLoaded());
+    m_storeTabs->setVisible(open && !pack);
     if (!open) {
-        if (m_storeCategories)
-            m_storeCategories->hide();
         for (StoreCard* card : std::as_const(m_storeCards))
-            if (card) card->hide();
+            card->hide();
         return;
     }
 
     auto& store = StoreCatalog::instance();
-    const QVector<StorePackInfo>& packs = store.packs();
+    const QVector<StorePackInfo> packs = StoreCatalog::includedPacks() + store.packs();
     QStringList ids;
     ids.reserve(packs.size());
     for (const StorePackInfo& p : packs)
         ids.append(p.id);
     const QString catalogKey = ids.join(QLatin1Char(','));
 
-    if (catalogKey != m_storeCatalogKey || (open && !packs.isEmpty() && !m_storeCategories)) {
+    if (catalogKey != m_storeCatalogKey) {
         m_storeCatalogKey = catalogKey;
-        if (m_storeCategories) {
-            m_storeCategories->hide();
-            m_storeCategories->deleteLater();
-            m_storeCategories = nullptr;
-        }
         for (StoreCard* old : std::as_const(m_storeCards)) {
-            if (old) {
-                old->hide();
-                old->deleteLater();
-            }
+            old->hide();
+            old->deleteLater();
         }
         m_storeCards.clear();
         m_storeCategoryNames.clear();
 
-        if (!packs.isEmpty()) {
-            const HomePalette pal = homePaletteFor(m_dark);
-            for (const StorePackInfo& p : packs) {
-                if (!m_storeCategoryNames.contains(p.category))
-                    m_storeCategoryNames.append(p.category);
-            }
-            QStringList tabNames{QStringLiteral("Todas")};
-            tabNames.append(m_storeCategoryNames);
-            m_storeCategories = new SegControl(tabNames, m_gridContent);
-            m_storeCategories->setUnder(Qt::transparent);
-            m_storeCategories->setDark(m_dark);
-            connect(m_storeCategories, &SegControl::picked, this, &HomeScreen::refreshLibrary);
-
-            for (const StorePackInfo& pack : packs) {
-                auto* card = new StoreCard(pack, m_gridContent);
-                card->setPalette(pal, m_dark);
-                card->setStatus(store.isInstalled(pack.id), store.isDownloading(pack.id), store.downloadProgress(pack.id));
-                connect(card, &StoreCard::picked, this, [this](const QString& packId) {
-                    auto& cat = StoreCatalog::instance();
-                    if (cat.isDownloading(packId))
-                        return;
-                    if (!cat.isInstalled(packId)) {
-                        cat.downloadPack(packId);
-                        return;
-                    }
-                    const auto info = cat.findPack(packId);
-                    const QString title = info ? info->name : packId;
-                    m_confirm->ask(QStringLiteral("¿Quitar «%1»?").arg(title),
-                                   QStringLiteral("Se eliminará de este equipo. Puedes volver a descargarlo cuando quieras."),
-                                   QStringLiteral("Quitar"),
-                                   [packId] { StoreCatalog::instance().removePack(packId); },
-                                   true);
-                });
-                m_storeCards.append(card);
-            }
+        const HomePalette pal = homePaletteFor(m_dark);
+        for (const StorePackInfo& pack : packs) {
+            if (!m_storeCategoryNames.contains(pack.category))
+                m_storeCategoryNames.append(pack.category);
+            auto* card = new StoreCard(pack, m_gridContent);
+            card->setPalette(pal, m_dark);
+            connect(card, &StoreCard::picked, this, [this](const QString& packId) {
+                auto& cat = StoreCatalog::instance();
+                const auto info = cat.findPack(packId);
+                if (info && info->kind == StorePackKind::Drawings) { // primero se ve lo que trae
+                    openStorePack(packId);
+                    return;
+                }
+                if (cat.isDownloading(packId))
+                    return;
+                if (!cat.isInstalled(packId)) {
+                    cat.downloadPack(packId);
+                    return;
+                }
+                const QString title = info ? info->name : packId;
+                m_confirm->ask(QStringLiteral("¿Quitar «%1»?").arg(title),
+                               QStringLiteral("Se eliminará de este equipo. Puedes volver a descargarlo cuando quieras."),
+                               QStringLiteral("Quitar"),
+                               [packId] { StoreCatalog::instance().removePack(packId); },
+                               true);
+            });
+            m_storeCards.append(card);
         }
-    } else {
-        syncStoreCardsStatus();
     }
+    syncStoreCardsStatus();
 
-    if (!m_storeCategories)
-        return;
-    m_storeCategories->setVisible(open);
-    const int picked = m_storeCategories->current() - 1;
-    const QString category = (picked >= 0 && picked < m_storeCategoryNames.size()) ? m_storeCategoryNames.at(picked) : QString();
     const QString needle = m_header ? m_header->searchText().trimmed() : QString();
-    for (StoreCard* card : std::as_const(m_storeCards)) {
-        if (!card)
-            continue;
-        card->setVisible(open && (category.isEmpty() || card->category() == category)
+    for (StoreCard* card : std::as_const(m_storeCards))
+        card->setVisible(!pack && storeTabOf(card->pack().kind) == m_storeTabs->current()
                          && card->displayName().contains(needle, Qt::CaseInsensitive));
+}
+
+bool HomeScreen::inStorePack() const {
+    return m_viewMode == ViewMode::Store && m_packView && !m_packView->packId().isEmpty();
+}
+
+void HomeScreen::openStorePack(const QString& packId) {
+    const bool open = !packId.isEmpty();
+    if (open)
+        m_storeScroll = m_scroll->verticalScrollBar()->value();
+    m_packAdding->stop();
+    m_packFailed = false;
+    m_packProgress = 0.0;
+    m_packView->setPack(packId);
+    if (open)
+        StoreCatalog::instance().openPack(packId);
+    refreshLibrary();
+    m_gridContent->resize(m_gridContent->width(), std::max(m_scroll->viewport()->height(), m_gridContent->minimumHeight()));
+    m_scroll->verticalScrollBar()->setValue(open ? 0 : m_storeScroll);
+    setFocus(); // Escape regresa
+}
+
+void HomeScreen::downloadFromPack() {
+    auto& store = StoreCatalog::instance();
+    const QVector<int> picked = m_packView->picked();
+    m_packProgress = 0.0;
+    if (picked.isEmpty())
+        store.downloadPack(m_packView->packId());
+    else
+        store.addPieces(m_packView->packId(), picked);
+    if (!m_packView->isLoaded())
+        refreshLibrary(); // «Descargando…» también en la página
+}
+
+// Descargar → Descargando… → En Elementos.
+void HomeScreen::syncStoreButton() {
+    using Action = HomeHeader::StoreAction;
+    if (!inStorePack())
+        return m_header->setStoreAction(Action::None);
+    const auto& store = StoreCatalog::instance();
+    const QString id = m_packView->packId();
+    const int picked = int(m_packView->picked().size());
+    if (m_packAdding->state() == QAbstractAnimation::Running)
+        m_header->setStoreAction(Action::Busy, QStringLiteral("Descargando…"), m_packAdding->currentValue().toReal());
+    else if (store.isDownloading(id))
+        m_header->setStoreAction(Action::Busy, QStringLiteral("Descargando…"), m_packProgress = store.downloadProgress(id) / 100.0);
+    else if (m_packFailed)
+        m_header->setStoreAction(Action::Download); // la página ofrece reintentar
+    else if (m_packView->hasAll())
+        m_header->setStoreAction(Action::Done, QStringLiteral("En Elementos"));
+    else
+        m_header->setStoreAction(Action::Download, picked ? QStringLiteral("Descargar %1").arg(picked) : QStringLiteral("Descargar todo"));
+}
+
+void HomeScreen::storePackFailed(const QString& packId, bool wanted) {
+    syncStoreCardsStatus();
+    const auto pack = StoreCatalog::instance().findPack(packId);
+    if (!pack)
+        return;
+    if (inStorePack() && m_packView->packId() == packId && !m_packView->isLoaded()) {
+        m_packFailed = true; // lo dice la propia página
+        refreshLibrary();
+        return;
     }
+    syncStoreButton();
+    if (!wanted)
+        return; // solo se estaba mirando y ya se fue
+    m_toast->showMessage(QStringLiteral("No se pudo descargar «%1»").arg(pack->name), QStringLiteral("Reintentar"),
+                         [packId] { StoreCatalog::instance().downloadPack(packId); });
 }
 
 void HomeScreen::openFilterPanel() {
@@ -1443,6 +1544,7 @@ void HomeScreen::updateHeaderAndEmptyState() {
     visibleDocs += int(m_importingCards.size());
     for (const StoreCard* card : m_storeCards)
         visibleDocs += !card->isHidden();
+    visibleDocs += inStorePack() && m_packView->isLoaded();
     const int totalVisible = visibleFolders + visibleDocs;
     if (m_header) {
         if (m_viewMode == ViewMode::Folder) {
@@ -1451,6 +1553,8 @@ void HomeScreen::updateHeaderAndEmptyState() {
             for (const TagInfo& t : std::as_const(m_allTags))
                 if (t.id == m_currentTagId)
                     m_header->setTagTitle(t.name, tokens::folderColor(t.colorIndex).body2);
+        } else if (inStorePack()) {
+            m_header->setStorePack(StoreCatalog::instance().findPack(m_packView->packId())->name);
         } else {
             m_header->setSectionTitle(m_viewMode == ViewMode::Favoritos     ? QStringLiteral("Favoritos")
                                       : m_viewMode == ViewMode::FoldersRoot ? QStringLiteral("Carpetas")
@@ -1463,6 +1567,7 @@ void HomeScreen::updateHeaderAndEmptyState() {
                                                                             : QStringLiteral("Documentos"));
         }
 
+        syncStoreButton();
         m_header->setActions(m_viewMode == ViewMode::Trash,
                              m_viewMode == ViewMode::Tag || m_viewMode == ViewMode::Folder,
                              totalVisible > 0, m_selecting);
@@ -1495,22 +1600,26 @@ void HomeScreen::configureEmptyState(int totalVisible) {
         return;
 
     if (m_viewMode == ViewMode::Store) {
-        if (isSearching()) {
-            m_emptyState->setContent(QStringLiteral("search"),
-                                     QStringLiteral("Sin resultados para «%1»").arg(m_header->searchText().trimmed()),
-                                     QStringLiteral("Prueba con otra palabra o mira en «Todas»."));
-        } else if (StoreCatalog::instance().isLoading()) {
-            m_emptyState->setContent(QStringLiteral("search"),
-                                     QStringLiteral("Cargando Tienda…"),
-                                     QStringLiteral("Conectando con GitHub."));
-        } else {
-            const QString err = StoreCatalog::instance().lastError();
-            m_emptyState->setContent(QStringLiteral("search"),
-                                     err.isEmpty() ? QStringLiteral("Tienda vacía por ahora")
-                                                   : QStringLiteral("No se pudo cargar la Tienda"),
-                                     err.isEmpty() ? QStringLiteral("No hay paquetes publicados en este momento.") : err,
+        static const QString kEmpty[] = {QStringLiteral("Aún no hay plantillas"), QStringLiteral("Aún no hay portadas"),
+                                         QStringLiteral("Aún no hay elementos")};
+        const auto& store = StoreCatalog::instance();
+        const QString needle = m_header->searchText().trimmed();
+        if (inStorePack() && m_packFailed)
+            m_emptyState->setContent(QStringLiteral("search"), QStringLiteral("No se pudo cargar"),
+                                     QStringLiteral("Revisa tu conexión a internet."),
+                                     {{QStringLiteral("Reintentar"), [this] { openStorePack(m_packView->packId()); }}});
+        else if (inStorePack())
+            m_emptyState->setContent(QStringLiteral("library"), store.isDownloading(m_packView->packId()) ? QStringLiteral("Descargando…") : QStringLiteral("Cargando…"), {});
+        else if (store.isLoading() && store.packs().isEmpty())
+            m_emptyState->setContent(QStringLiteral("library"), QStringLiteral("Cargando…"), {});
+        else if (!store.lastError().isEmpty() && store.packs().isEmpty())
+            m_emptyState->setContent(QStringLiteral("search"), QStringLiteral("No se pudo abrir la Tienda"),
+                                     QStringLiteral("Revisa tu conexión a internet."),
                                      {{QStringLiteral("Reintentar"), [] { StoreCatalog::instance().refreshCatalog(true); }}});
-        }
+        else if (!needle.isEmpty())
+            m_emptyState->setContent(QStringLiteral("search"), QStringLiteral("Sin resultados para «%1»").arg(needle), {});
+        else
+            m_emptyState->setContent(QStringLiteral("library"), kEmpty[m_storeTabs->current()], {});
         return;
     }
 
@@ -1601,10 +1710,11 @@ void HomeScreen::configureEmptyState(int totalVisible) {
             QStringLiteral("folder"), QStringLiteral("Aún no tienes carpetas"),
             QStringLiteral("Crea una con <b>+&nbsp;Nuevo</b> para ordenar tus pizarras y cuadernos."));
     } else if (firstRun) {
+        if (shortcuts::kKeyboard)
+            recover.prepend({tr("Nota rápida"), [this] { launchQuickNote(); }});
         m_emptyState->setContent(QStringLiteral("library"), QStringLiteral("Tu biblioteca está lista"),
                                  shortcuts::kKeyboard
-                                     ? QStringLiteral("Crea tu primera pizarra o cuaderno con <b>+&nbsp;Nuevo</b>, abre una nota "
-                                                      "rápida con <kbd>Ctrl&nbsp;N</kbd> o suelta aquí un PDF.")
+                                     ? QStringLiteral("Crea una pizarra o cuaderno con <b>+&nbsp;Nuevo</b> o suelta aquí un PDF.")
                                      : QStringLiteral("Crea tu primera pizarra o cuaderno con <b>+&nbsp;Nuevo</b>. ") + recoverHint,
                                  recover);
     } else {
@@ -1625,9 +1735,13 @@ void HomeScreen::relayoutGrid() {
     const int tileW = (contentWidth - (count - 1) * gap) / count;
     const int tileH = qRound(tileW * 11.0 / 16) + 51;
     int top = 10;
-    if (m_viewMode == ViewMode::Store && m_storeCategories && !m_storeCategories->isHidden()) {
-        m_storeCategories->setGeometry(0, top, std::min(contentWidth, 720), m_storeCategories->height());
-        top += m_storeCategories->height() + 20;
+    if (inStorePack()) {
+        const int h = m_packView->layoutFor(contentWidth);
+        m_packView->setGeometry(0, top, contentWidth, h);
+        top += h;
+    } else if (m_viewMode == ViewMode::Store && m_storeTabs) {
+        m_storeTabs->setGeometry(0, top, std::min(contentWidth, 720), m_storeTabs->height());
+        top += m_storeTabs->height() + 20;
     }
     if (m_kindTabs && !m_kindTabs->isHidden()) {
         m_kindTabs->setGeometry(0, 0, contentWidth, m_kindTabs->height());
@@ -1713,11 +1827,15 @@ void HomeScreen::relayoutGrid() {
     const bool groupDates = folders.items.isEmpty() && m_importingCards.isEmpty()
         && m_viewMode != ViewMode::Trash && !isSearching() && m_filter.sort != LibraryFilter::Name
         && m_filter.sort != LibraryFilter::Largest;
-    bool newNote = false;
+    // «Escribe algo nuevo» va siempre de primera, esté como esté ordenado.
+    const bool newNote = m_viewMode == ViewMode::Todos && !m_selecting && !isSearching()
+        && m_filter.kind == LibraryFilter::AllKinds && !m_cards.isEmpty() && !docs.items.isEmpty();
+    if (newNote && !groupDates)
+        (docs.label ? sections[foldersFirst ? 1 : 0] : sections.first()).items.prepend(m_newNote);
     if (groupDates && !m_cards.isEmpty()) {
         QList<QWidget*>& cards = sections.first().items;
-        if (m_viewMode == ViewMode::Todos && !m_selecting && m_filter.kind == LibraryFilter::AllKinds
-            && m_filter.sort == LibraryFilter::Recent) {
+        const bool recents = newNote && m_filter.sort == LibraryFilter::Recent;
+        if (recents) {
             heading(QStringLiteral("Recientes"));
             const int recent = std::min(int(cards.size()), 2 * count - 1);
             const auto place = [&](QWidget* item, int i) {
@@ -1727,7 +1845,6 @@ void HomeScreen::relayoutGrid() {
             for (int i = 1; i <= recent; ++i)
                 place(cards.takeFirst(), i);
             y += (recent + count) / count * (tileH + rowGap);
-            newNote = true;
         }
         const QLocale spanish(QLocale::Spanish);
         QDate previous;
@@ -1748,7 +1865,13 @@ void HomeScreen::relayoutGrid() {
                 if (date.isValid() && date.year() != QDate::currentDate().year())
                     title += QStringLiteral(" %1").arg(date.year());
                 heading(title);
+                if (newNote && !recents && item == cards.first())
+                    m_newNote->setGeometry(column++ * (tileW + gap), y, tileW, tileH);
                 previous = month;
+            }
+            if (column == count) { // una sola por línea
+                column = 0;
+                y += tileH + rowGap;
             }
             item->setGeometry(column * (tileW + gap), y, tileW, tileH);
             if (++column == count) {

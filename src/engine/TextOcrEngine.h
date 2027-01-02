@@ -59,7 +59,8 @@ struct TextOcrOptions {
 };
 
 // Motor offline ligero de reconocimiento de escritura manuscrita en español/latín
-// basado en `latin_PP-OCRv5_mobile_rec` (7.5 MB, 504 clases, Apache 2.0) sobre ONNX Runtime.
+// sobre ONNX Runtime: `PP-OCRv6_small_rec` en PC (21 MB) y `latin_PP-OCRv5_mobile_rec` en tableta
+// (7.5 MB). Ambos con licencia Apache 2.0.
 class TextOcrEngine {
 public:
     static constexpr int kInputHeight = 48;
@@ -81,6 +82,10 @@ public:
                                                               bool autoMode = false,
                                                               bool skipTrailingEquals = true,
                                                               double worldPerScreenPx = 1.0);
+
+    // Copia los trazos de un renglón con los huecos enormes recortados y las palabras a la misma altura,
+    // que es como el modelo sabe leerlos.
+    static QVector<Stroke> tidyLineStrokes(const QVector<Stroke>& strokes, const QSet<QString>& lineStrokeIds);
 
     // Detecta marcas voladas de grado (°) y prima (′ / ″) a la derecha superior de un cuerpo.
     static QVector<SuperscriptMark> detectSuperscriptMarks(const QVector<Stroke>& strokes,

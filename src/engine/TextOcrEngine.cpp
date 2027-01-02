@@ -279,8 +279,20 @@ QVector<QString> loadDictLines(const QString& dictPath, QString* errorOut) {
             *errorOut = QStringLiteral("No se pudo abrir diccionario OCR: %1").arg(dictPath);
         return {};
     }
-    const QByteArray bytes = f.readAll();
-    const QList<QByteArray> rawLines = bytes.split('\n');
+    QByteArray bytes = f.readAll();
+    // PP-OCRv6 publica su diccionario dentro del .yml del modelo: una letra por renglón ("  - 'a'").
+    constexpr QByteArrayView kYamlKey = "character_dict:\n";
+    const qsizetype yaml = bytes.indexOf(kYamlKey);
+    if (yaml >= 0)
+        bytes = bytes.sliced(yaml + kYamlKey.size());
+    QList<QByteArray> rawLines = bytes.split('\n');
+    if (yaml >= 0) {
+        for (QByteArray& line : rawLines) {
+            line = line.startsWith("  - ") ? line.sliced(4) : QByteArray();
+            if (line.size() >= 3 && line.startsWith('\'') && line.endsWith('\''))
+                line = line.sliced(1, line.size() - 2).replace("''", "'");
+        }
+    }
     QVector<QString> vocab;
     vocab.reserve(rawLines.size() + 2);
     // Índice 0: blank CTC.
@@ -317,9 +329,21 @@ QVector<QString> loadDictLines(const QString& dictPath, QString* errorOut) {
         }
         vocab.append(tok);
     }
-    // Última clase en latin_PP-OCRv5_mobile_rec (índice 503 de 504): espacio.
+    // Última clase de los modelos PP-OCR: espacio.
     vocab.append(QStringLiteral(" "));
     return vocab;
+}
+
+// Letras y signos que puede llevar un apunte en español con algo de matemáticas.
+bool isWritableToken(const QString& token) {
+    if (token.size() != 1)
+        return false;
+    const QChar ch = token.front();
+    if (ch.unicode() >= 0x20 && ch.unicode() <= 0x7E)
+        return true;
+    static const QString kExtra = QStringLiteral(
+        "áéíóúüñÁÉÍÓÚÜÑ¿¡°º′″·×÷±−–—«»€²³√≤≥≠≈∠△→αβγδεθλμπσφωΔΣΩ");
+    return kExtra.contains(ch);
 }
 
 QString stripDiacriticsAndInvertedPunct(const QString& text) {
@@ -497,6 +521,39 @@ TextItem buildParagraphTextItem(const OcrParagraphCluster& cluster,
 
     item.bounds = computeTextWorldBounds(item);
     return item;
+}
+
+// Una «i» sin punto es un palito, y el modelo la lee «I» o «1». Vuelve a minúscula si es un palito
+// bajo, o si el renglón continúa la frase de arriba. La «I» con remates se respeta.
+QString fixUndottedI(const QString& text, const QVector<Stroke>& ink, double xHeight, const QString& previousLine) {
+    const qsizetype at = text.startsWith(QLatin1String("- ")) ? 2 : 0;
+    if (text.size() < at + 3 || (text[at] != u'I' && text[at] != u'1') || !text[at + 1].isLower())
+        return text;
+    qsizetype end = at + 1;
+    while (end < text.size() && text[end].isLetter())
+        ++end;
+    const QString word = u'i' + text.sliced(at + 1, end - at - 1);
+    if (!spanishLexiconRanks().contains(word))
+        return text;
+
+    const auto isBar = [](const QRectF& b) { return b.width() > b.height() * 1.8; };
+    QRectF stem;
+    for (const Stroke& s : ink) {
+        const QRectF b = computeBounds(s.points);
+        if (!isBar(b) && b.height() > xHeight * 0.5 && (stem.isNull() || b.left() < stem.left()))
+            stem = b;
+    }
+    bool serif = false;
+    for (const Stroke& s : ink) {
+        const QRectF b = computeBounds(s.points);
+        serif = serif || (isBar(b) && b.width() > xHeight * 0.4 && b.left() < stem.right() && b.right() > stem.left());
+    }
+    const bool stick = !serif && stem.width() <= stem.height() * 0.35;
+    const bool continues = !previousLine.isEmpty()
+                           && !QStringLiteral(".:;?!").contains(previousLine.back());
+    QString out = text;
+    out[at] = stick && (continues || stem.height() <= xHeight * 1.5) ? u'i' : u'I';
+    return out;
 }
 
 // Renglón ya horizontal y con la inclinación suavizada, listo para dibujarse de varias maneras.
@@ -777,6 +834,7 @@ struct TextOcrEngine::Impl {
     QByteArray inputName{"x"};
     QByteArray outputName{"fetch_name_0"};
     QVector<QString> vocab;
+    std::vector<int> keptClasses; // clases del modelo que se usan, en el orden de `vocab`; vacío = todas
     std::array<float, 256> normLut{};
     std::vector<float> inputBuf;
 
@@ -790,6 +848,7 @@ struct TextOcrEngine::Impl {
         session.reset();
         vocab.clear();
         vocab.squeeze();
+        keptClasses.clear();
         std::vector<float>().swap(inputBuf);
         loaded = false;
         loadedAtomic.store(false, std::memory_order_release);
@@ -876,6 +935,19 @@ struct TextOcrEngine::Impl {
         }
 
         session = std::move(newSession);
+        // Un modelo de 50 idiomas ve caracteres chinos en rayas y travesaños: se le dejan solo los nuestros.
+        keptClasses.clear();
+        if (loadedVocab.size() > 2000) {
+            QVector<QString> ours{QString()};
+            keptClasses.push_back(0);
+            for (int c = 1; c < loadedVocab.size(); ++c) {
+                if (isWritableToken(loadedVocab[c])) {
+                    ours.append(loadedVocab[c]);
+                    keptClasses.push_back(c);
+                }
+            }
+            loadedVocab = std::move(ours);
+        }
         vocab = std::move(loadedVocab);
         loadedModelDir = dir;
         loaded = true;
@@ -1010,17 +1082,37 @@ struct TextOcrEngine::Impl {
         }
 
         out.steps = int(steps);
-        out.classes = int(classes);
-        out.probs.assign(probs, probs + steps * classes);
+        const auto normalizeRow = [](float* row, int64_t count) {
+            float sum = 0.0f;
+            for (int64_t c = 0; c < count; ++c)
+                sum += row[c];
+            if (sum > 0.0f) {
+                for (int64_t c = 0; c < count; ++c)
+                    row[c] /= sum;
+            }
+        };
+        if (!keptClasses.empty() && keptClasses.back() < classes) {
+            out.classes = int(keptClasses.size());
+            out.probs.resize(size_t(steps) * keptClasses.size());
+            for (int64_t t = 0; t < steps; ++t) {
+                const float* src = probs + t * classes;
+                float* row = out.probs.data() + size_t(t) * keptClasses.size();
+                for (size_t k = 0; k < keptClasses.size(); ++k)
+                    row[k] = src[keptClasses[k]];
+                if (!needsSoftmax)
+                    normalizeRow(row, out.classes);
+            }
+        } else {
+            out.classes = int(classes);
+            out.probs.assign(probs, probs + steps * classes);
+        }
         if (needsSoftmax) {
             for (int64_t t = 0; t < steps; ++t) {
-                float* row = out.probs.data() + t * classes;
-                const float top = *std::max_element(row, row + classes);
-                float sum = 0.0f;
-                for (int64_t c = 0; c < classes; ++c)
-                    sum += (row[c] = std::exp(row[c] - top));
-                for (int64_t c = 0; c < classes; ++c)
-                    row[c] /= sum;
+                float* row = out.probs.data() + t * out.classes;
+                const float top = *std::max_element(row, row + out.classes);
+                for (int c = 0; c < out.classes; ++c)
+                    row[c] = std::exp(row[c] - top);
+                normalizeRow(row, out.classes);
             }
         }
         return true;
@@ -1211,7 +1303,7 @@ QString TextOcrEngine::defaultModelDir() {
     QString genericData = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
     if (genericData.isEmpty())
         genericData = QDir::homePath() + QStringLiteral("/.local/share");
-    return genericData + QStringLiteral("/Finily/models/latin-ppocrv5");
+    return genericData + QStringLiteral("/Finily/models/ppocrv6-small");
 #endif
 }
 
@@ -1291,7 +1383,8 @@ TextOcrResult TextOcrEngine::recognizeParagraph(const QVector<Stroke>& strokes,
         QSet<QString> consumedIds;
 
         for (const auto& line : cluster.lines) {
-            QVector<SuperscriptMark> marks = detectSuperscriptMarks(strokes, line.strokeIds);
+            const QVector<Stroke> ink = tidyLineStrokes(strokes, line.strokeIds);
+            QVector<SuperscriptMark> marks = detectSuperscriptMarks(ink, line.strokeIds);
             QSet<QString> ocrStrokeIds = line.strokeIds;
             for (const auto& mark : marks) {
                 ocrStrokeIds.remove(mark.strokeId);
@@ -1305,13 +1398,13 @@ TextOcrResult TextOcrEngine::recognizeParagraph(const QVector<Stroke>& strokes,
             QStringList lineAlts;
             double conf = 0.0;
             QString err;
-            bool ok = m_impl->readHandwrittenLine(strokes, ocrStrokeIds, text, lineAlts, conf, &err);
+            bool ok = m_impl->readHandwrittenLine(ink, ocrStrokeIds, text, lineAlts, conf, &err);
             // Un "°" o un "′" solo tienen sentido tras una cifra o una letra suelta. Si caen en medio
             // de una palabra, esa tinta era una letra ("tengo" -> "teng°"): se devuelve y se relee.
             if (ok && !marks.isEmpty() && !marksFitText(text, marks)) {
                 marks.clear();
                 ocrStrokeIds = line.strokeIds;
-                ok = m_impl->readHandwrittenLine(strokes, ocrStrokeIds, text, lineAlts, conf, &err);
+                ok = m_impl->readHandwrittenLine(ink, ocrStrokeIds, text, lineAlts, conf, &err);
             }
             if (!ok) {
                 if (blocks.isEmpty() && lineTexts.isEmpty())
@@ -1327,6 +1420,8 @@ TextOcrResult TextOcrEngine::recognizeParagraph(const QVector<Stroke>& strokes,
             }
             if (opts.autoMode && looksLikeMathOrIsolatedSymbol(text))
                 continue;
+
+            text = fixUndottedI(text, ink, line.xHeight, lineTexts.isEmpty() ? QString() : lineTexts.last());
 
             if (lineAlts.isEmpty())
                 lineAlts.append(text);
@@ -1344,10 +1439,10 @@ TextOcrResult TextOcrEngine::recognizeParagraph(const QVector<Stroke>& strokes,
         if (lineTexts.isEmpty())
             continue;
 
-        const QColor ink = dominantInkColor(strokes, consumedIds);
+        const QColor inkColor = dominantInkColor(strokes, consumedIds);
         BlockMeta meta;
         TextOcrBlock block;
-        block.item = buildParagraphTextItem(cluster, acceptedLines, lineTexts, ink, config,
+        block.item = buildParagraphTextItem(cluster, acceptedLines, lineTexts, inkColor, config,
                                             opts.paperStepWorld, opts.worldPerScreenPx,
                                             &meta.firstBaseline, &meta.refBaselineY);
         double weight = 0.0;

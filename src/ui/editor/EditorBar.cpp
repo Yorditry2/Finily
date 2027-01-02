@@ -2,6 +2,7 @@
 
 #include "core/Utils.h"
 #include "ui/UiIcons.h"
+#include "ui/editor/EditorPenDrawing.h"
 
 #include <QFontMetricsF>
 #include <QGraphicsOpacityEffect>
@@ -26,8 +27,8 @@ constexpr qreal kEnd = 10.0;    // antes de la curva del final
 constexpr qreal kButton = 42.0;
 constexpr qreal kButtonRadius = 14.0;
 constexpr qreal kKnob = 9.0;
-constexpr qreal kRestStrength = 0.5;
-constexpr int kRestDelay = 600;
+constexpr qreal kRestStrength = 0.78;
+constexpr int kRestDelay = 1500;
 
 QColor blend(const QColor& a, const QColor& b, qreal t) {
     const auto mix = [t](int x, int y) { return int(std::lround(x + (y - x) * t)); };
@@ -168,7 +169,7 @@ void EditorBar::setResting(bool resting) {
         return;
     m_resting = resting;
     m_strengthAnim->stop();
-    m_strengthAnim->setDuration(resting ? tokens::motion::Travel : tokens::motion::Close);
+    m_strengthAnim->setDuration(resting ? tokens::motion::Slide : tokens::motion::Close);
     m_strengthAnim->setStartValue(m_strength);
     m_strengthAnim->setEndValue(resting ? kRestStrength : 1.0);
     m_strengthAnim->start();
@@ -421,7 +422,11 @@ void EditorBar::paintBar(QPainter& p) {
         }
         if (it.slide) {
             const qreal from = it.rect.left() + kKnob + 4.0, to = it.rect.right() - kKnob - 4.0;
-            paintEditorKnob(p, QPointF(from + it.value * (to - from), it.rect.center().y()), kKnob);
+            if (it.steps > 1)
+                paintWidthSteps(p, QRectF(from, it.rect.top(), to - from, it.rect.height()), 1 + int(std::lround(it.value * (it.steps - 1))), 0,
+                                kKnob, m_pal.text2, m_pal.fill2);
+            else
+                paintEditorKnob(p, QPointF(from + it.value * (to - from), it.rect.center().y()), kKnob);
         }
     }
 }
@@ -440,7 +445,9 @@ void EditorBar::setHover(int index) {
 void EditorBar::slideTo(const QPointF& pos, bool finished) {
     const Item it = m_items.at(m_slide); // al avisar, la lista se rehace
     const qreal from = it.rect.left() + kKnob + 4.0, to = it.rect.right() - kKnob - 4.0;
-    const double value = std::clamp((pos.x() - from) / std::max(1.0, to - from), 0.0, 1.0);
+    double value = std::clamp((pos.x() - from) / std::max(1.0, to - from), 0.0, 1.0);
+    if (it.steps > 1)
+        value = std::round(value * (it.steps - 1)) / (it.steps - 1);
     m_items[m_slide].value = value;
     update();
     if (finished) {

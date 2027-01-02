@@ -9,7 +9,6 @@
 #include "engine/MathRenderEngine.h"
 #include "engine/PageLayers.h"
 #include "engine/PdfPageCache.h"
-#include "engine/StickerLibrary.h"
 #include "engine/TextEngine.h"
 #include "ui/editor/EditorTheme.h"
 
@@ -1426,21 +1425,6 @@ bool CanvasWidget::selectedImageIsSticker() const {
     return false;
 }
 
-bool CanvasWidget::selectedImageIsFavoriteSticker() const {
-    const QString targetId = !m_selectedImageId.isEmpty()
-        ? m_selectedImageId
-        : (m_selectedImageIds.size() == 1 ? *m_selectedImageIds.cbegin() : QString());
-    if (targetId.isEmpty())
-        return false;
-    for (const ImageItem& img : m_doc.images()) {
-        if (img.id == targetId && !img.stickerSourcePath.isEmpty()) {
-            const QStringList favs = readAppSetting(QStringLiteral("stickers/favorites")).toStringList();
-            return favs.contains(img.stickerSourcePath);
-        }
-    }
-    return false;
-}
-
 bool CanvasWidget::hasSelectedHighlighter() const {
     const auto& strokes = m_doc.strokes();
     return std::any_of(strokes.cbegin(), strokes.cend(), [this](const Stroke& s) {
@@ -1473,29 +1457,6 @@ void CanvasWidget::toggleSelectedImageRounded() {
     invalidateStaticCache();
     saveAutosave();
     emit stateChanged();
-}
-
-void CanvasWidget::toggleSelectedImageFavoriteSticker() {
-    const QString targetId = !m_selectedImageId.isEmpty()
-        ? m_selectedImageId
-        : (m_selectedImageIds.size() == 1 ? *m_selectedImageIds.cbegin() : QString());
-    if (targetId.isEmpty())
-        return;
-    for (const ImageItem& img : m_doc.images()) {
-        if (img.id == targetId && !img.stickerSourcePath.isEmpty()) {
-            QStringList favs = readAppSetting(QStringLiteral("stickers/favorites")).toStringList();
-            if (favs.contains(img.stickerSourcePath)) {
-                favs.removeAll(img.stickerSourcePath);
-                emit toastRequested(QStringLiteral("Quitado de favoritos"));
-            } else {
-                favs.prepend(img.stickerSourcePath);
-                emit toastRequested(QStringLiteral("Guardado en favoritos"));
-            }
-            writeAppSetting(QStringLiteral("stickers/favorites"), favs);
-            emit stateChanged();
-            return;
-        }
-    }
 }
 
 bool CanvasWidget::selectedImageIsAnimated() const {

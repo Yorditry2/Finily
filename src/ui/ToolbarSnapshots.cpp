@@ -64,13 +64,13 @@ void FloatingToolbar::probeSheets() {
     flips("eraserTip", [this] { return m_canvas->stylusEraserTipEnabled(); });
     m_settingsModal->pressedButton(QStringLiteral("upper"));
     m_settingsModal->pressedButton(QStringLiteral("pad2"));
-    check("los botones apretados salen", !form->rowRect(QStringLiteral("penButtons")).isEmpty() && !form->rowRect(QStringLiteral("padButtons")).isEmpty());
-    row(form, "action");
+    check("los botones apretados salen", !form->rowRect(QStringLiteral("action/upper")).isEmpty() && !form->rowRect(QStringLiteral("action/pad2")).isEmpty());
+    row(form, "action/pad2");
     auto* menu = m_settingsModal->findChild<EditorDropdownMenu*>();
     check("la acción abre su menú", menu->isVisible());
     closeOpenModal();
     check("Escape cierra el menú y no Ajustes", m_settingsModal->isVisible() && !menu->isVisible());
-    row(form, "action");
+    row(form, "action/pad2");
     QMouseEvent pick(QEvent::MouseButtonRelease, {60.0, 24.0}, menu->mapToGlobal(QPointF(60.0, 24.0)), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
     QApplication::sendEvent(menu, &pick);
     check("botón de la tableta", padButtonAction(2) == TabletAction::Undo);
@@ -105,8 +105,8 @@ void FloatingToolbar::probeSheets() {
     m_canvas->setTool(ToolType::Pen);
     m_settingsModal->closeSheet();
     m_canvas->setTool(ToolType::Hand);
-    usePen(2);
-    check("la tecla 3 pone el tercer lápiz del estuche, el bolígrafo", m_canvas->tool() == ToolType::Pen && m_canvas->penTip() == int(PenTip::Ballpoint));
+    usePen(1);
+    check("la tecla 2 pone el segundo lápiz, el bolígrafo", m_canvas->tool() == ToolType::Pen && m_canvas->penTip() == int(PenTip::Ballpoint));
 
     exportPdfDialog();
     form = m_exportSheet->findChild<EditorForm*>();
@@ -159,7 +159,6 @@ void FloatingToolbar::applySnapshotScene(const QString& scene) {
         selectTool(t);
         openToolPanel(t, m_optionsBar->geometry());
     } else if (scene.startsWith(QLatin1String("color"))) {
-        // color, color1 (paletas), color2 (a tu gusto)
         selectTool(ToolType::Pen);
         openColorPopover(ToolType::Pen, m_optionsBar->colorRect());
         if (auto* seg = m_colorPopover->findChild<EditorSegControl*>(); seg && scene.size() > 5) {
@@ -168,19 +167,27 @@ void FloatingToolbar::applySnapshotScene(const QString& scene) {
         }
     } else if (scene == QLatin1String("width")) {
         selectTool(ToolType::Pen);
-        emit m_optionsBar->newPenRequested(m_optionsBar->itemRect(QStringLiteral("newPen")));
+        openColorPopover(ToolType::Pen, m_optionsBar->colorRect());
     } else if (scene == QLatin1String("paper")) {
         openPaperPanel(m_topBar->paperButtonRect());
     } else if (scene == QLatin1String("titlemenu")) {
         openDocsPopover(m_topBar->titleButtonRect());
     } else if (scene.startsWith(QLatin1String("elements"))) {
-        // elements0 (fórmulas), 1 (stickers), 2 (sellos), 3 (imágenes); «:texto» escribe en el buscador
-        openElements(scene.mid(8, 1).toInt());
-        if (scene.contains(QLatin1Char(':')))
-            m_elementsPanel->search(scene.section(QLatin1Char(':'), 1));
+        // «elements/Geometría» abre esa carpeta; «:texto» busca; «:elegir», «:mover» y «:carpeta» muestran esos modos
+        openElements();
+        const QString extra = scene.section(QLatin1Char(':'), 1), folder = scene.section(QLatin1Char(':'), 0, 0).mid(8);
+        m_elementsPanel->openFolder(elements::root() + folder);
+        if (extra == QLatin1String("elegir"))
+            m_elementsPanel->startPicking(elements::list(m_elementsPanel->folder()).items.mid(0, 2));
+        else if (extra == QLatin1String("mover"))
+            m_elementsPanel->startMove({elements::cover(elements::root())});
+        else if (extra == QLatin1String("carpeta"))
+            m_elementsPanel->startNaming({});
+        else if (!extra.isEmpty())
+            m_elementsPanel->search(extra);
     } else if (scene == QLatin1String("right-pen") || scene == QLatin1String("float-pen")) {
         setDockMode(scene == QLatin1String("right-pen") ? ToolbarDockMode::Right : ToolbarDockMode::Float);
-        openPenEditor(m_optionsBar->itemRect(QStringLiteral("newPen")));
+        openColorPopover(ToolType::Pen, m_optionsBar->colorRect());
     } else if (scene.startsWith(QLatin1String("paginas"))) {
         // paginas0/1/2 (todas, marcadas, índice); «:elegir», «:arrastrar», «:toques» o «:medir»
         const QString extra = scene.section(QLatin1Char(':'), 1);
@@ -217,12 +224,13 @@ void FloatingToolbar::applySnapshotScene(const QString& scene) {
     } else if (scene == QLatin1String("left-width") || scene == QLatin1String("left-elements")) {
         setDockMode(ToolbarDockMode::Left);
         if (scene == QLatin1String("left-width"))
-            emit m_optionsBar->newPenRequested(m_optionsBar->itemRect(QStringLiteral("newPen")));
+            openColorPopover(ToolType::Pen, m_optionsBar->colorRect());
         else
             openElements();
     } else if (scene == QLatin1String("carga")) {
-        // Recorre toda la lista de stickers cuadro a cuadro y anota tiempos y memoria.
-        openElements(EditorElementsPanel::Stickers);
+        // Recorre toda la lista de pegatinas cuadro a cuadro y anota tiempos y memoria.
+        openElements();
+        m_elementsPanel->openFolder(elements::root() + QStringLiteral("/Jardín"));
         EditorScrollView* view = nullptr;
         for (auto* list : m_elementsPanel->findChildren<EditorScrollView*>())
             if (list->isVisible())

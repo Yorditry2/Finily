@@ -14,7 +14,7 @@ constexpr Stop stops[] = {
     {{60,59},{32,79},false,"Cada lápiz escribe distinto","Aprieta y la tinta engorda, como en papel."},
     {{205,215},{222,196},false,"Tus figuras salen perfectas","Dibuja a mano, deja quieto el lápiz un momento y Finily las endereza."},
     {{328,213},{300,187},false,"Todos tus cursos, a la vista","Cuadernos, pizarras y PDF para escribir encima."},
-    {{376,215},{394,190},false,"Lo que más usas, a un toque","Sellos, fórmulas, stickers y tus propias imágenes."},
+    {{376,215},{394,190},false,"Lo que más usas, a un toque","Sellos, fórmulas, pegatinas y tus propias imágenes."},
     {{447,36},{440,60},true,"Que todos miren ahí","El láser señala en clase y se borra solo."},
     {{484,213},{478,188},true,"De día o de noche","Papel claro o pizarra oscura, como prefieras."},
     {{640,236},{290,190}}

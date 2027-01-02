@@ -15,11 +15,9 @@
 #include "ui/editor/EditorModals.h"
 #include "ui/editor/EditorOptionsBar.h"
 #include "ui/editor/EditorOverlayPills.h"
-#include "ui/editor/EditorPackSheet.h"
 #include "ui/editor/EditorPagesPopover.h"
 #include "ui/editor/EditorPagesViewer.h"
 #include "ui/editor/EditorPaperSheet.h"
-#include "ui/editor/EditorPenEditor.h"
 #include "ui/editor/EditorSheet.h"
 #include "ui/editor/EditorSidePanels.h"
 #include "ui/editor/EditorStepsPanel.h"
@@ -61,7 +59,10 @@ void FloatingToolbar::seatBars() {
     m_strips.clear();
     const bool fixed = EditorBar::isFixed(), stacked = m_dockMode == ToolbarDockMode::Float && m_optionsMode == ToolbarDockMode::Float;
     pcSheetMargins() = kPcSheetMargins;
-    m_pageCapsule->setBare(fixed && !tabletUi() && barsOn(ToolbarDockMode::Float) > 0);
+    // Si no cabe en la franja inferior, necesita su propio fondo sobre la hoja.
+    const int bottomHeight = barsOn(ToolbarDockMode::Float) * EditorBar::thick();
+    m_pageCapsule->setBare(fixed && !tabletUi() && bottomHeight > 0
+                           && m_pageCapsule->y() >= height() - bottomHeight);
     if (fixed && !tabletUi()) { // en PC, un marco entero: cada borde con barra es una franja de lado a lado
         for (EditorBar* bar : {static_cast<EditorBar*>(m_toolsBar), static_cast<EditorBar*>(m_optionsBar)}) {
             bar->setSeat(EditorBar::Seat::Strip);
@@ -109,7 +110,7 @@ void FloatingToolbar::paintEvent(QPaintEvent*) {
         for (const QRect& strip : std::as_const(m_strips))
             frame += strip;
         for (const QRect& r : frame)
-            p.fillRect(r, pal.surfaceSolid);
+            p.fillRect(r, pal.fixedBarSurface());
         // El filo, solo donde toca la hoja.
         const QRect sheet = (QRegion(rect().adjusted(0, topBarHeight(), 0, 0)) - frame).boundingRect();
         for (const QRect& line : {QRect(sheet.left() - 1, sheet.top(), 1, sheet.height()), QRect(sheet.right() + 1, sheet.top(), 1, sheet.height()),
@@ -221,9 +222,11 @@ void FloatingToolbar::positionAll() {
         } else if (top && !gap.isEmpty() && !(tabletUi() && dock == m_optionsBar)) { // los lápices, debajo
             const int first = edgeGap() + gap.left() + 10;
             const int last = edgeGap() + gap.right() - 9 - dock->width();
-            if (first <= centered && centered <= last) { // si no cabe centrada, baja a la fila siguiente
+            // En modo fijo el margen es cero. No recortar las puntas al compartir la cabecera.
+            const int inlineY = m_topBar->y() + (m_topBar->height() - dock->height()) / 2;
+            if (first <= centered && centered <= last && inlineY >= 0) {
                 x = centered;
-                y = edgeGap() + (tokens::size::Bar - dock->height()) / 2;
+                y = inlineY;
             }
         }
         if (!top && !tabletUi() && showPgCap) // se corre lo justo para no empujar la cápsula de páginas hacia la hoja

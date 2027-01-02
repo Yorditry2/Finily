@@ -85,7 +85,8 @@ protected:
             const auto& [r, figure] = m_cards.at(i);
             if (!r.intersects(visible))
                 continue;
-            const bool on = figure == m_current;
+            const bool quick = i < m_quick.size();
+            const bool on = !quick && figure == m_current;
             p.setPen(on ? QPen(m_pal.accent, 2.0) : QPen(Qt::NoPen));
             p.setBrush(m_pal.card);
             p.drawRoundedRect(on ? r.adjusted(1.0, 1.0, -1.0, -1.0) : r, 14.0, 14.0);
@@ -94,12 +95,17 @@ protected:
                 p.setBrush(m_pal.hover);
                 p.drawRoundedRect(r, 14.0, 14.0);
             }
-            paintUiIcon(&p, QRectF(r.center().x() - 14.0, r.top() + 12.0, 28.0, 28.0), QLatin1String(kFigures[figure].icon),
+            if (quick) {
+                paintUiIcon(&p, QRectF(r.center() - QPointF(12, 12), QSizeF(24, 24)), QLatin1String(kFigures[figure].icon),
+                            m_pal.text, QStringLiteral("editor"));
+                continue;
+            }
+            paintUiIcon(&p, QRectF(r.center().x() - 14.0, r.top() + 7.0, 28.0, 28.0), QLatin1String(kFigures[figure].icon),
                         m_pal.text, QStringLiteral("editor"));
             p.setFont(editorFont(12.0, QFont::Medium));
             p.setPen(on ? m_pal.text : m_pal.text2);
-            p.drawText(QRectF(r.left() + 3.0, r.top() + 45.0, r.width() - 6.0, 18.0), Qt::AlignCenter,
-                       p.fontMetrics().elidedText(QString::fromUtf8(kFigures[figure].name), Qt::ElideRight, int(r.width() - 6.0)));
+            p.drawText(QRectF(r.left() + 2.0, r.top() + 34.0, r.width() - 4.0, 32.0),
+                       Qt::AlignCenter | Qt::TextWordWrap, QString::fromUtf8(kFigures[figure].name));
         }
     }
     int itemAt(const QPointF& pos) const override {
@@ -130,14 +136,27 @@ private:
         QVector<int> flat, lines, solids;
         for (int i = 0; i < EditorShapesPanel::figureCount(); ++i)
             (kFigures[i].family == Solids ? solids : kFigures[i].family == Lines || kFigures[i].family == Extras ? lines : flat).append(i);
-        section(QObject::tr("Las que más usas"), m_quick);
+        // Los accesos rápidos ocupan una sola fila. El catálogo conserva el orden por familia.
+        m_titles.append({y, QObject::tr("Frecuentes")});
+        y += 26.0;
+        const qreal cell = (width() - 2 * kSide - (kQuickCount - 1) * kGap) / kQuickCount;
+        for (int i = 0; i < m_quick.size(); ++i)
+            m_cards.append({QRectF(kSide + i * (cell + kGap), y, cell, 44), m_quick.at(i)});
+        y += 60;
+        std::stable_sort(flat.begin(), flat.end(), [](int a, int b) {
+            const Figure& left = kFigures[a];
+            const Figure& right = kFigures[b];
+            if (left.family != right.family)
+                return left.family < right.family;
+            return left.variant < right.variant;
+        });
         section(QObject::tr("Planas"), flat);
         section(QObject::tr("Líneas y ejes"), lines);
         section(QObject::tr("Cuerpos"), solids);
         setContentHeight(y);
     }
 
-    static constexpr qreal kSide = 14.0, kGap = 8.0, kCardH = 72.0;
+    static constexpr qreal kSide = 14.0, kGap = 8.0, kCardH = 68.0;
     QVector<int> m_quick;
     QVector<Card> m_cards;
     QVector<QPair<qreal, QString>> m_titles;

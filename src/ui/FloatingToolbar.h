@@ -37,7 +37,6 @@ class HomeMenu;
 class EditorElementsPanel;
 class EditorExportSheet;
 class EditorMagnifier;
-class EditorPackSheet;
 class EditorPaperSheet;
 class EditorSheet;
 class MagnifierTargetFrame;
@@ -48,7 +47,6 @@ class EditorPageCapsule;
 class EditorZoomPill;
 class EditorPagesViewer;
 class EditorPaperPanel;
-class EditorPenEditor;
 class EditorSettingsModal;
 class EditorShapesPanel;
 class EditorSliderPopover;
@@ -87,10 +85,10 @@ public:
 
 
     void selectTool(ToolType tool);
-    void usePen(int index); // en el orden del estuche
+    void usePen(int index); // en el orden de la barra
     void linkSettings(EditorSettingsModal* modal); // lo que se cambia en Ajustes llega al editor
     PageNavDirection pageNavDirection() const { return m_pageNavDir; }
-    void openElements(int tab = -1); // EditorElementsPanel::Tab; -1: la última. Si ya está a la vista, la cierra
+    void openElements(); // si ya está a la vista, la cierra
     void searchElements();
     void closeElements();
     void startInlineRenameActiveTab();
@@ -154,6 +152,7 @@ signals:
     void toolKeysChanged();
     void selectionToOtherSideRequested();
     void homeRequested();
+    void storeRequested();
     void welcomeRequested();
     void recoverRequested();
     void renameRequested(const QString& newName);
@@ -191,7 +190,6 @@ private:
     void showSheetMenu(const QPoint& globalPos, const QPointF& world);
     void openColorPopover(ToolType tool, const QRect& anchorRect);
     void openSelectionColor(const QRect& anchorRect);
-    void openPenEditor(const QRect& anchorRect);
     enum class ColorFor { Tool, Selection, Paper };
     void applyPickedColor(ColorFor target, ToolType tool, const QColor& color, bool live = false);
     void pickFromSheet(std::function<void(const QColor&)> picked); // gotero: el próximo toque en la hoja
@@ -247,7 +245,6 @@ private:
 
     EditorColorPopover* m_colorPopover = nullptr;
     EditorSliderPopover* m_sliderPopover = nullptr;
-    EditorPenEditor* m_penEditor = nullptr;
     EditorEraserPanel* m_eraserPanel = nullptr;
     EditorHandwritingPanel* m_handwritingPanel = nullptr;
     EditorTextPanel* m_textPanel = nullptr;
@@ -266,7 +263,6 @@ private:
     ConfirmDialog* m_confirm = nullptr;
     EditorSettingsModal* m_settingsModal = nullptr;
     EditorExportSheet* m_exportSheet = nullptr;
-    EditorPackSheet* m_packSheet = nullptr;
     EditorPaperSheet* m_paperSheet = nullptr;
     EditorMagnifier* m_magnifier = nullptr;
     MagnifierTargetFrame* m_magnifierFrame = nullptr;
@@ -283,7 +279,7 @@ private:
     EditorStepsPanel* m_stepsPanel = nullptr;
     void placeStepsPanel();
     void placeAudiencePill(int right, int top);
-    std::array<EditorSheet*, 4> sheets() const;
+    std::array<EditorSheet*, 3> sheets() const;
     bool sheetOpen() const;
 
     QWidget* m_openPopover = nullptr;

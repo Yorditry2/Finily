@@ -29,6 +29,7 @@ namespace finily {
 struct EditorPalette {
     QColor bg;           // la mesa, alrededor de la hoja
     QColor surfaceSolid; // barras, menús y ventanas
+    QColor fixedBarSurface() const { return surfaceSolid.lightness() > 220 ? QColor("#F7F7F9") : surfaceSolid; }
     QColor panel;        // lo mismo, en los paneles
     QColor subtle;       // grupos, campos y botones dentro
     QColor grouped;      // panel lateral lleno de tarjetas
@@ -114,6 +115,7 @@ public:
     void setCornerRadius(qreal radius);
     void setGrouped(bool grouped) { m_grouped = grouped; } // fondo para tarjetas
     qreal cornerRadius() const { return m_radius; }
+    QColor floorColor() const { return m_grouped ? m_pal.grouped : m_pal.panel; }
 
     void setDark(bool dark);
     bool isDark() const { return m_dark; }
@@ -394,6 +396,8 @@ public:
     qreal contentHeight() const { return m_contentH; }
     qreal offset() const { return m_offset; }
     void scrollTo(qreal y, bool animate);
+    void slideIn(int dir); // el contenido nuevo entra desde la derecha (1) o la izquierda (-1)
+    void stopSlide();
     virtual void applyEditorTheme(bool dark);
 
 signals:
@@ -408,6 +412,7 @@ protected:
     void cancelScrollDrag();
 
     void paintEvent(QPaintEvent*) override;
+    void showEvent(QShowEvent* e) override;
     void resizeEvent(QResizeEvent*) override;
     void wheelEvent(QWheelEvent* e) override;
     void mousePressEvent(QMouseEvent* e) override;
@@ -424,10 +429,18 @@ protected:
 private:
     void setOffset(qreal y);
     qreal maxOffset() const;
+    void flashBar(); // se ve al deslizar y se va sola
+    void paintEdges(QPainter& p) const;
+    QColor floorColor() const;
 
     qreal m_contentH = 0.0;
     qreal m_offset = 0.0;
     QVariantAnimation* m_anim = nullptr;
+    QVariantAnimation* m_slide = nullptr;
+    qreal m_slideX = 0.0;
+    QWidget* m_edges = nullptr; // encima de todo, también de los controles
+    QVariantAnimation* m_barAnim = nullptr;
+    qreal m_barOpacity = 0.0;
     bool m_pressed = false;
     bool m_dragging = false;
     qreal m_pressY = 0.0;

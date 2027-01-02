@@ -1,4 +1,6 @@
-#include "engine/FormulaCatalog.h"
+#include "engine/ElementsLibrary.h"
+#include "engine/GeometryEngine.h"
+#include "engine/LassoEngine.h"
 #include "engine/OcrModelDownloader.h"
 #include "engine/StickerLibrary.h"
 #include "engine/StoreCatalog.h"
@@ -92,6 +94,10 @@ private slots:
             "\"sizeBytes\":100,"
             "\"sha256\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"}]}");
         QVERIFY(!parseStoreCatalogJson(badUrlJson).has_value());
+
+        // Lo que aún no conoce esta versión se salta, sin perder el resto.
+        const auto newer = parseStoreCatalogJson(R"({"version":1,"packs":[{"id":"algo","kind":"futuro"}]})");
+        QVERIFY(newer.has_value() && newer->isEmpty());
     }
 
     void repoCatalogMatchesActualFilesAndInstallsCleanly() {
@@ -119,9 +125,9 @@ private slots:
         const QString appData = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
         QDir(appData + QStringLiteral("/store")).removeRecursively();
         QDir(appData + QStringLiteral("/templates")).removeRecursively();
-        invalidateStoreStickersCache();
 
-        // Instalar y quitar un paquete de dibujos (Biología).
+        // Un paquete de dibujos (Biología) pasa a ser una carpeta de Elementos.
+        QDir(appData + QStringLiteral("/elementos")).removeRecursively();
         const auto bioIt = std::find_if(parsed->cbegin(), parsed->cend(),
                                         [](const StorePackInfo& p) { return p.id == QLatin1String("dibujos-biologia"); });
         QVERIFY(bioIt != parsed->cend());
@@ -129,26 +135,10 @@ private slots:
         QString err;
         QVERIFY2(StoreCatalog::installVerifiedPackFile(*bioIt, bioFile, &err), qPrintable(err));
 
-        const QVector<StickerTemplate> stickers = allStickerTemplates();
-        const auto foundBio = std::find_if(stickers.cbegin(), stickers.cend(),
-                                           [](const StickerTemplate& t) { return t.id == QLatin1String("bio_cell"); });
-        QVERIFY(foundBio != stickers.cend());
-        QVERIFY(!foundBio->isCustom);
-        QCOMPARE(foundBio->courseId, QStringLiteral("biologia"));
-        auto hasFormulaId = [](const QString& courseId, const QString& entryId) {
-            for (const auto& [topic, list] : formulaTopicsForCourse(courseId))
-                for (const FormulaEntry& e : list)
-                    if (e.id == entryId)
-                        return true;
-            return false;
-        };
-        QVERIFY(hasFormulaId(QStringLiteral("biologia"), QStringLiteral("tpl:bio_cell")));
-
-        QVERIFY2(StoreCatalog::removeInstalledPack(bioIt->id, &err), qPrintable(err));
-        const QVector<StickerTemplate> afterRemove = allStickerTemplates();
-        QVERIFY(std::none_of(afterRemove.cbegin(), afterRemove.cend(),
-                             [](const StickerTemplate& t) { return t.id == QLatin1String("bio_cell"); }));
-        QVERIFY(!hasFormulaId(QStringLiteral("biologia"), QStringLiteral("tpl:bio_cell")));
+        QVERIFY(elements::hasFolder(QStringLiteral("Biología")));
+        const auto biology = elements::find(QStringLiteral("biologia"));
+        QVERIFY(biology.items.size() >= 3);
+        QVERIFY(StoreCatalog::loadInstalledPacks().isEmpty()); // no queda atado a la Tienda
 
         // Instalar y quitar una plantilla SVG (Plano cartesiano).
         const auto tplIt = std::find_if(parsed->cbegin(), parsed->cend(),
@@ -184,6 +174,76 @@ private slots:
         dl.cancelAll();
         dl.cancelAll();
         QVERIFY(!dl.isDownloading());
+    }
+
+    // Los dibujos que se descargan quedan por temas, enteros, y al agrandarlos crece todo.
+    void drawingPacksBecomeFolders() {
+        const QString data = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+        QDir(data + QStringLiteral("/elementos")).removeRecursively();
+        const QString root = QString::fromUtf8(FINILY_SOURCE_DIR) + QStringLiteral("/tienda/");
+        QFile catalog(root + QStringLiteral("catalog.json"));
+        QVERIFY(catalog.open(QIODevice::ReadOnly));
+        const auto packs = parseStoreCatalogJson(catalog.readAll());
+        QVERIFY(packs.has_value());
+        int installed = 0;
+        for (const StorePackInfo& pack : *packs)
+            if (pack.kind == StorePackKind::Drawings) {
+                QVERIFY(StoreCatalog::installVerifiedPackFile(pack, root + QStringLiteral("dibujos/") + pack.asset));
+                const QString folder = elements::root() + QLatin1Char('/') + elements::folderNameFor(pack.courseId, pack.name);
+                QCOMPARE(elements::find(QFileInfo(folder).fileName()).items.size(), pack.itemCount);
+                QVERIFY(!elements::cover(folder).isEmpty());
+                // Otra vez no duplica nada.
+                QVERIFY(StoreCatalog::installVerifiedPackFile(pack, root + QStringLiteral("dibujos/") + pack.asset));
+                QCOMPARE(elements::find(QFileInfo(folder).fileName()).items.size(), pack.itemCount);
+                ++installed;
+            }
+        QCOMPARE(installed, 3);
+        QVERIFY(elements::list(elements::root() + QStringLiteral("/Geometría")).folders.size() >= 4);
+
+        bool anyAngle = false;
+        for (const QString& path : elements::find(QStringLiteral("geometria")).items) {
+            auto page = elements::loadDrawing(path);
+            QVERIFY2(page && !page->shapes.isEmpty() && !page->texts.isEmpty(), qPrintable(path));
+            QVERIFY(!elements::renderDrawing(*page, 160, true).isNull());
+            const auto armOf = [](const QVector<ShapeItem>& shapes) {
+                for (const auto& sh : shapes)
+                    if (sh.kind == ShapeKind::AngleMarker && sh.vertices.size() == 3)
+                        return QLineF(sh.vertices[0], sh.vertices[1]).length();
+                return 0.0;
+            };
+            const double before = armOf(page->shapes);
+            if (before <= 0.0)
+                continue;
+            anyAngle = true;
+            QVector<Stroke> strokes;
+            QSet<QString> ids;
+            for (const auto& sh : page->shapes)
+                ids.insert(sh.id);
+            const QVector<ShapeItem> original = page->shapes;
+            scaleSelection(strokes, page->shapes, {}, ids, QPointF(0, 0), 3.0, 3.0, nullptr, nullptr);
+            updateShapeLinks(page->shapes, original, ids);
+            QVERIFY2(armOf(page->shapes) > before * 2.0, qPrintable(path)); // el arco crece con la figura
+        }
+        QVERIFY(anyAngle);
+    }
+
+    // Jardín y Papelería vienen puestas; si se quitan, la Tienda las devuelve sin internet.
+    void includedPacksComeBack() {
+        const QString data = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+        QDir(data + QStringLiteral("/elementos")).removeRecursively();
+        auto& store = StoreCatalog::instance();
+        QCOMPARE(StoreCatalog::includedPacks().size(), 2);
+        for (const StorePackInfo& pack : StoreCatalog::includedPacks()) {
+            const QString folder = elements::root() + QLatin1Char('/') + pack.name;
+            QVERIFY(store.isInstalled(pack.id));
+            QCOMPARE(elements::list(folder).items.size(), pack.itemCount);
+            QVERIFY(pack.itemCount >= 12);
+            QCOMPARE(elements::remove({folder}).size(), 1);
+            QVERIFY(!store.isInstalled(pack.id));
+            QVERIFY(store.downloadPack(pack.id));
+            QVERIFY(store.isInstalled(pack.id));
+            QCOMPARE(elements::list(folder).items.size(), pack.itemCount);
+        }
     }
 };
 

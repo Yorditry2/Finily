@@ -2,31 +2,18 @@
 
 #include "core/Types.h"
 
-#include <QPixmap>
+#include <QByteArray>
 #include <QPointF>
-#include <QSize>
-#include <QSizeF>
 #include <QString>
-#include <QStringList>
 #include <QVector>
-#include <optional>
 
 namespace finily {
 
-enum class StickerStyle {
-    CleanWithTitle = 0, // esquema limpio + título breve arriba + fórmula abajo
-    DiagramOnly = 1     // Solo dibujo vectorial sin título ni fórmula
-};
-
+// Un dibujo de los paquetes de la Tienda: esquema, nombre y fórmula.
 struct StickerTemplate {
-    QString id;
     QString title;
-    QString category; // "Física", "Mis ★"…
-    QString courseId; // Curso en Fórmulas si vino de la Tienda (p. ej. "geometria")
-    QStringList keywords;
+    QString category; // su tema
     QString formula;
-    bool isCustom = false;
-    QSizeF baseSize{220.0, 140.0};
     QVector<ShapeItem> shapes;
     QVector<Stroke> strokes;
     QVector<TextItem> texts;
@@ -40,26 +27,12 @@ struct InstantiatedSticker {
     QString title;
 };
 
-QVector<StickerTemplate> allStickerTemplates();
-std::optional<StickerTemplate> findStickerTemplate(const QString& id);
-void invalidateStoreStickersCache();
+QVector<StickerTemplate> stickersFromJson(const QByteArray& json);
 
+// Listo para la hoja: agrupado, centrado en `centerWorld` y con colores que se ven en ese tema.
 InstantiatedSticker instantiateSticker(const StickerTemplate& tpl,
                                        const QPointF& centerWorld,
                                        const ThemeConfig& theme,
-                                       StickerStyle style,
                                        double scale = 1.0);
-
-QPixmap renderStickerThumbnail(const StickerTemplate& tpl,
-                               const QSize& pixelSize,
-                               const ThemeConfig& theme,
-                               StickerStyle style);
-
-bool saveCustomSticker(const QString& title,
-                       const QString& category,
-                       const QVector<Stroke>& strokes,
-                       const QVector<ShapeItem>& shapes,
-                       const QVector<TextItem>& texts,
-                       QString* outId = nullptr);
 
 } // namespace finily

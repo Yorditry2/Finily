@@ -56,6 +56,11 @@ struct SnapResult { QPointF point; QVector<SmartGuide> guides; bool contact = fa
 SnapResult snapShapeVertex(const ShapeItem& shape, int index, const SnapResult& external,
                           QPointF raw, double zoom,
                           const SmartGuideOptions& guideOpts = {});
+// Dónde queda un vértice al arrastrarlo: endereza los lados de su propia figura y mira también las demás.
+// «anchor» es el punto de apoyo de las figuras que no van de vértice a vértice (rectángulo, círculo, línea).
+SnapResult snapDraggedVertex(const ShapeItem& shape, int index, const QPointF& raw,
+                             const std::optional<QPointF>& anchor, const QVector<ShapeItem>& shapes,
+                             double zoom, const SmartGuideOptions& opts, bool fineAngle = false);
 SnapResult snapPointWithGuides(const QPointF& rawWorld,const std::optional<QPointF>& anchorWorld,
                               const QVector<ShapeItem>& otherShapes,const QString& excludeShapeId,double zoom,
                               bool align = true,const SmartGuideOptions& guideOpts = {},

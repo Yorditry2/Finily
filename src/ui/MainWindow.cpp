@@ -305,6 +305,10 @@ void MainWindow::setupToolbarConnections() {
 #endif
 
     connect(m_toolbar, &FloatingToolbar::homeRequested, this, &MainWindow::saveAndShowHome);
+    connect(m_toolbar, &FloatingToolbar::storeRequested, this, [this] {
+        if (saveAndShowHome())
+            m_homeScreen->openStore(HomeScreen::StoreElements);
+    });
 
     connect(m_toolbar, &FloatingToolbar::renameRequested, this, [this](const QString& rawName) {
         if (!m_canvas || !m_toolbar)
@@ -1427,8 +1431,8 @@ void MainWindow::installShortcuts() {
         }
     });
 
-    // 1 a 7: los lápices del estuche, en su orden.
-    for (int i = 0; i < 7; ++i) {
+    // 1, 2 y 3: los lápices, en el orden de la barra.
+    for (int i = 0; i < 3; ++i) {
         auto* sc = new QShortcut(QKeySequence(Qt::Key_1 + i), m_container);
         sc->setContext(Qt::WidgetWithChildrenShortcut);
         connect(sc, &QShortcut::activated, this, [this, i, isEditingTextField] {
@@ -1449,8 +1453,7 @@ void MainWindow::installShortcuts() {
         [this] { m_toolbar->selectTool(ToolType::Lasso); },
         [this] { m_toolbar->selectTool(ToolType::Shape); },
         [this] { m_toolbar->selectTool(ToolType::Text); },
-        [this] { m_toolbar->openElements(EditorElementsPanel::Stickers); },
-        [this] { m_toolbar->openElements(EditorElementsPanel::Formulas); },
+        [this] { m_toolbar->openElements(); },
         [this] { m_toolbar->selectTool(ToolType::Laser); },
     };
     static_assert(std::size(toolActions) == shortcuts::kToolCount);

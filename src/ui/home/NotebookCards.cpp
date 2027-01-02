@@ -2,6 +2,7 @@
 
 #include "engine/DocumentSerializer.h"
 #include "ui/DesignTokens.h"
+#include "ui/ToolShortcuts.h"
 #include "ui/home/LibraryObjects.h"
 #include "ui/UiIcons.h"
 
@@ -177,7 +178,7 @@ void NewNoteCard::paintEvent(QPaintEvent*) {
     font.setWeight(QFont::Medium);
     p.setFont(font);
     p.setPen(tk.muted);
-    p.drawText(QRectF(2, tile.bottom() + 33.0, width() - 4, 18), Qt::AlignLeft | Qt::AlignVCenter, tr("Se abre al tocarla"));
+    p.drawText(QRectF(2, tile.bottom() + 33.0, width() - 4, 18), Qt::AlignLeft | Qt::AlignVCenter, shortcuts::kKeyboard ? tr("Ctrl+N") : QString());
 }
 
 void NewNoteCard::mouseReleaseEvent(QMouseEvent* event) {

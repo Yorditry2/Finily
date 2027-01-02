@@ -642,7 +642,30 @@ NewDocumentSpec LibraryStore::quickNoteSpec() {
 }
 
 void LibraryStore::setQuickNoteFormat(PageFormat format) {
-    appSettings()->setValue(QStringLiteral("home/quickFormat"), int(format));
+    const auto settings = appSettings();
+    const auto previous = quickNoteSpec();
+    const bool wasBoard = previous.format == PageFormat::Infinite;
+    if (!wasBoard && format == PageFormat::Infinite)
+        settings->setValue(QStringLiteral("home/quickNotebookFormat"), int(previous.format));
+    const bool board = format == PageFormat::Infinite;
+    if (!board)
+        settings->setValue(QStringLiteral("home/quickNotebookFormat"), int(format));
+    settings->setValue(QStringLiteral("home/quickFormat"), int(format));
+    if (board == wasBoard)
+        return;
+
+    // Guardar la modalidad que se deja sin perder el estilo de instalaciones anteriores.
+    const QString paper = QStringLiteral("home/quickBoard/");
+    const QString book = QStringLiteral("home/quickNotebook/");
+    const QString save = wasBoard ? paper : book;
+    const QString load = board ? paper : book;
+    settings->setValue(save + "Template", int(previous.tpl));
+    settings->setValue(save + "Paper", previous.customBackground.isValid() ? previous.customBackground.name() : QString());
+    settings->setValue(save + "Scale", previous.templateScale);
+    settings->setValue(QStringLiteral("home/quickLikeLast"), false);
+    settings->setValue(QStringLiteral("home/quickTemplate"), settings->value(load + "Template", int(previous.tpl)));
+    settings->setValue(QStringLiteral("home/quickPaper"), settings->value(load + "Paper", settings->value(save + "Paper")));
+    settings->setValue(QStringLiteral("home/quickTemplateScale"), board ? 1.0 : settings->value(load + "Scale", 1.0).toDouble());
 }
 
 void LibraryStore::setQuickNoteStyle(const QColor& paper, BackgroundTemplate tpl, double scale) {

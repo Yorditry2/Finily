@@ -682,7 +682,7 @@ void EditorTopBar::paintBar(QPainter& p) {
     p.setBrush(m_pal.surfaceSolid);
     p.setPen(QPen(m_pal.border, 0.75));
     if (EditorBar::isFixed()) {
-        p.fillRect(rect(), m_pal.surfaceSolid);
+        p.fillRect(rect(), tabletUi() ? m_pal.surfaceSolid : m_pal.fixedBarSurface());
         p.fillRect(QRectF(0.0, height() - 1.0, width(), 1.0), m_pal.border);
     } else {
         for (const QRect& island : std::as_const(m_islands))

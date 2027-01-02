@@ -225,7 +225,8 @@ void TestWelcome::navigate() {
     QVERIFY(skip);
     QTRY_VERIFY(skip->isVisible());
     QTest::mouseClick(skip, Qt::LeftButton);
-    QCOMPARE(tour->currentStop(), 7);
+    QVERIFY(qobject_cast<HomeScreen*>(stack->currentWidget()));
+    QVERIFY(!window.isFullScreen());
 }
 
 QTEST_MAIN(TestWelcome)

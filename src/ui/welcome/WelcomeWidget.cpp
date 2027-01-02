@@ -73,7 +73,7 @@ WelcomeWidget::WelcomeWidget(QWidget* parent)
         button->installEventFilter(this);
     }
     connect(m_next, &Button::clicked, this, [this] { goTo(m_to + 1); });
-    connect(m_skip, &Button::clicked, this, [this] { goTo(lastStop); });
+    connect(m_skip, &Button::clicked, this, &WelcomeWidget::finished);
     connect(m_begin, &Button::clicked, this, &WelcomeWidget::finished);
     m_timer.setTimerType(Qt::PreciseTimer);
     m_timer.setInterval(16);

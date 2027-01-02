@@ -1,5 +1,7 @@
 # Tienda
 
+**Desde el 2027-01-01 Finily lee `tienda-v2`, que aún no existe: la Tienda sale vacía.** Lo de esta carpeta es `tienda-v1`, que siguen usando la 0.7.0 y anteriores. Al publicar contenido nuevo, crear el release `tienda-v2` con su propio `catalog.json`. Un `kind` desconocido se salta.
+
 Catálogo y paquetes descargables para **Inicio > Tienda** y **Elementos > Tienda**. No van dentro del instalador: se sirven desde el release `tienda-v1` de GitHub con verificación HTTPS y SHA-256.
 
 ## Estructura
@@ -9,7 +11,7 @@ Catálogo y paquetes descargables para **Inicio > Tienda** y **Elementos > Tiend
 - `dibujos/quimica.json`: 3 dibujos vectoriales de Química (`courseId: "quimica"`).
 - `plantillas/*.svg`: 4 plantillas de hoja A4 (`plano-cartesiano.svg`, `papel-polar.svg`, `quimica-organica.svg`, `pentagrama.svg`).
 
-Los dibujos siguen el mismo formato de `stickers.json` (`StickerLibrary.cpp`). Sus colores son los del tema oscuro y se adaptan al insertarlos porque se cargan con `isCustom = false`.
+Los dibujos los lee `StickerLibrary.cpp`; sus colores son los del tema oscuro y se adaptan al descargarlos. Cada paquete queda como una carpeta de Elementos con el nombre de su curso y, dentro, una por cada `category`.
 
 ## Publicar o actualizar `tienda-v1`
 

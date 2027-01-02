@@ -254,6 +254,13 @@ QRectF EditorForm::rowRect(const QString& id) const {
     return {};
 }
 
+QRectF EditorForm::tileRect(const QString& id, int tile) const {
+    for (int i = 0; i < m_rows.size(); ++i)
+        if (m_rows.at(i).id == id)
+            return tileRect(i, tile);
+    return {};
+}
+
 qreal EditorForm::segmentsWidth(const EditorFormRow& row, qreal rowWidth) const {
     if (row.text.isEmpty())
         return rowWidth;
@@ -323,7 +330,7 @@ void EditorForm::paintTiles(QPainter& p, int index) {
             p.drawRoundedRect(r.adjusted(1.0, 1.0, -1.0, -1.0), 15.0, 15.0);
         }
         p.save();
-        row.tile(p, r.adjusted(8.0, 8.0, -8.0, -28.0), i, m_pal);
+        row.tile(p, r.adjusted(8.0, 8.0, -8.0, row.options.at(i).isEmpty() ? -8.0 : -28.0), i, m_pal);
         p.restore();
         p.setFont(editorFont(13.0, on ? QFont::DemiBold : QFont::Medium));
         p.setPen(on ? m_pal.text : m_pal.text2);
@@ -384,7 +391,7 @@ void EditorForm::paintContent(QPainter& p, const QRectF& visible) {
         const QRectF in = r.adjusted(16.0, 0.0, -16.0, 0.0);
         const auto rowText = [&](const QRectF& box) {
             p.setFont(editorFont(15.0, QFont::Medium));
-            p.setPen(m_pal.text);
+            p.setPen(row.kind == EditorFormRow::Pick && row.on ? m_pal.selectionBlue : m_pal.text);
             p.drawText(box, Qt::AlignLeft | Qt::AlignVCenter,
                        p.fontMetrics().elidedText(row.text, Qt::ElideRight, int(box.width())));
         };
@@ -542,7 +549,7 @@ void EditorForm::paintContent(QPainter& p, const QRectF& visible) {
         }
         case EditorFormRow::Action:
             p.setFont(editorFont(15.0, QFont::Medium));
-            p.setPen(m_pal.selectionBlue);
+            p.setPen(row.on ? m_pal.danger : m_pal.selectionBlue);
             p.drawText(in, Qt::AlignLeft | Qt::AlignVCenter, row.text);
             break;
         }

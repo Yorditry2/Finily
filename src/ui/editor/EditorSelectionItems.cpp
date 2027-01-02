@@ -153,7 +153,7 @@ EditorOptionsBar::Items EditorOptionsBar::selectionItems(bool roomy) {
             addGroup(items, strokeActions);
         }
         if (style.opacity) {
-            addGroup(items, {slider(QStringLiteral("opacity"), tr("Opacidad"), roomy, false, (*style.opacity - 0.15) / 0.75,
+            addGroup(items, {slider(QStringLiteral("opacity"), tr("Opacidad"), roomy, (*style.opacity - 0.15) / 0.75,
                                     [this](double v, bool finished) {
                 SelectionStyle s;
                 s.opacity = 0.15 + 0.75 * v;
@@ -178,7 +178,7 @@ EditorOptionsBar::Items EditorOptionsBar::selectionItems(bool roomy) {
 
     Item more = icon(QStringLiteral("selMore"), QStringLiteral("more"), tr("Más acciones"), false, {});
     more.tap = [this, c](const QRect& anchor) {
-        enum { Dup = 1, Group, Ungroup, Lock, Front, Back, FlipH, FlipV, Cut, Copy, Seal };
+        enum { Dup = 1, Group, Ungroup, Lock, Front, Back, FlipH, FlipV, Cut, Copy };
         QVector<EditorDropdownItem> menu;
         const auto addItem = [&](int id, const QString& label, const QString& ic,
                                  const QString& pack, bool sep = false) {
@@ -208,14 +208,9 @@ EditorOptionsBar::Items EditorOptionsBar::selectionItems(bool roomy) {
 
         addItem(Cut, tr("Cortar"), QStringLiteral("cut"), QStringLiteral("editor"), true);
         addItem(Copy, tr("Copiar"), QStringLiteral("copy"), QStringLiteral("ui"));
-        addItem(Seal, tr("Guardar como sello"), QStringLiteral("sello"), QStringLiteral("ui"), true);
 
         emit menuRequested(anchor, menu, [this, c](int id) {
             switch (id) {
-            case Seal:
-                if (c->saveSelectionAsSeal())
-                    emit elementSaved();
-                break;
             case Dup: c->duplicateSelection(); break;
             case Group: c->groupSelection(); break;
             case Ungroup: c->ungroupSelection(); break;
@@ -230,7 +225,11 @@ EditorOptionsBar::Items EditorOptionsBar::selectionItems(bool roomy) {
             }
         });
     };
-    Items last{more, trash()};
+    Item keep = icon(QStringLiteral("selSave"), QStringLiteral("folderPlus"), tr("Guardar en Elementos"), false, [this, c] {
+        if (const QString path = c->saveSelection(); !path.isEmpty())
+            emit elementSaved(path);
+    });
+    Items last{keep, more, trash()};
     addGroup(items, last);
     return items;
 }
@@ -377,12 +376,6 @@ EditorOptionsBar::Items EditorOptionsBar::imageSelection() {
                 }
             }));
         }
-        const bool favorite = c->selectedImageIsFavoriteSticker();
-        items.append(icon(QStringLiteral("favorite"), favorite ? QStringLiteral("star-on") : QStringLiteral("star"),
-                          favorite ? tr("Quitar de favoritos") : tr("Guardar en favoritos"), false, [this, c] {
-            c->toggleSelectedImageFavoriteSticker();
-            emit elementSaved();
-        }));
         return items;
     }
     items.append(chip(QStringLiteral("crop"), QStringLiteral("crop"), tr("Recortar"), false,

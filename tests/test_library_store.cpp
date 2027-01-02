@@ -789,7 +789,12 @@ private slots:
         QCOMPARE(LibraryStore::quickNoteSpec().tpl, BackgroundTemplate::Schedule);
         LibraryStore::setQuickNoteFormat(PageFormat::Infinite);
         QCOMPARE(LibraryStore::quickNoteSpec().format, PageFormat::Infinite);
-        QCOMPARE(LibraryStore::quickNoteSpec().tpl, BackgroundTemplate::Dots);
+        QCOMPARE(LibraryStore::quickNoteSpec().tpl, BackgroundTemplate::Ruled);
+        QCOMPARE(LibraryStore::quickNoteSpec().customBackground, QColor("#fbcfe8"));
+        QCOMPARE(LibraryStore::quickNoteSpec().templateScale, 1.0);
+        LibraryStore::setQuickNoteFormat(PageFormat::LetterLandscape);
+        QCOMPARE(LibraryStore::quickNoteSpec().tpl, BackgroundTemplate::Schedule);
+        QCOMPARE(LibraryStore::quickNoteSpec().customBackground, QColor("#ffffff"));
     }
 
     void metadataCacheAndTrimPreviewCache() {

@@ -8,7 +8,7 @@
 #include "engine/NotebookDocument.h"
 #include "engine/PdfPageCache.h"
 #include "engine/SmartGuides.h"
-#include "engine/StickerLibrary.h"
+#include "engine/Watermark.h"
 
 #include <functional>
 #include <QElapsedTimer>
@@ -34,6 +34,7 @@ class QBuffer;
 class QMovie;
 
 namespace finily {
+struct TextOcrBlock;
 
 class GpuCanvasSurface;
 class InlineTextEditor;
@@ -46,7 +47,7 @@ struct ToolStrokeBank {
     int activeColorIndex = 0;
 };
 
-// Un lápiz o resaltador del estuche: todo lo que hace falta para volver a escribir igual.
+// Un lápiz o un resaltador: todo lo que hace falta para volver a escribir igual.
 struct InkPreset {
     bool marker = false;
     int tip = 0; // PenTip; los resaltadores no lo usan
@@ -352,12 +353,10 @@ public:
     bool selectedImageIsSticker() const;
     bool selectedImageIsAnimated() const;
     bool selectedImageAnimatedPaused() const;
-    bool selectedImageIsFavoriteSticker() const;
     void toggleSelectedImageAnimatedPaused();
     bool selectedImageRounded() const;
     bool hasSelectedHighlighter() const;
     void toggleSelectedImageRounded();
-    void toggleSelectedImageFavoriteSticker();
     // Recortar: se tira de los bordes del marco y «Listo» se queda con lo de dentro.
     void startImageCrop();
     void finishImageCrop(bool apply);
@@ -442,11 +441,8 @@ public:
     QString selectedAxesFunction() const;
     void setSelectedAxesFunction(const QString& expr);
     void createTableShape(int rows, int cols);
-    bool insertStickerTemplate(const QString& stickerId, StickerStyle style, const QPointF* screenDrop = nullptr);
-    bool insertLatexFormula(const QString& latex, const QPointF* screenDrop = nullptr);
-    bool insertSeal(const QString& text, const QColor& color);
-    bool saveSelectionAsSeal();                      // en «Mis sellos», tal como está escrito
-    bool insertSavedSeal(const QString& preview);    // el dibujo que lo representa (savedSeals)
+    QString saveSelection();                  // en Elementos, tal como está; devuelve su ruta
+    bool insertElement(const QString& path);  // una pieza de Elementos
     QColor inkColor() const { return m_color; }
     double strokeSize() const { return m_size; }
     LinePattern linePattern() const { return m_linePattern; }
@@ -690,7 +686,6 @@ protected:
     void dropEvent(QDropEvent* event) override;
 
 private:
-    void appendInstantiated(const InstantiatedSticker& inst);
     enum class InteractionMode {
         None,
         Draw,
@@ -954,6 +949,8 @@ private:
     uint64_t m_hwOcrAltEpoch = 0;
     QHash<QString, QStringList> m_hwOcrAlternatives;
     QStringList m_hwOcrAltOrder;
+    QHash<QString, double> m_hwInkRight; // hasta dónde llegaba la tinta de cada texto convertido
+    bool continuePreviousHandwriting(TextOcrBlock& block, double inkRight);
     QTimer* m_ocrIdleUnloadTimer = nullptr;
     void touchOcrIdleTimer();
     void runHandwritingBeautify(const QSet<QString>& ids, bool isAuto);
@@ -1367,6 +1364,7 @@ private:
     void startAppearing(int step);
     void tickAppearing();
     void drawAppearing(QPainter& p);
+    void drawMark(QPainter& p, const QRect& dirty); // la marca de agua sobre la hoja del profesor
     bool m_preparingSteps = false;
     int m_focusStep = 0;
     QPointF m_pickFrom, m_pickTo; // en la hoja
@@ -1437,6 +1435,15 @@ private:
         bool covers = false;
     };
     MoveLayer m_moveLayer;
+    struct MarkLayer {
+        Watermark mark;
+        QRectF area; // la hoja, en pantalla
+        bool dark = false;
+        QSize pixels;
+        QRect rect;   // lo que cubre `image`; nulo mientras la vista se mueve
+        QImage image;
+    };
+    MarkLayer m_markLayer;
     quint64 m_moveLayerBuilds = 0;
     bool canUseMoveLayer() const;
     QRect movingSelectionRect(const QPointF& delta) const;

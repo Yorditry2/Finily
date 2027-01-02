@@ -661,7 +661,7 @@ bool EditorExportSheet::exportTo(const QString& path) {
                     const bool pdf = std::any_of(pages.at(k).images.cbegin(), pages.at(k).images.cend(), [](const ImageItem& i) { return i.isPdfPage; });
                     const auto& backdrop = pages.at(k).backdrop;
                     const bool dark = !pdf && effectiveThemeConfig(look.theme, backdrop && backdrop->isValid() ? backdrop->solidColor : look.customBackground).isDark;
-                    drawWatermark(p, out.rect(), dark, watermark());
+                    drawWatermark(p, out.rect(), dark, watermark(WatermarkPlace::Export));
                 }
                 if (!out.save(fileFor(k), jpg ? "JPG" : "PNG", jpg ? 92 : -1))
                     return tr("No se pudo guardar la página %1").arg(numbers.at(k) + 1);

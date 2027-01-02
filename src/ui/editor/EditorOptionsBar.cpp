@@ -8,6 +8,7 @@
 #include "engine/GeometryEngine.h"
 #include "engine/MathOcrEngine.h"
 #include "ui/UiIcons.h"
+#include "ui/WidthScale.h"
 #include "ui/editor/EditorPenDrawing.h"
 #include "ui/editor/EditorToolPanels.h"
 
@@ -24,9 +25,14 @@
 namespace finily {
 
 namespace {
-const QString kCaseKeys[2] = {QStringLiteral("pen/case"), QStringLiteral("pen/caseMarkers")};
-const QString kUsingKeys[2] = {QStringLiteral("pen/caseUsing"), QStringLiteral("pen/caseMarkersUsing")};
+const QString kPenKeys[2] = {QStringLiteral("pen/pens"), QStringLiteral("pen/markers")};
 const qreal kPenLength = tabletUi() ? 34.0 : 36.0, kPenLow = tabletUi() ? 11.0 : 15.0, kPenHigh = tabletUi() ? 4.0 : 2.0;
+
+EditorSliderSpec stepSpec(int step, int factory, std::function<void(int, bool)> set) {
+    constexpr double kLast = widthscale::kSteps - 1;
+    return {widthscale::kSteps, factory, (step - 1) / kLast,
+            [set = std::move(set)](double v, bool finished) { set(1 + int(std::lround(v * kLast)), finished); }};
+}
 
 bool sameToTheEye(const QColor& a, const QColor& b) {
     return std::abs(a.red() - b.red()) < 9 && std::abs(a.green() - b.green()) < 9 && std::abs(a.blue() - b.blue()) < 9;
@@ -60,6 +66,31 @@ QString penName(const InkPreset& p) {
         if (spec.tip == p.tip)
             return QString::fromUtf8(spec.name);
     return {};
+}
+
+QString colorName(const QColor& c) {
+    const int h = c.hslHue();
+    if (c.hslSaturation() < 45 || h < 0)
+        return c.lightness() < 70 ? QObject::tr("negro") : c.lightness() > 225 ? QObject::tr("blanco") : QObject::tr("gris");
+    constexpr std::pair<int, const char*> kHues[] = {{15, "rojo"}, {42, "naranja"}, {66, "amarillo"}, {160, "verde"}, {190, "turquesa"},
+                                                     {250, "azul"}, {290, "morado"}, {345, "rosa"}, {360, "rojo"}};
+    return QString::fromUtf8(std::find_if(std::begin(kHues), std::end(kHues), [h](const auto& e) { return h < e.first; })->second);
+}
+
+widthscale::Family familyOf(const InkPreset& p) {
+    return p.marker ? widthscale::Family::Highlighter : widthscale::Family::Pen;
+}
+
+// Su sitio entre los lápices de trabajo: uno de cada tipo.
+int kindOf(const InkPreset& p) {
+    if (p.marker)
+        return p.straight;
+    const auto* at = std::find_if(std::begin(kPens), std::end(kPens), [&p](const PenSpec& spec) { return spec.tip == p.tip; });
+    return at == std::end(kPens) ? 0 : int(at - std::begin(kPens));
+}
+
+QString describe(const InkPreset& p) {
+    return QObject::tr("%1 · %2 · grosor %3").arg(penName(p), colorName(p.color)).arg(widthscale::stepOf(familyOf(p), p.widths[size_t(p.slot)]));
 }
 
 void paintShadeSample(QPainter& p, const QRectF& box, ShadePattern pattern, const QColor& line) {
@@ -137,16 +168,16 @@ EditorOptionsBar::EditorOptionsBar(CanvasWidget* canvas, EditorShapesPanel* shap
         m_liftAnim[size_t(i)]->setEasingCurve(tokens::motion::easeOut());
         connect(m_liftAnim[size_t(i)], &QVariantAnimation::valueChanged, this, [this] { update(); });
     }
-    m_saveCase = new QTimer(this);
-    m_saveCase->setSingleShot(true);
-    m_saveCase->setInterval(400);
-    connect(m_saveCase, &QTimer::timeout, this, &EditorOptionsBar::saveCase);
-    loadCase();
+    m_savePens = new QTimer(this);
+    m_savePens->setSingleShot(true);
+    m_savePens->setInterval(400);
+    connect(m_savePens, &QTimer::timeout, this, &EditorOptionsBar::savePens);
+    loadPens();
 }
 
 EditorOptionsBar::~EditorOptionsBar() {
-    if (m_saveCase->isActive())
-        saveCase();
+    if (m_savePens->isActive())
+        savePens();
 }
 
 void EditorOptionsBar::applyEditorTheme(bool dark) {
@@ -162,6 +193,10 @@ void EditorOptionsBar::applyEditorTheme(bool dark) {
 }
 
 void EditorOptionsBar::syncFromCanvas(ToolbarDockMode side) {
+    if (m_tool != m_canvas->tool()) {
+        wake();
+        rest();
+    }
     m_tool = m_canvas->tool();
     rememberPen();
     rebuild(side);
@@ -171,78 +206,75 @@ void EditorOptionsBar::showSliding() {
     rebuild(side());
 }
 
-// ---------------- El estuche ----------------
+// ---------------- Los lápices ----------------
 
-void EditorOptionsBar::loadCase() {
-    for (int kind = 0; kind < 2; ++kind) {
-        auto& pens = m_case[size_t(kind)];
-        for (const QString& text : readAppSetting(kCaseKeys[kind]).toStringList())
-            if (const auto pen = presetFromText(text, kind == 1); pen && pens.size() < kCaseMax)
-                pens.append(*pen);
-        if (!pens.isEmpty()) {
-            m_using[size_t(kind)] = std::clamp(readAppSetting(kUsingKeys[kind], 0).toInt(), 0, int(pens.size()) - 1);
-            continue;
-        }
-        // La primera vez: los de siempre, y se empieza por el que se parece a lo que ya se usaba.
-        InkPreset now = m_canvas->inkPreset(kind ? ToolType::Highlighter : ToolType::Pen);
-        const QVector<std::pair<PenTip, const char*>> first = kind
-            ? QVector<std::pair<PenTip, const char*>>{{PenTip::Fountain, "#facc15"}, {PenTip::Fountain, "#4ade80"}, {PenTip::Fountain, "#f472b6"}}
-            : QVector<std::pair<PenTip, const char*>>{{PenTip::Fountain, "#18181b"}, {PenTip::Fountain, "#2563eb"},
-                                                      {PenTip::Ballpoint, "#dc2626"}, {PenTip::Calligraphy, "#16a34a"}};
-        for (const auto& [tip, color] : first) {
+void EditorOptionsBar::loadPens() {
+    for (const int kind : {0, 1}) {
+        const size_t k = size_t(kind);
+        const ToolType tool = kind ? ToolType::Highlighter : ToolType::Pen;
+        const InkPreset now = m_canvas->inkPreset(tool);
+        const auto palette = m_canvas->toolPalette(tool);
+        for (int i = 0; i < (kind ? 2 : int(std::size(kPens))); ++i) {
             InkPreset pen = now;
-            pen.tip = int(tip);
-            pen.color = QColor(QLatin1String(color));
-            pens.append(pen);
+            pen.straight = kind && i == 1;
+            pen.tip = kind ? now.tip : kPens[i].tip;
+            pen.widths = widthscale::factoryWidths(familyOf(pen), pen.tip);
+            pen.slot = 1;
+            constexpr const char* kInks[] = {"#18181b", "#2563eb", "#dc2626"};
+            pen.color = kind ? palette.value(i, now.color) : QColor(QLatin1String(kInks[i]));
+            m_pens[k].append(pen);
         }
-        const auto apart = [&now](const InkPreset& pen) {
-            const int r = pen.color.red() - now.color.red(), g = pen.color.green() - now.color.green(), b = pen.color.blue() - now.color.blue();
-            return std::pair(r * r + g * g + b * b, pen.tip != now.tip);
-        };
-        m_using[size_t(kind)] = int(std::min_element(pens.cbegin(), pens.cend(), [&](const InkPreset& a, const InkPreset& b) {
-            return apart(a) < apart(b);
-        }) - pens.cbegin());
-        pens[m_using[size_t(kind)]] = now;
+        for (const QString& text : readAppSetting(kPenKeys[kind]).toStringList())
+            if (const auto pen = presetFromText(text, kind == 1))
+                m_pens[k][kindOf(*pen)] = *pen;
+        m_pen[k] = kindOf(now);
+        m_pens[k][m_pen[k]] = now;
     }
 }
 
-void EditorOptionsBar::saveCase() const {
-    for (int kind = 0; kind < 2; ++kind) {
+void EditorOptionsBar::savePens() const {
+    for (const int kind : {0, 1}) {
         QStringList out;
-        for (const InkPreset& pen : m_case[size_t(kind)])
+        for (const InkPreset& pen : m_pens[size_t(kind)])
             out.append(presetToText(pen));
-        writeAppSetting(kCaseKeys[kind], out);
-        writeAppSetting(kUsingKeys[kind], m_using[size_t(kind)]);
+        writeAppSetting(kPenKeys[kind], out);
     }
 }
 
 void EditorOptionsBar::rememberPen() {
     if (m_tool != ToolType::Pen && m_tool != ToolType::Highlighter)
         return;
-    const bool marker = m_tool == ToolType::Highlighter;
-    InkPreset& pen = m_case[marker][m_using[marker]];
-    if (const InkPreset now = m_canvas->inkPreset(m_tool); now != pen) {
+    const InkPreset now = m_canvas->inkPreset(m_tool);
+    m_pen[now.marker] = kindOf(now);
+    if (InkPreset& pen = m_pens[now.marker][m_pen[now.marker]]; now != pen) {
         pen = now;
-        m_saveCase->start();
+        m_savePens->start();
     }
 }
 
 void EditorOptionsBar::usePen(int index) {
     const bool marker = m_canvas->tool() == ToolType::Highlighter;
-    const auto& pens = m_case[marker];
+    const auto& pens = m_pens[marker];
     if (index < 0 || index >= pens.size())
         return;
-    liftPen(m_using[marker], index);
-    m_using[marker] = index;
-    saveCase();
+    liftPen(std::exchange(m_pen[marker], index), index);
+    savePens();
     m_canvas->useInkPreset(InkPreset(pens.at(index)));
 }
 
-void EditorOptionsBar::addPen(const InkPreset& preset) {
-    auto& pens = m_case[preset.marker];
-    if (!pens.contains(preset)) // igual a uno que ya está: se toma ese
-        pens.append(preset);
-    usePen(int(pens.indexOf(preset)));
+// Cada lápiz toma el color que está en su mismo sitio.
+void EditorOptionsBar::choosePalette(ToolType tool, const QVector<QColor>& palette) {
+    if (tool == ToolType::Pen || tool == ToolType::Highlighter) {
+        const auto before = m_canvas->toolPalette(tool).mid(0, 5);
+        for (InkPreset& pen : m_pens[tool == ToolType::Highlighter])
+            for (int i = 0; i < std::min(before.size(), palette.size()); ++i)
+                if (before.at(i).rgb() == pen.color.rgb()) {
+                    pen.color = palette.at(i);
+                    break;
+                }
+        m_savePens->start();
+    }
+    m_canvas->setToolPalette(tool, palette);
 }
 
 void EditorOptionsBar::liftPen(int from, int to) {
@@ -257,42 +289,20 @@ void EditorOptionsBar::liftPen(int from, int to) {
     }
 }
 
-void EditorOptionsBar::penMenu(int index, const QRect& anchor) {
-    const bool marker = m_tool == ToolType::Highlighter;
-    EditorDropdownItem remove;
-    remove.id = 1;
-    remove.label = tr("Quitar del estuche");
-    remove.iconName = QStringLiteral("trash");
-    remove.enabled = m_case[marker].size() > 1; // siempre queda uno con que escribir
-    emit menuRequested(anchor, {remove}, [this, marker, index](int) {
-        auto& pens = m_case[marker];
-        const bool inUse = m_using[marker] == index;
-        pens.removeAt(index);
-        if (m_using[marker] > index)
-            --m_using[marker];
-        m_using[marker] = std::min(m_using[marker], int(pens.size()) - 1);
-        m_lifting = {-1, -1};
-        if (inUse)
-            usePen(m_using[marker]);
-        saveCase();
-        rebuild(side());
-    });
-}
-
+// Todo para escribir: los lápices, grosor y color.
 EditorOptionsBar::Items EditorOptionsBar::penItems(bool roomy) {
     const bool marker = m_tool == ToolType::Highlighter;
-    const auto& pens = m_case[marker];
+    const auto& pens = m_pens[marker];
     Items items;
     for (int i = 0; i < pens.size(); ++i) {
         const InkPreset pen = pens.at(i);
-        const bool on = i == m_using[marker];
+        const bool on = i == m_pen[marker];
         Item it;
         it.key = QStringLiteral("pen%1").arg(i);
-        it.length = roomy || pens.size() < 5 ? kPenLength : 28.0;
+        it.length = kPenLength;
         it.look = Look::Bare;
         it.on = on;
-        it.tip = on ? penName(pen)
-                    : (shortcuts::kKeyboard ? tr("%1 · clic derecho para quitarlo") : tr("%1 · mantenlo apretado para quitarlo")).arg(penName(pen));
+        it.tip = describe(pen);
         const QColor ink = marker ? pen.color : resolveAdaptableInkColor(pen.color, m_canvas->isCurrentSheetDark());
         it.paint = [this, pen, ink, on, i](QPainter& p, const QRectF& r, bool hovered) {
             qreal lift = on ? 1.0 : 0.0;
@@ -304,12 +314,14 @@ EditorOptionsBar::Items EditorOptionsBar::penItems(bool roomy) {
             const qreal round = seat() == Seat::Loose ? cornerRadius() / scale() - 1.0 : 0.0; // se pinta a escala
             card.addRoundedRect(QRectF(QPointF(), QSizeF(size()) / scale()).adjusted(1.0, 1.0, -1.0, -1.0), round, round);
             p.setClipPath(card);
-            // La punta mira a la hoja: hacia arriba o, con la barra de pie, hacia dentro.
+            // La punta siempre mira al interior de la hoja.
             p.translate(r.center());
             if (side() == ToolbarDockMode::Left)
                 p.rotate(90.0);
             else if (side() == ToolbarDockMode::Right)
                 p.rotate(-90.0);
+            else if (side() == ToolbarDockMode::Top)
+                p.rotate(180.0);
             p.translate(-15.0, -inner() * 0.5 + top);
             paintInkPreset(p, pen, ink, m_dark);
         };
@@ -317,18 +329,13 @@ EditorOptionsBar::Items EditorOptionsBar::penItems(bool roomy) {
             emit popoversShouldClose();
             usePen(i);
         };
-        it.menu = [this, i](const QRect& anchor) { penMenu(i, anchor); };
         items.append(it);
     }
-    Item more = icon(QStringLiteral("newPen"), QStringLiteral("plus"), marker ? tr("Resaltador nuevo") : tr("Lápiz nuevo"), false, {});
-    more.tap = [this, full = pens.size() >= kCaseMax](const QRect& anchor) {
-        if (full)
-            emit message(shortcuts::kKeyboard ? tr("El estuche está lleno. Quita uno con clic derecho para poner otro.")
-                                              : tr("El estuche está lleno. Mantén apretado uno para quitarlo."));
-        else
-            emit newPenRequested(anchor);
-    };
-    items.append(more);
+    addGroup(items, widthDots());
+    addGroup(items, toolColors());
+    if (marker)
+        addGroup(items, {slider(QStringLiteral("opacity"), tr("Opacidad"), roomy, (pens.at(m_pen[marker]).opacity - 0.15) / 0.75,
+                                [this](double v, bool) { m_canvas->setHighlighterOpacity(0.15 + v * 0.75); })});
     return items;
 }
 
@@ -365,14 +372,11 @@ EditorBar::Item EditorOptionsBar::glyph(const QString& key, const QString& tip, 
     return it;
 }
 
-EditorBar::Item EditorOptionsBar::slider(const QString& key, const QString& tip, bool roomy, bool wedge, double value,
+EditorBar::Item EditorOptionsBar::slider(const QString& key, const QString& tip, bool roomy, double value,
                                          std::function<void(double, bool)> set) {
     if (!roomy) {
-        Item it = icon(key, wedge ? QStringLiteral("trazo") : QStringLiteral("sliders"), tip, false, {},
-                       wedge ? QStringLiteral("ui") : QStringLiteral("editor"));
-        it.tap = [this, wedge, value, set = std::move(set)](const QRect& anchor) {
-            emit sliderRequested({wedge, value, set}, anchor);
-        };
+        Item it = icon(key, QStringLiteral("sliders"), tip, false, {}, QStringLiteral("editor"));
+        it.tap = [this, value, set = std::move(set)](const QRect& anchor) { emit sliderRequested({0, 0, value, set}, anchor); };
         return it;
     }
     Item it;
@@ -385,12 +389,8 @@ EditorBar::Item EditorOptionsBar::slider(const QString& key, const QString& tip,
         emit popoversShouldClose();
         set(v, finished);
     };
-    it.paint = [this, wedge, value](QPainter& p, const QRectF& r, bool) {
+    it.paint = [this](QPainter& p, const QRectF& r, bool) {
         const QRectF track(r.left() + 6.0, r.center().y() - 8.0, r.width() - 12.0, 16.0);
-        if (wedge) {
-            paintWidthTrack(p, track, value, m_pal.text, m_pal.fill2);
-            return;
-        }
         const QRectF pill = track.adjusted(0.0, 3.0, 0.0, -3.0);
         p.setPen(Qt::NoPen);
         p.setBrush(m_pal.fill2);
@@ -408,40 +408,66 @@ EditorBar::Item EditorOptionsBar::slider(const QString& key, const QString& tip,
     return it;
 }
 
-EditorBar::Item EditorOptionsBar::widthSlider(bool roomy, bool broad, double width, std::function<void(double, bool)> set) {
+// El grosor de lo elegido, en los mismos diez pasos que los puntos.
+EditorBar::Item EditorOptionsBar::widthSlider(bool roomy, bool marker, double width, std::function<void(double, bool)> set) {
+    const auto family = marker ? widthscale::Family::Highlighter : widthscale::Family::Pen;
+    const EditorSliderSpec spec = stepSpec(widthscale::stepOf(family, width), 0, [set = std::move(set), family](int step, bool finished) {
+        set(widthscale::widthAt(family, step), finished);
+    });
     m_widthKey = QStringLiteral("width");
-    return slider(m_widthKey, tr("Grosor"), roomy, true, widthToSlider(width, broad),
-                  [set = std::move(set), broad](double v, bool finished) { set(sliderToWidth(v, broad), finished); });
+    if (!roomy) {
+        Item it = icon(m_widthKey, QStringLiteral("trazo"), tr("Grosor"), false, {});
+        it.tap = [this, spec](const QRect& anchor) { emit sliderRequested(spec, anchor); };
+        return it;
+    }
+    Item it;
+    it.key = m_widthKey;
+    it.tip = tr("Grosor");
+    it.length = 150.0;
+    it.look = Look::Bare;
+    it.value = spec.value;
+    it.steps = spec.steps;
+    it.slide = [this, set = spec.set](double v, bool finished) {
+        emit popoversShouldClose();
+        set(v, finished);
+    };
+    return it;
 }
 
-EditorOptionsBar::Items EditorOptionsBar::widthDots() {
+// Tres atajos a la misma escala. also: qué más cambia con ellos (la figura recién dibujada).
+EditorOptionsBar::Items EditorOptionsBar::widthDots(std::function<void(double, bool)> also) {
     const ToolType tool = m_tool;
+    const auto family = widthscale::familyOf(tool);
     const auto widths = m_canvas->toolWidths(tool);
+    const auto factory = widthscale::factorySteps(family, tool == ToolType::Pen ? m_canvas->penTip() : int(PenTip::Fountain));
     const int now = m_canvas->activeWidthSlot(tool);
-    const bool broad = tool == ToolType::Highlighter || tool == ToolType::Eraser;
     Items items;
     for (int i = 0; i < 3; ++i) {
-        const double at = widthToSlider(widths[size_t(i)], broad);
-        const qreal radius = std::clamp(3.2 + at * 9.0, 3.2, 9.5);
+        const int step = widthscale::stepOf(family, widths[size_t(i)]);
         Item it = icon(QStringLiteral("width%1").arg(i), {}, i == now ? tr("Toca otra vez para ajustarlo") : tr("Grosor"), i == now, {});
         if (i == now)
             m_widthKey = it.key;
         it.length = 36.0;
-        it.paint = [this, radius, on = i == now](QPainter& p, const QRectF& r, bool) {
+        it.paint = [this, radius = widthDotRadius(step), on = i == now](QPainter& p, const QRectF& r, bool) {
             p.setPen(Qt::NoPen);
             p.setBrush(on ? m_pal.text : m_pal.text2);
             p.drawEllipse(r.center(), radius, radius);
         };
         // Como los colores: tocarlo lo elige; tocar el que ya está elegido lo ajusta.
-        it.tap = [this, tool, i, at, broad, on = i == now](const QRect& anchor) {
+        it.tap = [this, tool, family, i, step, width = widths[size_t(i)], mark = factory[size_t(i)], also, on = i == now](const QRect& anchor) {
             if (!on) {
                 emit popoversShouldClose();
                 m_canvas->setToolWidthSlot(tool, i);
+                if (also)
+                    also(width, true);
                 return;
             }
-            emit sliderRequested({true, at, [this, tool, broad](double v, bool finished) {
-                m_canvas->setToolFineWidth(tool, sliderToWidth(v, broad), !finished);
-            }}, anchor);
+            emit sliderRequested(stepSpec(step, mark, [this, tool, family, also](int to, bool finished) {
+                const double w = widthscale::widthAt(family, to);
+                m_canvas->setToolFineWidth(tool, w, !finished);
+                if (also)
+                    also(w, finished);
+            }), anchor);
         };
         items.append(it);
     }
@@ -589,9 +615,7 @@ EditorOptionsBar::Items EditorOptionsBar::toolItems(bool roomy) {
     switch (m_tool) {
     case ToolType::Pen:
     case ToolType::Highlighter:
-        addGroup(items, penItems(roomy));
-        addGroup(items, widthDots());
-        addGroup(items, toolColors());
+        items = penItems(roomy);
         if (m_tool == ToolType::Pen) {
             const bool hwOn = m_canvas->handwritingConfig().autoEnabled;
             const QString hwTip = shortcuts::kKeyboard
@@ -687,7 +711,7 @@ EditorOptionsBar::Items EditorOptionsBar::eraserItems(bool roomy) {
 EditorOptionsBar::Items EditorOptionsBar::fillItems(bool roomy) {
     Items items;
     addGroup(items, shades(m_canvas->shadePattern(), [this](ShadePattern pattern) { m_canvas->setShadePattern(pattern); }));
-    addGroup(items, {slider(QStringLiteral("opacity"), tr("Intensidad"), roomy, false, shadeToSlider(m_canvas->shadeOpacity(), m_canvas->shadePattern()),
+    addGroup(items, {slider(QStringLiteral("opacity"), tr("Intensidad"), roomy, shadeToSlider(m_canvas->shadeOpacity(), m_canvas->shadePattern()),
                             [this](double v, bool finished) {
         m_canvas->setShadeOpacity(sliderToShade(v, m_canvas->shadePattern()), !finished);
     })});
@@ -713,16 +737,13 @@ EditorOptionsBar::Items EditorOptionsBar::shapeItems(bool roomy) {
     if (m_canvas->hasSelection())
         addGroup(items, endings(style));
 
-    const auto widths = m_canvas->toolWidths(ToolType::Shape);
-    Items line{widthSlider(roomy, false, style.width.value_or(widths[size_t(std::clamp(m_canvas->activeWidthSlot(ToolType::Shape), 0, 2))]),
-                           [this](double w, bool finished) {
-        m_canvas->setToolFineWidth(ToolType::Shape, w, !finished);
+    Items line = widthDots([this](double w, bool finished) {
         if (m_canvas->hasSelection()) {
             SelectionStyle s;
             s.width = w;
             setSelection(s, !finished);
         }
-    })};
+    });
     const LinePattern pattern = style.pattern.value_or(m_canvas->linePattern());
     if (pattern != LinePattern::Dimension && !m_canvas->selectedShapeIsDimension()) // la cota siempre es continua
         line += patterns(pattern);
