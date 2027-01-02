@@ -1,44 +1,68 @@
 # Subir Finily a la Microsoft Store
 
-## Ya preparado
+## Cómo funciona
 - Paquete MSIX: `windows/store/` (manifiesto, iconos y `Build-Msix.ps1`).
-- GitHub lo arma junto al instalador: artefacto `windows-store-package`.
+- En cada subida a GitHub, el flujo CI lo arma, lo firma con un certificado de prueba y lo
+  instala (`Probar-Msix.ps1`): abre, escribe, guarda, abre con doble clic y se desinstala.
 - Dentro de la tienda, Finily no busca actualizaciones por su cuenta.
-- `PRIVACY.md` declara todas las conexiones a internet.
-- Logo de la ficha (300×300): `windows/store/ficha-logo-300.png`.
 
-## Falta antes de subir
-1. Terminar los arreglos del programa.
-2. Cuenta individual en https://storedeveloper.microsoft.com (documento y selfie).
-3. Reservar «Finily» y copiar de «Identidad del producto»: Name, Publisher y PublisherDisplayName.
-4. Armar el paquete: `gh workflow run release.yml --ref <rama>` (la rama debe estar en GitHub).
-   Para el definitivo, poner los tres datos en los valores por defecto de `Build-Msix.ps1`.
-5. Subir el número de versión en `CMakeLists.txt` en cada envío.
-6. Probar en un Windows real (ver abajo).
-7. Publicar `PRIVACY.md` en `main`.
-8. Capturas nuevas (1366×768 o más), ya con los arreglos.
+## Pasos
+1. Cuenta gratis de desarrollador individual: https://storedeveloper.microsoft.com →
+   «Get started for free» → «Individual developer». Pide documento de identidad y selfie.
+2. En Partner Center, reservar el nombre «Finily» (producto nuevo → MSIX).
+3. En «Identidad del producto», copiar Name, Publisher y PublisherDisplayName en los
+   valores por defecto de `Build-Msix.ps1`.
+4. Armar el paquete: `gh workflow run release.yml --ref <rama>` → artefacto `windows-store-package`.
+   No hay que firmarlo: lo firma Microsoft.
+5. Subir el `.msix`, rellenar la ficha (abajo) y enviar.
 
-## Prueba en Windows
-Instalar sin firma de tienda: activar «Modo de desarrollador», descomprimir el `.msix`
-y ejecutar `Add-AppxPackage -Register .\AppxManifest.xml` en esa carpeta.
+Para cada actualización: subir la versión en `CMakeLists.txt` y repetir 4 y 5.
 
-- Abre y escribe con la tableta (presión y botones).
-- Doble clic en un `.finily` lo abre.
-- Los cuadernos ya guardados aparecen.
-- La Tienda de Finily y el reconocimiento de escritura descargan.
-- No aparece el aviso de actualización.
-- Desinstalar: los cuadernos siguen en `Documentos\Finily`. Los ajustes, sellos y
-  plantillas nuevos creados dentro del paquete sí se borran.
+Lo que GitHub no puede probar: presión y botones de la tableta, y la descarga de Aa y Σ. Mirarlo
+en un Windows real.
 
-## Ficha (borrador)
-- Categoría: Productividad (o Educación). Precio: gratis.
-- Privacidad: https://github.com/Yorditry2/Finily/blob/main/PRIVACY.md
-- Soporte: https://github.com/Yorditry2/Finily/issues
-- Descripción corta: Pizarra y cuadernos para escribir a mano y dar clase.
-- Descripción:
-  > Finily es una pizarra y cuaderno para escribir a mano con tableta o lápiz.
-  > Escribe, dibuja figuras, resalta, anota PDF y exporta tu trabajo a PDF.
-  > Tus cuadernos se guardan en tu computadora. Sin cuentas ni publicidad.
-  > Es software libre (GPL-3.0).
-- Justificación de `runFullTrust`: Finily es una aplicación de escritorio Win32 (Qt)
-  empaquetada como MSIX; necesita confianza total para ejecutarse.
+## Ficha
+Límites: descripción 10 000 caracteres, corta 270 a la vista, hasta 20 características de 200,
+hasta 10 capturas PNG de 1366×768 o más.
+
+- **Categoría:** Productividad. **Precio:** gratis. **Idioma:** español. **Mercados:** todos.
+- **Privacidad:** https://github.com/Yorditry2/Finily/blob/main/PRIVACY.md
+- **Soporte:** https://github.com/Yorditry2/Finily/issues
+
+**Descripción corta**
+
+> Pizarra y cuadernos para escribir a mano y dar clase. Gratis, sin cuenta y sin publicidad.
+
+**Descripción**
+
+> Finily es una pizarra y un cuaderno para escribir a mano con tableta gráfica, lápiz o ratón.
+>
+> Escribe con tres lápices, resalta, dibuja figuras que se enderezan solas y pinta con el bote. Abre un PDF y escribe encima. Pon dos hojas lado a lado: el ejercicio en una y tu desarrollo en la otra.
+>
+> Para dar clase, tus alumnos ven la hoja limpia en la videollamada, sin tus barras ni tus menús.
+>
+> Tus cuadernos se guardan en tu computadora, en la carpeta Documentos. No hace falta cuenta ni internet para escribir, y no hay publicidad. Exporta a PDF cuando quieras compartir.
+>
+> Finily es software libre (GPL-3.0).
+
+**Características**
+
+- Pizarra sin bordes y cuadernos con páginas
+- Lápices, resaltador, borrador y bote de pintura
+- Escribe a mano y conviértelo en texto o en fórmula (descarga opcional)
+- Abre PDF, escribe encima y exporta a PDF
+- Figuras, cuerpos en 3D y gráficas de funciones
+- Dos hojas lado a lado
+- Ventana limpia para clases por videollamada
+- Modo claro y oscuro
+
+**Justificación de `runFullTrust`** (en inglés, la lee Microsoft)
+
+> Finily is a classic Win32 desktop application built with Qt and packaged as MSIX. It needs runFullTrust to run as a desktop process and to open and save the user's notebooks in the Documents folder.
+
+**Notas para quien revisa**
+
+> No account is needed. Press Ctrl+N to open a new page and draw with the mouse, a pen or a graphics tablet. The Aa and Σ buttons ask before downloading an optional recognition model; everything else works offline.
+
+**Clasificación por edad:** sin violencia, sin compras, sin chat, sin contenido de otros usuarios,
+sin ubicación. **Datos personales:** no recoge ninguno.

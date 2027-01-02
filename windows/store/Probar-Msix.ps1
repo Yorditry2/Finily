@@ -50,8 +50,8 @@ if (Test-Path $old) {
 
 $cert = New-SelfSignedCertificate -Type Custom -Subject 'CN=Prueba' -KeyUsage DigitalSignature -CertStoreLocation 'Cert:\CurrentUser\My' `
     -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.3', '2.5.29.19={text}')
-Export-Certificate $cert -FilePath "$build\prueba.cer" | Out-Null
-Import-Certificate "$build\prueba.cer" -CertStoreLocation 'Cert:\LocalMachine\TrustedPeople' | Out-Null
+Export-Certificate -Cert $cert -FilePath "$build\prueba.cer" | Out-Null
+Import-Certificate -FilePath "$build\prueba.cer" -CertStoreLocation 'Cert:\LocalMachine\TrustedPeople' | Out-Null
 $signed = "$build\firmado\Finily.msix"
 New-Item -ItemType Directory -Force (Split-Path $signed) | Out-Null
 Copy-Item $msix $signed
