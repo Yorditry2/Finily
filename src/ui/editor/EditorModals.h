@@ -41,7 +41,6 @@ public:
 
 signals:
     void openDocsModeChanged(int mode);
-    void welcomeRequested();
     void recoverRequested();
     void themeModeChanged(int mode); // 0 claro, 1 oscuro (ThemeLight/ThemeDark)
     void barDimmingChanged();

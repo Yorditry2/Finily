@@ -11,11 +11,9 @@
 #include <QCoreApplication>
 #include <QJniObject>
 #endif
-#include "platform/AudioSession.h"
 #include "ui/CanvasWidget.h"
 #include "ui/PointerLibrary.h"
 #include "ui/UiIcons.h"
-#include "ui/editor/EditorAudioPanel.h"
 #include "ui/editor/EditorLayersPopover.h"
 #include "ui/AudienceView.h"
 #include "ui/editor/EditorChrome.h"
@@ -468,15 +466,24 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
     linkSettings(m_settingsModal);
     connect(m_settingsModal, &EditorSettingsModal::message, this, [this](const QString& text) { showToast(text); });
 
+    connect(m_canvas, &CanvasWidget::readerNeeded, this, [this](OcrModelPack pack, const std::function<void()>& then) {
+        qint64 bytes = 0;
+        for (const OcrModelFileSpec& file : OcrModelDownloader::filesForPack(pack))
+            bytes += file.sizeBytes;
+        closeTransientPopovers();
+        m_confirm->ask(pack == OcrModelPack::Math ? tr("¿Descargar el lector de fórmulas?") : tr("¿Descargar el lector de letra?"),
+                       tr("Son %1 MB, una sola vez. Después funciona sin internet.").arg(qRound(double(bytes) / (1024.0 * 1024.0))),
+                       tr("Descargar"), [pack, then] {
+                           OcrModelDownloader::instance().ensureModelDownloaded(pack);
+                           then();
+                       }, false);
+    });
     m_exportSheet = new EditorExportSheet(m_canvas, this);
     connect(m_exportSheet, &EditorExportSheet::message, this, [this](const QString& text) { showToast(text); });
     m_paperSheet = new EditorPaperSheet(m_canvas, this);
     connect(m_paperSheet, &EditorPaperSheet::applied, this, [this] { refreshFromCanvas(); });
     m_magnifierFrame = new MagnifierTargetFrame(this);
     m_magnifier = new EditorMagnifier(m_canvas, this);
-    m_audioSession = new AudioSession(this);
-    m_audioPill = new EditorAudioPill(m_audioSession, this);
-    m_audioPopover = new EditorAudioPopover(m_audioSession, this);
     m_layersPopover = new EditorLayersPopover(m_canvas, this);
     m_layersPopover->openMenu = [this](const QRect& anchor, const QVector<EditorDropdownItem>& items, std::function<void(int)> picked) {
         openMenuOver(anchor, items, std::move(picked));
@@ -484,29 +491,6 @@ FloatingToolbar::FloatingToolbar(CanvasWidget* canvas, QWidget* parent)
     m_stepsPanel = new EditorStepsPanel(m_canvas, this);
     connect(m_stepsPanel, &EditorStepsPanel::closeRequested, this, [this] { setStepsPanelOpen(false); });
     connect(m_stepsPanel, &EditorStepsPanel::playRequested, this, [this] { setPlaying(true); });
-    connect(m_audioSession, &AudioSession::errorOccurred, this, [this](const QString& msg) {
-        showToast(msg, false);
-    });
-    connect(m_audioSession, &AudioSession::recordingStateChanged, this, [this] {
-        if (m_audioPill)
-            m_audioPill->syncFromSession();
-        if (m_openPopover == m_audioPopover)
-            placeOpenCard();
-        positionAll();
-    });
-    connect(m_audioSession, &AudioSession::playbackStateChanged, this, [this] {
-        if (m_openPopover == m_audioPopover)
-            placeOpenCard();
-        updateOverlayMask();
-    });
-    connect(m_audioSession, &AudioSession::recordingsChanged, this, [this] {
-        if (m_openPopover == m_audioPopover)
-            placeOpenCard();
-        updateOverlayMask();
-    });
-    connect(m_audioPill, &EditorAudioPill::openPanelRequested, this, [this](const QRect& anchor) {
-        openAudioPanel(anchor);
-    });
     auto* presentPill = new EditorPresentPill(this);
     m_presentPill = presentPill;
     presentPill->onSelectTool = [this](ToolType tool) {
@@ -629,7 +613,6 @@ void FloatingToolbar::syncPageCapsule(bool split) {
 }
 
 void FloatingToolbar::linkSettings(EditorSettingsModal* modal) {
-    connect(modal, &EditorSettingsModal::welcomeRequested, this, &FloatingToolbar::welcomeRequested);
     connect(modal, &EditorSettingsModal::recoverRequested, this, &FloatingToolbar::recoverRequested);
     connect(modal, &EditorSettingsModal::themeModeChanged, this, [this] {
         m_cachedThemeMode = -1; // que se relea el modo guardado ya, sin esperar al temporizador
@@ -1089,10 +1072,6 @@ void FloatingToolbar::applyThemeToAll(bool dark) {
         m_magnifier->applyEditorTheme(dark);
     if (m_magnifierFrame)
         m_magnifierFrame->applyEditorTheme(dark);
-    if (m_audioPill)
-        m_audioPill->applyEditorTheme(dark);
-    if (m_audioPopover)
-        m_audioPopover->applyEditorTheme(dark);
     if (m_layersPopover)
         m_layersPopover->applyEditorTheme(dark);
     if (m_presentPill)
@@ -1151,14 +1130,11 @@ void FloatingToolbar::refreshFromCanvas() {
 
     const bool split = m_splitLeftOffset > 0 || m_splitRightWidth > 0;
     syncPageCapsule(split);
-    if (m_audioSession && m_audioSession->isRecordingOrPaused() && m_canvas)
-        m_audioSession->addPageMark(m_canvas->currentPageIndex());
     if (m_openPopover == m_eraserPanel) m_eraserPanel->syncFromCanvas();
     else if (m_openPopover == m_handwritingPanel) m_handwritingPanel->syncFromCanvas();
     else if (m_openPopover == m_textPanel) m_textPanel->syncFromCanvas();
     else if (m_openPopover == m_shapesPanel) m_shapesPanel->syncFromCanvas();
     else if (m_openPopover == m_paperPanel) m_paperPanel->syncFromCanvas();
-    else if (m_openPopover == m_audioPopover && m_canvas) m_audioPopover->setNotebookContext(m_canvas->currentFilePath(), m_canvas->currentPageIndex());
     else if (m_openPopover == m_layersPopover && m_layersPopover) {
         const QSize prev = m_layersPopover->size();
         m_layersPopover->syncFromCanvas();
@@ -1232,16 +1208,6 @@ void FloatingToolbar::openPaperPanel(const QRect& anchorRect) {
     showToolCard(m_paperPanel, anchorRect);
 }
 
-void FloatingToolbar::openAudioPanel(const QRect& anchorRect) {
-    const bool wasOpen = isCardOpen(m_audioPopover);
-    closeTransientPopovers();
-    if (wasOpen || !m_audioPopover)
-        return;
-    m_audioPopover->setNotebookContext(m_canvas ? m_canvas->currentFilePath() : QString(),
-                                       m_canvas ? m_canvas->currentPageIndex() : 0);
-    showToolCard(m_audioPopover, anchorRect);
-}
-
 void FloatingToolbar::openLayersPopover(const QRect& anchorRect) {
     const bool wasOpen = isCardOpen(m_layersPopover);
     closeTransientPopovers();
@@ -1260,7 +1226,10 @@ void FloatingToolbar::openColorPopover(ToolType tool, const QRect& anchorRect) {
         return;
     m_colorFor = ColorFor::Tool;
     m_colorTargetTool = tool;
-    m_colorPopover->setPaletteMode(true, m_canvas->toolPalette(tool));
+    m_colorPopover->setPaletteMode(true, m_canvas->toolPalette(tool),
+                                   tool == ToolType::Highlighter               ? StorePalette::Highlighter
+                                       : m_canvas->paperColor().lightness() < 128 ? StorePalette::DarkPaper
+                                                                               : StorePalette::LightPaper);
     m_colorPopover->setColor(m_canvas->toolColor(tool));
     showToolCard(m_colorPopover, anchorRect);
 }
@@ -1312,7 +1281,7 @@ void FloatingToolbar::closeTransientPopovers() {
         m_toast->dismiss();
     QList<QWidget*> pops = {
         m_eraserPanel, m_handwritingPanel,
-        m_textPanel, m_shapesPanel, m_paperPanel, m_audioPopover, m_layersPopover,
+        m_textPanel, m_shapesPanel, m_paperPanel, m_layersPopover,
         m_colorPopover, m_sliderPopover, m_dropdownMenu, m_docsPopover
     };
     const QWidget* focused = QApplication::focusWidget();
@@ -1435,13 +1404,12 @@ void FloatingToolbar::setTopHidden(bool hidden) {
 }
 
 void FloatingToolbar::openMoreMenu(const QRect& anchor) {
-    enum { Photo, Audio, Calc, Present, Audience, Steps, Paper, Export, OneSide, Settings };
+    enum { Photo, Calc, Present, Audience, Steps, Paper, Export, OneSide, Settings };
     QVector<EditorDropdownItem> items;
     if (tabletUi()) {
 #ifdef Q_OS_ANDROID
         items.append({Photo, tr("Tomar foto"), {}, QStringLiteral("camera")});
 #endif
-        items.append({Audio, tr("Grabar clase"), {}, QStringLiteral("mic")});
         items.append({Steps, tr("Animar"), {}, QStringLiteral("play")});
         items.append({Present, tr("Modo enfoque"), {}, QStringLiteral("expand")});
         items.append({Paper, tr("Papel"), {}, QStringLiteral("paper")});
@@ -1453,7 +1421,6 @@ void FloatingToolbar::openMoreMenu(const QRect& anchor) {
         items.append({Audience, m_audience ? tr("Dejar de mostrar a los alumnos") : tr("Mostrar a los alumnos"),
                       {}, QStringLiteral("board")});
         items.append({Steps, tr("Orden de la clase"), {}, QStringLiteral("sort")});
-        items.append({Audio, tr("Grabar clase"), {}, QStringLiteral("mic")});
     }
     if (m_canvas && (calculatorInstalled() || m_canvas->smartCalcEnabled())) {
         EditorDropdownItem calc{Calc, tr("Calculadora"), {}, QStringLiteral("calc"), QStringLiteral("folder")};
@@ -1463,7 +1430,6 @@ void FloatingToolbar::openMoreMenu(const QRect& anchor) {
     openMenuAt(anchor, items, [this, anchor](int id) {
         switch (id) {
         case Photo: takePhotoAction(); break;
-        case Audio: openAudioPanel(anchor); break;
         case Present: setPresentationMode(true); break;
         case Audience: setAudienceVisible(!m_audience); break;
         case Steps: setStepsPanelOpen(!m_stepsPanel->isVisible()); break;
@@ -1471,9 +1437,14 @@ void FloatingToolbar::openMoreMenu(const QRect& anchor) {
         case Export: exportPdfDialog(); break;
         case OneSide: emit splitViewToggled(); break;
         case Calc:
-            m_canvas->setSmartCalcEnabled(!m_canvas->smartCalcEnabled());
-            if (m_canvas->smartCalcEnabled())
+            if (m_canvas->smartCalcEnabled()) {
+                m_canvas->setSmartCalcEnabled(false);
+                break;
+            }
+            m_canvas->whenReaderReady(OcrModelPack::Math, [this] {
+                m_canvas->setSmartCalcEnabled(true);
                 showToast(tr("Escribe una operación y termina con ="));
+            });
             break;
         default: openSettingsModal(QStringLiteral("apariencia")); break;
         }

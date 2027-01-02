@@ -196,6 +196,16 @@ inline bool tabletUi() {
 #endif
 }
 
+// En Windows la ventana no lleva la barra del sistema: minimizar, ampliar y cerrar los pone Finily.
+// Fuera de ahí, FINILY_WINDOW_CONTROLS=1 los muestra igual para probarlos.
+inline bool drawsWindowControls() {
+#ifdef Q_OS_WIN
+    return true;
+#else
+    return qEnvironmentVariableIsSet("FINILY_WINDOW_CONTROLS");
+#endif
+}
+
 // Cuánto se puede separar la hoja de los bordes. En la tableta llega de lado a lado, bajo las barras.
 struct SheetMargins {
     double side, top, bottom;

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(finily VERSION 0.7.0 LANGUAGES CXX)
+project(finily VERSION 0.8.0 LANGUAGES CXX)
 # «prueba4» da 0.6.3-prueba4: quien la tenga recibirá el aviso cuando salga la 0.6.3.
 set(FINILY_PRERELEASE "" CACHE STRING "Nombre de la versión de prueba; vacío en las publicadas")
 set(FINILY_FULL_VERSION "${PROJECT_VERSION}")
@@ -80,6 +80,8 @@ add_library(finily_engine STATIC
     src/engine/StickerLibrary.cpp
     src/engine/StoreCatalog.h
     src/engine/StoreCatalog.cpp
+    src/engine/StoreContent.h
+    src/engine/StoreContent.cpp
     src/engine/PageLayers.h
     src/engine/PageLayers.cpp
     src/engine/Watermark.h
@@ -117,10 +119,6 @@ add_library(finily_engine STATIC
     src/engine/MathEvaluator.cpp
     src/engine/SmartCalc.h
     src/engine/SmartCalc.cpp
-    src/engine/AudioNotesStore.h
-    src/engine/AudioNotesStore.cpp
-    src/platform/AudioSession.h
-    src/platform/AudioSession.cpp
     third_party/Clipper2/src/clipper.engine.cpp
     third_party/Clipper2/src/clipper.offset.cpp
 )
@@ -247,8 +245,6 @@ set(FINILY_APP_SOURCES
     src/ui/editor/EditorExportSheet.cpp
     src/ui/editor/EditorMagnifier.h
     src/ui/editor/EditorMagnifier.cpp
-    src/ui/editor/EditorAudioPanel.h
-    src/ui/editor/EditorAudioPanel.cpp
     src/ui/editor/EditorLayersPopover.h
     src/ui/editor/EditorLayersPopover.cpp
     src/ui/editor/EditorStepsPanel.h
@@ -376,7 +372,6 @@ endif()
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/finily-version.txt" "${PROJECT_VERSION}\n")
 
 if(WIN32)
-    target_link_libraries(finily_engine PUBLIC winmm)
     add_executable(finily-setup-ui WIN32 windows/InstallerWindow.cpp windows/finily.rc)
     target_link_libraries(finily-setup-ui PRIVATE finily_welcome Qt6::Svg user32)
     qt_add_resources(finily-setup-ui "finily_setup_logo"

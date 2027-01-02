@@ -32,6 +32,7 @@ private:
     void paintPieces(QPainter& painter, const QRectF& tile);
 
     StorePackInfo m_pack;
+    QPixmap m_thumb;
     QVector<QPixmap> m_pieces;
     bool m_installed = false;
     bool m_downloading = false;

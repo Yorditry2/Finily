@@ -500,12 +500,7 @@ void EditorTopBar::resizeEvent(QResizeEvent* event) {
 }
 
 bool EditorTopBar::showWindowControls() const {
-#ifdef Q_OS_WIN
-    const QWidget* win = window();
-    return !(win && win->isFullScreen());
-#else
-    return false;
-#endif
+    return drawsWindowControls() && !window()->isFullScreen();
 }
 
 QVector<int> EditorTopBar::tabOrder() const {
@@ -549,9 +544,9 @@ void EditorTopBar::rebuildHits() {
                                            {HitKind::Export, QStringLiteral("export")},
                                            {HitKind::More, QStringLiteral("more")},
                                            {HitKind::Gear, QStringLiteral("gear")}};
-    constexpr int kHistoryW = 5 + 40 + 1 + 40 + 5, kIslandGap = 8;
+    constexpr int kHistoryW = 5 + 40 + 1 + 40 + 5, kIslandGap = 8, kWindowW = 7 + 3 * 30 + 2 * 4 + 7;
     const int kActionsW = 5 + int(actions.size()) * 41 - 1 + 5;
-    const int rightUsed = kActionsW + kHistoryW + kIslandGap + (winCtrls ? 108 : 0);
+    const int rightUsed = kActionsW + kHistoryW + kIslandGap + (winCtrls ? kWindowW + kIslandGap : 0);
 
     int activeIdx = 0;
     for (int i = 0; i < m_tabs.size(); ++i) {
@@ -593,16 +588,16 @@ void EditorTopBar::rebuildHits() {
     }
 
     if (winCtrls) {
-        m_hits.append({QRectF(W - 108, 10, 30, 30), HitKind::WinMinimize, 0, {}, {}});
-        m_hits.append({QRectF(W - 74, 10, 30, 30), HitKind::WinMaximize, 0, {}, {}});
-        m_hits.append({QRectF(W - 40, 10, 30, 30), HitKind::WinClose, 0, {}, {}});
+        m_hits.append({QRectF(W - 105, 10, 30, 30), HitKind::WinMinimize, 0, {}, {}});
+        m_hits.append({QRectF(W - 71, 10, 30, 30), HitKind::WinMaximize, 0, {}, {}});
+        m_hits.append({QRectF(W - 37, 10, 30, 30), HitKind::WinClose, 0, {}, {}});
     }
 
     const int historyX = leftIslandRight + kIslandGap;
     m_hits.append({QRectF(historyX + 5, 5, 40, 40), HitKind::Undo, 0, QStringLiteral("undo"), {}});
     m_hits.append({QRectF(historyX + 46, 5, 40, 40), HitKind::Redo, 0, QStringLiteral("redo"), {}});
 
-    const int actionsX = (winCtrls ? W - 110 : W) - kActionsW;
+    const int actionsX = (winCtrls ? W - kWindowW - kIslandGap : W) - kActionsW;
     for (int i = 0; i < actions.size(); ++i)
         m_hits.append({QRectF(actionsX + 5 + 41 * i, 5, 40, 40), actions[i].first, 0, actions[i].second, {}});
 
@@ -612,16 +607,14 @@ void EditorTopBar::rebuildHits() {
         const int tall = height() - 2 * inset;
         m_islands = {QRect(0, inset, leftIslandRight, tall), QRect(historyX, inset, kHistoryW, tall),
                      QRect(actionsX, inset, kActionsW, tall)};
+        if (winCtrls) // con su propio fondo: sueltos no se veían sobre una pizarra oscura
+            m_islands.append(QRect(W - kWindowW, inset, kWindowW, tall));
         QRegion reg;
         for (const QRect& island : std::as_const(m_islands))
             reg += smoothRoundedMask(island, tall / 2);
-        if (winCtrls)
-            reg += QRect(W - 110, 0, 110, height());
-#ifdef Q_OS_WIN
         const int dragLeft = historyX + kHistoryW;
-        if (actionsX > dragLeft)
+        if (winCtrls && actionsX > dragLeft)
             reg += QRect(dragLeft, 0, actionsX - dragLeft, std::min(height(), 24));
-#endif
         if (EditorBar::isFixed())
             clearMask(); // una sola franja; las islas solo dicen dónde hay hueco
         else
@@ -931,14 +924,12 @@ void EditorTopBar::mousePressEvent(QMouseEvent* event) {
     emit tooltipRequested(QString(), QRect(), false);
     const int idx = hitIndexAt(event->position());
     if (idx < 0) {
-#ifdef Q_OS_WIN
-        if (event->button() == Qt::LeftButton && event->position().y() <= 42.0) {
+        if (drawsWindowControls() && event->button() == Qt::LeftButton && event->position().y() <= 42.0) {
             if (QWidget* w = window()) {
                 if (QWindow* wh = w->windowHandle())
                     wh->startSystemMove();
             }
         }
-#endif
         return;
     }
     const auto& h = m_hits.at(idx);
@@ -964,8 +955,7 @@ void EditorTopBar::mouseDoubleClickEvent(QMouseEvent* event) {
             startInlineRename(m_hits.at(idx).index);
         }
     }
-#ifdef Q_OS_WIN
-    else if (idx < 0 && event->button() == Qt::LeftButton && event->position().y() <= 42.0) {
+    else if (drawsWindowControls() && idx < 0 && event->button() == Qt::LeftButton && event->position().y() <= 42.0) {
         if (QWidget* w = window()) {
             if (w->isMaximized())
                 w->showNormal();
@@ -974,7 +964,6 @@ void EditorTopBar::mouseDoubleClickEvent(QMouseEvent* event) {
             update();
         }
     }
-#endif
 }
 
 void EditorTopBar::startInlineRenameActiveTab() {

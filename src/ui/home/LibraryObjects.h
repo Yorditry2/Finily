@@ -33,12 +33,12 @@ QImage folderSheet(const NotebookMeta& meta);
 QRectF boardRect(const QPointF& bottomCenter);
 void paintBoard(QPainter& p, const QPointF& bottomCenter, const NotebookMeta& meta, bool dark);
 
-// Diseños de portada de cuaderno (maqueta v6/disenos.js).
+// Diseños de portada de cuaderno: los de Finily y, detrás, los descargados de la Tienda.
 struct CoverDesignInfo {
-    const char* id;
-    const char* label;
+    QString id;
+    QString label;
 };
-const QVector<CoverDesignInfo>& coverDesigns();
+QVector<CoverDesignInfo> coverDesigns();
 QString coverDesignLabel(const QString& id);
 void paintCoverDesign(QPainter& p, const QRectF& box, const QColor& baseColor, const QString& designId);
 

@@ -1,12 +1,13 @@
 #include "ui/PointerLibrary.h"
 
+#include "engine/StoreContent.h"
+
 #include <QDir>
 #include <QFileInfo>
 #include <QImageReader>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPixmap>
-#include <QStandardPaths>
 #include <QVector>
 
 #include <algorithm>
@@ -32,8 +33,7 @@ struct CachedCursor {
 QVector<CachedCursor> g_cursors;
 std::optional<QVector<OwnPointer>> g_own;
 
-QString ownFolder() { return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/pointers"); }
-QString ownFile(int style) { return QStringLiteral("%1/%2.png").arg(ownFolder()).arg(style); }
+QString ownFile(int style) { return QStringLiteral("%1/%2.png").arg(pointersDir()).arg(style); }
 
 // Un dibujo sobre fondo liso pierde ese fondo: se borra lo que toca las esquinas y es de su color.
 void clearPlainBackground(QImage& image) {
@@ -206,7 +206,7 @@ QCursor makeDrawingDotCursor(const QColor& ink, bool darkSheet) {
 const QVector<OwnPointer>& ownPointers() {
     if (!g_own) {
         g_own.emplace();
-        for (const QFileInfo& file : QDir(ownFolder()).entryInfoList({QStringLiteral("*.png")}, QDir::Files)) {
+        for (const QFileInfo& file : QDir(pointersDir()).entryInfoList({QStringLiteral("*.png")}, QDir::Files)) {
             const QImage image(file.filePath());
             const int style = file.completeBaseName().toInt();
             if (image.isNull() || style < kOwnPointerFirst)
@@ -233,14 +233,18 @@ void saveOwnPointer(const OwnPointer& pointer) {
     image.setText(QStringLiteral("name"), pointer.name);
     image.setText(QStringLiteral("tipX"), QString::number(pointer.tip.x()));
     image.setText(QStringLiteral("tipY"), QString::number(pointer.tip.y()));
-    QDir().mkpath(ownFolder());
+    image.setText(QStringLiteral("pack"), QImageReader(ownFile(pointer.style)).text(QStringLiteral("pack"))); // de la Tienda
+    QDir().mkpath(pointersDir());
     image.save(ownFile(pointer.style), "PNG");
-    g_own.reset();
-    g_cursors.clear();
+    reloadOwnPointers();
 }
 
 void removeOwnPointer(int style) {
     QFile::remove(ownFile(style));
+    reloadOwnPointers();
+}
+
+void reloadOwnPointers() {
     g_own.reset();
     g_cursors.clear();
 }

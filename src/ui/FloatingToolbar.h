@@ -22,12 +22,9 @@ namespace finily {
 
 class AudienceView;
 class EditorStepsPanel;
-class AudioSession;
 class CanvasWidget;
 class ConfirmDialog;
 class Toast;
-class EditorAudioPill;
-class EditorAudioPopover;
 class EditorLayersPopover;
 class EditorColorPopover;
 class EditorBar;
@@ -153,7 +150,6 @@ signals:
     void selectionToOtherSideRequested();
     void homeRequested();
     void storeRequested();
-    void welcomeRequested();
     void recoverRequested();
     void renameRequested(const QString& newName);
     void openNotebookInNewTabRequested(const QString& filePath);
@@ -184,7 +180,6 @@ private:
     void applyThemeToAll(bool dark);
     void openToolPanel(ToolType tool, const QRect& anchorRect);
     void openPaperPanel(const QRect& anchorRect);
-    void openAudioPanel(const QRect& anchorRect);
     void openLayersPopover(const QRect& anchorRect);
     void toggleMagnifier();
     void showSheetMenu(const QPoint& globalPos, const QPointF& world);
@@ -266,9 +261,6 @@ private:
     EditorPaperSheet* m_paperSheet = nullptr;
     EditorMagnifier* m_magnifier = nullptr;
     MagnifierTargetFrame* m_magnifierFrame = nullptr;
-    AudioSession* m_audioSession = nullptr;
-    EditorAudioPill* m_audioPill = nullptr;
-    EditorAudioPopover* m_audioPopover = nullptr;
     EditorLayersPopover* m_layersPopover = nullptr;
     QWidget* m_presentPill = nullptr;
     bool m_presentMode = false;

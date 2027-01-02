@@ -1,5 +1,7 @@
 #include "ui/home/LibraryObjects.h"
 
+#include "engine/StoreContent.h"
+
 #include "ui/DesignTokens.h"
 #include "ui/UiIcons.h"
 #include "ui/home/HomeTheme.h"
@@ -186,31 +188,45 @@ void paintBoard(QPainter& p, const QPointF& bc, const NotebookMeta& meta, bool d
 }
 
 // ---------------------------------------------------------------- diseños de portada
-const QVector<CoverDesignInfo>& coverDesigns() {
-    static const QVector<CoverDesignInfo> kDesigns = {
-        {"", "Lisa"},
-        {"onda", "Ondas"},
-        {"geo", "Geometría"},
-        {"atomo", "Física"},
-        {"noche", "Noche"},
-        {"hojas", "Hojas"},
-        {"rayas", "Franjas"},
-        {"gato", "Gatito"},
-        {"etiq", "Clásica"},
+QVector<CoverDesignInfo> coverDesigns() {
+    QVector<CoverDesignInfo> designs = {
+        {QString(), QStringLiteral("Lisa")},
+        {QStringLiteral("onda"), QStringLiteral("Ondas")},
+        {QStringLiteral("geo"), QStringLiteral("Geometría")},
+        {QStringLiteral("atomo"), QStringLiteral("Física")},
+        {QStringLiteral("noche"), QStringLiteral("Noche")},
+        {QStringLiteral("hojas"), QStringLiteral("Hojas")},
+        {QStringLiteral("rayas"), QStringLiteral("Franjas")},
+        {QStringLiteral("gato"), QStringLiteral("Gatito")},
+        {QStringLiteral("etiq"), QStringLiteral("Clásica")},
     };
-    return kDesigns;
+    for (const StoreCover& cover : storeCovers())
+        designs.append({cover.id, cover.name});
+    return designs;
 }
 
 QString coverDesignLabel(const QString& id) {
     for (const CoverDesignInfo& d : coverDesigns())
-        if (id == QLatin1String(d.id))
-            return QString::fromUtf8(d.label);
-    return QStringLiteral("Lisa");
+        if (id == d.id)
+            return d.label;
+    return isStoreCover(id) ? QStringLiteral("De la Tienda") : QStringLiteral("Lisa");
 }
 
 void paintCoverDesign(QPainter& p, const QRectF& box, const QColor& baseColor, const QString& designId) {
     if (designId.isEmpty() || box.isEmpty())
         return;
+    if (isStoreCover(designId)) { // llena la tapa, recortada si no tiene su forma
+        const QImage image = storeCoverImage(designId);
+        if (image.isNull())
+            return;
+        const QSizeF part = box.size().scaled(image.size(), Qt::KeepAspectRatio);
+        const QRectF source(QPointF(image.width() - part.width(), image.height() - part.height()) / 2.0, part);
+        p.save();
+        p.setRenderHint(QPainter::SmoothPixmapTransform);
+        p.drawImage(box, image, source);
+        p.restore();
+        return;
+    }
     // Misma geometría vectorial que v6/disenos.js (viewBox 0 0 210 297, slice).
     const qreal scale = std::max(box.width() / 210.0, box.height() / 297.0);
     const qreal ox = box.center().x() - 105.0 * scale;

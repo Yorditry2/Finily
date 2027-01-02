@@ -643,14 +643,23 @@ EditorOptionsBar::Items EditorOptionsBar::toolItems(bool roomy) {
                 emit popoversShouldClose();
                 HandwritingBeautifyConfig cfg = m_canvas->handwritingConfig();
                 cfg.autoEnabled = !hwOn;
-                m_canvas->setHandwritingConfig(cfg);
+                const auto apply = [this, cfg] { m_canvas->setHandwritingConfig(cfg); };
+                if (hwOn || cfg.mode != HandwritingMode::Font)
+                    apply();
+                else
+                    m_canvas->whenReaderReady(OcrModelPack::TextLatin, apply);
             };
             hw.menu = [this](const QRect& anchor) { emit handwritingPanelRequested(anchor); };
             Items aiTools{hw};
             if (kMathOcrIncluded) {
                 const bool fmOn = m_canvas->formulaAutoEnabled();
                 Item fm = icon(QStringLiteral("formulaAuto"), {}, tr("Escribir fórmula (LaTeX)"), fmOn,
-                               [this, fmOn] { m_canvas->setFormulaAutoEnabled(!fmOn); });
+                               [this, fmOn] {
+                                   if (fmOn)
+                                       m_canvas->setFormulaAutoEnabled(false);
+                                   else
+                                       m_canvas->whenReaderReady(OcrModelPack::Math, [this] { m_canvas->setFormulaAutoEnabled(true); });
+                               });
                 fm.paint = [this, fmOn](QPainter& p, const QRectF& r, bool) {
                     paintUiIcon(&p, QRectF(r.center() - QPointF(11.0, 11.0), QSizeF(22.0, 22.0)),
                                 QStringLiteral("sigma"), fmOn ? m_pal.selectionBlue : m_pal.text2);

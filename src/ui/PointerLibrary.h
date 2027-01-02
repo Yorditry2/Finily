@@ -37,6 +37,7 @@ const OwnPointer* ownPointer(int style);
 int addOwnPointer(const QString& file); // su estilo, o -1 si no se pudo leer
 void saveOwnPointer(const OwnPointer& pointer); // nombre o punta nuevos
 void removeOwnPointer(int style);
+void reloadOwnPointers(); // la Tienda trajo o se llevó alguno
 inline bool isWritingPointer(int style) {
     return std::find(kWritingPointers.begin(), kWritingPointers.end(), PointerStyle(style)) != kWritingPointers.end() || ownPointer(style);
 }

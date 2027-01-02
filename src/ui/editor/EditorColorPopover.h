@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/Types.h"
+#include "engine/StoreContent.h"
 #include "ui/editor/EditorOptionsBar.h"
 #include "ui/editor/EditorTheme.h"
 #include "ui/editor/LiveSlide.h"
@@ -10,9 +11,9 @@
 
 #include <functional>
 
-class QTimer;
-
 namespace finily {
+
+class EditorPaletteList;
 
 // Selector de color: Colores (rejilla lista para usar), A tu gusto (tono, viveza, claridad y código,
 // con el gotero para copiar uno de la hoja) y Paletas (cambian los cinco de la barra).
@@ -20,13 +21,20 @@ class EditorColorPopover : public EditorGlassCard {
     Q_OBJECT
 
 public:
+    struct Palette {
+        QString name;
+        QVector<QColor> colors;
+        int saved = -1; // dónde empieza en las guardadas; -1: no es propia
+    };
+
     explicit EditorColorPopover(QWidget* parent = nullptr);
 
     void setColor(const QColor& color);
     QColor color() const { return m_color; }
     void applyEditorTheme(bool dark) override;
     // Modo herramienta: añade la pestaña Paletas, que compara con los colores de la barra.
-    void setPaletteMode(bool on, const QVector<QColor>& barColors = {});
+    // use: qué paletas van primero, según el papel o si es el resaltador.
+    void setPaletteMode(bool on, const QVector<QColor>& barColors = {}, StorePalette::Use use = StorePalette::LightPaper);
     void setDropperVisible(bool on);
     void setBarColors(const QVector<QColor>& colors); // los de la barra cambiaron con el panel abierto
 
@@ -50,11 +58,8 @@ private:
 
     void setTab(Tab tab);
     QRectF toneRect(int row, int col) const;
-    QRectF paletteRowRect(int index) const;
     QRectF barRect(int index) const; // 0 = tono, 1 = viveza, 2 = claridad
-    int hitAt(const QPointF& pos) const; // casilla, fila o deslizador según la pestaña
-    QRectF removeRect(int index) const; // la ✕ de su fila
-    int paletteCount() const { return int(m_palettes.size()); }
+    int hitAt(const QPointF& pos) const; // casilla o deslizador según la pestaña
     void loadPalettes();
     void removePalette(int index);
     void dragBar(qreal x);
@@ -72,13 +77,9 @@ private:
     bool m_canCopy = true;
     bool m_paletteMode = false;
     QVector<QColor> m_barColors;
-    struct Palette {
-        QString name; // vacío: la propia
-        QVector<QColor> colors;
-    };
     QVector<Palette> m_palettes;
-    bool m_overRemove = false;
-    QTimer* m_hold = nullptr; // dejar apretada una fila también la quita
+    StorePalette::Use m_use = StorePalette::LightPaper;
+    EditorPaletteList* m_list = nullptr;
     LiveSlide m_live;
 };
 

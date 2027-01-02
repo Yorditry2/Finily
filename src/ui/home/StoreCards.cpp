@@ -240,6 +240,15 @@ QString StoreCard::detailText() const {
 }
 
 void StoreCard::paintTile(QPainter& painter, const QRectF& tile) {
+    if (!m_pack.thumb.isEmpty() && m_thumb.isNull())
+        m_thumb.loadFromData(m_pack.thumb);
+    if (!m_thumb.isNull()) {
+        const QRectF box = tile.adjusted(14.0, 12.0, -14.0, -12.0).translated(0.0, -2.0 * hoverProgress());
+        const QSizeF size = QSizeF(m_thumb.size()).scaled(box.size(), Qt::KeepAspectRatio);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform);
+        painter.drawPixmap(QRectF(box.center() - QPointF(size.width(), size.height()) / 2.0, size), m_thumb, QRectF(m_thumb.rect()));
+        return;
+    }
     if (m_pack.preview.startsWith(QLatin1Char(':')))
         return paintPieces(painter, tile);
     const bool lying = tabletUi();

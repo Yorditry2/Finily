@@ -82,7 +82,7 @@ public:
     void resetUpdateBannerState();
     void hideUpdateBanner();
 
-    enum StoreTab { StoreTemplates, StoreCovers, StoreElements };
+    enum StoreTab { StoreTemplates, StoreCovers, StorePalettes, StorePointers, StoreElements };
     void openStore(StoreTab tab);
 
 signals:
@@ -305,6 +305,8 @@ private:
     QVariantAnimation* m_packAdding = nullptr; // las piezas entrando a Elementos
     int m_storeScroll = 0;           // por dónde iba la Tienda
     SegControl* m_storeTabs = nullptr;
+    QVector<StoreTab> m_storeShown; // las pestañas que hay: solo las que traen algo
+    StoreTab m_storeTab = StoreTemplates;
     QStringList m_storeCategoryNames; // los títulos dentro de cada pestaña
     QString m_storeCatalogKey;        // firma de IDs para reconstruir solo si cambió el catálogo
     QVector<StoreCard*> m_storeCards;

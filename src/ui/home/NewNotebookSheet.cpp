@@ -676,6 +676,8 @@ public:
         });
     }
 
+    const QString& designId() const { return m_designId; }
+
     void setCoverColor(const QColor& color) {
         if (m_color != color) {
             m_color = color;
@@ -899,19 +901,7 @@ NewNotebookSheet::NewNotebookSheet(QWidget* parent)
     tiles->setHorizontalSpacing(0);
     tiles->setVerticalSpacing(9);
     gallery->addLayout(tiles);
-    const auto& designs = libobj::coverDesigns();
-    for (int i = 0; i < designs.size(); ++i) {
-        const QString designId = QString::fromLatin1(designs.at(i).id);
-        auto* tile = new GalleryTile(QString::fromUtf8(designs.at(i).label), designId, m_gallery);
-        m_coverTiles.append(tile);
-        tiles->addWidget(tile, i / 3, i % 3);
-        connect(tile, &GalleryTile::clicked, this, [this, designId] {
-            m_spec.cover.designId = designId;
-            if (!designId.isEmpty())
-                m_spec.cover.iconIndex = 0;
-            refreshState();
-        });
-    }
+    m_coverGrid = tiles;
     m_gallery->hide();
 
     QVBoxLayout* page = block();
@@ -1285,6 +1275,36 @@ void NewNotebookSheet::present(const HomePalette& pal, bool dark) {
     openSheet(pal, dark);
 }
 
+// Una por diseño; las de la Tienda pueden haber cambiado desde la última vez.
+void NewNotebookSheet::syncCoverTiles() {
+    const auto designs = libobj::coverDesigns();
+    const bool same = designs.size() == m_coverTiles.size()
+        && std::equal(designs.cbegin(), designs.cend(), m_coverTiles.cbegin(),
+                      [](const libobj::CoverDesignInfo& d, const GalleryTile* t) { return d.id == t->designId(); });
+    if (same)
+        return;
+    for (GalleryTile* old : std::as_const(m_coverTiles)) {
+        m_coverGrid->removeWidget(old);
+        old->hide();
+        old->deleteLater();
+    }
+    m_coverTiles.clear();
+    for (int i = 0; i < designs.size(); ++i) {
+        const QString designId = designs.at(i).id;
+        auto* tile = new GalleryTile(designs.at(i).label, designId, m_gallery);
+        tile->setDark(m_isDark);
+        m_coverTiles.append(tile);
+        m_coverGrid->addWidget(tile, i / 3, i % 3);
+        tile->show();
+        connect(tile, &GalleryTile::clicked, this, [this, designId] {
+            m_spec.cover.designId = designId;
+            if (!designId.isEmpty())
+                m_spec.cover.iconIndex = 0;
+            refreshState();
+        });
+    }
+}
+
 void NewNotebookSheet::refreshState() {
     const int colIdx = std::clamp(m_spec.cover.colorIndex, 0, LibraryStore::kCoverColorCount - 1);
     m_coverDots->setCurrent(colIdx);
@@ -1292,10 +1312,10 @@ void NewNotebookSheet::refreshState() {
 
     m_galleryRow->setValue(0, libobj::coverDesignLabel(m_spec.cover.designId));
     const QColor coverCol = coverColors().at(colIdx);
-    const auto& designs = libobj::coverDesigns();
-    for (int i = 0; i < m_coverTiles.size() && i < designs.size(); ++i) {
-        m_coverTiles[i]->setCoverColor(coverCol);
-        m_coverTiles[i]->setSelected(m_spec.cover.designId == QLatin1String(designs.at(i).id));
+    syncCoverTiles();
+    for (GalleryTile* tile : std::as_const(m_coverTiles)) {
+        tile->setCoverColor(coverCol);
+        tile->setSelected(m_spec.cover.designId == tile->designId());
     }
 
     const QColor paper = effectiveThemeConfig(m_spec.theme, m_spec.customBackground).background;

@@ -14,7 +14,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y cmake ninja-build g++ \
-            qt6-base-dev qt6-svg-dev qt6-pdf-dev
+            qt6-base-dev qt6-svg-dev qt6-pdf-dev qt6-image-formats-plugins
 
       - name: Configure
         run: cmake -B build -G Ninja -DFINILY_BUILD_TESTS=ON
@@ -47,6 +47,7 @@ jobs:
             mingw-w64-ucrt-x86_64-qt6-base
             mingw-w64-ucrt-x86_64-qt6-svg
             mingw-w64-ucrt-x86_64-qt6-pdf
+            mingw-w64-ucrt-x86_64-qt6-imageformats
 
       - name: Configure and build
         shell: pwsh
@@ -55,7 +56,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $ucrt = "${{ steps.msys2.outputs.msys2-location }}\ucrt64"
           $env:PATH = "$ucrt\bin;$env:PATH"
-          cmake -S . -B build-windows -G Ninja -DCMAKE_BUILD_TYPE=Release -DFINILY_BUILD_TESTS=ON "-DCMAKE_PREFIX_PATH=$ucrt" "-DCMAKE_CXX_COMPILER=$ucrt/bin/g++.exe" "-DCMAKE_MAKE_PROGRAM=$ucrt/bin/ninja.exe"
+          cmake -S . -B build-windows -G Ninja -DCMAKE_BUILD_TYPE=Release -DFINILY_BUILD_TESTS=ON -DFINILY_PRERELEASE=prueba "-DCMAKE_PREFIX_PATH=$ucrt" "-DCMAKE_CXX_COMPILER=$ucrt/bin/g++.exe" "-DCMAKE_MAKE_PROGRAM=$ucrt/bin/ninja.exe"
           cmake --build build-windows -- -k 0
 
       - name: Run unit tests
@@ -186,6 +187,69 @@ jobs:
             if (-not (Test-Path "$env:LOCALAPPDATA\Programs\Finily\app\finily.exe")) { throw "Missing finily.exe after $round" }
           }
 
+      # El programa recién instalado, en un escritorio de verdad: abrir, ampliar, minimizar y volver.
+      - name: Open the installed program
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $root = (Get-Location).Path
+          Get-Process finily -ErrorAction SilentlyContinue | Stop-Process -Force
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          Add-Type @'
+          using System; using System.Runtime.InteropServices;
+          public struct Box { public int L, T, R, B; }
+          public static class Win {
+            [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int how);
+            [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+            [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
+            [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out Box r);
+            [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+            [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+            [DllImport("user32.dll")] public static extern void mouse_event(int f, int x, int y, int d, int e);
+          }
+          '@
+          function Shot($name) {
+            $a = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $i = New-Object System.Drawing.Bitmap $a.Width, $a.Height
+            [System.Drawing.Graphics]::FromImage($i).CopyFromScreen(0, 0, 0, 0, $i.Size)
+            $i.Save("$root\build-windows\$name.png")
+          }
+          function Click($x, $y) {
+            [Win]::SetCursorPos($x, $y) | Out-Null; Start-Sleep -Milliseconds 300
+            [Win]::mouse_event(2, 0, 0, 0, 0); Start-Sleep -Milliseconds 80; [Win]::mouse_event(4, 0, 0, 0, 0)
+            Start-Sleep 2
+          }
+          function Rect { $b = New-Object Box; [Win]::GetWindowRect($app.MainWindowHandle, [ref]$b) | Out-Null; $b }
+          $app = Start-Process "$env:LOCALAPPDATA\Programs\Finily\app\finily.exe" -PassThru
+          foreach ($i in 1..40) { Start-Sleep -Milliseconds 500; $app.Refresh(); if ($app.MainWindowHandle -ne 0) { break } }
+          if ($app.HasExited -or $app.MainWindowHandle -eq 0) { throw 'Finily did not open' }
+          Start-Sleep 4; $app.Refresh(); $h = $app.MainWindowHandle
+          [Win]::SetForegroundWindow($h) | Out-Null
+          Shot 'programa-1-abrir'
+          [System.Windows.Forms.SendKeys]::SendWait('{ESC}'); Start-Sleep 1
+          [System.Windows.Forms.SendKeys]::SendWait('^n'); Start-Sleep 3
+          Shot 'programa-2-hoja'
+          $screen = [System.Windows.Forms.Screen]::PrimaryScreen
+          Write-Host "Pantalla $($screen.Bounds) útil $($screen.WorkingArea)"
+          $b = Rect; Write-Host "Ventana $($b.L),$($b.T),$($b.R),$($b.B) ampliada $([Win]::IsZoomed($h))"
+          # Los tres botones de Finily, pulsados con el ratón: minimizar, ampliar y cerrar.
+          if ([Win]::IsZoomed($h)) { $b = Rect; Click ($b.R - 56 - [Math]::Max(0, $b.R - $screen.WorkingArea.Right)) ([Math]::Max($b.T, 0) + 25) }
+          if ([Win]::IsZoomed($h)) { throw 'The restore button did nothing' }
+          Shot 'programa-3-ventana'
+          $b = Rect; Click ($b.R - 56) ($b.T + 25)
+          if (-not [Win]::IsZoomed($h)) { Shot 'programa-falla'; throw 'The maximize button did nothing' }
+          $b = Rect; Write-Host "Ampliada $($b.L),$($b.T),$($b.R),$($b.B)"
+          Shot 'programa-4-ampliada'
+          if ($b.B -gt $screen.WorkingArea.Bottom + 8) { Write-Host '::warning::Ampliada tapa la barra de tareas' }
+          Click ([Math]::Min($b.R, $screen.WorkingArea.Right) - 90) ([Math]::Max($b.T, 0) + 25)
+          if (-not [Win]::IsIconic($h)) { Shot 'programa-falla'; throw 'The minimize button did nothing' }
+          [Win]::ShowWindow($h, 9) | Out-Null; Start-Sleep 2
+          Shot 'programa-5-vuelve'
+          if ($app.HasExited) { throw 'Finily closed by itself' }
+          $b = Rect; Click ([Math]::Min($b.R, $screen.WorkingArea.Right) - 22) ([Math]::Max($b.T, 0) + 25)
+          if (-not $app.WaitForExit(15000)) { Shot 'programa-falla'; throw 'The close button did nothing' }
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -193,4 +257,5 @@ jobs:
           path: |
             build-windows/Finily-Setup-x64.exe
             build-windows/instalador.png
+            build-windows/programa-*.png
           retention-days: 14

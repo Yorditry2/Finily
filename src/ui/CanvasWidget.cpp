@@ -216,37 +216,23 @@ CanvasWidget::CanvasWidget(QWidget* parent)
     updateCursorShape();
 
     auto& ocrDownloader = OcrModelDownloader::instance();
-    connect(&ocrDownloader, &OcrModelDownloader::downloadStarted, this, [this](OcrModelPack pack) {
-        if (pack == OcrModelPack::Math)
-#ifdef Q_OS_ANDROID
-            emit toastRequested(QStringLiteral("Descargando modelo matemático (114 MB, primera vez)…"));
-#else
-            emit toastRequested(QStringLiteral("Descargando modelo matemático (304 MB, primera vez)…"));
-#endif
-        else if (pack == OcrModelPack::TextLatin)
-            emit toastRequested(QStringLiteral("Descargando motor de letra bonita (7,5 MB)…"));
+    connect(&ocrDownloader, &OcrModelDownloader::downloadProgress, this, [this](OcrModelPack pack, int percent) {
+        emit toastRequested((pack == OcrModelPack::Math ? tr("Descargando el lector de fórmulas… %1 %")
+                                                        : tr("Descargando el lector de letra… %1 %")).arg(percent));
     });
-    connect(&ocrDownloader, &OcrModelDownloader::downloadProgress, this,
-            [this](OcrModelPack pack, int percent, qint64 /*received*/, qint64 /*total*/) {
-                if (pack == OcrModelPack::Math)
-                    emit toastRequested(QStringLiteral("Descargando modelo matemático (%1%)…").arg(percent));
-                else if (pack == OcrModelPack::TextLatin)
-                    emit toastRequested(QStringLiteral("Descargando motor de letra bonita (%1%)…").arg(percent));
-            });
     connect(&ocrDownloader, &OcrModelDownloader::downloadFinished, this, [this](OcrModelPack pack) {
         if (pack == OcrModelPack::Math) {
             const bool runPending = m_pendingMathOcrAfterDownload;
             m_pendingMathOcrAfterDownload = false;
             const QSet<QString> pendingFormula = std::exchange(m_pendingFormulaIds, {});
-            m_smartCalcOcrWarningShown = false;
-            emit toastRequested(QStringLiteral("Modelo matemático listo ✓"));
+            emit toastRequested(tr("Listo: ya puede leer fórmulas"));
             if (!pendingFormula.isEmpty() && m_mode == InteractionMode::None)
                 runFormulaToLatex(pendingFormula, false);
             else if (runPending && m_mode == InteractionMode::None && !m_selectedStrokeIds.isEmpty())
                 convertSelectionToLatex();
         } else if (pack == OcrModelPack::TextLatin) {
             const QSet<QString> pending = std::exchange(m_pendingHwManualIds, {});
-            emit toastRequested(QStringLiteral("Motor de letra bonita listo ✓"));
+            emit toastRequested(tr("Listo: ya puede leer tu letra"));
             emit stateChanged();
             if (!pending.isEmpty() && m_mode == InteractionMode::None)
                 runHandwritingBeautify(pending, false);
@@ -254,15 +240,22 @@ CanvasWidget::CanvasWidget(QWidget* parent)
     });
     connect(&ocrDownloader, &OcrModelDownloader::downloadFailed, this,
             [this](OcrModelPack pack, const QString& error) {
-                if (pack == OcrModelPack::Math) {
+                qWarning() << "No se pudo descargar el lector:" << error;
+                if (pack == OcrModelPack::Math) { // encendidos sin lector no harían nada
                     m_pendingMathOcrAfterDownload = false;
                     m_pendingFormulaIds.clear();
-                    emit toastRequested(QStringLiteral("Error al descargar modelo OCR: ") + error);
-                } else if (pack == OcrModelPack::TextLatin) {
+                    setFormulaAutoEnabled(false);
+                    setSmartCalcEnabled(false);
+                } else {
                     m_pendingHwManualIds.clear();
-                    emit toastRequested(QStringLiteral("No se pudo descargar el motor de letra bonita: ") + error);
-                    emit stateChanged();
+                    if (m_hwConfig.mode == HandwritingMode::Font) {
+                        HandwritingBeautifyConfig off = m_hwConfig;
+                        off.autoEnabled = false;
+                        setHandwritingConfig(off);
+                    }
                 }
+                emit toastRequested(tr("No se pudo descargar. Revisa tu internet"));
+                emit stateChanged();
             });
 }
 
@@ -815,6 +808,26 @@ void CanvasWidget::setSmartCalcEnabled(bool enabled) {
     emit stateChanged();
 }
 
+bool CanvasWidget::whenReaderReady(OcrModelPack pack, const std::function<void()>& then) {
+    const bool math = pack == OcrModelPack::Math;
+    const bool possible = math ? MathOcrEngine::instance().isRuntimeAvailable() : TextOcrEngine::instance().isRuntimeAvailable();
+    if (!possible) {
+        emit toastRequested(math ? tr("Este equipo no puede leer fórmulas") : tr("Este equipo no puede leer tu letra"));
+        return false;
+    }
+    if (math ? MathOcrEngine::instance().isModelReady() : TextOcrEngine::instance().isModelReady()) {
+        then();
+        return true;
+    }
+    if (OcrModelDownloader::instance().isDownloading(pack)) {
+        emit toastRequested(tr("Aún se está descargando…"));
+        then();
+        return true;
+    }
+    emit readerNeeded(pack, then);
+    return false;
+}
+
 void CanvasWidget::setFormulaAutoEnabled(bool enabled) {
     if (m_formulaAutoEnabled == enabled)
         return;
@@ -825,13 +838,6 @@ void CanvasWidget::setFormulaAutoEnabled(bool enabled) {
             m_hwConfig.autoEnabled = false;
             clearPendingHandwriting();
             writeAppSetting(QStringLiteral("handwriting/autoEnabled"), false);
-        }
-        auto& ocr = MathOcrEngine::instance();
-        QString err;
-        if (ocr.isRuntimeAvailable(&err) && !ocr.isModelReady()) {
-            auto& downloader = OcrModelDownloader::instance();
-            if (!downloader.isDownloading(OcrModelPack::Math))
-                downloader.ensureModelDownloaded(OcrModelPack::Math);
         }
     } else {
         clearPendingFormula();

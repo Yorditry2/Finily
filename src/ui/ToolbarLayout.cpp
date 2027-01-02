@@ -3,9 +3,7 @@
 
 #include "core/Utils.h"
 #include "engine/LibraryStore.h"
-#include "platform/AudioSession.h"
 #include "ui/CanvasWidget.h"
-#include "ui/editor/EditorAudioPanel.h"
 #include "ui/editor/EditorChrome.h"
 #include "ui/editor/EditorColorPopover.h"
 #include "ui/editor/EditorExportSheet.h"
@@ -135,7 +133,7 @@ void FloatingToolbar::positionAll() {
         for (QWidget* w : {static_cast<QWidget*>(m_topBar), m_topLine,
                            static_cast<QWidget*>(m_toolsBar), static_cast<QWidget*>(m_optionsBar),
                            static_cast<QWidget*>(m_pageCapsule), static_cast<QWidget*>(m_zoomPill),
-                           static_cast<QWidget*>(m_audioPill), static_cast<QWidget*>(m_magnifier),
+                           static_cast<QWidget*>(m_magnifier),
                            static_cast<QWidget*>(m_magnifierFrame), static_cast<QWidget*>(m_elementsPanel),
                            static_cast<QWidget*>(m_stepsPanel),
                            static_cast<QWidget*>(m_pagesViewer)}) {
@@ -311,18 +309,6 @@ void FloatingToolbar::positionAll() {
         m_pagesViewer->setGeometry(rect());
 
     const int topPillY = topHidden ? 24 : std::max(topBarHeight() + (fixed ? 8 : 16), sideTop + 4);
-    if (m_audioPill && m_audioSession && m_audioSession->isRecordingOrPaused()) {
-        if (sheetOpen() || (m_pagesViewer && m_pagesViewer->isVisible())) {
-            m_audioPill->hide();
-        } else {
-            m_audioPill->move((W - m_audioPill->width()) / 2, topPillY);
-            m_audioPill->show();
-            m_audioPill->raise();
-        }
-    } else if (m_audioPill && m_audioPill->isVisible()) {
-        m_audioPill->hide();
-    }
-
     placeAudiencePill(rightEdge, topPillY);
 
     if (m_zoomPill) {
@@ -330,10 +316,7 @@ void FloatingToolbar::positionAll() {
             if (m_zoomPill->isVisible())
                 m_zoomPill->hide();
         } else if (m_zoomPill->isVisible()) {
-            const int zTop = (m_audioPill && m_audioPill->isVisible())
-                ? (m_audioPill->geometry().bottom() + 8)
-                : topPillY;
-            m_zoomPill->move((W - m_zoomPill->width()) / 2, zTop);
+            m_zoomPill->move((W - m_zoomPill->width()) / 2, topPillY);
             m_zoomPill->raise();
         }
     }
@@ -406,7 +389,6 @@ void FloatingToolbar::updateOverlayMask() {
                            static_cast<QWidget*>(m_toolsBar), static_cast<QWidget*>(m_optionsBar),
                            static_cast<QWidget*>(m_pageCapsule),
                            static_cast<QWidget*>(m_zoomPill),
-                           static_cast<QWidget*>(m_audioPill),
                            m_presentPill,
                            m_audiencePill,
                            static_cast<QWidget*>(m_magnifier),
@@ -419,9 +401,9 @@ void FloatingToolbar::updateOverlayMask() {
             if (w && w->isVisibleTo(this)) {
                 const QPoint tl = (w->parentWidget() == this) ? w->pos() : w->mapTo(this, QPoint(0, 0));
                 const auto* bar = qobject_cast<EditorBar*>(w);
-                if ((bar && bar->seat() == EditorBar::Seat::Loose) || w == m_pageCapsule || w == m_zoomPill || w == m_audioPill || w == m_presentPill || w == m_audiencePill) {
+                if ((bar && bar->seat() == EditorBar::Seat::Loose) || w == m_pageCapsule || w == m_zoomPill || w == m_presentPill || w == m_audiencePill) {
                     const QRect exp = QRect(tl, w->size()).adjusted(-2, -2, 2, 2);
-                    const int rad = std::clamp(int(std::lround((w == m_pageCapsule ? 25.0 : w == m_audiencePill ? w->height() * 0.5 : (w == m_zoomPill || w == m_audioPill || w == m_presentPill) ? 19.0 : std::min(w->width(), w->height()) * 0.5))) + 2,
+                    const int rad = std::clamp(int(std::lround((w == m_pageCapsule ? 25.0 : w == m_audiencePill ? w->height() * 0.5 : (w == m_zoomPill || w == m_presentPill) ? 19.0 : std::min(w->width(), w->height()) * 0.5))) + 2,
                                                0, std::min(exp.width(), exp.height()) / 2);
                     const int d = rad * 2;
                     region += QRegion(exp.left() + rad, exp.top(), std::max(0, exp.width() - d), exp.height());

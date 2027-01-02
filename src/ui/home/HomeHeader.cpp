@@ -1,5 +1,6 @@
 #include "ui/home/HomeHeader.h"
 
+#include "core/Utils.h"
 #include "ui/DesignTokens.h"
 #include "ui/UiIcons.h"
 #include "ui/home/SheetWidgets.h"
@@ -416,41 +417,41 @@ HomeHeader::HomeHeader(QWidget* parent)
     m_allBtn = pill(QStringLiteral("Todas"), {}, HeaderPillButton::Surface, &HomeHeader::selectAllRequested);
     m_doneBtn = pill(QStringLiteral("Listo"), {}, HeaderPillButton::Accent, &HomeHeader::selectDoneRequested);
 
-#ifdef Q_OS_WIN
-    auto makeWinBtn = [this](int kind, const QString& tip) {
-        auto* btn = new QToolButton(this);
-        btn->setFixedSize(30, 30);
-        btn->setCursor(Qt::PointingHandCursor);
-        btn->setToolTip(tip);
-        btn->setAttribute(Qt::WA_Hover, true);
-        btn->setProperty("winKind", kind);
-        btn->setStyleSheet(QStringLiteral(
-            "QToolButton { border: none; border-radius: 8px; background: transparent; }"
-            "QToolButton:hover { background: %1; }")
-            .arg(kind == 2 ? QStringLiteral("rgba(220,38,38,220)") : QStringLiteral("rgba(128,128,128,45)")));
-        btn->installEventFilter(this);
-        connect(btn, &QToolButton::clicked, this, [this, kind] {
-            QWidget* w = window();
-            if (!w)
-                return;
-            if (kind == 0)
-                w->showMinimized();
-            else if (kind == 1) {
-                if (w->isMaximized())
-                    w->showNormal();
-                else
-                    w->showMaximized();
-            } else {
-                w->close();
-            }
-        });
-        return btn;
-    };
-    row->addSpacing(6);
-    row->addWidget(makeWinBtn(0, QStringLiteral("Minimizar")));
-    row->addWidget(makeWinBtn(1, QStringLiteral("Maximizar / Restaurar")));
-    row->addWidget(makeWinBtn(2, QStringLiteral("Cerrar")));
-#endif
+    if (drawsWindowControls()) {
+        auto makeWinBtn = [this](int kind, const QString& tip) {
+            auto* btn = new QToolButton(this);
+            btn->setFixedSize(30, 30);
+            btn->setCursor(Qt::PointingHandCursor);
+            btn->setToolTip(tip);
+            btn->setAttribute(Qt::WA_Hover, true);
+            btn->setProperty("winKind", kind);
+            btn->setStyleSheet(QStringLiteral(
+                "QToolButton { border: none; border-radius: 8px; background: transparent; }"
+                "QToolButton:hover { background: %1; }")
+                .arg(kind == 2 ? QStringLiteral("rgba(220,38,38,220)") : QStringLiteral("rgba(128,128,128,45)")));
+            btn->installEventFilter(this);
+            connect(btn, &QToolButton::clicked, this, [this, kind] {
+                QWidget* w = window();
+                if (!w)
+                    return;
+                if (kind == 0)
+                    w->showMinimized();
+                else if (kind == 1) {
+                    if (w->isMaximized())
+                        w->showNormal();
+                    else
+                        w->showMaximized();
+                } else {
+                    w->close();
+                }
+            });
+            return btn;
+        };
+        row->addSpacing(6);
+        row->addWidget(makeWinBtn(0, QStringLiteral("Minimizar")));
+        row->addWidget(makeWinBtn(1, QStringLiteral("Maximizar / Restaurar")));
+        row->addWidget(makeWinBtn(2, QStringLiteral("Cerrar")));
+    }
 
     setSectionTitle(QStringLiteral("Documentos"));
     setActions(false, false, true, false);
@@ -562,7 +563,6 @@ void HomeHeader::closeSearch() {
 }
 
 bool HomeHeader::eventFilter(QObject* watched, QEvent* event) {
-#ifdef Q_OS_WIN
     if (event->type() == QEvent::Paint && watched && watched->property("winKind").isValid()) {
         auto* btn = qobject_cast<QWidget*>(watched);
         if (btn) {
@@ -593,7 +593,6 @@ bool HomeHeader::eventFilter(QObject* watched, QEvent* event) {
             return result;
         }
     }
-#endif
     return QWidget::eventFilter(watched, event);
 }
 
@@ -608,8 +607,7 @@ void HomeHeader::applyTheme(const HomePalette& pal, bool dark) {
 }
 
 void HomeHeader::mousePressEvent(QMouseEvent* event) {
-#ifdef Q_OS_WIN
-    if (event->button() == Qt::LeftButton && !childAt(event->pos())) {
+    if (drawsWindowControls() && event->button() == Qt::LeftButton && !childAt(event->pos())) {
         if (QWidget* w = window()) {
             if (QWindow* wh = w->windowHandle()) {
                 wh->startSystemMove();
@@ -617,13 +615,11 @@ void HomeHeader::mousePressEvent(QMouseEvent* event) {
             }
         }
     }
-#endif
     QWidget::mousePressEvent(event);
 }
 
 void HomeHeader::mouseDoubleClickEvent(QMouseEvent* event) {
-#ifdef Q_OS_WIN
-    if (event->button() == Qt::LeftButton && !childAt(event->pos())) {
+    if (drawsWindowControls() && event->button() == Qt::LeftButton && !childAt(event->pos())) {
         if (QWidget* w = window()) {
             if (w->isMaximized())
                 w->showNormal();
@@ -632,7 +628,6 @@ void HomeHeader::mouseDoubleClickEvent(QMouseEvent* event) {
             return;
         }
     }
-#endif
     QWidget::mouseDoubleClickEvent(event);
 }
 

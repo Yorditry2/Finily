@@ -17,9 +17,11 @@
 #include "core/Utils.h"
 #include "engine/DocumentSerializer.h"
 #include "engine/LibraryStore.h"
+#include "engine/StoreCatalog.h"
 #include "ui/CanvasWidget.h"
 #include "ui/FloatingToolbar.h"
 #include "ui/HomeScreen.h"
+#include "ui/PointerLibrary.h"
 #include "ui/editor/EditorModals.h"
 #include "ui/editor/EditorSheet.h"
 #include "ui/home/GlassSheet.h"
@@ -91,7 +93,8 @@ QString normalizedFilePath(const QString& path) {
 MainWindow::MainWindow() {
     setWindowTitle(tr("Finily"));
 #ifdef Q_OS_WIN
-    setWindowFlags(windowFlags() | Qt::FramelessWindowHint);
+    // Sin estos permisos, al ampliar taparía la barra de tareas y no respondería a su icono ni a Win+flechas.
+    setWindowFlags(windowFlags() | Qt::FramelessWindowHint | Qt::WindowSystemMenuHint | Qt::WindowMinMaxButtonsHint);
     qApp->installEventFilter(this);
 #endif
     resize(1360, 840);
@@ -293,10 +296,6 @@ void MainWindow::setupToolbarConnections() {
     connect(m_toolbar, &FloatingToolbar::splitViewToggled, this, &MainWindow::toggleSplitView);
     connect(m_toolbar, &FloatingToolbar::openPageInSplitRequested, this, &MainWindow::openPageInSplitView);
     connect(m_toolbar, &FloatingToolbar::selectionToOtherSideRequested, this, &MainWindow::sendSelectionToOtherSide);
-    connect(m_toolbar, &FloatingToolbar::welcomeRequested, this, [this] {
-        if (saveAndShowHome())
-            showWelcome();
-    });
 #ifdef Q_OS_ANDROID
     connect(m_toolbar, &FloatingToolbar::recoverRequested, this, [this] {
         if (saveAndShowHome())
@@ -309,6 +308,15 @@ void MainWindow::setupToolbarConnections() {
         if (saveAndShowHome())
             m_homeScreen->openStore(HomeScreen::StoreElements);
     });
+
+    const auto pointersMayChange = [this](const QString& packId) {
+        if (const auto pack = StoreCatalog::instance().findPack(packId); pack && pack->kind == StorePackKind::Pointers) {
+            reloadOwnPointers();
+            m_canvas->ownPointersChanged();
+        }
+    };
+    connect(&StoreCatalog::instance(), &StoreCatalog::packInstalled, this, pointersMayChange);
+    connect(&StoreCatalog::instance(), &StoreCatalog::packRemoved, this, pointersMayChange);
 
     connect(m_toolbar, &FloatingToolbar::renameRequested, this, [this](const QString& rawName) {
         if (!m_canvas || !m_toolbar)

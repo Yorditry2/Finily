@@ -96,6 +96,30 @@ private:
 };
 
 
+namespace {
+HomeScreen::StoreTab storeTabOf(StorePackKind kind) {
+    switch (kind) {
+    case StorePackKind::Template: return HomeScreen::StoreTemplates;
+    case StorePackKind::Covers: return HomeScreen::StoreCovers;
+    case StorePackKind::Palettes: return HomeScreen::StorePalettes;
+    case StorePackKind::Pointers: return HomeScreen::StorePointers;
+    case StorePackKind::Drawings: break;
+    }
+    return HomeScreen::StoreElements;
+}
+
+QString installedText(StorePackKind kind) {
+    switch (kind) {
+    case StorePackKind::Template: return QStringLiteral("«%1» instalado · úsalo en Papel o al crear un cuaderno");
+    case StorePackKind::Covers: return QStringLiteral("«%1» ya está en Portadas, al crear un cuaderno");
+    case StorePackKind::Palettes: return QStringLiteral("«%1» ya está en Paletas: toca el color del lápiz");
+    case StorePackKind::Pointers: return QStringLiteral("«%1» ya está en Ajustes, en Puntero");
+    case StorePackKind::Drawings: break;
+    }
+    return QStringLiteral("«%1» ya está en Elementos");
+}
+} // namespace
+
 HomeScreen::HomeScreen(QWidget* parent)
     : QWidget(parent)
     , m_pdfCancelFlag(std::make_shared<std::atomic_bool>(false)) {
@@ -149,9 +173,7 @@ HomeScreen::HomeScreen(QWidget* parent)
             return;
         }
         if (const auto pack = StoreCatalog::instance().findPack(packId); pack && m_toast) {
-            m_toast->showMessage(pack->kind == StorePackKind::Template
-                ? QStringLiteral("«%1» instalado · úsalo en Papel o al crear un cuaderno").arg(pack->name)
-                : QStringLiteral("«%1» ya está en Elementos").arg(pack->name));
+            m_toast->showMessage(installedText(pack->kind).arg(pack->name));
         }
     });
     connect(&store, &StoreCatalog::packRemoved, this, [this](const QString& packId) {
@@ -1318,16 +1340,9 @@ void HomeScreen::syncStoreCardsStatus() {
     }
 }
 
-namespace {
-HomeScreen::StoreTab storeTabOf(StorePackKind kind) {
-    return kind == StorePackKind::Drawings ? HomeScreen::StoreElements : HomeScreen::StoreTemplates;
-}
-} // namespace
-
 void HomeScreen::openStore(StoreTab tab) {
+    m_storeTab = tab;
     selectFilter(HomeSidebar::NavStore);
-    m_storeTabs->setCurrent(tab, false);
-    refreshLibrary();
 }
 
 // La Tienda: una pestaña por cada cosa y, dentro, lo que trae el catálogo.
@@ -1336,10 +1351,13 @@ void HomeScreen::filterStore() {
     if (!m_storeTabs) {
         if (!open)
             return;
-        m_storeTabs = new SegControl({QStringLiteral("Plantillas"), QStringLiteral("Portadas"), QStringLiteral("Elementos")}, m_gridContent);
+        m_storeTabs = new SegControl({}, m_gridContent);
         m_storeTabs->setUnder(Qt::transparent);
         m_storeTabs->setDark(m_dark);
-        connect(m_storeTabs, &SegControl::picked, this, &HomeScreen::refreshLibrary);
+        connect(m_storeTabs, &SegControl::picked, this, [this](int index) {
+            m_storeTab = m_storeShown.at(index);
+            refreshLibrary();
+        });
         m_packView = new StorePackView(m_gridContent);
         m_packView->applyTheme(m_dark);
         connect(m_packView, &StorePackView::pickedChanged, this, &HomeScreen::syncStoreButton);
@@ -1359,7 +1377,7 @@ void HomeScreen::filterStore() {
     if (m_packAdding->state() != QAbstractAnimation::Running)
         m_packView->sync();
     m_packView->setVisible(pack && m_packView->isLoaded());
-    m_storeTabs->setVisible(open && !pack);
+    m_storeTabs->hide();
     if (!open) {
         for (StoreCard* card : std::as_const(m_storeCards))
             card->hide();
@@ -1414,9 +1432,28 @@ void HomeScreen::filterStore() {
     }
     syncStoreCardsStatus();
 
+    static const QStringList kTabNames{QStringLiteral("Plantillas"), QStringLiteral("Portadas"), QStringLiteral("Paletas"),
+                                       QStringLiteral("Punteros"), QStringLiteral("Elementos")};
+    QVector<StoreTab> shown;
+    QStringList names;
+    for (int tab = StoreTemplates; tab <= StoreElements; ++tab)
+        if (std::any_of(packs.cbegin(), packs.cend(), [tab](const StorePackInfo& p) { return storeTabOf(p.kind) == tab; })) {
+            shown.append(StoreTab(tab));
+            names.append(kTabNames.at(tab));
+        }
+    if (m_storeShown != shown) {
+        m_storeShown = shown;
+        m_storeTabs->setLabels(names);
+    }
+    if (!shown.isEmpty() && !shown.contains(m_storeTab))
+        m_storeTab = shown.first();
+    if (const int at = int(shown.indexOf(m_storeTab)); at != m_storeTabs->current())
+        m_storeTabs->setCurrent(at, false);
+    m_storeTabs->setVisible(!pack && shown.size() > 1);
+
     const QString needle = m_header ? m_header->searchText().trimmed() : QString();
     for (StoreCard* card : std::as_const(m_storeCards))
-        card->setVisible(!pack && storeTabOf(card->pack().kind) == m_storeTabs->current()
+        card->setVisible(!pack && storeTabOf(card->pack().kind) == m_storeTab
                          && card->displayName().contains(needle, Qt::CaseInsensitive));
 }
 
@@ -1600,8 +1637,6 @@ void HomeScreen::configureEmptyState(int totalVisible) {
         return;
 
     if (m_viewMode == ViewMode::Store) {
-        static const QString kEmpty[] = {QStringLiteral("Aún no hay plantillas"), QStringLiteral("Aún no hay portadas"),
-                                         QStringLiteral("Aún no hay elementos")};
         const auto& store = StoreCatalog::instance();
         const QString needle = m_header->searchText().trimmed();
         if (inStorePack() && m_packFailed)
@@ -1619,7 +1654,7 @@ void HomeScreen::configureEmptyState(int totalVisible) {
         else if (!needle.isEmpty())
             m_emptyState->setContent(QStringLiteral("search"), QStringLiteral("Sin resultados para «%1»").arg(needle), {});
         else
-            m_emptyState->setContent(QStringLiteral("library"), kEmpty[m_storeTabs->current()], {});
+            m_emptyState->setContent(QStringLiteral("library"), QStringLiteral("Aún no hay nada aquí"), {});
         return;
     }
 
@@ -1739,8 +1774,8 @@ void HomeScreen::relayoutGrid() {
         const int h = m_packView->layoutFor(contentWidth);
         m_packView->setGeometry(0, top, contentWidth, h);
         top += h;
-    } else if (m_viewMode == ViewMode::Store && m_storeTabs) {
-        m_storeTabs->setGeometry(0, top, std::min(contentWidth, 720), m_storeTabs->height());
+    } else if (m_viewMode == ViewMode::Store && m_storeTabs && !m_storeTabs->isHidden()) {
+        m_storeTabs->setGeometry(0, top, std::min(contentWidth, 170 * int(m_storeShown.size())), m_storeTabs->height());
         top += m_storeTabs->height() + 20;
     }
     if (m_kindTabs && !m_kindTabs->isHidden()) {

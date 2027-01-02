@@ -3,6 +3,7 @@
 #include "core/CameraTravel.h"
 #include "core/PenLift.h"
 #include "core/Types.h"
+#include "engine/OcrModelDownloader.h"
 #include "engine/InkEngine.h"
 #include "engine/LiveStroke.h"
 #include "engine/NotebookDocument.h"
@@ -302,6 +303,8 @@ public:
     void setFountainFlickEnabled(bool enabled);
     bool smartCalcEnabled() const { return m_smartCalcEnabled; }
     void setSmartCalcEnabled(bool enabled);
+    // Hace `then` si ya puede leer, o si la descarga va en camino. Si falta descargar, pregunta primero.
+    bool whenReaderReady(OcrModelPack pack, const std::function<void()>& then);
     bool formulaAutoEnabled() const { return m_formulaAutoEnabled; }
     void setFormulaAutoEnabled(bool enabled);
     void clearPendingFormula();
@@ -657,6 +660,7 @@ signals:
     void zoomLockChanged(bool locked);
     void zoomBlocked();
     void toastRequested(const QString& message);
+    void readerNeeded(finily::OcrModelPack pack, const std::function<void()>& then); // hay que preguntar antes de descargar
     void pdfLinkJumped(int fromPageIndex, int toPageIndex);
     void inlineTextEditorChanged(bool active, const QRect& screenRect);
     void contentRepainted();
@@ -941,7 +945,6 @@ private:
     };
     bool m_mathOcrBusy = false;
     bool m_pendingMathOcrAfterDownload = false;
-    bool m_smartCalcOcrWarningShown = false; // aviso «falta el modelo» una sola vez por sesión
     QVector<PendingSmartCalc> m_pendingSmartCalcs;
     uint64_t m_latexOcrAltEpoch = 0;
     QHash<QString, QStringList> m_latexOcrAlternatives;

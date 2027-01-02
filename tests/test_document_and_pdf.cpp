@@ -2,7 +2,6 @@
 
 #include "core/Types.h"
 #include "core/Utils.h"
-#include "engine/AudioNotesStore.h"
 #include "engine/DocumentSerializer.h"
 #include "engine/GeometryEngine.h"
 #include "engine/InkEngine.h"
@@ -1926,37 +1925,6 @@ private slots:
         QVERIFY(doc.deletePages({0}, Viewport{}));
         QCOMPARE(doc.pageCount(), 1);
         QVERIFY(doc.page(0).notesSourcePageId.isEmpty());
-    }
-
-    void audioNotesStoreRejectsPathTraversal() {
-        const ScopedTestPaths paths;
-        QTemporaryDir dir;
-        QVERIFY(dir.isValid());
-        const QString outside = dir.filePath(QStringLiteral("escape.finily"));
-        const QString nb = dir.filePath(QStringLiteral("sub/demo.finily"));
-        QVERIFY(QDir().mkpath(QFileInfo(nb).path()));
-        QFile f(outside);
-        QVERIFY(f.open(QIODevice::WriteOnly));
-        QVERIFY(f.write("secret") == 6);
-        f.close();
-
-        AudioRecording bad;
-        bad.id = QStringLiteral("bad1");
-        bad.fileName = QStringLiteral("../escape.finily");
-        QVERIFY(AudioNotesStore::audioFilePath(nb, bad).isEmpty());
-        QVERIFY(!AudioNotesStore::add(nb, bad));
-
-        // También sembrar un manifest malicioso directamente y comprobar que list() y remove() lo ignoran.
-        const QString audioDir = AudioNotesStore::directoryForNotebook(nb);
-        QVERIFY(QDir().mkpath(audioDir));
-        QFile manifest(QDir(audioDir).filePath(QStringLiteral("recordings.json")));
-        QVERIFY(manifest.open(QIODevice::WriteOnly));
-        manifest.write(R"([{"id":"bad1","fileName":"../../escape.finily","title":"x"}])");
-        manifest.close();
-
-        QVERIFY(AudioNotesStore::list(nb).isEmpty());
-        QVERIFY(!AudioNotesStore::remove(nb, QStringLiteral("bad1")));
-        QVERIFY(QFileInfo::exists(outside));
     }
 };
 

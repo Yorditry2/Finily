@@ -15,6 +15,7 @@
      - `DocumentSerializer.{h,cpp}` — Persistencia `.finily` v1–v5, lectura rápida de metadatos y caché de portadas con bloqueo seguro entre hilos.
      - `ElementsLibrary.{h,cpp}` — Elementos: la carpeta `elementos/` del disco (crear, mover, renombrar, eliminar, buscar y dibujar sus piezas).
      - `StickerLibrary.{h,cpp}` — Lee los dibujos vectoriales de un paquete de la Tienda.
+     - `StoreContent.{h,cpp}` — Paletas, portadas y punteros que llegan de la Tienda.
      - `StoreCatalog.{h,cpp}` — Catálogo y descargas. Un paquete de Elementos se trae al abrirlo (`openPack`), se guarda en `store/vistos` comprobado por SHA-256 y de ahí pasan a Elementos las piezas elegidas (`addPieces`) o todas (`downloadPack`). La página es `src/ui/home/StorePackView`.
      - `UpdateManager.{h,cpp}` — Verificación HTTPS restringida a orígenes confiables, comparación SemVer y descarga verificada por SHA-256.
    - `src/ui/` (Qt Widgets):

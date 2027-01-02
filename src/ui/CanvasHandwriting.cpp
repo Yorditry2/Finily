@@ -279,22 +279,17 @@ void CanvasWidget::runHandwritingBeautify(const QSet<QString>& ids, bool isAuto)
     if (!ocr.isRuntimeAvailable(&rtErr)) {
         if (!m_hwOcrUnavailableNotified) {
             m_hwOcrUnavailableNotified = true;
-            emit toastRequested(QStringLiteral("Motor de fuentes no disponible: puliendo tus trazos"));
+            emit toastRequested(tr("Este equipo no puede leer tu letra: solo se pulen los trazos"));
         }
         applyPolish();
         return;
     }
 
     if (!ocr.isModelReady()) {
-        auto& downloader = OcrModelDownloader::instance();
-        if (!isAuto)
-            m_pendingHwManualIds = ids;
-        if (!downloader.isDownloading(OcrModelPack::TextLatin))
-            downloader.ensureModelDownloaded(OcrModelPack::TextLatin);
-        else if (!isAuto)
-            emit toastRequested(QStringLiteral("Descargando motor de letra bonita…"));
         if (isAuto)
             applyPolish();
+        else
+            whenReaderReady(OcrModelPack::TextLatin, [this, ids] { m_pendingHwManualIds = ids; });
         return;
     }
 
@@ -762,23 +757,16 @@ void CanvasWidget::runFormulaToLatex(const QSet<QString>& ids, bool isAuto) {
         return;
     }
 
-    QString err;
     auto& ocr = MathOcrEngine::instance();
-    if (!ocr.isRuntimeAvailable(&err)) {
-        if (!isAuto)
-            emit toastRequested(QStringLiteral("Falta runtime ONNX: ") + err);
-        return;
-    }
-    if (!ocr.isModelReady()) {
-        if (!isAuto)
-            m_pendingFormulaIds = ids;
-        m_pendingMathOcrAfterDownload = !isAuto;
-        auto& downloader = OcrModelDownloader::instance();
-        if (downloader.isDownloading(OcrModelPack::Math)) {
-            if (!isAuto)
-                emit toastRequested(QStringLiteral("Descargando modelo matemático…"));
-        } else {
-            downloader.ensureModelDownloaded(OcrModelPack::Math);
+    if (!ocr.isRuntimeAvailable() || !ocr.isModelReady()) {
+        if (!isAuto) {
+            whenReaderReady(OcrModelPack::Math, [this, ids] {
+                m_pendingFormulaIds = ids;
+                m_pendingMathOcrAfterDownload = true;
+            });
+        } else if (!OcrModelDownloader::instance().isDownloading(OcrModelPack::Math)) {
+            setFormulaAutoEnabled(false); // quedó encendido de otra vez y el lector ya no está
+            whenReaderReady(OcrModelPack::Math, [this] { setFormulaAutoEnabled(true); });
         }
         return;
     }
@@ -1179,22 +1167,10 @@ void CanvasWidget::runSmartCalcIfEquals() {
             << "lineHeight" << group.lineHeight;
 
     auto& ocr = MathOcrEngine::instance();
-    QString err;
-    if (!ocr.isRuntimeAvailable(&err)) {
-        qInfo() << "SmartCalc: runtime ONNX no disponible:" << err;
-        if (!m_smartCalcOcrWarningShown) {
-            m_smartCalcOcrWarningShown = true;
-            emit toastRequested(QStringLiteral("Calculadora: falta runtime ONNX: ") + err);
-        }
-        return;
-    }
-    if (!ocr.isModelReady()) {
-        auto& downloader = OcrModelDownloader::instance();
-        if (!downloader.isDownloading(OcrModelPack::Math)) {
-            downloader.ensureModelDownloaded(OcrModelPack::Math);
-        } else if (!m_smartCalcOcrWarningShown) {
-            m_smartCalcOcrWarningShown = true;
-            emit toastRequested(QStringLiteral("Descargando modelo matemático para la calculadora…"));
+    if (!ocr.isRuntimeAvailable() || !ocr.isModelReady()) {
+        if (!OcrModelDownloader::instance().isDownloading(OcrModelPack::Math)) {
+            setSmartCalcEnabled(false);
+            whenReaderReady(OcrModelPack::Math, [this] { setSmartCalcEnabled(true); });
         }
         return;
     }

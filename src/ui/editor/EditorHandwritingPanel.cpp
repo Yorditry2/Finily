@@ -75,16 +75,18 @@ void EditorHandwritingPanel::syncFromCanvas() {
 }
 
 void EditorHandwritingPanel::setConfig(const HandwritingBeautifyConfig& next) {
-    m_config = next;
-    if (m_canvas)
-        m_canvas->setHandwritingConfig(next);
-    if (next.autoEnabled && next.mode == HandwritingMode::Font
-        && m_runtimeAvailable && !m_modelReady && !m_downloading) {
-        OcrModelDownloader::instance().ensureModelDownloaded(OcrModelPack::TextLatin);
-        m_downloading = true;
-    }
-    updateLayout();
-    update();
+    const auto apply = [this, next] {
+        m_config = next;
+        if (m_canvas)
+            m_canvas->setHandwritingConfig(next);
+        updateLayout();
+        update();
+    };
+    const bool reads = next.autoEnabled && next.mode == HandwritingMode::Font;
+    if (!reads || (m_config.autoEnabled && m_config.mode == HandwritingMode::Font) || !m_canvas)
+        apply();
+    else if (!m_canvas->whenReaderReady(OcrModelPack::TextLatin, apply))
+        syncFromCanvas(); // por ahora no cambia
 }
 
 void EditorHandwritingPanel::updateLayout() {
@@ -278,11 +280,11 @@ void EditorHandwritingPanel::paintEvent(QPaintEvent* event) {
         if (!m_modelReady || !m_runtimeAvailable) {
             QString note;
             if (!m_runtimeAvailable)
-                note = tr("Sin runtime ONNX: se pulirán tus trazos.");
+                note = tr("Este equipo no puede leer tu letra.");
             else if (m_downloading)
-                note = tr("Descargando motor de letra bonita…");
+                note = tr("Descargando el lector de letra…");
             else
-                note = tr("Se descarga una vez (7,5 MB) al activarlo.");
+                note = tr("Se descarga una sola vez.");
             const qreal noteY = m_config.followWriting ? followRowRect().bottom() + 4.0 : lineRowRect().bottom() + 4.0;
             p.setFont(editorFont(11.5, QFont::Medium));
             p.setPen(m_pal.text2);

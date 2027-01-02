@@ -49,6 +49,7 @@ class SegControl : public SheetPiece {
     Q_OBJECT
 public:
     explicit SegControl(const QStringList& labels, QWidget* parent = nullptr);
+    void setLabels(const QStringList& labels);
     void setCurrent(int index, bool animated = true);
     int current() const { return m_current; }
     void setActive(bool on); // apagado: se ve tenue y no responde

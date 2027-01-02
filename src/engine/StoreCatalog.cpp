@@ -20,6 +20,7 @@
 #include <QTemporaryDir>
 
 #include <algorithm>
+#include <array>
 #include <numeric>
 
 namespace finily {
@@ -32,6 +33,17 @@ constexpr int kCatalogTimeoutMs = 15000;
 constexpr int kPackTimeoutMs = 30000; // sin que llegue nada; lento pero avanzando no se corta
 
 constexpr QLatin1String kIncluded("incluido-");
+constexpr qsizetype kMaxThumbBytes = 64 * 1024;
+
+// El nombre de cada tipo en el catálogo, en el orden de StorePackKind.
+constexpr std::array kKindNames{"template", "drawings", "covers", "palettes", "pointers"};
+
+std::optional<StorePackKind> kindFromName(const QString& name) {
+    for (size_t i = 0; i < kKindNames.size(); ++i)
+        if (name == QLatin1String(kKindNames[i]))
+            return StorePackKind(i);
+    return std::nullopt;
+}
 
 QString openedPath(const QString& packId) {
     return StoreCatalog::storeDir() + QStringLiteral("/vistos/") + packId + QStringLiteral(".json");
@@ -76,7 +88,7 @@ bool saveInstalledPacks(const QVector<InstalledStorePack>& list) {
     for (const InstalledStorePack& p : list) {
         QJsonObject o;
         o[QStringLiteral("id")] = p.id;
-        o[QStringLiteral("kind")] = p.kind == StorePackKind::Drawings ? QStringLiteral("drawings") : QStringLiteral("template");
+        o[QStringLiteral("kind")] = QString::fromLatin1(kKindNames[size_t(p.kind)]);
         o[QStringLiteral("courseId")] = p.courseId;
         o[QStringLiteral("fileName")] = p.fileName;
         o[QStringLiteral("templateId")] = p.templateId;
@@ -201,13 +213,8 @@ std::optional<QVector<StorePackInfo>> parseStoreCatalogJson(const QByteArray& by
         const QString id = o.value(QLatin1String("id")).toString().trimmed();
         if (!isSafeStorePackId(id) || seenIds.contains(id))
             return std::nullopt;
-        const QString kindStr = o.value(QLatin1String("kind")).toString().trimmed();
-        StorePackKind kind;
-        if (kindStr == QLatin1String("template"))
-            kind = StorePackKind::Template;
-        else if (kindStr == QLatin1String("drawings"))
-            kind = StorePackKind::Drawings;
-        else
+        const auto kind = kindFromName(o.value(QLatin1String("kind")).toString().trimmed());
+        if (!kind)
             continue; // de una versión más nueva: lo demás se sigue viendo
 
         const QString category = o.value(QLatin1String("category")).toString().trimmed();
@@ -230,13 +237,16 @@ std::optional<QVector<StorePackInfo>> parseStoreCatalogJson(const QByteArray& by
 
         StorePackInfo info;
         info.id = id;
-        info.kind = kind;
+        info.kind = *kind;
         info.category = category;
         info.courseId = o.value(QLatin1String("courseId")).toString().trimmed();
         info.name = name;
         info.subtitle = o.value(QLatin1String("subtitle")).toString().trimmed();
         info.itemCount = std::max(0, o.value(QLatin1String("itemCount")).toInt(0));
         info.preview = o.value(QLatin1String("preview")).toString().trimmed();
+        info.thumb = QByteArray::fromBase64(o.value(QLatin1String("thumb")).toString().toLatin1());
+        if (info.thumb.size() > kMaxThumbBytes)
+            info.thumb.clear();
         info.asset = asset;
         info.url = url;
         info.sizeBytes = sizeBytes;
@@ -285,9 +295,10 @@ QVector<InstalledStorePack> StoreCatalog::loadInstalledPacks() {
             continue;
         InstalledStorePack p;
         p.id = id;
-        p.kind = o.value(QLatin1String("kind")).toString() == QLatin1String("drawings")
-            ? StorePackKind::Drawings
-            : StorePackKind::Template;
+        const auto kind = kindFromName(o.value(QLatin1String("kind")).toString());
+        if (!kind)
+            continue;
+        p.kind = *kind;
         p.courseId = o.value(QLatin1String("courseId")).toString().trimmed();
         p.fileName = o.value(QLatin1String("fileName")).toString().trimmed();
         p.templateId = o.value(QLatin1String("templateId")).toInt(0);
@@ -329,6 +340,21 @@ bool StoreCatalog::installVerifiedPackFile(const StorePackInfo& pack, const QStr
     entry.kind = pack.kind;
     entry.courseId = pack.courseId;
     entry.sha256 = pack.sha256;
+
+    if (pack.kind != StorePackKind::Template) {
+        QFile in(filePath);
+        if (!in.open(QIODevice::ReadOnly) || !installStoreContent(pack.kind, pack.id, in.readAll())) {
+            if (errorOut) *errorOut = QStringLiteral("El paquete no es válido.");
+            return false;
+        }
+        installed.append(entry);
+        if (!saveInstalledPacks(installed)) {
+            removeStoreContent(pack.kind, pack.id);
+            if (errorOut) *errorOut = QStringLiteral("No se pudo actualizar el índice de la Tienda.");
+            return false;
+        }
+        return true;
+    }
 
     QTemporaryDir tempDir;
     if (!tempDir.isValid()) {
@@ -376,6 +402,7 @@ bool StoreCatalog::removeInstalledPack(const QString& packId, QString* errorOut)
     if (removed.templateId >= kUserTemplateBase) {
         removeUserTemplate(BackgroundTemplate(removed.templateId));
     }
+    removeStoreContent(removed.kind, removed.id);
     return true;
 }
 

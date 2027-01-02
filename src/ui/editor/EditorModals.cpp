@@ -20,6 +20,9 @@
 #include "ui/editor/EditorColorPopover.h"
 #include "ui/home/SheetWidgets.h"
 
+#include <QCoreApplication>
+#include <QDesktopServices>
+#include <QUrl>
 #include <QApplication>
 #include <QFileInfo>
 #include <QInputDevice>
@@ -1030,6 +1033,14 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
         rows.last().on = true;
         return rows;
     }
+    if (m_button == QLatin1String("acerca")) {
+        rows.append({Row::Info, {}, tr("Versión"), QCoreApplication::applicationVersion()});
+        rows.append(Row{Row::Gap});
+        rows.append({Row::Action, QStringLiteral("webIssues"), tr("Reportar un problema")});
+        rows.append({Row::Action, QStringLiteral("webPrivacy"), tr("Privacidad")});
+        rows.append({Row::Action, QStringLiteral("webCode"), tr("Código y licencias")});
+        return rows;
+    }
     if (m_button == QLatin1String("otros")) {
         static constexpr const char* kFixed[][2] = {
             {"Lápices de la barra", "1 · 2 · 3"}, {"Deshacer y rehacer", "Ctrl+Z · Ctrl+Y"}, {"Copiar y pegar", "Ctrl+C · Ctrl+V"}, {"Agrupar", "Ctrl G"},
@@ -1415,9 +1426,10 @@ QVector<EditorFormRow> EditorSettingsModal::sectionRows() const {
         if (calculatorInstalled())
             pick(QStringLiteral("calcFormat"), QStringLiteral("Resultados de la calculadora"), {QStringLiteral("0.75"), QStringLiteral("3/4")},
                  readAppSetting(QStringLiteral("ink/smartCalcFraction"), false).toBool());
-        rows.append(Row{Row::Gap});
-        rows.append({Row::Action, QStringLiteral("welcome"), QStringLiteral("Ver bienvenida")});
+        gap();
+        link(QStringLiteral("acerca"), tr("Acerca de Finily"));
 #ifdef Q_OS_ANDROID
+        rows.append(Row{Row::Gap});
         rows.append({Row::Action, QStringLiteral("recover"), QStringLiteral("Recuperar mis cuadernos")});
         note(QStringLiteral("Si reinstalaste Finily y no los ves. Se abrirá tu carpeta: toca «Usar esta carpeta»."));
 #endif
@@ -1462,14 +1474,18 @@ void EditorSettingsModal::rebuild(bool keepScroll) {
         name = QStringLiteral("Dónde se ve");
     else if (m_button == QLatin1String("otros"))
         name = QStringLiteral("Otros atajos");
+    else if (m_button == QLatin1String("acerca"))
+        name = tr("Acerca de Finily");
     setSheetTitle(name);
     m_form->setRows(sectionRows(), keepScroll);
 }
 
 void EditorSettingsModal::onTapped(const QString& id) {
-    if (id == QLatin1String("welcome")) {
-        closeSheet();
-        emit welcomeRequested();
+    if (id.startsWith(QLatin1String("web"))) {
+        const QString site = QStringLiteral("https://github.com/Yorditry2/Finily");
+        QDesktopServices::openUrl(QUrl(id == QLatin1String("webIssues")    ? site + QStringLiteral("/issues")
+                                       : id == QLatin1String("webPrivacy") ? site + QStringLiteral("/blob/main/PRIVACY.md")
+                                                                           : site));
     } else if (id == QLatin1String("recover")) {
         closeSheet();
         emit recoverRequested();
@@ -1531,7 +1547,7 @@ void EditorSettingsModal::onTapped(const QString& id) {
         m_captureTool = m_captureTool == tool ? -1 : tool;
         setFocus();
         rebuild();
-    } else if (static constexpr const char* kPages[] = {"papel", "hoja", "editar", "donde", "otros"};
+    } else if (static constexpr const char* kPages[] = {"papel", "hoja", "editar", "donde", "otros", "acerca"};
                std::find(std::begin(kPages), std::end(kPages), id) != std::end(kPages)) {
         m_captureTool = -1;
         m_button = id;

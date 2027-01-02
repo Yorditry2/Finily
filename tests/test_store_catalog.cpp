@@ -6,6 +6,7 @@
 #include "engine/StoreCatalog.h"
 #include "engine/UserTemplates.h"
 
+#include <QBuffer>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
@@ -244,6 +245,66 @@ private slots:
             QVERIFY(store.isInstalled(pack.id));
             QCOMPARE(elements::list(folder).items.size(), pack.itemCount);
         }
+    }
+
+    // Paletas, portadas y punteros: entran, se ven, una versión mala no borra la buena y se van al quitarlos.
+    void palettesCoversAndPointersArrive() {
+        QDir(StoreCatalog::storeDir()).removeRecursively();
+        QDir(pointersDir()).removeRecursively();
+        QTemporaryDir dir;
+        const auto install = [&](const char* id, StorePackKind kind, const QByteArray& json) {
+            const QString path = dir.filePath(QStringLiteral("p.json"));
+            QFile file(path);
+            if (!file.open(QIODevice::WriteOnly) || file.write(json) != json.size())
+                return false;
+            file.close();
+            StorePackInfo pack;
+            pack.id = QString::fromLatin1(id);
+            pack.kind = kind;
+            pack.asset = pack.id + QStringLiteral(".json");
+            pack.sizeBytes = json.size();
+            pack.sha256 = sha256OfFile(path);
+            return StoreCatalog::installVerifiedPackFile(pack, path);
+        };
+        const auto png = [](int w, int h, const QColor& c) {
+            QImage image(w, h, QImage::Format_ARGB32);
+            image.fill(c);
+            QByteArray bytes;
+            QBuffer buffer(&bytes);
+            buffer.open(QIODevice::WriteOnly);
+            image.save(&buffer, "PNG");
+            return bytes.toBase64();
+        };
+
+        QVERIFY(install("colores", StorePackKind::Palettes,
+                        R"({"palettes":[{"name":"Mar","colors":["#001122","#112233","#223344","#334455","#445566"],"for":"dark"}]})"));
+        QCOMPARE(storePalettes().size(), 1);
+        QCOMPARE(storePalettes().first().name, QStringLiteral("Mar"));
+        QCOMPARE(storePalettes().first().use, StorePalette::DarkPaper);
+        QVERIFY(!install("colores", StorePackKind::Palettes, R"({"palettes":[{"name":"Mar","colors":["#001122","nada"]}]})"));
+        QCOMPARE(storePalettes().size(), 1);
+
+        QVERIFY(install("tapas", StorePackKind::Covers, QByteArray(R"({"covers":[{"name":"Roja","image":"AQUI"}]})").replace("AQUI", png(300, 400, Qt::red))));
+        QCOMPARE(storeCovers().size(), 1);
+        const QString cover = storeCovers().first().id;
+        QVERIFY(isStoreCover(cover));
+        QCOMPARE(storeCoverImage(cover).pixelColor(5, 5), QColor(Qt::red));
+        QVERIFY(!install("otras", StorePackKind::Covers, R"({"covers":[{"name":"Mala","image":"bm8gZXMgdW5hIGltYWdlbg=="}]})"));
+
+        const QByteArray pointers = QByteArray(R"({"pointers":[{"name":"Flecha","tip":[0.5,0],"image":"AQUI"}]})").replace("AQUI", png(64, 64, Qt::blue));
+        const auto files = [] { return QDir(pointersDir()).entryList({QStringLiteral("*.png")}, QDir::Files).size(); };
+        QVERIFY(install("flechas", StorePackKind::Pointers, pointers));
+        QCOMPARE(files(), 1);
+        QVERIFY(install("flechas", StorePackKind::Pointers, pointers)); // otra vez no duplica
+        QCOMPARE(files(), 1);
+        QVERIFY(!install("flechas", StorePackKind::Pointers, R"({"pointers":[{"name":"Flecha","image":"x"}]})"));
+        QCOMPARE(files(), 1);
+
+        for (const char* id : {"colores", "tapas", "flechas"})
+            QVERIFY(StoreCatalog::removeInstalledPack(QString::fromLatin1(id)));
+        QVERIFY(storePalettes().isEmpty() && storeCovers().isEmpty());
+        QCOMPARE(files(), 0);
+        QVERIFY(!storeCoverImage(cover).isNull()); // los cuadernos que la usan la conservan
     }
 };
 

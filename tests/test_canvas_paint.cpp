@@ -3,10 +3,8 @@
 #include "core/ShapeProtocols.h"
 #include "core/UsageRank.h"
 
-#include "engine/AudioNotesStore.h"
 #include "engine/GeometryEngine.h"
 #include "engine/NotebookDocument.h"
-#include "platform/AudioSession.h"
 #include "ui/home/HomePhoto.h"
 #include "ui/home/HomeTheme.h"
 #include "ui/AudienceView.h"
@@ -24,7 +22,6 @@
 #include "ui/home/NewNotebookSheet.h"
 #include "ui/home/NewFolderSheet.h"
 #include "ui/home/NotebookCards.h"
-#include "ui/editor/EditorAudioPanel.h"
 #include "ui/editor/EditorChrome.h"
 #include "ui/editor/EditorColorPopover.h"
 #include "engine/PdfPageCache.h"
@@ -3657,32 +3654,56 @@ private slots:
         for (const char* key : {"palettes/removed", "palettes/custom"})
             removeAppSetting(QString::fromLatin1(key));
         EditorColorPopover picker;
-        picker.setPaletteMode(true, {Qt::black, Qt::blue, Qt::red, Qt::green, Qt::white});
+        const QVector<QColor> mine{Qt::black, Qt::blue, Qt::red, Qt::green, Qt::white};
+        picker.setPaletteMode(true, mine);
         auto* tabs = picker.findChild<EditorSegControl*>();
         emit tabs->currentIndexChanged(2);
         picker.show();
-        const int height = picker.height();
+        auto* list = picker.findChild<EditorScrollView*>();
+        const qreal height = list->contentHeight();
+        const int shown = picker.height();
         QSignalSpy chosen(&picker, &EditorColorPopover::paletteChosen);
         std::function<void()> undo;
         connect(&picker, &EditorColorPopover::paletteRemoved, &picker, [&](const QString& name, const std::function<void()>& back) {
-            QCOMPARE(name, QStringLiteral("Pizarra"));
+            QCOMPARE(name, QStringLiteral("Papel crema"));
             undo = back;
         });
-        const QPoint second(60, 52 + 46 + 23), cross(8 + 170, second.y());
-        QTest::mouseMove(&picker, cross);
-        QTest::mouseClick(&picker, Qt::LeftButton, {}, cross);
+        const QPoint second(60, 2 * 46 + 23), cross(170, second.y());
+        QTest::mouseMove(list, cross);
+        QTest::mouseClick(list, Qt::LeftButton, {}, cross);
         QCOMPARE(chosen.count(), 0);
         QVERIFY(undo);
-        QCOMPARE(picker.height(), height - 46);
-        QCOMPARE(readAppSetting(QStringLiteral("palettes/removed")).toStringList(), QStringList{QStringLiteral("Pizarra")});
+        QCOMPARE(list->contentHeight(), height - 46);
+        QCOMPARE(picker.height(), shown); // hay más de las que caben: se deslizan
+        QCOMPARE(readAppSetting(QStringLiteral("palettes/removed")).toStringList(), QStringList{QStringLiteral("Papel crema")});
         undo();
-        QCOMPARE(picker.height(), height);
-        QTest::mouseClick(&picker, Qt::RightButton, {}, second);
-        QCOMPARE(picker.height(), height - 46);
-        QTest::mouseClick(&picker, Qt::LeftButton, {}, second); // ahí está ahora Pastel
+        QCOMPARE(list->contentHeight(), height);
+        QTest::mouseClick(list, Qt::RightButton, {}, second);
+        QCOMPARE(list->contentHeight(), height - 46);
+        QTest::mouseClick(list, Qt::LeftButton, {}, second); // ahí está ahora Vivos
         QCOMPARE(chosen.count(), 1);
-        QCOMPARE(chosen.first().first().value<QVector<QColor>>().first(), QColor("#F87171"));
-        removeAppSetting(QStringLiteral("palettes/removed"));
+        QCOMPARE(chosen.first().first().value<QVector<QColor>>().first(), QColor("#111827"));
+        // En papel oscuro van primero las suyas; el resaltador solo tiene las de resaltar.
+        const auto first = [&](StorePalette::Use use) {
+            picker.setPaletteMode(true, mine, use);
+            QTest::mouseClick(list, Qt::LeftButton, {}, QPoint(60, 46 + 23)); // la primera es «Guardar»
+            return chosen.last().first().value<QVector<QColor>>().first();
+        };
+        QCOMPARE(first(StorePalette::DarkPaper), QColor("#FFFFFF"));
+        QCOMPARE(first(StorePalette::Highlighter), QColor("#FACC15"));
+        QVERIFY(list->contentHeight() < height / 2);
+        // Se guardan varias propias; la que ya está no se ofrece guardar otra vez.
+        for (int n = 1; n <= 2; ++n) {
+            QVector<QColor> own = mine;
+            own[0] = QColor(10 * n, 20, 30);
+            picker.setPaletteMode(true, own, StorePalette::Highlighter);
+            const qreal before = list->contentHeight();
+            QTest::mouseClick(list, Qt::LeftButton, {}, QPoint(60, 23));
+            QCOMPARE(readAppSetting(QStringLiteral("palettes/custom")).toStringList().size(), 5 * n);
+            QCOMPARE(list->contentHeight(), before); // entra la paleta y se va «Guardar»
+        }
+        for (const char* key : {"palettes/removed", "palettes/custom"})
+            removeAppSetting(QString::fromLatin1(key));
     }
 
     // Tocar el color en uso lo cambia en su sitio: la barra sigue con cinco.
@@ -4774,6 +4795,7 @@ private slots:
         c.setFormulaAutoEnabled(true);
         HandwritingBeautifyConfig hw = c.handwritingConfig();
         hw.autoEnabled = false;
+        hw.mode = HandwritingMode::PolishStrokes; // no descarga nada
         c.setHandwritingConfig(hw);
         window.show();
 
@@ -4809,6 +4831,15 @@ private slots:
         // 4) Single left click toggles Letra bonita OFF.
         QTest::mouseClick(options, Qt::LeftButton, {}, hwPos());
         QVERIFY(!c.handwritingConfig().autoEnabled);
+
+        // 5) Si hace falta descargar un lector, primero se pregunta: ni se enciende ni baja nada solo.
+        hw = c.handwritingConfig();
+        hw.mode = HandwritingMode::Font;
+        c.setHandwritingConfig(hw);
+        QTest::mouseClick(options, Qt::LeftButton, {}, hwPos());
+        QTest::mouseClick(options, Qt::LeftButton, {}, options->itemRect(QStringLiteral("formulaAuto")).center() - options->pos());
+        QVERIFY(!c.handwritingConfig().autoEnabled && !c.formulaAutoEnabled());
+        QVERIFY(!OcrModelDownloader::instance().isDownloading());
     }
 
     void editingMidWordOrFormulaPreservesPendingAutoInk() {
@@ -5462,84 +5493,6 @@ private slots:
         QCOMPARE(tri.vertices[0], moved);
         QCOMPARE(tri.vertices[1], origV1);
         QCOMPARE(tri.vertices[2], origV2);
-    }
-
-    void audioNotesStorePersistsManifestAndDriveMetadata() {
-        const ScopedTestPaths paths;
-        QTemporaryDir dir;
-        QVERIFY(dir.isValid());
-        const QString nbPath = dir.filePath(QStringLiteral("apuntes.finily"));
-        const QString recPath = AudioNotesStore::nextRecordingFilePath(nbPath, QStringLiteral("m4a"));
-        QFile f(recPath);
-        QVERIFY(f.open(QIODevice::WriteOnly));
-        f.write("dummy-audio-data-0123456789abcdef0123456789abcdef0123456789abcdef");
-        f.close();
-
-        AudioRecording rec;
-        rec.id = QStringLiteral("aud_1");
-        rec.fileName = QFileInfo(recPath).fileName();
-        rec.title = QStringLiteral("Clase Física");
-        rec.createdIso = QStringLiteral("2026-12-27T15:10:00");
-        rec.durationMs = 125000;
-        rec.startPage = 2;
-        rec.marks.append({15000, 3, QStringLiteral("str_9")});
-        rec.cloudProvider = QStringLiteral("google_drive");
-        rec.cloudRemoteId = QStringLiteral("drv_123");
-        rec.cloudSyncedIso = QStringLiteral("2026-12-27T15:15:00");
-
-        QVERIFY(AudioNotesStore::add(nbPath, rec));
-        const auto listed = AudioNotesStore::list(nbPath);
-        QCOMPARE(listed.size(), 1);
-        QCOMPARE(listed[0].id, QStringLiteral("aud_1"));
-        QCOMPARE(listed[0].title, QStringLiteral("Clase Física"));
-        QCOMPARE(listed[0].cloudProvider, QStringLiteral("google_drive"));
-        QCOMPARE(listed[0].cloudRemoteId, QStringLiteral("drv_123"));
-        QCOMPARE(listed[0].marks.size(), 1);
-        QCOMPARE(listed[0].marks[0].pageIndex, 3);
-        QCOMPARE(listed[0].marks[0].strokeId, QStringLiteral("str_9"));
-        QCOMPARE(AudioNotesStore::formatDuration(125000), QStringLiteral("02:05"));
-
-        QVERIFY(AudioNotesStore::rename(nbPath, QStringLiteral("aud_1"), QStringLiteral("Cinemática")));
-        QCOMPARE(AudioNotesStore::list(nbPath)[0].title, QStringLiteral("Cinemática"));
-
-        QVERIFY(AudioNotesStore::remove(nbPath, QStringLiteral("aud_1")));
-        QVERIFY(AudioNotesStore::list(nbPath).isEmpty());
-        QVERIFY(!QFileInfo::exists(recPath));
-    }
-
-    void audioPopoverShowsRecordingsAndLiveTheme() {
-        const ScopedTestPaths paths;
-        QTemporaryDir dir;
-        QVERIFY(dir.isValid());
-        const QString nbPath = dir.filePath(QStringLiteral("clase.finily"));
-        const QString recPath = AudioNotesStore::nextRecordingFilePath(nbPath, QStringLiteral("m4a"));
-        QFile f(recPath);
-        QVERIFY(f.open(QIODevice::WriteOnly));
-        f.write("dummy-audio-data-0123456789abcdef0123456789abcdef0123456789abcdef");
-        f.close();
-
-        AudioRecording rec;
-        rec.id = QStringLiteral("aud_pop");
-        rec.fileName = QFileInfo(recPath).fileName();
-        rec.title = QStringLiteral("Álgebra I");
-        rec.createdIso = QStringLiteral("2026-12-27T16:00:00");
-        rec.durationMs = 64000;
-        rec.startPage = 0;
-        QVERIFY(AudioNotesStore::add(nbPath, rec));
-
-        AudioSession session;
-        EditorAudioPopover pop(&session);
-        EditorAudioPill pill(&session);
-        pop.setNotebookContext(nbPath, 0);
-        pill.syncFromSession();
-        QVERIFY(!pill.isVisible());
-
-        pop.applyEditorTheme(false);
-        const QPixmap light = pop.grab();
-        QVERIFY(!light.isNull());
-        pop.applyEditorTheme(true);
-        const QPixmap dark = pop.grab();
-        QVERIFY(!dark.isNull());
     }
 
     void tabletPresentationModeAndVisiblePenCursor() {

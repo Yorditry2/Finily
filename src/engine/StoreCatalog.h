@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/ElementsLibrary.h"
+#include "engine/StoreContent.h"
 
 #include <QHash>
 #include <QObject>
@@ -21,6 +22,9 @@ namespace finily {
 enum class StorePackKind {
     Template = 0,
     Drawings = 1,
+    Covers = 2,
+    Palettes = 3,
+    Pointers = 4,
 };
 
 struct StorePackInfo {
@@ -32,6 +36,7 @@ struct StorePackInfo {
     QString subtitle;
     int itemCount = 0;
     QString preview;
+    QByteArray thumb; // su muestra para la tarjeta, una imagen pequeña
     QString asset;
     QString url;
     qint64 sizeBytes = 0;
@@ -54,7 +59,7 @@ bool isSafeStorePackId(const QString& id);
 std::optional<QVector<StorePackInfo>> parseStoreCatalogJson(const QByteArray& bytes);
 QString formatStoreSize(qint64 bytes);
 
-// Catálogo remoto ligero de la Tienda conectado a GitHub Releases (tienda-v1) con verificación HTTPS + SHA-256.
+// Catálogo remoto ligero de la Tienda conectado a GitHub Releases (tienda-v2) con verificación HTTPS + SHA-256.
 class StoreCatalog final : public QObject {
     Q_OBJECT
 

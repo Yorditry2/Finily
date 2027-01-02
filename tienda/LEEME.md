@@ -34,3 +34,17 @@ gh release upload tienda-v1 --repo Yorditry2/Finily --clobber \
   tienda/dibujos/*.json \
   tienda/plantillas/*.svg
 ```
+
+## Tipos de paquete (`kind`) desde la 0.8.0
+
+Cada entrada de `catalog.json` puede llevar `thumb`: una imagen pequeña en base64 (64 KB como mucho) para su tarjeta. `name` de cada pieza: 24 letras como mucho. Si una pieza no es válida, no se instala nada.
+
+| `kind` | Archivo | Contenido |
+|---|---|---|
+| `template` | SVG | una plantilla de hoja |
+| `drawings` | JSON | dibujos para Elementos |
+| `palettes` | JSON | `{"palettes":[{"name":"Mar","colors":["#0C4A6E", … cinco],"for":"light"}]}`; `for`: `light`, `dark` o `highlighter` |
+| `covers` | JSON | `{"covers":[{"name":"Roja","image":"<base64>"}]}`; proporción A4, se guarda a 630×891 |
+| `pointers` | JSON | `{"pointers":[{"name":"Flecha","tip":[0.5,0],"image":"<base64>"}]}`; `tip`: la punta, de 0 a 1; se guarda a 128×128 |
+
+Imágenes: PNG, JPG o WebP. Quitar un paquete de portadas no toca los cuadernos que ya las usan.

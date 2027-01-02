@@ -57,6 +57,7 @@ private:
     void applyPaperColor(const QColor& color);
     void selectBaseFormat(int baseIndex);
     void rebuildOwnTemplates();
+    void syncCoverTiles();
     void addOwnTemplate();
     void selectOwnTemplate(BackgroundTemplate tpl);
     void removeOwnTemplate(BackgroundTemplate tpl);
@@ -78,6 +79,7 @@ private:
     QWidget* m_gallery = nullptr;
     GalleryHeader* m_galleryHead = nullptr;
     FormGroup* m_galleryRow = nullptr;
+    QGridLayout* m_coverGrid = nullptr;
     QVector<GalleryTile*> m_coverTiles;
     QWidget* m_tplGallery = nullptr;
     GalleryHeader* m_tplGalleryHead = nullptr;

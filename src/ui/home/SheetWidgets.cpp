@@ -134,6 +134,11 @@ SegControl::SegControl(const QStringList& labels, QWidget* parent)
     m_prev = m_current = 0;
 }
 
+void SegControl::setLabels(const QStringList& labels) {
+    m_labels = labels;
+    update();
+}
+
 void SegControl::setCurrent(int index, bool animated) {
     if (index != m_current)
         slideTo(m_current, index, animated);
