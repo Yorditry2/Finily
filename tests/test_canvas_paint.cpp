@@ -3757,6 +3757,8 @@ private slots:
         } seen;
         const auto restore = qScopeGuard([] { EditorBar::setFixed(false); });
         EditorBar::setFixed(false);
+        bar.setDockMode(ToolbarDockMode::Left); // otra prueba pudo dejarlas en otro borde
+        bar.setOptionsMode(ToolbarDockMode::Float);
         bar.openSettingsModal();
         auto* settings = bar.findChild<EditorSettingsModal*>();
         QVERIFY(settings);
@@ -3766,8 +3768,7 @@ private slots:
             seen.painted = {};
             EditorBar::setFixed(fixed);
             emit settings->barsChanged();
-            QTest::qWait(50);
-            QVERIFY(seen.painted.contains(QPoint(4, 780))); // la esquina, lejos de las dos barras
+            QTRY_VERIFY(seen.painted.contains(QPoint(4, 780))); // la esquina, lejos de las dos barras
         }
     }
 
