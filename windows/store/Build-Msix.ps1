@@ -4,7 +4,8 @@
 param(
     [string]$Name = 'Finily.Prueba',
     [string]$Publisher = 'CN=Prueba',
-    [string]$PublisherName = 'Prueba'
+    [string]$PublisherName = 'Prueba',
+    [string]$Stage = 'installer-files'
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..\..").Path
@@ -17,7 +18,7 @@ $kit = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\make
 if (-not $kit) { throw 'Falta el Windows SDK (makeappx.exe)' }
 
 Remove-Item -Recurse -Force $files -ErrorAction SilentlyContinue
-Copy-Item -Recurse (Join-Path $build 'installer-files') $files
+Copy-Item -Recurse (Join-Path $build $Stage) $files
 Copy-Item -Recurse (Join-Path $PSScriptRoot 'Assets') $files
 
 $manifest = Get-Content -Raw -Encoding UTF8 (Join-Path $PSScriptRoot 'AppxManifest.xml')

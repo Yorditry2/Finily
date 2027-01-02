@@ -18,6 +18,7 @@
 #include <QWindow>
 
 #include <algorithm>
+#include <utility>
 
 namespace finily {
 namespace {
@@ -143,6 +144,65 @@ private:
     Look m_look;
     qreal m_progress = -1.0;
     int m_pillH = 44;
+    bool m_dark = false;
+};
+
+// Minimizar, ampliar y cerrar en una píldora, como el resto de la fila.
+class WindowPill : public QWidget {
+public:
+    explicit WindowPill(QWidget* parent)
+        : QWidget(parent) {
+        setMouseTracking(true);
+        setFixedSize(3 * kButton + 2 * (kPillPadX + kInset), kSearchH + kPillPadTop + kPillPadBot);
+    }
+    void setDark(bool dark) {
+        m_dark = dark;
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        const SheetColors c = sheetColors(m_dark);
+        p.setPen(QPen(c.edge, 0.75));
+        p.setBrush(c.menu);
+        p.drawRoundedRect(QRectF(kPillPadX, kPillPadTop, width() - 2 * kPillPadX, kSearchH).adjusted(0.5, 0.5, -0.5, -0.5),
+                          kSearchH / 2.0, kSearchH / 2.0);
+        for (int i = 0; i < 3; ++i)
+            paintWindowControl(p, buttonRect(i), WindowControl(i), i == m_hover, window()->isMaximized(), c.text, c.fill);
+    }
+    void mouseMoveEvent(QMouseEvent* event) override { setHover(buttonAt(event->position())); }
+    void leaveEvent(QEvent*) override { setHover(-1); }
+    void mousePressEvent(QMouseEvent* event) override {
+        m_pressed = event->button() == Qt::LeftButton ? buttonAt(event->position()) : -1;
+    }
+    void mouseReleaseEvent(QMouseEvent* event) override {
+        const int pressed = std::exchange(m_pressed, -1);
+        if (pressed >= 0 && pressed == buttonAt(event->position()))
+            runWindowControl(window(), WindowControl(pressed));
+    }
+
+private:
+    static constexpr int kButton = 36, kInset = 4;
+    QRectF buttonRect(int i) const {
+        return QRectF(kPillPadX + kInset + i * kButton, kPillPadTop + (kSearchH - kButton) / 2.0, kButton, kButton);
+    }
+    int buttonAt(const QPointF& pos) const {
+        for (int i = 0; i < 3; ++i)
+            if (buttonRect(i).contains(pos))
+                return i;
+        return -1;
+    }
+    void setHover(int i) {
+        if (std::exchange(m_hover, i) == i)
+            return;
+        setToolTip(i < 0 ? QString() : i == 0 ? tr("Minimizar") : i == 2 ? tr("Cerrar") : window()->isMaximized() ? tr("Restaurar") : tr("Ampliar"));
+        setCursor(i < 0 ? Qt::ArrowCursor : Qt::PointingHandCursor);
+        update();
+    }
+
+    int m_hover = -1, m_pressed = -1;
     bool m_dark = false;
 };
 
@@ -418,39 +478,8 @@ HomeHeader::HomeHeader(QWidget* parent)
     m_doneBtn = pill(QStringLiteral("Listo"), {}, HeaderPillButton::Accent, &HomeHeader::selectDoneRequested);
 
     if (drawsWindowControls()) {
-        auto makeWinBtn = [this](int kind, const QString& tip) {
-            auto* btn = new QToolButton(this);
-            btn->setFixedSize(30, 30);
-            btn->setCursor(Qt::PointingHandCursor);
-            btn->setToolTip(tip);
-            btn->setAttribute(Qt::WA_Hover, true);
-            btn->setProperty("winKind", kind);
-            btn->setStyleSheet(QStringLiteral(
-                "QToolButton { border: none; border-radius: 8px; background: transparent; }"
-                "QToolButton:hover { background: %1; }")
-                .arg(kind == 2 ? QStringLiteral("rgba(220,38,38,220)") : QStringLiteral("rgba(128,128,128,45)")));
-            btn->installEventFilter(this);
-            connect(btn, &QToolButton::clicked, this, [this, kind] {
-                QWidget* w = window();
-                if (!w)
-                    return;
-                if (kind == 0)
-                    w->showMinimized();
-                else if (kind == 1) {
-                    if (w->isMaximized())
-                        w->showNormal();
-                    else
-                        w->showMaximized();
-                } else {
-                    w->close();
-                }
-            });
-            return btn;
-        };
-        row->addSpacing(6);
-        row->addWidget(makeWinBtn(0, QStringLiteral("Minimizar")));
-        row->addWidget(makeWinBtn(1, QStringLiteral("Maximizar / Restaurar")));
-        row->addWidget(makeWinBtn(2, QStringLiteral("Cerrar")));
+        m_windowPill = new WindowPill(this);
+        row->addWidget(m_windowPill);
     }
 
     setSectionTitle(QStringLiteral("Documentos"));
@@ -562,45 +591,13 @@ void HomeHeader::closeSearch() {
     m_top->edit()->clearFocus();
 }
 
-bool HomeHeader::eventFilter(QObject* watched, QEvent* event) {
-    if (event->type() == QEvent::Paint && watched && watched->property("winKind").isValid()) {
-        auto* btn = qobject_cast<QWidget*>(watched);
-        if (btn) {
-            const bool result = QWidget::eventFilter(watched, event);
-            QPainter p(btn);
-            p.setRenderHint(QPainter::Antialiasing, true);
-            const int kind = watched->property("winKind").toInt();
-            const bool hovered = btn->underMouse();
-            const QColor fg = (kind == 2 && hovered) ? QColor(Qt::white) : m_pal.text;
-            p.setPen(QPen(fg, 1.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-            p.setBrush(Qt::NoBrush);
-            const QPointF c = QRectF(btn->rect()).center();
-            if (kind == 0) {
-                p.drawLine(QPointF(c.x() - 5.0, c.y() + 1.0), QPointF(c.x() + 5.0, c.y() + 1.0));
-            } else if (kind == 1) {
-                const bool maxed = window() && window()->isMaximized();
-                if (maxed) {
-                    p.drawRect(QRectF(c.x() - 4.5, c.y() - 2.5, 7.0, 7.0));
-                    p.drawLine(QPointF(c.x() - 2.0, c.y() - 4.5), QPointF(c.x() + 4.5, c.y() - 4.5));
-                    p.drawLine(QPointF(c.x() + 4.5, c.y() - 4.5), QPointF(c.x() + 4.5, c.y() + 2.0));
-                } else {
-                    p.drawRoundedRect(QRectF(c.x() - 4.5, c.y() - 4.5, 9.0, 9.0), 1.5, 1.5);
-                }
-            } else {
-                p.drawLine(QPointF(c.x() - 4.2, c.y() - 4.2), QPointF(c.x() + 4.2, c.y() + 4.2));
-                p.drawLine(QPointF(c.x() + 4.2, c.y() - 4.2), QPointF(c.x() - 4.2, c.y() + 4.2));
-            }
-            return result;
-        }
-    }
-    return QWidget::eventFilter(watched, event);
-}
-
 void HomeHeader::applyTheme(const HomePalette& pal, bool dark) {
     m_pal = pal;
     m_dark = dark;
     for (HeaderPillButton* b : {m_emptyTrashBtn, m_editTagBtn, m_selectBtn, m_newBtn, m_storeBtn, m_allBtn, m_doneBtn})
         b->setDark(dark);
+    if (m_windowPill)
+        m_windowPill->setDark(dark);
     m_smallTitle->ink = pal.text;
     m_smallTitle->update();
     m_top->applyTheme(pal, dark);

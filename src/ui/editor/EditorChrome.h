@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/Types.h"
+#include "ui/UiIcons.h"
 #include "ui/editor/EditorTheme.h"
 
 #include <QColor>
@@ -188,6 +189,7 @@ private:
     int hitIndexAt(const QPointF& pos) const;
     void finishInlineRename(bool accept);
     bool showWindowControls() const;
+    static WindowControl windowControl(HitKind kind);
 
     int m_openDocsMode = 0; // 0 = Solo el actual, 1 = Todos
     QVector<QRect> m_islands;

@@ -236,21 +236,28 @@ jobs:
           $w = $screen.WorkingArea
           if ($b.L -lt $w.Left - 8 -or $b.T -lt $w.Top - 8 -or $b.R -gt $w.Right + 8 -or $b.B -gt $w.Bottom + 8) { throw 'The window does not fit the screen' }
           # Los tres botones de Finily, pulsados con el ratón: minimizar, ampliar y cerrar.
-          if ([Win]::IsZoomed($h)) { $b = Rect; Click ($b.R - 56 - [Math]::Max(0, $b.R - $screen.WorkingArea.Right)) ([Math]::Max($b.T, 0) + 25) }
+          if ([Win]::IsZoomed($h)) { $b = Rect; Click ($b.R - 72 - [Math]::Max(0, $b.R - $screen.WorkingArea.Right)) ([Math]::Max($b.T, 0) + 38) }
           if ([Win]::IsZoomed($h)) { throw 'The restore button did nothing' }
           Shot 'programa-3-ventana'
-          $b = Rect; Click ($b.R - 56) ($b.T + 25)
+          $b = Rect; Click ($b.R - 72) ($b.T + 38)
           if (-not [Win]::IsZoomed($h)) { Shot 'programa-falla'; throw 'The maximize button did nothing' }
           $b = Rect; Write-Host "Ampliada $($b.L),$($b.T),$($b.R),$($b.B)"
           Shot 'programa-4-ampliada'
           if ($b.B -gt $screen.WorkingArea.Bottom + 8) { Write-Host '::warning::Ampliada tapa la barra de tareas' }
-          Click ([Math]::Min($b.R, $screen.WorkingArea.Right) - 90) ([Math]::Max($b.T, 0) + 25)
+          Click ([Math]::Min($b.R, $screen.WorkingArea.Right) - 108) ([Math]::Max($b.T, 0) + 38)
           if (-not [Win]::IsIconic($h)) { Shot 'programa-falla'; throw 'The minimize button did nothing' }
           [Win]::ShowWindow($h, 9) | Out-Null; Start-Sleep 2
           Shot 'programa-5-vuelve'
           if ($app.HasExited) { throw 'Finily closed by itself' }
-          $b = Rect; Click ([Math]::Min($b.R, $screen.WorkingArea.Right) - 22) ([Math]::Max($b.T, 0) + 25)
+          $b = Rect; Click ([Math]::Min($b.R, $screen.WorkingArea.Right) - 36) ([Math]::Max($b.T, 0) + 38)
           if (-not $app.WaitForExit(15000)) { Shot 'programa-falla'; throw 'The close button did nothing' }
+
+      # El paquete de la Microsoft Store, instalado como lo haría un usuario.
+      - name: Build and try the Store package
+        shell: pwsh
+        run: |
+          windows/store/Build-Msix.ps1 -Stage stage
+          windows/store/Probar-Msix.ps1
 
       - uses: actions/upload-artifact@v4
         if: always()

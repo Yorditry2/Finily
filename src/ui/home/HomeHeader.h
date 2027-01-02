@@ -13,6 +13,7 @@ namespace finily {
 
 class HeaderPillButton;
 class HeaderTitle;
+class WindowPill;
 class SearchScopeChip;
 
 // Parte de arriba de la biblioteca, que se desplaza con la rejilla: título grande,
@@ -102,7 +103,6 @@ signals:
 protected:
     void mousePressEvent(QMouseEvent* event) override;
     void mouseDoubleClickEvent(QMouseEvent* event) override;
-    bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
     void rebuildCrumbs(const QStringList& ancestors); // vacío: sin migas
@@ -112,6 +112,7 @@ private:
     QString m_crumbKey;
 
     LibraryTop* m_top = nullptr;
+    WindowPill* m_windowPill = nullptr;
     QWidget* m_crumbBox = nullptr;
     QHBoxLayout* m_crumbRow = nullptr;
     HeaderTitle* m_smallTitle = nullptr;

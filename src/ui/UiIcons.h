@@ -22,4 +22,10 @@ void paintUiIcon(QPainter* painter, const QRectF& rect, const QString& name,
 QIcon uiIcon(const QString& name, const QColor& color, int logicalSize = 16,
              const QString& pack = QStringLiteral("ui"));
 
+// Minimizar, ampliar y cerrar: los mismos en Inicio y en el editor. `ink`, el dibujo; `hover`, el resaltado.
+enum class WindowControl { Minimize, Maximize, Close };
+void paintWindowControl(QPainter& p, const QRectF& rect, WindowControl control, bool hovered, bool maximized,
+                        const QColor& ink, const QColor& hover);
+void runWindowControl(QWidget* window, WindowControl control);
+
 } // namespace finily

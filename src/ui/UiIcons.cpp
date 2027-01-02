@@ -6,8 +6,10 @@
 #include <QHash>
 #include <QPainter>
 #include <QPixmap>
+#include <QPolygonF>
 #include <QStandardPaths>
 #include <QSvgRenderer>
+#include <QWidget>
 
 namespace finily {
 
@@ -82,6 +84,41 @@ QIcon uiIcon(const QString& name, const QColor& color, int logicalSize, const QS
     paintUiIcon(&painter, QRectF(0, 0, logicalSize, logicalSize), name, color, pack);
     painter.end();
     return QIcon(pixmap);
+}
+
+void paintWindowControl(QPainter& p, const QRectF& rect, WindowControl control, bool hovered, bool maximized,
+                        const QColor& ink, const QColor& hover) {
+    const bool close = control == WindowControl::Close;
+    if (hovered) {
+        p.setPen(Qt::NoPen);
+        p.setBrush(close ? QColor(0xDC, 0x26, 0x26) : hover);
+        p.drawEllipse(rect);
+    }
+    p.setPen(QPen(hovered && close ? QColor(Qt::white) : ink, 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    p.setBrush(Qt::NoBrush);
+    const QPointF c = rect.center();
+    if (control == WindowControl::Minimize) {
+        p.drawLine(c + QPointF(-4.5, 0.0), c + QPointF(4.5, 0.0));
+    } else if (close) {
+        p.drawLine(c + QPointF(-4.0, -4.0), c + QPointF(4.0, 4.0));
+        p.drawLine(c + QPointF(4.0, -4.0), c + QPointF(-4.0, 4.0));
+    } else if (maximized) {
+        p.drawRoundedRect(QRectF(c.x() - 4.5, c.y() - 2.0, 6.5, 6.5), 1.0, 1.0);
+        p.drawPolyline(QPolygonF{c + QPointF(-2.0, -4.5), c + QPointF(4.5, -4.5), c + QPointF(4.5, 2.0)});
+    } else {
+        p.drawRoundedRect(QRectF(c.x() - 4.25, c.y() - 4.25, 8.5, 8.5), 1.0, 1.0);
+    }
+}
+
+void runWindowControl(QWidget* window, WindowControl control) {
+    if (control == WindowControl::Minimize)
+        window->showMinimized();
+    else if (control == WindowControl::Close)
+        window->close();
+    else if (window->isMaximized())
+        window->showNormal();
+    else
+        window->showMaximized();
 }
 
 } // namespace finily

@@ -519,6 +519,10 @@ QVector<int> EditorTopBar::tabOrder() const {
     return order;
 }
 
+WindowControl EditorTopBar::windowControl(HitKind kind) {
+    return kind == HitKind::WinMinimize ? WindowControl::Minimize : kind == HitKind::WinClose ? WindowControl::Close : WindowControl::Maximize;
+}
+
 void EditorTopBar::rebuildHits() {
     m_hits.clear();
     m_islands.clear();
@@ -544,9 +548,9 @@ void EditorTopBar::rebuildHits() {
                                            {HitKind::Export, QStringLiteral("export")},
                                            {HitKind::More, QStringLiteral("more")},
                                            {HitKind::Gear, QStringLiteral("gear")}};
-    constexpr int kHistoryW = 5 + 40 + 1 + 40 + 5, kIslandGap = 8, kWindowW = 7 + 3 * 30 + 2 * 4 + 7;
+    constexpr int kHistoryW = 5 + 40 + 1 + 40 + 5, kIslandGap = 8, kWindowBtn = 36, kWindowW = 13 + 3 * kWindowBtn + 2;
     const int kActionsW = 5 + int(actions.size()) * 41 - 1 + 5;
-    const int rightUsed = kActionsW + kHistoryW + kIslandGap + (winCtrls ? kWindowW + kIslandGap : 0);
+    const int rightUsed = kActionsW + kHistoryW + kIslandGap + (winCtrls ? kWindowW : 0);
 
     int activeIdx = 0;
     for (int i = 0; i < m_tabs.size(); ++i) {
@@ -588,16 +592,18 @@ void EditorTopBar::rebuildHits() {
     }
 
     if (winCtrls) {
-        m_hits.append({QRectF(W - 105, 10, 30, 30), HitKind::WinMinimize, 0, {}, {}});
-        m_hits.append({QRectF(W - 71, 10, 30, 30), HitKind::WinMaximize, 0, {}, {}});
-        m_hits.append({QRectF(W - 37, 10, 30, 30), HitKind::WinClose, 0, {}, {}});
+        int x = W - 5 - 3 * kWindowBtn;
+        for (const HitKind kind : {HitKind::WinMinimize, HitKind::WinMaximize, HitKind::WinClose}) {
+            m_hits.append({QRectF(x, 7, kWindowBtn, kWindowBtn), kind, 0, {}, {}});
+            x += kWindowBtn;
+        }
     }
 
     const int historyX = leftIslandRight + kIslandGap;
     m_hits.append({QRectF(historyX + 5, 5, 40, 40), HitKind::Undo, 0, QStringLiteral("undo"), {}});
     m_hits.append({QRectF(historyX + 46, 5, 40, 40), HitKind::Redo, 0, QStringLiteral("redo"), {}});
 
-    const int actionsX = (winCtrls ? W - kWindowW - kIslandGap : W) - kActionsW;
+    const int actionsX = (winCtrls ? W - kWindowW : W) - kActionsW;
     for (int i = 0; i < actions.size(); ++i)
         m_hits.append({QRectF(actionsX + 5 + 41 * i, 5, 40, 40), actions[i].first, 0, actions[i].second, {}});
 
@@ -606,9 +612,7 @@ void EditorTopBar::rebuildHits() {
         const int inset = tabletUi() && !EditorBar::isFixed() ? std::max(0, (height() - EditorBar::thick()) / 2) : 0;
         const int tall = height() - 2 * inset;
         m_islands = {QRect(0, inset, leftIslandRight, tall), QRect(historyX, inset, kHistoryW, tall),
-                     QRect(actionsX, inset, kActionsW, tall)};
-        if (winCtrls) // con su propio fondo: sueltos no se veían sobre una pizarra oscura
-            m_islands.append(QRect(W - kWindowW, inset, kWindowW, tall));
+                     QRect(actionsX, inset, W - actionsX, tall)}; // con los de la ventana, si los hay
         QRegion reg;
         for (const QRect& island : std::as_const(m_islands))
             reg += smoothRoundedMask(island, tall / 2);
@@ -772,30 +776,9 @@ void EditorTopBar::paintBar(QPainter& p) {
         }
 
         if (h.kind == HitKind::WinMinimize || h.kind == HitKind::WinMaximize || h.kind == HitKind::WinClose) {
-            p.setPen(Qt::NoPen);
-            if (hovered) {
-                p.setBrush(h.kind == HitKind::WinClose ? QColor(220, 38, 38, 220) : m_pal.hover);
-                p.drawRoundedRect(h.rect, 8.0, 8.0);
-            }
-            const QColor fg = (hovered && h.kind == HitKind::WinClose) ? QColor(Qt::white) : m_pal.icon;
-            p.setPen(QPen(fg, 1.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-            p.setBrush(Qt::NoBrush);
-            const QPointF c = h.rect.center();
-            if (h.kind == HitKind::WinMinimize) {
-                p.drawLine(QPointF(c.x() - 5.0, c.y() + 1.0), QPointF(c.x() + 5.0, c.y() + 1.0));
-            } else if (h.kind == HitKind::WinMaximize) {
-                const bool maxed = window() && window()->isMaximized();
-                if (maxed) {
-                    p.drawRect(QRectF(c.x() - 4.5, c.y() - 2.5, 7.0, 7.0));
-                    p.drawLine(QPointF(c.x() - 2.0, c.y() - 4.5), QPointF(c.x() + 4.5, c.y() - 4.5));
-                    p.drawLine(QPointF(c.x() + 4.5, c.y() - 4.5), QPointF(c.x() + 4.5, c.y() + 2.0));
-                } else {
-                    p.drawRoundedRect(QRectF(c.x() - 4.5, c.y() - 4.5, 9.0, 9.0), 1.5, 1.5);
-                }
-            } else {
-                p.drawLine(QPointF(c.x() - 4.2, c.y() - 4.2), QPointF(c.x() + 4.2, c.y() + 4.2));
-                p.drawLine(QPointF(c.x() + 4.2, c.y() - 4.2), QPointF(c.x() - 4.2, c.y() + 4.2));
-            }
+            if (h.kind == HitKind::WinMinimize) // separa lo de la hoja de lo de la ventana
+                p.fillRect(QRectF(h.rect.left() - 7.0, h.rect.center().y() - 10.0, 1.0, 20.0), m_pal.border);
+            paintWindowControl(p, h.rect, windowControl(h.kind), hovered, window()->isMaximized(), m_pal.icon, m_pal.hover);
             continue;
         }
 
@@ -897,10 +880,10 @@ void EditorTopBar::mouseMoveEvent(QMouseEvent* event) {
             case HitKind::Pages: tip = QStringLiteral("Páginas"); break;
             case HitKind::Layers: tip = QStringLiteral("Capas"); break;
             case HitKind::More: tip = QStringLiteral("Más"); break;
+            case HitKind::WinMinimize: tip = tr("Minimizar"); break;
+            case HitKind::WinMaximize: tip = window()->isMaximized() ? tr("Restaurar") : tr("Ampliar"); break;
+            case HitKind::WinClose: tip = tr("Cerrar"); break;
             case HitKind::None:
-            case HitKind::WinMinimize:
-            case HitKind::WinMaximize:
-            case HitKind::WinClose:
                 break;
             }
         }
@@ -1023,22 +1006,8 @@ void EditorTopBar::mouseReleaseEvent(QMouseEvent* event) {
     case HitKind::TabClose: emit closeTabRequested(h.index); break;
     case HitKind::NewTab: emit addTabRequested(anchorInParent); break;
     case HitKind::WinMinimize:
-        if (QWidget* w = window())
-            w->showMinimized();
-        break;
     case HitKind::WinMaximize:
-        if (QWidget* w = window()) {
-            if (w->isMaximized())
-                w->showNormal();
-            else
-                w->showMaximized();
-            update();
-        }
-        break;
-    case HitKind::WinClose:
-        if (QWidget* w = window())
-            w->close();
-        break;
+    case HitKind::WinClose: runWindowControl(window(), windowControl(h.kind)); break;
     case HitKind::Undo: if (m_canUndo) emit undoRequested(); break;
     case HitKind::Redo: if (m_canRedo) emit redoRequested(); break;
     case HitKind::Paper: emit paperRequested(anchorInParent); break;
